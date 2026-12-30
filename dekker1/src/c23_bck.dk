@@ -7230,6 +7230,386 @@ TextId C23bMaterializeZero(
         if (sk == 12) {
             return text.Intern("0.0f");
         }
+        if (sk == 13) {
+            return text.Intern("0.0");
+        }
+        using var zBuf = Arena.Scratch(128);
+        C23hPushStr(zBuf, "((");
+        C23hPushStr(zBuf, C23bScalarCType(sk));
+        if (C23bScalarIsUnsigned(sk)) {
+            C23hPushStr(zBuf, ")0u)");
+        } else {
+            C23hPushStr(zBuf, ")0)");
+        }
+        return text.Intern(zBuf.AsStr());
+    }
+    if (k == 2) {
+        return text.Intern("dk_bck_str_new(\"\", 0u)");
+    }
+    if (k == 3) {
+        return text.Intern("dk_bck_link_make(0u, 0u)");
+    }
+    if (k == 13) {
+        C23bVisitCompositeType(schemas, variants, types, comps, text, tyId);
+        using var oBuf = Arena.Scratch(256);
+        C23bEmitTypeC(types, text, tyId, oBuf);
+        C23hPushStr(oBuf, "_none()");
+        return text.Intern(oBuf.AsStr());
+    }
+    TextId tmp = C23bFreshTmp(ctx, text, "zero");
+    C23hEmitIndent(preBuf, indent);
+    C23bEmitTypeC(types, text, tyId, preBuf);
+    C23hPushByte(preBuf, 32);
+    C23hPushStr(preBuf, text.Get(tmp));
+    C23hEmitLn(preBuf, ";");
+    C23hEmitIndent(preBuf, indent);
+    C23hPushStr(preBuf, "memset(&");
+    C23hPushStr(preBuf, text.Get(tmp));
+    C23hPushStr(preBuf, ", 0, sizeof(");
+    C23hPushStr(preBuf, text.Get(tmp));
+    C23hEmitLn(preBuf, "));");
+    return tmp;
+}
+
+TextId C23bCoerceVal(
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    C23bTypes types,
+    C23bComposites comps,
+    Text text,
+    C23bVal ev,
+    u32 targetTy,
+) {
+    if (targetTy == u32.MaxValue || C23bTypesSameCType(types, ev.TyId, targetTy)) {
+        return ev.ExprSym;
+    }
+    u32 tk = C23bTypeKind(types, targetTy);
+    u32 ek = C23bTypeKind(types, ev.TyId);
+
+    // Auto-wrap `T` -> `Option[T]` (because `bck_parser` strips `some(...)` wrapper)
+    if (tk == 13 && ek != 13) {
+        u32 optInner = C23bTypeInner(types, targetTy);
+        TextId innerC = C23bCoerceVal(schemas, variants, types, comps, text, ev, optInner);
+        C23bVisitCompositeType(schemas, variants, types, comps, text, targetTy);
+        using var wBuf = Arena.Scratch(512);
+        C23bEmitTypeC(types, text, targetTy, wBuf);
+        C23hPushStr(wBuf, "_some(");
+        C23hPushStr(wBuf, text.Get(innerC));
+        C23hPushByte(wBuf, 41);
+        return text.Intern(wBuf.AsStr());
+    }
+    if (tk == 1 && ek == 1) {
+        u32 s1 = C23bTypeSubKind(types, ev.TyId);
+        u32 s2 = C23bTypeSubKind(types, targetTy);
+        if (s1 != s2) {
+            using var cBuf = Arena.Scratch(512);
+            C23hPushStr(cBuf, "((");
+            C23hPushStr(cBuf, C23bScalarCType(s2));
+            C23hPushStr(cBuf, ")(");
+            C23hPushStr(cBuf, text.Get(ev.ExprSym));
+            C23hPushStr(cBuf, "))");
+            return text.Intern(cBuf.AsStr());
+        }
+    }
+    return ev.ExprSym;
+}
+
+bool C23bIsZeroIntLitExpr(in Exprs exprs, in Text text, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Tag == ExprsTag.IntLit) {
+            return C23bParseU64(text.Get(e.Raw)) == 0;
+        }
+    }
+    return false;
+}
+
+TextId C23bFormatEqualityCmp(
+    in C23bTypes types,
+    Text text,
+    TextId lhsSym,
+    u32 lhsTy,
+    TextId rhsSym,
+    u32 rhsTy,
+) {
+    u32 lk = C23bTypeKind(types, lhsTy);
+    u32 rk = C23bTypeKind(types, rhsTy);
+    using var buf = Arena.Scratch(1.KB);
+    if (lk == 2 && rk == 2) {
+        C23hPushStr(buf, "dk_bck_str_eq(");
+        C23hPushStr(buf, text.Get(lhsSym));
+        C23hPushStr(buf, ", ");
+        C23hPushStr(buf, text.Get(rhsSym));
+        C23hPushByte(buf, 41);
+        return text.Intern(buf.AsStr());
+    }
+    if (lk == 3 && rk == 3) {
+        C23hPushStr(buf, "dk_bck_link_eq(");
+        C23hPushStr(buf, text.Get(lhsSym));
+        C23hPushStr(buf, ", ");
+        C23hPushStr(buf, text.Get(rhsSym));
+        C23hPushByte(buf, 41);
+        return text.Intern(buf.AsStr());
+    }
+    if (lk == 1 && rk == 1) {
+        u32 s1 = C23bTypeSubKind(types, lhsTy);
+        u32 s2 = C23bTypeSubKind(types, rhsTy);
+        if (C23bScalarIsInt(s1) && C23bScalarIsInt(s2)) {
+            bool u1 = C23bScalarIsUnsigned(s1);
+            bool u2 = C23bScalarIsUnsigned(s2);
+            if (u1 && u2) {
+                C23hPushStr(buf, "((uint64_t)(");
+                C23hPushStr(buf, text.Get(lhsSym));
+                C23hPushStr(buf, ") == (uint64_t)(");
+                C23hPushStr(buf, text.Get(rhsSym));
+                C23hPushStr(buf, "))");
+                return text.Intern(buf.AsStr());
+            }
+            if (!u1 && !u2) {
+                C23hPushStr(buf, "((int64_t)(");
+                C23hPushStr(buf, text.Get(lhsSym));
+                C23hPushStr(buf, ") == (int64_t)(");
+                C23hPushStr(buf, text.Get(rhsSym));
+                C23hPushStr(buf, "))");
+                return text.Intern(buf.AsStr());
+            }
+            if (!u1 && u2) {
+                C23hPushStr(buf, "dk_bck_cmp_su_eq((int64_t)(");
+                C23hPushStr(buf, text.Get(lhsSym));
+                C23hPushStr(buf, "), (uint64_t)(");
+                C23hPushStr(buf, text.Get(rhsSym));
+                C23hPushStr(buf, "))");
+                return text.Intern(buf.AsStr());
+            }
+            C23hPushStr(buf, "dk_bck_cmp_su_eq((int64_t)(");
+            C23hPushStr(buf, text.Get(rhsSym));
+            C23hPushStr(buf, "), (uint64_t)(");
+            C23hPushStr(buf, text.Get(lhsSym));
+            C23hPushStr(buf, "))");
+            return text.Intern(buf.AsStr());
+        }
+    }
+    C23hPushStr(buf, "((");
+    C23hPushStr(buf, text.Get(lhsSym));
+    C23hPushStr(buf, ") == (");
+    C23hPushStr(buf, text.Get(rhsSym));
+    C23hPushStr(buf, "))");
+    return text.Intern(buf.AsStr());
+}
+
+TextId C23bFormatCheckedIntBinop(Text text, TokenKind op, u32 sk, str lhsC, str rhsC) {
+    str cTy = C23bScalarCType(sk);
+    str bits = C23bScalarBitsExpr(sk);
+    using var buf = Arena.Scratch(1.KB);
+
+    if (op == TokenKind.Amp || op == TokenKind.Pipe || op == TokenKind.Caret) {
+        C23hPushStr(buf, "((");
+        C23hPushStr(buf, cTy);
+        C23hPushStr(buf, ")((uint64_t)(");
+        C23hPushStr(buf, lhsC);
+        if (op == TokenKind.Amp) {
+            C23hPushStr(buf, ") & (uint64_t)(");
+        } else if (op == TokenKind.Pipe) {
+            C23hPushStr(buf, ") | (uint64_t)(");
+        } else {
+            C23hPushStr(buf, ") ^ (uint64_t)(");
+        }
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ")))");
+        return text.Intern(buf.AsStr());
+    }
+
+    bool isU = C23bScalarIsUnsigned(sk);
+    str fnName = "dk_add_trap_i";
+    if (isU) {
+        fnName = "dk_add_trap_u";
+        if (op == TokenKind.Minus) {
+            fnName = "dk_sub_trap_u";
+        } else if (op == TokenKind.Star) {
+            fnName = "dk_mul_trap_u";
+        } else if (op == TokenKind.Slash) {
+            fnName = "dk_div_trap_u";
+        } else if (op == TokenKind.Percent) {
+            fnName = "dk_rem_trap_u";
+        } else if (op == TokenKind.WrapAdd) {
+            fnName = "dk_wrap_add_u";
+        } else if (op == TokenKind.WrapSub) {
+            fnName = "dk_wrap_sub_u";
+        } else if (op == TokenKind.WrapMul) {
+            fnName = "dk_wrap_mul_u";
+        } else if (op == TokenKind.SatAdd) {
+            fnName = "dk_sat_add_u";
+        } else if (op == TokenKind.SatSub) {
+            fnName = "dk_sat_sub_u";
+        } else if (op == TokenKind.SatMul) {
+            fnName = "dk_sat_mul_u";
+        } else if (op == TokenKind.Shl) {
+            fnName = "dk_shl_trap_u";
+        } else if (op == TokenKind.Shr) {
+            fnName = "dk_shr_trap_u";
+        }
+    } else if (op == TokenKind.Minus) {
+        fnName = "dk_sub_trap_i";
+    } else if (op == TokenKind.Star) {
+        fnName = "dk_mul_trap_i";
+    } else if (op == TokenKind.Slash) {
+        fnName = "dk_div_trap_i";
+    } else if (op == TokenKind.Percent) {
+        fnName = "dk_rem_trap_i";
+    } else if (op == TokenKind.WrapAdd) {
+        fnName = "dk_wrap_add_i";
+    } else if (op == TokenKind.WrapSub) {
+        fnName = "dk_wrap_sub_i";
+    } else if (op == TokenKind.WrapMul) {
+        fnName = "dk_wrap_mul_i";
+    } else if (op == TokenKind.SatAdd) {
+        fnName = "dk_sat_add_i";
+    } else if (op == TokenKind.SatSub) {
+        fnName = "dk_sat_sub_i";
+    } else if (op == TokenKind.SatMul) {
+        fnName = "dk_sat_mul_i";
+    } else if (op == TokenKind.Shl) {
+        fnName = "dk_shl_trap_i";
+    } else if (op == TokenKind.Shr) {
+        fnName = "dk_shr_trap_i";
+    }
+
+    C23hPushStr(buf, "((");
+    C23hPushStr(buf, cTy);
+    C23hPushByte(buf, 41);
+    C23hPushStr(buf, fnName);
+    if (isU) {
+        C23hPushStr(buf, "((uint64_t)(");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, "), (uint64_t)(");
+    } else {
+        C23hPushStr(buf, "((int64_t)(");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, "), (int64_t)(");
+    }
+    C23hPushStr(buf, rhsC);
+    C23hPushStr(buf, "), ");
+    C23hPushStr(buf, bits);
+    C23hPushStr(buf, "))");
+    return text.Intern(buf.AsStr());
+}
+
+TextId C23bFormatSecretEq(in C23bTypes types, Text text, str lhsC, str rhsC, u32 tyId) {
+    u32 k = C23bTypeKind(types, tyId);
+    using var buf = Arena.Scratch(1.KB);
+    if (k == 12) {
+        u32 inner = C23bTypeInner(types, tyId);
+        if (C23bTypeKind(types, inner) == 1 && C23bTypeSubKind(types, inner) == 2) {
+            C23hPushStr(buf, "dk_bck_secret_eq_bytes(");
+            C23hPushStr(buf, lhsC);
+            C23hPushStr(buf, ".data, ");
+            C23hPushStr(buf, lhsC);
+            C23hPushStr(buf, ".len, ");
+            C23hPushStr(buf, rhsC);
+            C23hPushStr(buf, ".data, ");
+            C23hPushStr(buf, rhsC);
+            C23hPushStr(buf, ".len)");
+            return text.Intern(buf.AsStr());
+        }
+        C23hPushStr(buf, "dk_bck_secret_eq_bytes((const uint8_t *)(");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, ".data), ");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, ".len * sizeof(*");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, ".data), (const uint8_t *)(");
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ".data), ");
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ".len * sizeof(*");
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ".data))");
+        return text.Intern(buf.AsStr());
+    }
+    if (k == 2) {
+        C23hPushStr(buf, "dk_bck_secret_eq_bytes((const uint8_t *)(");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, ".data), ");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, ".len, (const uint8_t *)(");
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ".data), ");
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ".len)");
+        return text.Intern(buf.AsStr());
+    }
+    if (k == 3) {
+        C23hPushStr(buf, "(((unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, ".slot), (uint64_t)(");
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ".slot)) & (unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(buf, lhsC);
+        C23hPushStr(buf, ".gen), (uint64_t)(");
+        C23hPushStr(buf, rhsC);
+        C23hPushStr(buf, ".gen))) != 0u)");
+        return text.Intern(buf.AsStr());
+    }
+    if (k == 1) {
+        u32 sk = C23bTypeSubKind(types, tyId);
+        if (!C23bScalarIsFloat(sk)) {
+            C23hPushStr(buf, "dk_bck_secret_eq_u64((uint64_t)(");
+            C23hPushStr(buf, lhsC);
+            C23hPushStr(buf, "), (uint64_t)(");
+            C23hPushStr(buf, rhsC);
+            C23hPushStr(buf, "))");
+            return text.Intern(buf.AsStr());
+        }
+    }
+    C23hPushStr(buf, "dk_bck_secret_eq(&(");
+    C23hPushStr(buf, lhsC);
+    C23hPushStr(buf, "), &(");
+    C23hPushStr(buf, rhsC);
+    C23hPushStr(buf, "), sizeof(");
+    C23hPushStr(buf, lhsC);
+    C23hPushStr(buf, "))");
+    return text.Intern(buf.AsStr());
+}
+
+u32 C23bArgAtIndex(in ArgLinks args, u32 argFirst, u32 idx) {
+    u32 cur = argFirst;
+    u32 k = 0;
+    while (cur != u32.MaxValue && k < 128) {
+        if (k == idx) {
+            return cur;
+        }
+        if (args.TryGetAt(cur, out var al)) {
+            cur = al.NextArg;
+        } else {
+            break;
+        }
+        k = AddU32(k, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bFindLabeledOrPosArgExpr(
+    in ArgLinks args,
+    in Text text,
+    u32 argFirst,
+    str labelName,
+    u32 posFallback,
+) {
+    u32 cur = argFirst;
+    u32 k = 0;
+    while (cur != u32.MaxValue && k < 128) {
+        if (!args.TryGetAt(cur, out var al)) {
+            break;
+        }
+        if (al.FieldName != 0 && StrEq(text.Get(al.FieldName), labelName)) {
+            return al.ExprSlot;
+        }
+        cur = al.NextArg;
+        k = AddU32(k, 1);
+    }
+    u32 slotIdx = C23bArgAtIndex(args, argFirst, posFallback);
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
