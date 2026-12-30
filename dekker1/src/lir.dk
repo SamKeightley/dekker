@@ -33,7 +33,8 @@ using Dekker1.Token;
 //   3 = LirDynTables/Impls overflow, 4 = Node/Region map overflow,
 //   5 = Per-fn staging slab overflow, 6 = LirBlocks/Preds/Succs overflow,
 //   7 = LirVRegs/Insts/Ops/Consts overflow, 8 = LirPhis/PhiArgs overflow,
-//   9 = Missing live predecessor value for Phi
+//   9 = Missing live predecessor value for Phi,
+//  10 = Malformed Dyn table or invalid DynDispatch target
 [Static]
 region LirlState[16] {
     u32 CurFnGen;
@@ -271,6 +272,9 @@ str LirlFailMessage(u32 code) {
     }
     if (code == 9) {
         return "LIR phi argument missing live predecessor value";
+    }
+    if (code == 10) {
+        return "malformed Dyn table or out-of-bounds DynDispatch target";
     }
     return "LIR lowering failed closed due to static capacity or invariant violation";
 }
@@ -741,6 +745,10 @@ u32 LirlAllocStPhi(
     u8 ty,
     u8 stratum,
 ) {
+    if (blkIdx == 0 || blkIdx == u32.MaxValue) {
+        LirlMarkFail(st, 5, 0);
+        return u32.MaxValue;
+    }
     u8 effTy = ty;
     if (effTy == LirTyVoid) {
         effTy = LirTyI32;
@@ -884,13 +892,13 @@ u32 LirlEmitZeroInBlk(
     if (effTy == LirTyVoid) {
         effTy = LirTyI32;
     }
-    u8 cKind = 0;
+    u8 cKind = BcastConstInt;
     u8 op = LirOpConstInt;
     if (effTy == LirTyF32) {
-        cKind = 2;
+        cKind = BcastConstFloat;
         op = LirOpConstF32;
     } else if (effTy == LirTyF64) {
-        cKind = 2;
+        cKind = BcastConstFloat;
         op = LirOpConstF64;
     }
     u32 cIdx = LirlPushLirConst(st, lConsts, cKind, 0, 0, effTy);
@@ -966,7 +974,7 @@ u32 LirlEmitBcastConstInBlk(
     u8 bFlags,
     u32 line,
 ) {
-    u8 cKind = 0;
+    u8 cKind = BcastConstInt;
     u64 cVal = 0;
     TextId cSym = 0;
     u16 cTid = nodeTypeId;
@@ -986,22 +994,31 @@ u32 LirlEmitBcastConstInBlk(
     }
     u8 ty = LirlResolveTy(bTypes, cTid);
     u8 op = LirOpConstInt;
-    if (cKind == 1) {
-        ty = LirTyI8;
-        if (cVal != 0) {
-            cVal = 1;
-        }
-        op = LirOpConstInt;
-    } else if (cKind == 2) {
+    if (cKind == BcastConstFloat) {
         if (ty == LirTyF32) {
             op = LirOpConstF32;
         } else {
             ty = LirTyF64;
             op = LirOpConstF64;
         }
-    } else if (cKind == 3) {
+    } else if (cKind == BcastConstStr) {
         ty = LirTyPtr;
         op = LirOpConstStr;
+    } else if (cKind == BcastConstBool) {
+        ty = LirTyI8;
+        if (cVal != 0) {
+            cVal = 1;
+        }
+        op = LirOpConstInt;
+    } else if (cKind == BcastConstChar) {
+        if (ty != LirTyI8 && ty != LirTyI32) {
+            if (cVal <= 255) {
+                ty = LirTyI8;
+            } else {
+                ty = LirTyI32;
+            }
+        }
+        op = LirOpConstInt;
     } else if (ty == LirTyVoid) {
         if (cVal > 4_294_967_295) {
             ty = LirTyI64;
@@ -1358,10 +1375,6 @@ u32 LirlGetNodeVReg(
         }
     }
     return LirlEmitZeroInBlk(st, stBlks, stInsts, lConsts, curBlk, fallbackTy, curStratum, 0);
-}
-
-bool LirlIsPureCondOp(u8 op) {
-    return op == BcastOpConst || op == BcastOpSymRef || op == BcastOpAdd || op == BcastOpSub || op == BcastOpMul || op == BcastOpBitLogic || op == BcastOpCmp || op == BcastOpSelect || op == BcastOpOp;
 }
 
 u8 LirlMapCmpOp(u32 subOp) {
