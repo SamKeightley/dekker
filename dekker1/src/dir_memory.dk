@@ -4190,6 +4190,386 @@ DmemExprVal DmemCheckRegionMethodCall(
     if (StrEq(method, "Reclaim")) {
         if (recvReadOnly == 1) {
             DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `Reclaim()` on read-only region `",
+                recvVar,
+                "`",
+                "take the region mutably to reclaim it",
+                "",
+            );
+        }
+
+        if (recvVal.LocalIdx != u32.MaxValue) {
+            if (locals.TryGetAt(recvVal.LocalIdx, out var rMut)) {
+                rMut.PhaseState = 2;
+            }
+        }
+        DmemInvalidateSpansForOwner(locals, recvVar);
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        return DmemEmptyExprVal();
+    }
+
+    if (StrEq(method, "AdvancePhase")) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `AdvancePhase()` on read-only region `",
+                recvVar,
+                "`",
+                "take the region mutably to advance its phase",
+                "",
+            );
+        }
+
+        if (recvVal.LocalIdx != u32.MaxValue) {
+            if (locals.TryGetAt(recvVal.LocalIdx, out var rMut)) {
+                if (rMut.PhaseState == 0) {
+                    rMut.PhaseState = 1;
+                } else {
+                    rMut.PhaseState = 2;
+                    DmemInvalidateSpansForOwner(locals, recvVar);
+                }
+            }
+        }
+        return DmemEmptyExprVal();
+    }
+
+    if (StrEq(method, "Drop")) {
+        if (recvVal.LocalIdx != u32.MaxValue) {
+            if (locals.TryGetAt(recvVal.LocalIdx, out var rMut)) {
+                if (rMut.AffineKind == 2) {
+                    rMut.MoveState = 2;
+                }
+            }
+        }
+        DmemInvalidateSpansForOwner(locals, recvVar);
+        return DmemEmptyExprVal();
+    }
+
+    if (StrEq(method, "FlipFrame") || StrEq(method, "Reset")) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `FlipFrame()`/`Reset()` on read-only region `",
+                recvVar,
+                "`",
+                "remove `in` from the region parameter",
+                "",
+            );
+        } else if (recvPhase == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E321",
+                "phase",
+                callLine,
+                "cannot flip or reset frozen region `",
+                recvVar,
+                "`",
+                "avoid mutating a region after `Freeze()`",
+                "",
+            );
+        }
+
+        DmemInvalidateRegionHandles(locals, regName, 128, false);
+        DmemInvalidateSpansForOwner(locals, recvVar);
+        return DmemEmptyExprVal();
+    }
+
+    if (StrEq(method, "Destroy") || StrEq(method, "Release")) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `Destroy`/`Release` on read-only region `",
+                recvVar,
+                "`",
+                "remove `in` from the region parameter",
+                "",
+            );
+        } else if (recvPhase == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E321",
+                "phase",
+                callLine,
+                "cannot mutate frozen region `",
+                recvVar,
+                "`",
+                "avoid destroying slots after `Freeze()`",
+                "",
+            );
+        } else if ((rFlags & 64) != 0 && StrEq(method, "Destroy")) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "interned",
+                callLine,
+                "cannot call `Destroy()` on `[Interned]` region `",
+                regName,
+                "`",
+                "`[Interned]` regions are append-only",
+                "",
+            );
+        }
+
+        // Check first argument and consume if affine/protocol handle
+        if (argFirst != u32.MaxValue) {
+            if (args.TryGetAt(argFirst, out var al0)) {
+                var a0Val = DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    al0.ExprSlot,
+                    AddU32(depth, 1),
+                );
+
+                if (a0Val.WasMovedExpr == 0 && a0Val.LocalIdx != u32.MaxValue) {
+                    if (locals.TryGetAt(a0Val.LocalIdx, out var hLoc)) {
+                        if (hLoc.AffineKind == 1 || hLoc.AffineKind == 4) {
+                            hLoc.MoveState = 2;
+                        }
+                    }
+                }
+                DmemCheckCallArgs(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    al0.NextArg,
+                    u32.MaxValue,
+                    callLine,
+                    AddU32(depth, 1),
+                );
+            }
+        }
+
+        if ((rFlags & 1) == 0) {
+            DmemInvalidateRegionHandles(locals, regName, 512, true);
+        }
+        return DmemEmptyExprVal();
+    }
+
+    if (
+        StrEq(method, "Spawn")
+        || StrEq(method, "SpawnDefault")
+        || StrEq(method, "TrySpawn")
+        || StrEq(method, "TrySpawnDefault")
+    ) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `",
+                methodSym,
+                "` on read-only `in` region",
+                "remove `in` from the region parameter to spawn slots",
+                "",
+            );
+        } else if (recvPhase == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E321",
+                "phase",
+                callLine,
+                "cannot spawn into frozen region `",
+                recvVar,
+                "`",
+                "spawn entries before calling `Freeze()`",
+                "",
+            );
+        } else if ((rFlags & 64) != 0) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "interned",
+                callLine,
+                "cannot call `Spawn` on `[Interned]` region `",
+                regName,
+                "`",
+                "use `.Intern(...)` or `.TryIntern(...)` on `[Interned]` regions",
+                "",
+            );
+        }
+
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        var res = DmemEmptyExprVal();
+        res.VarKind = 2;
+        res.RegName = regName;
+        res.SourceVar = recvVar;
+        u32 hf = 0;
+        if ((rFlags & 2) != 0) {
+            hf = hf | 64;
+        }
+        if (StrEq(method, "TrySpawn") || StrEq(method, "TrySpawnDefault")) {
+            hf = hf | 2 | 1024;
+        } else {
+            hf = hf | 1;
+        }
+        res.HandleFlags = hf;
+        return res;
+    }
+
+    if (StrEq(method, "AcquireOwned") || StrEq(method, "TryAcquireOwned")) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `",
+                methodSym,
+                "` on read-only `in` region",
+                "remove `in` from the region parameter",
+                "",
+            );
+        } else if (recvPhase == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E321",
+                "phase",
+                callLine,
+                "cannot acquire owned slot on frozen region `",
+                recvVar,
+                "`",
+                "acquire slots before calling `Freeze()`",
+                "",
+            );
+        }
+
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
