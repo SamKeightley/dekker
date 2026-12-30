@@ -3980,6 +3980,189 @@ bool SspcSetUlpVar(SspcUlpVars vars, TextId nameSym, SspcErrInterval iv) {
             return true;
         }
     }
+    return false;
+}
+
+bool SspcUlpSaveSnap(in SspcUlpVars vars, SspcUlpVarSnap snap, u32 snapBase, u32 count) {
+    if (count > 256 || snapBase > 4_096 || count > SubU32(4_096, snapBase)) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count && i < vars.LiveCount) {
+        TextId nm = 0;
+        u32 hLo = 0;
+        u32 hHi = 0;
+        u32 prec = 1;
+        SspcDyadic lo = SspcDyZero();
+        SspcDyadic hi = SspcDyZero();
+        SspcDyadic aErr = SspcDyZero();
+        if (vars.TryGetAt(i, out var src)) {
+            nm = src.Name;
+            hLo = src.HasLo;
+            hHi = src.HasHi;
+            prec = src.Prec;
+            lo = src.Lo;
+            hi = src.Hi;
+            aErr = src.AbsErr;
+        }
+        u32 dstIdx = AddU32(snapBase, i);
+        if (dstIdx < snap.LiveCount) {
+            if (snap.TryGetAt(dstIdx, out var dst)) {
+                dst.Name = nm;
+                dst.HasLo = hLo;
+                dst.HasHi = hHi;
+                dst.Prec = prec;
+                dst.Lo = lo;
+                dst.Hi = hi;
+                dst.AbsErr = aErr;
+            }
+        } else if (snap.LiveCount < 4_096) {
+            var sid = snap.Spawn();
+            if (snap.TryGet(sid, out var ndst)) {
+                ndst.Name = nm;
+                ndst.HasLo = hLo;
+                ndst.HasHi = hHi;
+                ndst.Prec = prec;
+                ndst.Lo = lo;
+                ndst.Hi = hi;
+                ndst.AbsErr = aErr;
+            }
+        } else {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+void SspcUlpRestoreSnap(SspcUlpVars vars, in SspcUlpVarSnap snap, u32 snapBase, u32 count) {
+    u32 i = 0;
+    while (i < count && i < vars.LiveCount) {
+        TextId nm = 0;
+        u32 hLo = 0;
+        u32 hHi = 0;
+        u32 prec = 1;
+        SspcDyadic lo = SspcDyZero();
+        SspcDyadic hi = SspcDyZero();
+        SspcDyadic aErr = SspcDyZero();
+        if (snap.TryGetAt(AddU32(snapBase, i), out var src)) {
+            nm = src.Name;
+            hLo = src.HasLo;
+            hHi = src.HasHi;
+            prec = src.Prec;
+            lo = src.Lo;
+            hi = src.Hi;
+            aErr = src.AbsErr;
+        }
+        if (vars.TryGetAt(i, out var dst)) {
+            dst.Name = nm;
+            dst.HasLo = hLo;
+            dst.HasHi = hHi;
+            dst.Prec = prec;
+            dst.Lo = lo;
+            dst.Hi = hi;
+            dst.AbsErr = aErr;
+        }
+        i = AddU32(i, 1);
+    }
+    while (i < vars.LiveCount) {
+        if (vars.TryGetAt(i, out var clr)) {
+            clr.Name = 0;
+            clr.HasLo = 0;
+            clr.HasHi = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SspcUlpClearOuterScope(SspcUlpVars vars, in SspcUlpVarSnap snap, u32 preBase, u32 preLen) {
+    u32 i = 0;
+    while (i < preLen && i < vars.LiveCount) {
+        TextId preNm = 0;
+        if (snap.TryGetAt(AddU32(preBase, i), out var pv)) {
+            preNm = pv.Name;
+        }
+        if (preNm == 0) {
+            if (vars.TryGetAt(i, out var clr)) {
+                clr.Name = 0;
+                clr.HasLo = 0;
+                clr.HasHi = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    while (i < vars.LiveCount) {
+        if (vars.TryGetAt(i, out var clr2)) {
+            clr2.Name = 0;
+            clr2.HasLo = 0;
+            clr2.HasHi = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool SspcUlpJoinWithSnap(
+    SspcUlpVars vars,
+    in SspcUlpVarSnap snap,
+    u32 preBase,
+    u32 otherBase,
+    u32 preLen,
+) {
+    u32 i = 0;
+    while (i < preLen && i < vars.LiveCount) {
+        TextId preNm = 0;
+        if (snap.TryGetAt(AddU32(preBase, i), out var pv)) {
+            preNm = pv.Name;
+        }
+        if (preNm == 0) {
+            if (vars.TryGetAt(i, out var clr)) {
+                clr.Name = 0;
+                clr.HasLo = 0;
+                clr.HasHi = 0;
+            }
+        } else {
+            u32 oHasLo = 0;
+            u32 oHasHi = 0;
+            SspcDyadic oLo = SspcDyInvalid();
+            SspcDyadic oHi = SspcDyInvalid();
+            SspcDyadic oErr = SspcDyInvalid();
+            if (snap.TryGetAt(AddU32(otherBase, i), out var ov)) {
+                oHasLo = ov.HasLo;
+                oHasHi = ov.HasHi;
+                oLo = ov.Lo;
+                oHi = ov.Hi;
+                oErr = ov.AbsErr;
+            }
+            if (vars.TryGetAt(i, out var cur)) {
+                if (oHasLo == 1 && oHasHi == 1 && cur.HasLo == 1 && cur.HasHi == 1) {
+                    SspcDyadic jLo = SspcDyMin(cur.Lo, oLo);
+                    SspcDyadic jHi = SspcDyMax(cur.Hi, oHi);
+                    SspcDyadic jErr = SspcDyMax(cur.AbsErr, oErr);
+                    if (jLo.Valid == 0 || jHi.Valid == 0 || jErr.Valid == 0) {
+                        return false;
+                    }
+                    cur.Lo = jLo;
+                    cur.Hi = jHi;
+                    cur.AbsErr = jErr;
+                    cur.HasLo = 1;
+                    cur.HasHi = 1;
+                } else {
+                    cur.HasLo = 0;
+                    cur.HasHi = 0;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    while (i < vars.LiveCount) {
+        if (vars.TryGetAt(i, out var clr2)) {
+            clr2.Name = 0;
+            clr2.HasLo = 0;
+            clr2.HasHi = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
 }
 
 SspcErrInterval SspcEvalUlpExpr(
@@ -4078,6 +4261,8 @@ SspcUlpBlockRes SspcEvalUlpBlock(
     in TypeNodes typeNodes,
     Text text,
     SspcUlpVars vars,
+    SspcUlpVarSnap ulpSnap,
+    u32 snapBase,
     SspcUlpRetSites retSites,
     u32 stmtFirst,
     u32 bodyPrec,
@@ -4126,13 +4311,18 @@ SspcUlpBlockRes SspcEvalUlpBlock(
                     ErrMsg = text.Intern("cannot certify [MaxUlp]: non-finite rounding collapse"),
                 };
             }
-            if (retSites.LiveCount < 64) {
-                var rid = retSites.Spawn();
-                if (retSites.TryGet(rid, out var rs)) {
-                    rs.Lo = col.Lo;
-                    rs.Hi = col.Hi;
-                    rs.AbsErr = col.AbsErr;
-                }
+            if (retSites.LiveCount >= 64) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: return site capacity exceeded"),
+                };
+            }
+            var rid = retSites.Spawn();
+            if (retSites.TryGet(rid, out var rs)) {
+                rs.Lo = col.Lo;
+                rs.Hi = col.Hi;
+                rs.AbsErr = col.AbsErr;
             }
             return SspcUlpBlockRes { Valid = 1, AlwaysReturns = 1, ErrMsg = 0 };
         }
@@ -4174,7 +4364,13 @@ SspcUlpBlockRes SspcEvalUlpBlock(
                     ErrMsg = text.Intern("cannot certify [MaxUlp]: non-finite local variable"),
                 };
             }
-            SspcSetUlpVar(vars, s.VarName, stored);
+            if (!SspcSetUlpVar(vars, s.VarName, stored)) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: local variable capacity exceeded"),
+                };
+            }
         } else if (s.Tag == StmtsTag.Assign) {
             if (!exprs.TryGetAt(s.TargetExpr, out var te)) {
                 return SspcUlpBlockRes {
@@ -4205,14 +4401,26 @@ SspcUlpBlockRes SspcEvalUlpBlock(
             }
             SspcErrInterval rhsCol = SspcCollapsePrec(rhsIv, targetPrec);
             SspcErrInterval nextIv = rhsCol;
-            if (s.AssignOp != TokenKind.Assign) {
+            if (s.AssignOp != TokenKind.Assign && s.AssignOp != TokenKind.LeftArrow) {
                 TokenKind binOp = TokenKind.Plus;
-                if (s.AssignOp == TokenKind.MinusEq) {
+                bool validAssignOp = true;
+                if (s.AssignOp == TokenKind.PlusEq) {
+                    binOp = TokenKind.Plus;
+                } else if (s.AssignOp == TokenKind.MinusEq) {
                     binOp = TokenKind.Minus;
                 } else if (s.AssignOp == TokenKind.StarEq) {
                     binOp = TokenKind.Star;
                 } else if (s.AssignOp == TokenKind.SlashEq) {
                     binOp = TokenKind.Slash;
+                } else {
+                    validAssignOp = false;
+                }
+                if (!validAssignOp) {
+                    return SspcUlpBlockRes {
+                        Valid = 0,
+                        AlwaysReturns = 0,
+                        ErrMsg = text.Intern("cannot certify [MaxUlp]: unsupported compound assignment"),
+                    };
                 }
                 nextIv = SspcCombineUlpBin(binOp, curIv, rhsCol, targetPrec);
             }
@@ -4223,8 +4431,23 @@ SspcUlpBlockRes SspcEvalUlpBlock(
                     ErrMsg = text.Intern("cannot certify [MaxUlp]: assignment arithmetic failed"),
                 };
             }
-            SspcSetUlpVar(vars, te.Sym, nextIv);
+            if (!SspcSetUlpVar(vars, te.Sym, nextIv)) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: local variable capacity exceeded"),
+                };
+            }
         } else if (s.Tag == StmtsTag.IfStmt) {
+            u32 preLen = vars.LiveCount;
+            if (!SspcUlpSaveSnap(vars, ulpSnap, snapBase, preLen)) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: branch snapshot capacity exceeded"),
+                };
+            }
+            u32 nextSnapBase = AddU32(snapBase, preLen);
             SspcUlpBlockRes tRes = SspcEvalUlpBlock(
                 decls,
                 stmts,
@@ -4232,6 +4455,8 @@ SspcUlpBlockRes SspcEvalUlpBlock(
                 typeNodes,
                 text,
                 vars,
+                ulpSnap,
+                nextSnapBase,
                 retSites,
                 s.ThenFirst,
                 bodyPrec,
@@ -4242,7 +4467,30 @@ SspcUlpBlockRes SspcEvalUlpBlock(
             if (tRes.Valid == 0) {
                 return tRes;
             }
-            if (s.ElseFirst != u32.MaxValue) {
+            if (s.ElseFirst == u32.MaxValue) {
+                if (tRes.AlwaysReturns == 1) {
+                    SspcUlpRestoreSnap(vars, ulpSnap, snapBase, preLen);
+                } else if (!SspcUlpJoinWithSnap(vars, ulpSnap, snapBase, snapBase, preLen)) {
+                    return SspcUlpBlockRes {
+                        Valid = 0,
+                        AlwaysReturns = 0,
+                        ErrMsg = text.Intern("cannot certify [MaxUlp]: invalid interval join after if"),
+                    };
+                }
+            } else {
+                u32 thenSnapBase = nextSnapBase;
+                u32 elseSnapBase = nextSnapBase;
+                if (tRes.AlwaysReturns == 0) {
+                    if (!SspcUlpSaveSnap(vars, ulpSnap, thenSnapBase, preLen)) {
+                        return SspcUlpBlockRes {
+                            Valid = 0,
+                            AlwaysReturns = 0,
+                            ErrMsg = text.Intern("cannot certify [MaxUlp]: branch snapshot capacity exceeded"),
+                        };
+                    }
+                    elseSnapBase = AddU32(thenSnapBase, preLen);
+                }
+                SspcUlpRestoreSnap(vars, ulpSnap, snapBase, preLen);
                 SspcUlpBlockRes eRes = SspcEvalUlpBlock(
                     decls,
                     stmts,
@@ -4250,6 +4498,8 @@ SspcUlpBlockRes SspcEvalUlpBlock(
                     typeNodes,
                     text,
                     vars,
+                    ulpSnap,
+                    elseSnapBase,
                     retSites,
                     s.ElseFirst,
                     bodyPrec,
@@ -4262,6 +4512,18 @@ SspcUlpBlockRes SspcEvalUlpBlock(
                 }
                 if (tRes.AlwaysReturns == 1 && eRes.AlwaysReturns == 1) {
                     return SspcUlpBlockRes { Valid = 1, AlwaysReturns = 1, ErrMsg = 0 };
+                }
+                if (tRes.AlwaysReturns == 1) {
+                    SspcUlpClearOuterScope(vars, ulpSnap, snapBase, preLen);
+                } else if (eRes.AlwaysReturns == 1) {
+                    SspcUlpRestoreSnap(vars, ulpSnap, thenSnapBase, preLen);
+                    SspcUlpClearOuterScope(vars, ulpSnap, snapBase, preLen);
+                } else if (!SspcUlpJoinWithSnap(vars, ulpSnap, snapBase, thenSnapBase, preLen)) {
+                    return SspcUlpBlockRes {
+                        Valid = 0,
+                        AlwaysReturns = 0,
+                        ErrMsg = text.Intern("cannot certify [MaxUlp]: invalid interval join across if/else"),
+                    };
                 }
             }
         } else if (s.Tag == StmtsTag.ExprStmt) {
@@ -4282,6 +4544,13 @@ SspcUlpBlockRes SspcEvalUlpBlock(
         }
         cur = s.NextStmt;
         guard = AddU32(guard, 1);
+    }
+    if (cur != u32.MaxValue) {
+        return SspcUlpBlockRes {
+            Valid = 0,
+            AlwaysReturns = 0,
+            ErrMsg = text.Intern("cannot certify [MaxUlp]: statement block exceeds analysis limit"),
+        };
     }
     return SspcUlpBlockRes { Valid = 1, AlwaysReturns = 0, ErrMsg = 0 };
 }
@@ -4423,6 +4692,7 @@ pub void SspcVerifyFnMaxUlp(
     }
 
     using var ulpVars = SspcUlpVars.Init();
+    using var ulpSnap = SspcUlpVarSnap.Init();
     using var retSites = SspcUlpRetSites.Init();
 
     // Register float parameters
@@ -4515,6 +4785,8 @@ pub void SspcVerifyFnMaxUlp(
         typeNodes,
         text,
         ulpVars,
+        ulpSnap,
+        0,
         retSites,
         fnDecl.BodyFirst,
         bodyPrec,
@@ -5437,7 +5709,7 @@ bool SspcIsCallerWellFounded(in SspcReqFnInfo fnInfos, u32 callerDeclIdx, TextId
         }
         i = AddU32(i, 1);
     }
-    return true;
+    return false;
 }
 
 pub void SspcEmitFnRequiresAndReconcile(
