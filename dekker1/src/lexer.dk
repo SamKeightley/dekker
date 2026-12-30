@@ -1271,185 +1271,66 @@ pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics dia
         TokenKind kind = TokenKind.Unknown;
         TextId opSym = 0;
         u32 step = 1;
-        if (ch == 46 && nextB == 46 && thirdB == 61) {
-            kind = TokenKind.DotDotEq;
-            step = 3;
-        } else if (ch == 46 && nextB == 46 && thirdB == 46) {
-            kind = TokenKind.Ellipsis;
-            step = 3;
-        } else if (ch == 61 && nextB == 61 && thirdB == 62) {
-            kind = TokenKind.DoubleFatArrow;
-            step = 3;
-        } else if (ch == 124 && nextB == 62) {
-            kind = TokenKind.PipeArrow;
-            step = 2;
-        } else if (ch == 61 && nextB == 62) {
-            kind = TokenKind.FatArrow;
-            step = 2;
-        } else if (ch == 45 && nextB == 62) {
-            kind = TokenKind.Arrow;
-            step = 2;
-        } else if (ch == 58 && nextB == 58) {
-            kind = TokenKind.ColonColon;
-            step = 2;
-        } else if (ch == 63 && nextB == 63) {
-            kind = TokenKind.Coalesce;
-            step = 2;
-        } else if (ch == 46 && nextB == 46) {
-            kind = TokenKind.DotDot;
-            step = 2;
-        } else if (ch == 61 && nextB == 61) {
-            kind = TokenKind.EqEq;
-            step = 2;
-        } else if (ch == 33 && nextB == 61) {
-            kind = TokenKind.NotEq;
-            step = 2;
-        } else if (ch == 60 && nextB == 61) {
-            kind = TokenKind.Le;
-            step = 2;
-        } else if (ch == 62 && nextB == 61) {
-            kind = TokenKind.Ge;
-            step = 2;
-        } else if (ch == 60 && nextB == 60) {
-            kind = TokenKind.Shl;
-            step = 2;
-        } else if (ch == 62 && nextB == 62) {
-            kind = TokenKind.Shr;
-            step = 2;
-        } else if (ch == 38 && nextB == 38) {
-            kind = TokenKind.AndAnd;
-            step = 2;
-        } else if (ch == 124 && nextB == 124) {
-            kind = TokenKind.OrOr;
-            step = 2;
-        } else if (ch == 43 && nextB == 61) {
-            kind = TokenKind.PlusEq;
-            step = 2;
-        } else if (ch == 45 && nextB == 61) {
-            kind = TokenKind.MinusEq;
-            step = 2;
-        } else if (ch == 42 && nextB == 61) {
-            kind = TokenKind.StarEq;
-            step = 2;
-        } else if (ch == 47 && nextB == 61) {
-            kind = TokenKind.SlashEq;
-            step = 2;
-        } else if (ch == 37 && nextB == 61) {
-            kind = TokenKind.PercentEq;
-            step = 2;
-        } else if (ch == 38 && nextB == 61) {
-            kind = TokenKind.AmpEq;
-            step = 2;
-        } else if (ch == 124 && nextB == 61) {
-            kind = TokenKind.PipeEq;
-            step = 2;
-        } else if (ch == 94 && nextB == 61) {
-            kind = TokenKind.CaretEq;
-            step = 2;
-        } else if ((ch == 43 || ch == 45 || ch == 42) && nextB == 37) {
-            kind = TokenKind.WrapOp;
-            step = 2;
-        } else if ((ch == 43 || ch == 45 || ch == 42) && nextB == 124) {
-            kind = TokenKind.SatOp;
-            step = 2;
-        } else {
-            switch (ch) {
-                case 40: {
-                    kind = TokenKind.LParen;
-                }
-                case 41: {
-                    kind = TokenKind.RParen;
-                }
-                case 123: {
-                    kind = TokenKind.LBrace;
-                }
-                case 125: {
-                    kind = TokenKind.RBrace;
-                }
-                case 91: {
-                    kind = TokenKind.LBracket;
-                }
-                case 93: {
-                    kind = TokenKind.RBracket;
-                }
-                case 60: {
-                    kind = TokenKind.LAngle;
-                }
-                case 62: {
-                    kind = TokenKind.RAngle;
-                }
-                case 59: {
-                    kind = TokenKind.Semi;
-                }
-                case 44: {
-                    kind = TokenKind.Comma;
-                }
-                case 46: {
-                    kind = TokenKind.Dot;
-                }
-                case 58: {
-                    kind = TokenKind.Colon;
-                }
-                case 33: {
-                    kind = TokenKind.Bang;
-                }
-                case 63: {
-                    kind = TokenKind.Question;
-                }
-                case 61: {
-                    kind = TokenKind.Assign;
-                }
-                case 43: {
-                    kind = TokenKind.Plus;
-                }
-                case 45: {
-                    kind = TokenKind.Minus;
-                }
-                case 42: {
-                    kind = TokenKind.Star;
-                }
-                case 47: {
-                    kind = TokenKind.Slash;
-                }
-                case 37: {
-                    kind = TokenKind.Percent;
-                }
-                case 38: {
-                    kind = TokenKind.Amp;
-                }
-                case 124: {
-                    kind = TokenKind.Pipe;
-                }
-                case 94: {
-                    kind = TokenKind.Caret;
-                }
-                case 126: {
-                    kind = TokenKind.Tilde;
-                }
-                case 64: {
-                    kind = TokenKind.At;
-                }
-                default: {
-                    kind = TokenKind.Unknown;
-                    if (ch >= 128) {
-                        u32 endUtf8 = LexSkipUtf8Cont(src, srcLen, AddU32(pos, 1));
-                        step = SubU32(endUtf8, pos);
+        switch (ch) {
+            case 40: {
+                kind = TokenKind.LParen;
+                opSym = pcache.LParen;
+            }
+            case 41: {
+                kind = TokenKind.RParen;
+                opSym = pcache.RParen;
+            }
+            case 123: {
+                kind = TokenKind.LBrace;
+                opSym = pcache.LBrace;
+            }
+            case 125: {
+                kind = TokenKind.RBrace;
+                opSym = pcache.RBrace;
+            }
+            case 91: {
+                kind = TokenKind.LBracket;
+                opSym = pcache.LBracket;
+            }
+            case 93: {
+                kind = TokenKind.RBracket;
+                opSym = pcache.RBracket;
+            }
+            case 59: {
+                kind = TokenKind.Semi;
+                opSym = pcache.Semi;
+            }
+            case 44: {
+                kind = TokenKind.Comma;
+                opSym = pcache.Comma;
+            }
+            case 126: {
+                kind = TokenKind.Tilde;
+                opSym = pcache.Tilde;
+            }
+            case 64: {
+                kind = TokenKind.At;
+                opSym = pcache.At;
+            }
+            case 46: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 46) {
+                    u8 thirdB = srcBuf.ByteAt(AddU32(pos, 2));
+                    if (thirdB == 61) {
+                        kind = TokenKind.DotDotEq;
+                        opSym = pcache.DotDotEq;
+                        step = 3;
+                    } else if (thirdB == 46) {
+                        kind = TokenKind.Ellipsis;
+                        opSym = pcache.Ellipsis;
+                        step = 3;
+                    } else {
+                        kind = TokenKind.DotDot;
+                        opSym = pcache.DotDot;
+                        step = 2;
                     }
-                    LexEmitDiag(
-                        diags,
-                        text,
-                        "DK-E003",
-                        "lex",
-                        startLine,
-                        startCol,
-                        start,
-                        AddU32(start, step),
-                        "unexpected character in source",
-                        "remove or replace the unexpected character with valid Dekker syntax",
-                        "remove the unexpected character",
-                    );
-
-                    unknownCount = AddU32(unknownCount, 1);
+                } else {
+                    kind = TokenKind.Dot;
+                    opSym = pcache.Dot;
                 }
             }
         }
