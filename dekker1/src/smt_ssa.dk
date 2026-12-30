@@ -80,6 +80,9 @@ region SssaState[16] {
     TextId ConservColSym;
     u32 ConservIsOkGuard;
     u32 ConservContractSlot;
+    u32 SnapOverflow;
+    u32 LoopCtxDepth;
+    u32 LoopCtxOverflow;
 }
 
 // Symbolic SSA expression DAG (function-local, freed on function exit)
@@ -208,6 +211,18 @@ region SssaLoopContracts[64] {
     u32 PreTerm;
 }
 
+// Active loop verification context stack (nested loops, continue/break soundness)
+[Static]
+region SssaLoopCtx[32] {
+    u32 StmtSlot;
+    u32 ForStepStmt;
+    u32 LtcStart;
+    u32 LtcEnd;
+    u32 HasContracts;
+    u32 DecCount;
+    u32 SawBreak;
+}
+
 // Iterative BFS work queue for minimal dependency slicing in SMT-LIB2 emission
 [Static]
 region SssaWorkQueue[4_096] {
@@ -262,6 +277,13 @@ void SssaSetSnapTop(SssaState st, u32 n) {
     if (st.TryGetAt(0, out var s)) {
         s.SnapTop = n;
     }
+}
+
+u32 SssaGetSnapOverflow(in SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.SnapOverflow;
+    }
+    return 0;
 }
 
 u32 SssaGetDeltaCount(in SssaState st) {
@@ -2008,14 +2030,23 @@ void SssaPushSnapEntry(
 ) {
     u32 top = SssaGetSnapTop(st);
     if (top >= 8_192) {
+        if (st.TryGetAt(0, out var so0)) {
+            so0.SnapOverflow = 1;
+        }
         return;
     }
     if (top == snaps.LiveCount) {
         if (snaps.LiveCount >= 8_192) {
+            if (st.TryGetAt(0, out var so1)) {
+                so1.SnapOverflow = 1;
+            }
             return;
         }
         var sid = snaps.Spawn();
         if (sid.Slot != top) {
+            if (st.TryGetAt(0, out var so2)) {
+                so2.SnapOverflow = 1;
+            }
             return;
         }
     }
@@ -2027,6 +2058,46 @@ void SssaPushSnapEntry(
         sn.AuxFlag = auxFlag;
     }
     SssaSetSnapTop(st, AddU32(top, 1));
+}
+
+// Fail-closed havoc of outer vars & conservation deltas when snapshot slab overflows
+void SssaHavocOuterRange(
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    SssaSumDelta deltas,
+    Text text,
+    u32 varLimit,
+    u32 deltaLimit,
+) {
+    TextId capSym = text.Intern("Capacity");
+    u32 vi = 0;
+    while (vi < varLimit) {
+        bool skipCap = false;
+        if (vars.TryGetAt(vi, out var v)) {
+            if (v.FieldSym == capSym) {
+                u32 bIdx = SssaFindVar(st, vars, v.BaseSym, 0);
+                if (bIdx != u32.MaxValue) {
+                    if (vars.TryGetAt(bIdx, out var bv)) {
+                        if (bv.IsRegion == 1) {
+                            skipCap = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!skipCap) {
+            SssaBumpVar(st, vars, ssaDecls, text, vi, u32.MaxValue);
+        }
+        vi = AddU32(vi, 1);
+    }
+    u32 di = 0;
+    while (di < deltaLimit) {
+        if (deltas.TryGetAt(di, out var dl)) {
+            dl.Tainted = 1;
+        }
+        di = AddU32(di, 1);
+    }
 }
 
 u32 SssaTakeSnapshot(
@@ -4386,6 +4457,7 @@ void SssaCheckShift(
     SssaTerms terms,
     SssaSsaDecls ssaDecls,
     in SssaFacts facts,
+    u32 lhsTerm,
     u32 rhsTerm,
     SssaTypeInfo ty,
     u32 exprSlot,
@@ -4400,19 +4472,15 @@ void SssaCheckShift(
     if (ty.Kind != 1 || SssaGetGhostDepth(st) > 0) {
         return;
     }
+    bool allowFast = !(opts.HasMaxSolverMs == 1 && opts.MaxSolverMs == 0);
     u32 fCount = SssaGetFactCount(st);
     SssaInterval ri = SssaEvalInterval(terms, ssaDecls, facts, fCount, rhsTerm, u32.MaxValue, 0);
     SmtcI128 zero = SmtcI128Zero();
     SmtcI128 bitsVal = SmtcI128FromU64(ty.Bits.ProvenTo<u64>());
-    bool fastOk = ri.HasLo == 1 && ri.HasHi == 1 && SmtcI128Cmp(ri.Lo, zero) >= 0 && SmtcI128Cmp(ri.Hi, bitsVal) < 0;
+    bool fastOk = allowFast && ri.HasLo == 1 && ri.HasHi == 1 && SmtcI128Cmp(ri.Lo, zero) >= 0 && SmtcI128Cmp(ri.Hi, bitsVal) < 0;
     u32 lt0 = SssaMkBin(terms, 8, rhsTerm, SssaMkInt(terms, zero));
     u32 geB = SssaMkBin(terms, 11, rhsTerm, SssaMkInt(terms, bitsVal));
     u32 negGoal = SssaMkBin(terms, 13, lt0, geB);
-    u32 tBit = 16;
-    if (isShl) {
-        // Soundness (B-1): shift-count < bitWidth alone does NOT prove `<<` value-overflow freedom
-        tBit = 0;
-    }
     SssaEmitLiaVc(
         decls,
         params,
@@ -4431,8 +4499,184 @@ void SssaCheckShift(
         stmtSlot,
         u32.MaxValue,
         1,
-        tBit,
+        16,
         "shift amount out of range [0, bitWidth)",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    if (!isShl) {
+        return;
+    }
+
+    // Checked left shift `<<`: verify value-overflow freedom (TrapBit = 16, DevTrappable = 1)
+    SmtcI128Parse rc = SssaTryConstI128(terms, ssaDecls, rhsTerm, u32.MaxValue, 0);
+    if (
+        ty.Bits > 0
+        && ty.Bits <= 64
+        && rc.Valid == 1
+        && rc.Val.Neg == 0
+        && rc.Val.Hi == 0
+        && rc.Val.Lo < ty.Bits.ProvenTo<u64>()
+        && rc.Val.Lo < 64
+    ) {
+        u64 sh64 = rc.Val.Lo;
+        u64 maxSafeU = ty.Max.Lo >> sh64;
+        SmtcI128 maxSafe = SmtcI128FromU64(maxSafeU);
+        SmtcI128 minSafe = zero;
+        if (ty.IsSigned == 1) {
+            if (maxSafeU < u64.MaxValue) {
+                minSafe = SssaI128Make(1, 0, maxSafeU + 1);
+            } else {
+                minSafe = ty.Min;
+            }
+        }
+        SssaInterval li = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            fCount,
+            lhsTerm,
+            u32.MaxValue,
+            0,
+        );
+
+        bool ovFast = allowFast && li.HasLo == 1 && li.HasHi == 1 && SmtcI128Cmp(li.Lo, minSafe) >= 0 && SmtcI128Cmp(li.Hi, maxSafe) <= 0;
+        u32 ltMin = SssaMkBin(terms, 8, lhsTerm, SssaMkInt(terms, minSafe));
+        u32 gtMax = SssaMkBin(terms, 10, lhsTerm, SssaMkInt(terms, maxSafe));
+        u32 ovNegGoal = SssaMkBin(terms, 13, ltMin, gtMax);
+        SssaEmitLiaVc(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
+            ssaDecls,
+            facts,
+            ovNegGoal,
+            ovFast,
+            u32.MaxValue,
+            "shift_bounds",
+            descStr,
+            exprSlot,
+            stmtSlot,
+            u32.MaxValue,
+            1,
+            16,
+            "possible left-shift overflow",
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    // Symbolic shift amount with statically bounded 0 <= rhs <= maxSh < ty.Bits:
+    // monotonic sufficient LIA certificate (`lhs` safe at worst-case shift `maxSh`).
+    if (
+        ty.Bits > 0
+        && ty.Bits <= 64
+        && rc.Valid == 0
+        && ri.HasLo == 1
+        && ri.HasHi == 1
+        && SmtcI128Cmp(ri.Lo, zero) >= 0
+        && SmtcI128Cmp(ri.Hi, bitsVal) < 0
+        && ri.Hi.Neg == 0
+        && ri.Hi.Hi == 0
+        && ri.Hi.Lo < 64
+    ) {
+        u64 maxSh64 = ri.Hi.Lo;
+        u64 maxSafeU = ty.Max.Lo >> maxSh64;
+        SmtcI128 maxSafe = SmtcI128FromU64(maxSafeU);
+        SmtcI128 minSafe = zero;
+        if (ty.IsSigned == 1) {
+            if (maxSafeU < u64.MaxValue) {
+                minSafe = SssaI128Make(1, 0, maxSafeU + 1);
+            } else {
+                minSafe = ty.Min;
+            }
+        }
+        SssaInterval li = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            fCount,
+            lhsTerm,
+            u32.MaxValue,
+            0,
+        );
+
+        bool ovFast = allowFast && li.HasLo == 1 && li.HasHi == 1 && SmtcI128Cmp(li.Lo, minSafe) >= 0 && SmtcI128Cmp(li.Hi, maxSafe) <= 0;
+        u32 rhsBad = SssaMkBin(
+            terms,
+            13,
+            SssaMkBin(terms, 8, rhsTerm, SssaMkInt(terms, zero)),
+            SssaMkBin(terms, 10, rhsTerm, SssaMkInt(terms, ri.Hi)),
+        );
+
+        u32 lhsBad = SssaMkBin(
+            terms,
+            13,
+            SssaMkBin(terms, 8, lhsTerm, SssaMkInt(terms, minSafe)),
+            SssaMkBin(terms, 10, lhsTerm, SssaMkInt(terms, maxSafe)),
+        );
+
+        u32 ovNegGoal = SssaMkBin(terms, 13, rhsBad, lhsBad);
+        SssaEmitLiaVc(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
+            ssaDecls,
+            facts,
+            ovNegGoal,
+            ovFast,
+            u32.MaxValue,
+            "shift_bounds",
+            descStr,
+            exprSlot,
+            stmtSlot,
+            u32.MaxValue,
+            1,
+            16,
+            "possible left-shift overflow",
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    // Unbounded symbolic or out-of-range left shift: fail closed
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        SssaMkBool(terms, true),
+        false,
+        u32.MaxValue,
+        "shift_bounds",
+        descStr,
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        16,
+        "possible symbolic left-shift overflow",
         opts,
         text,
         obs,
@@ -4574,9 +4818,10 @@ u64 SssaBitOrUpperBound(u64 aHi, u64 bHi) {
     return mask;
 }
 
-// Check if callee is a pure boolean predicate helper (`return <bool_expr>;` or `if (...) return true; ... return <bool>;`)
+// Check if callee is a pure boolean predicate helper (`return <bool>;` or up to 4 `if (c) return <bool>;` + `return <bool>;`)
 bool SssaFnIsPureBoolPredicate(
     in Decls decls,
+    in Params params,
     in Stmts stmts,
     in Contracts contracts,
     in DeffFnEffects fnEffects,
@@ -4596,6 +4841,20 @@ bool SssaFnIsPureBoolPredicate(
         return false;
     }
 
+    // Refuse inlining if callee has any `ref` or `out` parameters
+    u32 pCur = fd.ParamFirst;
+    u32 pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        if (pr.ParamMode == 2 || pr.ParamMode == 3) {
+            return false;
+        }
+        pCur = pr.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
     // Must have no writes or layout mutations
     u32 ei = 0;
     while (ei < fnEffects.LiveCount) {
@@ -4610,7 +4869,7 @@ bool SssaFnIsPureBoolPredicate(
         ei = AddU32(ei, 1);
     }
 
-    // Must have no contracts (if it has contracts, use compositional summary)
+    // Must have no contracts (especially `requires` with Kind == 0; use compositional summary)
     u32 ci = 0;
     while (ci < contracts.LiveCount) {
         if (contracts.TryGetAt(ci, out var ct)) {
@@ -4621,10 +4880,10 @@ bool SssaFnIsPureBoolPredicate(
         ci = AddU32(ci, 1);
     }
 
-    // Allow single ReturnStmt OR up to 4 `if (cond) { return true; }` followed by `return <expr>;`
+    // Allow single ReturnStmt OR up to 4 `if (cond) { return <bool>; }` followed by `return <bool>;`
     u32 cur = fd.BodyFirst;
-    u32 steps = 0;
-    while (cur != u32.MaxValue && steps < 6) {
+    u32 guards = 0;
+    while (cur != u32.MaxValue && guards <= 4) {
         if (!stmts.TryGetAt(cur, out var s)) {
             return false;
         }
@@ -4636,8 +4895,10 @@ bool SssaFnIsPureBoolPredicate(
             return true;
         }
         if (
-            s.Tag == StmtsTag.IfStmt
+            guards < 4
+            && s.Tag == StmtsTag.IfStmt
             && s.ElseFirst == u32.MaxValue
+            && s.CondExpr != u32.MaxValue
             && s.ThenFirst != u32.MaxValue
         ) {
             if (stmts.TryGetAt(s.ThenFirst, out var ts)) {
@@ -4647,7 +4908,7 @@ bool SssaFnIsPureBoolPredicate(
                     && ts.ValueExpr != u32.MaxValue
                 ) {
                     cur = s.NextStmt;
-                    steps = AddU32(steps, 1);
+                    guards = AddU32(guards, 1);
                     continue;
                 }
             }
