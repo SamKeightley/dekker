@@ -1369,14 +1369,14 @@ void C23mEmitWireWriteUintStmts(u32 bits, u32 isBig, u32 byteOff, str varName, A
 }
 
 void C23mEmitWireProto(str sName, u32 totalBytes, u32 isPacked, u32 hasEnum, Arena outBuf) {
+    C23hPushStr(outBuf, "#ifndef DK_WIRE_SIZE_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "");
     C23hPushStr(outBuf, "enum { DK_");
     C23hPushStr(outBuf, sName);
     C23hPushStr(outBuf, "_WIRE_SIZE = ");
     C23mPushU32(outBuf, totalBytes);
     C23hEmitLn(outBuf, "u };");
-    C23hPushStr(outBuf, "#ifndef DK_WIRE_SIZE_");
-    C23hPushStr(outBuf, sName);
-    C23hEmitLn(outBuf, "");
     C23hPushStr(outBuf, "#define DK_WIRE_SIZE_");
     C23hPushStr(outBuf, sName);
     C23hPushStr(outBuf, " ((uint32_t)DK_");
@@ -3336,6 +3336,12 @@ void C23mEmitRegionEnum(
     C23hPushStr(outBuf, "[");
     C23hPushU64(outBuf, meta.CapVal);
     C23hEmitLn(outBuf, "] */");
+    C23hPushStr(outBuf, "#ifndef DK_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_COLS_DEFINED");
+    C23hPushStr(outBuf, "#define DK_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_COLS_DEFINED");
     C23hEmitLn(outBuf, "enum {");
 
     u32 i = 0;
@@ -3379,6 +3385,7 @@ void C23mEmitRegionEnum(
     C23mPushU32(outBuf, meta.PhysColCount);
     C23hEmitLn(outBuf, "");
     C23hEmitLn(outBuf, "};");
+    C23hEmitLn(outBuf, "#endif");
 }
 
 void C23mEmitSpecsArray(
