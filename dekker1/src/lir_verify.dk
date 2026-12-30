@@ -20,6 +20,386 @@ using Dekker1.Diag;
 using Dekker1.LirIr;
 using Dekker1.Token;
 
+// ============================================================================
+// Private [Static] Verifier Scratch Slabs (Zero Heap, `Lirv*` prefix)
+// ============================================================================
+[Static]
+region LirvState[128] {
+    u32 ErrorCount;
+    u32 FirstErrKind;
+    u32 FirstErrFn;
+    u32 FirstErrBlock;
+    u32 FirstErrInst;
+    u32 CheckedFns;
+    u32 CheckedBlocks;
+    u32 CheckedInsts;
+    u32 CheckedPhis;
+    u32 CheckedVRegs;
+    u32 CheckedDynTables;
+    u32 Overflowed;
+}
+
+// Deferred diagnostic queue flushed via EmitDiag at top of LirVerifyModule
+// to keep deep verifier call chains well inside MaxStackBytes = 4096.
+[Static]
+region LirvPendingDiags[256] {
+    u32 Line;
+    TextId Msg;
+}
+
+[Static]
+region LirvFnFlags[8_192] {
+    u8 V1Ok;
+    u8 V2Ok;
+    u8 V3Ok;
+    u8 V4Ok;
+}
+
+// 262,144-bit occupancy tables for non-overlapping LirPreds / LirSuccs slices
+[Static]
+region LirvPredBits[4_096] {
+    u64 Bits;
+}
+
+[Static]
+region LirvSuccBits[4_096] {
+    u64 Bits;
+}
+
+// 1,048,576-bit occupancy table for non-overlapping LirOps slices
+[Static]
+region LirvOpBits[16_384] {
+    u64 Bits;
+}
+
+// Iterative DFS stack (V4)
+[Static]
+region LirvDfsStack[8_192] {
+    u32 LocalBlk;
+    u32 NextSuccIdx;
+}
+
+// Per-function basic-block dominator & traversal metadata (<= 8,192 blocks/fn)
+[Static]
+region LirvBlkMeta[8_192] {
+    u32 Visited;
+    u32 RpoNum;
+    u32 RpoOrder;
+    u32 LocalIdom;
+    u32 PostOrder;
+}
+
+// Per-function VReg single-def, dominance & S0 scratch metadata (<= 65,536 vregs/fn)
+[Static]
+region LirvVRegMeta[65_536] {
+    u32 DefSeen;
+    u32 DefBlock;
+    u8 DefKind;
+    u32 DefLocalIdx;
+    u8 DefOp;
+    u8 IsS0Handle;
+    u8 IsScratchMark;
+    u32 MarkOrigin;
+}
+
+// ============================================================================
+// Section 1: Range, Bitset, Slab Preparation & Diagnostic Helpers
+// ============================================================================
+bool LirvRangeOk(u32 first, u32 count, u32 limit) {
+    if (count > limit) {
+        return false;
+    }
+    return first <= SubU32(limit, count);
+}
+
+bool LirvBlockInFn(u32 bid, u32 fnBlockFirst, u32 fnBlockEnd) {
+    return bid >= fnBlockFirst && bid < fnBlockEnd;
+}
+
+bool LirvVRegInFn(u32 vid, u32 fnVRegFirst, u32 fnVRegEnd) {
+    return vid >= fnVRegFirst && vid < fnVRegEnd;
+}
+
+u32 LirvWordCount(u32 liveCount) {
+    if (liveCount == 0) {
+        return 0;
+    }
+    return AddU32(SubU32(liveCount, 1) / 64, 1);
+}
+
+u64 LirvBit64(u32 idx) {
+    u64 one = 1;
+    u64 idx64 = idx.ProvenTo<u64>();
+    u64 shift = idx64 & 63;
+    return one << shift;
+}
+
+bool LirvInitState(LirvState st) {
+    if (st.LiveCount == 0) {
+        var sid = st.Spawn();
+        if (sid.Slot != 0) {
+            return false;
+        }
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.ErrorCount = 0;
+        s.FirstErrKind = 0;
+        s.FirstErrFn = u32.MaxValue;
+        s.FirstErrBlock = u32.MaxValue;
+        s.FirstErrInst = u32.MaxValue;
+        s.CheckedFns = 0;
+        s.CheckedBlocks = 0;
+        s.CheckedInsts = 0;
+        s.CheckedPhis = 0;
+        s.CheckedVRegs = 0;
+        s.CheckedDynTables = 0;
+        s.Overflowed = 0;
+        return true;
+    }
+    return false;
+}
+
+void LirvMarkOverflow(LirvState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.Overflowed = 1;
+    }
+}
+
+void LirvRecordErr(
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+    u32 errKind,
+    u32 fnId,
+    u32 blockId,
+    u32 instId,
+    u32 line,
+    str message,
+) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.ErrorCount == 0) {
+            s.FirstErrKind = errKind;
+            s.FirstErrFn = fnId;
+            s.FirstErrBlock = blockId;
+            s.FirstErrInst = instId;
+        }
+        s.ErrorCount = AddU32(s.ErrorCount, 1);
+    }
+    if (pDiags.LiveCount < 256) {
+        u32 diagLine = line;
+        if (diagLine == 0) {
+            diagLine = 1;
+        }
+        TextId msgId = text.Intern(message);
+        var pid = pDiags.Spawn();
+        if (pDiags.TryGet(pid, out var pd)) {
+            pd.Line = diagLine;
+            pd.Msg = msgId;
+        }
+    }
+}
+
+void LirvFlushDiags(in LirvPendingDiags pDiags, LirvState st, Text text, Diagnostics diags) {
+    u32 i = 0;
+    while (i < pDiags.LiveCount) {
+        u32 diagLine = 1;
+        TextId msgId = 0;
+        if (pDiags.TryGetAt(i, out var pd)) {
+            diagLine = pd.Line;
+            msgId = pd.Msg;
+        }
+        u32 diagSlot = EmitDiag(
+            diags,
+            text,
+            "DK-E501",
+            "lir_verify",
+            diagLine,
+            1,
+            0,
+            0,
+            text.Get(msgId),
+            "LIR verifier invariant violated (fail-closed).",
+            "Fix LIR lowering or optimization pass so all V1-V8 invariants hold.",
+        );
+
+        if (diagSlot == u32.MaxValue) {
+            LirvMarkOverflow(st);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool LirvPrepareFnFlags(LirvFnFlags flags, u32 count) {
+    if (count > 8_192) {
+        return false;
+    }
+    while (flags.LiveCount < count && flags.LiveCount < 8_192) {
+        var nid = flags.Spawn();
+        if (flags.TryGet(nid, out var f)) {
+            f.V1Ok = 0;
+            f.V2Ok = 0;
+            f.V3Ok = 0;
+            f.V4Ok = 0;
+        }
+    }
+    if (flags.LiveCount < count) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (flags.TryGetAt(i, out var f)) {
+            f.V1Ok = 0;
+            f.V2Ok = 0;
+            f.V3Ok = 0;
+            f.V4Ok = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPreparePredBits(LirvPredBits bits, u32 liveCount) {
+    if (liveCount > 262_144) {
+        return false;
+    }
+    u32 words = LirvWordCount(liveCount);
+    if (words > 4_096) {
+        return false;
+    }
+    while (bits.LiveCount < words && bits.LiveCount < 4_096) {
+        var nid = bits.Spawn();
+        if (bits.TryGet(nid, out var b)) {
+            b.Bits = 0;
+        }
+    }
+    if (bits.LiveCount < words) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < words) {
+        if (bits.TryGetAt(i, out var b)) {
+            b.Bits = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareSuccBits(LirvSuccBits bits, u32 liveCount) {
+    if (liveCount > 262_144) {
+        return false;
+    }
+    u32 words = LirvWordCount(liveCount);
+    if (words > 4_096) {
+        return false;
+    }
+    while (bits.LiveCount < words && bits.LiveCount < 4_096) {
+        var nid = bits.Spawn();
+        if (bits.TryGet(nid, out var b)) {
+            b.Bits = 0;
+        }
+    }
+    if (bits.LiveCount < words) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < words) {
+        if (bits.TryGetAt(i, out var b)) {
+            b.Bits = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareOpBits(LirvOpBits bits, u32 liveCount) {
+    if (liveCount > 1_048_576) {
+        return false;
+    }
+    u32 words = LirvWordCount(liveCount);
+    if (words > 16_384) {
+        return false;
+    }
+    while (bits.LiveCount < words && bits.LiveCount < 16_384) {
+        var nid = bits.Spawn();
+        if (bits.TryGet(nid, out var b)) {
+            b.Bits = 0;
+        }
+    }
+    if (bits.LiveCount < words) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < words) {
+        if (bits.TryGetAt(i, out var b)) {
+            b.Bits = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareDfsStack(LirvDfsStack stack, u32 count) {
+    if (count > 8_192) {
+        return false;
+    }
+    while (stack.LiveCount < count && stack.LiveCount < 8_192) {
+        var nid = stack.Spawn();
+        if (stack.TryGet(nid, out var e)) {
+            e.LocalBlk = 0;
+            e.NextSuccIdx = 0;
+        }
+    }
+    return stack.LiveCount >= count;
+}
+
+bool LirvPrepareBlkMeta(LirvBlkMeta blkMeta, u32 count) {
+    if (count > 8_192) {
+        return false;
+    }
+    while (blkMeta.LiveCount < count && blkMeta.LiveCount < 8_192) {
+        var nid = blkMeta.Spawn();
+        if (blkMeta.TryGet(nid, out var e)) {
+            e.Visited = 0;
+            e.RpoNum = u32.MaxValue;
+            e.RpoOrder = u32.MaxValue;
+            e.LocalIdom = u32.MaxValue;
+            e.PostOrder = u32.MaxValue;
+        }
+    }
+    if (blkMeta.LiveCount < count) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (blkMeta.TryGetAt(i, out var e)) {
+            e.Visited = 0;
+            e.RpoNum = u32.MaxValue;
+            e.RpoOrder = u32.MaxValue;
+            e.LocalIdom = u32.MaxValue;
+            e.PostOrder = u32.MaxValue;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareVRegMeta(LirvVRegMeta meta, u32 count) {
+    if (count > 65_536) {
+        return false;
+    }
+    while (meta.LiveCount < count && meta.LiveCount < 65_536) {
+        var nid = meta.Spawn();
+        if (meta.TryGet(nid, out var e)) {
+            e.DefSeen = 0;
+            e.DefBlock = u32.MaxValue;
+            e.DefKind = 0;
+            e.DefLocalIdx = u32.MaxValue;
+            e.DefOp = 0;
+            e.IsS0Handle = 0;
+            e.IsScratchMark = 0;
+            e.MarkOrigin = u32.MaxValue;
+        }
 pub LirVerifyReport LirVerifyModule(
     in LirFns lFns,
     LirBlocks lBlocks,
