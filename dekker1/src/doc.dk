@@ -8994,6 +8994,386 @@ void DocScanStmtsForStreamWrites(
                     regs,
                     cols,
                     colAux,
+                    colDeps,
+                    fns,
+                    fnEffs,
+                    text,
+                    vm,
+                    fnIdx,
+                    fnHasStream,
+                    s.BodyFirst,
+                    streamCols,
+                    nd,
+                );
+
+                DocVarSet(vm, 1, s.Sym, prevC);
+            } else if (s.Kind == 3) {
+                if ((s.Flags & 1) != 0) {
+                    var cv = DocEvalConstExpr(exprs, consts, text, s.A, 0);
+                    u32 chosen = s.ElseFirst;
+                    if (cv.Ok && cv.Kind == 1 && cv.Val != 0) {
+                        chosen = s.BodyFirst;
+                    }
+                    DocScanStmtsForStreamWrites(
+                        decls,
+                        attrs,
+                        types,
+                        meta,
+                        stmts,
+                        exprs,
+                        eaux,
+                        consts,
+                        regs,
+                        cols,
+                        colAux,
+                        colDeps,
+                        fns,
+                        fnEffs,
+                        text,
+                        vm,
+                        fnIdx,
+                        fnHasStream,
+                        chosen,
+                        streamCols,
+                        nd,
+                    );
+                } else {
+                    DocScanStmtsForStreamWrites(
+                        decls,
+                        attrs,
+                        types,
+                        meta,
+                        stmts,
+                        exprs,
+                        eaux,
+                        consts,
+                        regs,
+                        cols,
+                        colAux,
+                        colDeps,
+                        fns,
+                        fnEffs,
+                        text,
+                        vm,
+                        fnIdx,
+                        fnHasStream,
+                        s.BodyFirst,
+                        streamCols,
+                        nd,
+                    );
+
+                    DocScanStmtsForStreamWrites(
+                        decls,
+                        attrs,
+                        types,
+                        meta,
+                        stmts,
+                        exprs,
+                        eaux,
+                        consts,
+                        regs,
+                        cols,
+                        colAux,
+                        colDeps,
+                        fns,
+                        fnEffs,
+                        text,
+                        vm,
+                        fnIdx,
+                        fnHasStream,
+                        s.ElseFirst,
+                        streamCols,
+                        nd,
+                    );
+                }
+            } else if (s.Kind == 4) {
+                DocScanStmtsForStreamWrites(
+                    decls,
+                    attrs,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    consts,
+                    regs,
+                    cols,
+                    colAux,
+                    colDeps,
+                    fns,
+                    fnEffs,
+                    text,
+                    vm,
+                    fnIdx,
+                    fnHasStream,
+                    s.BodyFirst,
+                    streamCols,
+                    nd,
+                );
+
+                DocScanStmtsForStreamWrites(
+                    decls,
+                    attrs,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    consts,
+                    regs,
+                    cols,
+                    colAux,
+                    colDeps,
+                    fns,
+                    fnEffs,
+                    text,
+                    vm,
+                    fnIdx,
+                    fnHasStream,
+                    s.ElseFirst,
+                    streamCols,
+                    nd,
+                );
+            } else if (s.Kind == 5) {
+                u32 arm = s.AuxFirst;
+                while (arm != u32.MaxValue) {
+                    if (eaux.TryGetAt(arm, out var ar)) {
+                        DocScanStmtsForStreamWrites(
+                            decls,
+                            attrs,
+                            types,
+                            meta,
+                            stmts,
+                            exprs,
+                            eaux,
+                            consts,
+                            regs,
+                            cols,
+                            colAux,
+                            colDeps,
+                            fns,
+                            fnEffs,
+                            text,
+                            vm,
+                            fnIdx,
+                            fnHasStream,
+                            ar.BodyFirst,
+                            streamCols,
+                            nd,
+                        );
+
+                        arm = ar.NextAux;
+                    } else {
+                        break;
+                    }
+                }
+            } else if (
+                s.Kind == 6
+                || s.Kind == 7
+                || s.Kind == 8
+                || s.Kind == 9
+                || s.Kind == 12
+                || s.Kind == 14
+            ) {
+                DocScanStmtsForStreamWrites(
+                    decls,
+                    attrs,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    consts,
+                    regs,
+                    cols,
+                    colAux,
+                    colDeps,
+                    fns,
+                    fnEffs,
+                    text,
+                    vm,
+                    fnIdx,
+                    fnHasStream,
+                    s.BodyFirst,
+                    streamCols,
+                    nd,
+                );
+            }
+        }
+
+        cur = s.NextStmt;
+    }
+}
+
+void DocSortStreamCols(DocStreamCols streamCols, in Text text) {
+    u32 n = streamCols.LiveCount;
+    u32 i = 1;
+    while (i < n) {
+        u32 kFn = 0;
+        u32 kSid = 0;
+        TextId kReg = 0;
+        TextId kCol = 0;
+        if (streamCols.TryGetAt(i, out var kr)) {
+            kFn = kr.FnIdx;
+            kSid = kr.StmtSlot;
+            kReg = kr.RegSym;
+            kCol = kr.ColSym;
+        }
+        u32 j = i;
+        while (j > 0) {
+            u32 p = SubU32(j, 1);
+            u32 pFn = 0;
+            u32 pSid = 0;
+            TextId pReg = 0;
+            TextId pCol = 0;
+            if (streamCols.TryGetAt(p, out var pr)) {
+                pFn = pr.FnIdx;
+                pSid = pr.StmtSlot;
+                pReg = pr.RegSym;
+                pCol = pr.ColSym;
+            }
+            bool gt = false;
+            if (pFn > kFn) {
+                gt = true;
+            } else if (pFn == kFn) {
+                if (pSid > kSid) {
+                    gt = true;
+                } else if (pSid == kSid) {
+                    u32 cr = DocStrCmp(text.Get(pReg), text.Get(kReg));
+                    if (cr == 2 || (cr == 1 && DocStrCmp(text.Get(pCol), text.Get(kCol)) == 2)) {
+                        gt = true;
+                    }
+                }
+            }
+            if (!gt) {
+                break;
+            }
+            if (streamCols.TryGetAt(j, out var jr)) {
+                jr.FnIdx = pFn;
+                jr.StmtSlot = pSid;
+                jr.RegSym = pReg;
+                jr.ColSym = pCol;
+            }
+            j = p;
+        }
+        if (streamCols.TryGetAt(j, out var ins)) {
+            ins.FnIdx = kFn;
+            ins.StmtSlot = kSid;
+            ins.RegSym = kReg;
+            ins.ColSym = kCol;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DocComputeAllStreamWriteCols(
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocConsts consts,
+    in DocRegions regs,
+    in DocCols cols,
+    in DocColAux colAux,
+    in DocColDeps colDeps,
+    in DocFns fns,
+    in DocEffects fnEffs,
+    Text text,
+    DocStreamCols streamCols,
+) {
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var fr)) {
+            if ((fr.FnFlags & 64) == 0 && (fr.FnFlags & 32) == 0 && (fr.FnFlags & 8) == 0) {
+                bool fnHasStream = (fr.FnFlags & 128) != 0;
+                using var vm = DocVarMap.Init();
+                u32 bodyFirst = u32.MaxValue;
+                if (decls.TryGetAt(fr.DeclSlot, out var fd)) {
+                    bodyFirst = fd.BodyFirst;
+                    u32 pc = fd.ParamFirst;
+                    while (pc != u32.MaxValue) {
+                        if (meta.TryGetAt(pc, out var pm)) {
+                            if (pm.Mode == 1) {
+                                DocVarSet(vm, 2, pm.Name, pm.Name);
+                            }
+                            if (pm.TySlot != u32.MaxValue) {
+                                u32 bs = DocUnwrapAliasTypeSlot(decls, types, pm.TySlot);
+                                if (types.TryGetAt(bs, out var bt)) {
+                                    if (DocFindRegionIdx(regs, bt.Name) != u32.MaxValue) {
+                                        DocVarSet(vm, 0, pm.Name, bt.Name);
+                                    }
+                                }
+                            }
+                            pc = pm.NextNode;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                DocScanStmtsForStreamWrites(
+                    decls,
+                    attrs,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    consts,
+                    regs,
+                    cols,
+                    colAux,
+                    colDeps,
+                    fns,
+                    fnEffs,
+                    text,
+                    vm,
+                    fi,
+                    fnHasStream,
+                    bodyFirst,
+                    streamCols,
+                    0,
+                );
+            }
+        }
+
+        fi = AddU32(fi, 1);
+    }
+    DocSortStreamCols(streamCols, text);
+}
+
+// ============================================================================
+// Section 5: Exact `dekker-ast-v2` Canonical Digest (`compute_canonical_ast_sha256`)
+// ============================================================================
+void DocHashLenStr(Arena outBuf, str s) {
+    DocAppendU32Dec(outBuf, StrLen(s));
+    DocBufPushByte(outBuf, 58);
+    DocBufPushStr(outBuf, s);
+    DocBufPushByte(outBuf, 59);
+}
+
+// Normalizes `OwnedId <Items >` -> `OwnedId<Items>` matching Stage 0 visibility::rewrite_type_str
+void DocHashTypeArgStr(Arena outBuf, str s) {
+    using var tmp = Arena.Scratch(1.KB);
+    using var norm = Arena.Scratch(1.KB);
+    DocBufPushStr(tmp, s);
+    u32 len = tmp.UsedBytes;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = tmp.ByteAt(i);
+        if (b == 32 && AddU32(i, 1) < len) {
+            u8 nb = tmp.ByteAt(AddU32(i, 1));
+            if (nb == 60 || nb == 62) {
+                i = AddU32(i, 1);
+                continue;
+            }
+        }
+        DocBufPushByte(norm, b);
+        i = AddU32(i, 1);
+    }
+    DocAppendU32Dec(outBuf, norm.UsedBytes);
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
