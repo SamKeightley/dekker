@@ -1176,6 +1176,386 @@ impl ScratchWalker<'_> {
                         .get(&sid)
                         .copied()
                         .unwrap_or(false);
+                    self.stmts(if selected { then_body } else { else_body }, *live);
+                } else {
+                    self.expr(*cond, *live, false);
+                    self.stmts(then_body, *live);
+                    self.stmts(else_body, *live);
+                }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let vname = self.module.arena.text.resolve(*var).to_string();
+                let saved_env = self.const_env.clone();
+                if let Some(bytes) = self.direct_scratch_alloc(*init, None) {
+                    self.expr(*init, *live, true);
+                    let with_live = live.saturating_add(bytes);
+                    self.local_peak = self.local_peak.max(with_live);
+                    self.const_env.remove(&vname);
+                    self.stmts(body, with_live);
+                } else {
+                    self.expr(*init, *live, false);
+                    self.const_env.remove(&vname);
+                    self.stmts(body, *live);
+                }
+                self.const_env = saved_env;
+                self.stmts(else_body, *live);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee, *live, false);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                        self.expr(pattern, *live, false);
+                    }
+                    self.stmts(&arm.body, *live);
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.expr(*cond, *live, false);
+                self.stmts(body, *live);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let saved_env = self.const_env.clone();
+                let mut for_live = *live;
+                if let Some(init_stmt) = init {
+                    self.stmt_in_scope(*init_stmt, &mut for_live);
+                }
+                if let Some(cond_expr) = cond {
+                    self.expr(*cond_expr, for_live, false);
+                }
+                if let Some(step_stmt) = step {
+                    self.stmts(&[*step_stmt], for_live);
+                }
+                self.stmts(body, for_live);
+                self.const_env = saved_env;
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                self.expr(*start, *live, false);
+                self.expr(*end, *live, false);
+                let vname = self.module.arena.text.resolve(*var).to_string();
+                let saved_env = self.const_env.clone();
+                self.const_env.remove(&vname);
+                self.stmts(body, *live);
+                self.const_env = saved_env;
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                self.expr(*region_expr, *live, false);
+                let vname = self.module.arena.text.resolve(*var).to_string();
+                let saved_env = self.const_env.clone();
+                self.const_env.remove(&vname);
+                self.stmts(body, *live);
+                self.const_env = saved_env;
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                self.expr(*region_expr, *live, false);
+                self.stmts(body, *live);
+            }
+            Stmt::Defer { body } => {
+                self.stmts(body, *live);
+            }
+            Stmt::Parallel(body) => {
+                let mut branches_sum = 0u64;
+                for &branch_sid in body {
+                    if self.module.arena.ghost_stmts.contains(&branch_sid) {
+                        continue;
+                    }
+                    let mut child = ScratchWalker {
+                        module: self.module,
+                        dir: self.dir,
+                        names: self.names,
+                        name_to_idx: self.name_to_idx,
+                        scc_of: self.scc_of,
+                        best_scratch: self.best_scratch,
+                        current_scc: self.current_scc,
+                        const_env: self.const_env.clone(),
+                        local_peak: 0,
+                        has_unbounded_scratch: false,
+                    };
+                    child.stmts(&[branch_sid], 0);
+                    self.has_unbounded_scratch |= child.has_unbounded_scratch;
+                    branches_sum = branches_sum.saturating_add(child.local_peak);
+                }
+                self.local_peak = self.local_peak.max(live.saturating_add(branches_sum));
+            }
+            Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        }
+    }
+
+    fn stmts(&mut self, stmts: &[StmtId], base_live: u64) {
+        let saved_env = self.const_env.clone();
+        let mut live = base_live;
+        self.local_peak = self.local_peak.max(live);
+        for &sid in stmts {
+            self.stmt_in_scope(sid, &mut live);
+        }
+        self.const_env = saved_env;
+    }
+}
+
+struct RegionInstanceWalker<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    names: &'a BTreeSet<String>,
+    name_to_idx: &'a BTreeMap<&'a str, usize>,
+    scc_of: &'a [usize],
+    best_region_instances: &'a [BTreeMap<String, u64>],
+    current_scc: Option<usize>,
+    peak: BTreeMap<String, u64>,
+}
+
+impl RegionInstanceWalker<'_> {
+    fn record_live(&mut self, live: &BTreeMap<String, u64>) {
+        for (reg, &count) in live {
+            let entry = self.peak.entry(reg.clone()).or_insert(0);
+            *entry = (*entry).max(count);
+        }
+    }
+
+    fn record_callee_instances(&mut self, callee: ExprId, live: &BTreeMap<String, u64>) {
+        let arena = &self.module.arena;
+        let mut callee_peak: BTreeMap<String, u64> = BTreeMap::new();
+        let mut consider = |name: &str| {
+            if let Some(&v) = self.name_to_idx.get(name) {
+                let next_c = self.scc_of[v];
+                if self.current_scc != Some(next_c) {
+                    for (reg, &cnt) in &self.best_region_instances[next_c] {
+                        let entry = callee_peak.entry(reg.clone()).or_insert(0);
+                        *entry = (*entry).max(cnt);
+                    }
+                }
+            }
+        };
+        match arena.expr(callee) {
+            Expr::Ident(name) => consider(arena.text.resolve(*name)),
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(*field);
+                if let Expr::Ident(ty) = arena.expr(*base) {
+                    let full = format!("{}.{}", arena.text.resolve(*ty), method);
+                    consider(&full);
+                }
+                for name in self.names {
+                    if name.rsplit_once('.').is_some_and(|(_, m)| m == method) {
+                        consider(name);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (reg, c_cnt) in callee_peak {
+            let combined = live.get(&reg).copied().unwrap_or(0).saturating_add(c_cnt);
+            let entry = self.peak.entry(reg).or_insert(0);
+            *entry = (*entry).max(combined);
+        }
+    }
+
+    fn expr(&mut self, id: ExprId, live: &BTreeMap<String, u64>, ignore_top_init: bool) {
+        let arena = &self.module.arena;
+        if !ignore_top_init {
+            if let Some(reg_name) = dekker_dir::extract_region_init_name(id, arena) {
+                if self.dir.region_index.contains_key(reg_name) {
+                    let combined = live.get(reg_name).copied().unwrap_or(0).saturating_add(1);
+                    let entry = self.peak.entry(reg_name.to_string()).or_insert(0);
+                    *entry = (*entry).max(combined);
+                    return;
+                }
+            }
+        }
+        match arena.expr(id) {
+            Expr::Call { callee, args } => {
+                self.record_callee_instances(*callee, live);
+                self.expr(*callee, live, false);
+                for &arg in args {
+                    self.expr(arg, live, false);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::NumericConversion { receiver: base, .. }
+            | Expr::Grouped(base)
+            | Expr::Ref(base)
+            | Expr::Move(base)
+            | Expr::Try(base)
+            | Expr::ErrVal(base)
+            | Expr::OkVal(Some(base))
+            | Expr::Unary { rhs: base, .. }
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            } => self.expr(*base, live, false),
+            Expr::BitIndex { base, bit } => {
+                self.expr(*base, live, false);
+                self.expr(*bit, live, false);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.expr(*base, live, false);
+                self.expr(*hi, live, false);
+                self.expr(*lo, live, false);
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                self.expr(*lhs, live, false);
+                self.expr(*rhs, live, false);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, value) in fields {
+                    self.expr(value, live, false);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee, live, false);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                        self.expr(pattern, live, false);
+                    }
+                    self.expr(arm.value, live, false);
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.expr(*source, live, false);
+                for stage in stages {
+                    if let Some(rhs) = stage.rhs_region {
+                        self.expr(rhs, live, false);
+                    }
+                    self.expr(stage.lambda_body, live, false);
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for part in parts {
+                    if let dekker_front::ast::InterpPart::Expr(e) = part {
+                        self.expr(*e, live, false);
+                    }
+                }
+            }
+            Expr::Lambda { body, .. } => match body {
+                dekker_front::ast::LambdaBody::Expr(e) => self.expr(*e, live, false),
+                dekker_front::ast::LambdaBody::Block(stmts) => self.stmts(stmts, live),
+            },
+            _ => {}
+        }
+    }
+
+    fn stmts(&mut self, stmts: &[StmtId], base_live: &BTreeMap<String, u64>) {
+        let mut live = base_live.clone();
+        self.record_live(&live);
+        for &sid in stmts {
+            if self.module.arena.ghost_stmts.contains(&sid) {
+                continue;
+            }
+            match self.module.arena.stmt(sid) {
+                Stmt::VarDecl { init, .. } => {
+                    if let Some(reg_name) =
+                        dekker_dir::extract_region_init_name(*init, &self.module.arena)
+                    {
+                        if self.dir.region_index.contains_key(reg_name) {
+                            self.expr(*init, &live, true);
+                            if !self.dir.stack_promoted_locals.contains_key(&sid) {
+                                let entry = live.entry(reg_name.to_string()).or_insert(0);
+                                *entry = entry.saturating_add(1);
+                                self.record_live(&live);
+                            }
+                            continue;
+                        }
+                    }
+                    self.expr(*init, &live, false);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.expr(*target, &live, false);
+                    self.expr(*value, &live, false);
+                }
+                Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+                    self.expr(*expr, &live, false);
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    if self.module.arena.comptime_if_stmts.contains(&sid) {
+                        let selected = self
+                            .dir
+                            .comptime_branches
+                            .get(&sid)
+                            .copied()
+                            .unwrap_or(false);
+                        self.stmts(if selected { then_body } else { else_body }, &live);
+                    } else {
+                        self.expr(*cond, &live, false);
+                        self.stmts(then_body, &live);
+                        self.stmts(else_body, &live);
+                    }
+                }
+                Stmt::With {
+                    init,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    if let Some(reg_name) =
+                        dekker_dir::extract_region_init_name(*init, &self.module.arena)
+                    {
+                        if self.dir.region_index.contains_key(reg_name) {
+                            self.expr(*init, &live, true);
+                            let mut with_live = live.clone();
+                            let entry = with_live.entry(reg_name.to_string()).or_insert(0);
+                            *entry = entry.saturating_add(1);
+                            self.record_live(&with_live);
+                            self.stmts(body, &with_live);
+                            self.stmts(else_body, &live);
+                            continue;
+                        }
+                    }
+                    self.expr(*init, &live, false);
+                    self.stmts(body, &live);
+                    self.stmts(else_body, &live);
+                }
+                Stmt::Switch { scrutinee, arms } => {
+                    self.expr(*scrutinee, &live, false);
+                    for arm in arms {
+                        if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                            self.expr(pattern, &live, false);
+                        }
+                        self.stmts(&arm.body, &live);
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    self.expr(*cond, &live, false);
+                    self.stmts(body, &live);
+                }
+                Stmt::For {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => {
+                    let mut for_live = live.clone();
+                    if let Some(init_stmt) = init {
+                        if let Stmt::VarDecl { init: init_e, .. } =
+                            self.module.arena.stmt(*init_stmt)
+                        {
+                            if let Some(reg_name) =
+                                dekker_dir::extract_region_init_name(*init_e, &self.module.arena)
+                            {
+                                if self.dir.region_index.contains_key(reg_name)
+                                    && !self.dir.stack_promoted_locals.contains_key(init_stmt)
+                                {
+                                    self.expr(*init_e, &for_live, true);
 pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     let functions: BTreeMap<String, _> = module
         .functions
