@@ -4190,6 +4190,386 @@ void BckParseSchemaDecl(
                     break;
                 }
             }
+            BckParseExpectKind(
+                ps,
+                tokens,
+                diags,
+                text,
+                TokenKind.RBracket,
+                "expected `]` closing `pick [...]`",
+            );
+        }
+
+        BckParseEatTerminator(ps, tokens, diags, text);
+        var sdId = decls.Spawn(DeclsTag.SchemaDecl);
+        if (decls.TryGet(sdId, out var sd)) {
+            sd.Name = sName;
+            sd.Line = line;
+            sd.AttrCount = attrCount;
+            sd.HasCapFs = 0;
+            sd.FieldCount = pCount;
+            sd.MemberFirst = pHead;
+            sd.TargetType = baseName;
+        }
+        if (ps.TryGetAt(0, out var stP)) {
+            stP.StructCount = AddU32(stP.StructCount, 1);
+        }
+        return;
+    }
+
+    TextId baseTarget = text.Intern("");
+    if (!BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.LBrace,
+        "expected `{` opening `schema` body",
+    )) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+
+    u32 mHead = u32.MaxValue;
+    u32 mTail = u32.MaxValue;
+    u32 fCount = 0;
+    while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
+            break;
+        }
+        BckParseClearPendingAttrs(ex);
+        BckParseDeclAttrs(ps, ex, tokens, diags, text);
+        BckParseRejectPendingProfiles(ps, ex, diags, text);
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
+            break;
+        }
+        if (BckParseEatKw(ps, tokens, text, "invariant")) {
+            BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+            BckParseEatTerminator(ps, tokens, diags, text);
+            continue;
+        }
+        if (BckParseLooksLikePrefixType(ps, tokens, text)) {
+            BckParseEmitAtCur(
+                ps,
+                tokens,
+                diags,
+                text,
+                "DK-E154",
+                "E_PREFIX_TYPE",
+                "syntax",
+                "C-style prefix field type is forbidden; write `field : Type`",
+                "use postfix type syntax: `field : Type`",
+                "rewrite as `field : Type`",
+            );
+
+            BckParseSyncToLineOrBrace(ps, tokens);
+            continue;
+        }
+
+        // Comma-separated multi-field line: `px, py : f32[m]`
+        u32 groupStartSlot = members.LiveCount;
+        u32 groupCount = 0;
+        u32 fLine = BckParsePeekLine(ps, tokens);
+        var firstName = BckParsePeekLex(ps, tokens);
+        if (!BckParseExpectIdent(ps, tokens, diags, text, "expected schema field name")) {
+            BckParseSyncToLineOrBrace(ps, tokens);
+            continue;
+        }
+        u32 firstSlot = BckParseAppendMember(
+            members,
+            mHead,
+            mTail,
+            firstName,
+            0,
+            0,
+            0,
+            0,
+            0,
+            fLine,
+        );
+
+        if (mHead == u32.MaxValue) {
+            mHead = firstSlot;
+        }
+        mTail = firstSlot;
+        groupCount = 1;
+        fCount = AddU32(fCount, 1);
+
+        while (BckParseEatKind(ps, tokens, TokenKind.Comma)) {
+            u32 nLine = BckParsePeekLine(ps, tokens);
+            var nName = BckParsePeekLex(ps, tokens);
+            if (!BckParseExpectIdent(ps, tokens, diags, text, "expected schema field name")) {
+                break;
+            }
+            u32 nSlot = BckParseAppendMember(members, mHead, mTail, nName, 0, 0, 0, 0, 0, nLine);
+            mTail = nSlot;
+            groupCount = AddU32(groupCount, 1);
+            fCount = AddU32(fCount, 1);
+        }
+
+        if (!BckParseExpectKind(
+            ps,
+            tokens,
+            diags,
+            text,
+            TokenKind.Colon,
+            "expected `:` after schema field name",
+        )) {
+            BckParseSyncToLineOrBrace(ps, tokens);
+            continue;
+        }
+        var fTy = BckParseType(ps, ex, tokens, diags, text);
+
+        // Backfill parsed type onto all fields declared in this comma-separated group
+        u32 g = 0;
+        while (g < groupCount) {
+            u32 mIdx = AddU32(groupStartSlot, g);
+            if (members.TryGetAt(mIdx, out var fm)) {
+                fm.TypeName = fTy;
+            }
+            g = AddU32(g, 1);
+        }
+
+        // Optional default initializer `:= expr`
+        if (BckParseEatBind(ps, tokens)) {
+            BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+        }
+        BckParseEatTerminator(ps, tokens, diags, text);
+    }
+    BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.RBrace,
+        "expected `}` closing `schema` body",
+    );
+
+    BckParseEatTerminator(ps, tokens, diags, text);
+
+    var dId = decls.Spawn(DeclsTag.SchemaDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = sName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.FieldCount = fCount;
+        d.MemberFirst = mHead;
+        d.TargetType = baseTarget;
+    }
+    if (ps.TryGetAt(0, out var stS)) {
+        stS.StructCount = AddU32(stS.StructCount, 1);
+    }
+}
+
+void BckParseVariantDecl(
+    ParseState ps,
+    BckParseExtra ex,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Members members,
+    Decls decls,
+    u32 attrCount,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var vName = BckParsePeekLex(ps, tokens);
+    if (!BckParseExpectIdent(ps, tokens, diags, text, "expected variant identifier")) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    BckParseDeclTypeParams(ps, ex, tokens, diags, text);
+    if (!BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.LBrace,
+        "expected `{` opening `variant` body",
+    )) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+
+    u32 mHead = u32.MaxValue;
+    u32 mTail = u32.MaxValue;
+    u32 armCount = 0;
+    while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParseEatKind(ps, tokens, TokenKind.Comma)) {
+            continue;
+        }
+        if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
+            break;
+        }
+        u32 aLine = BckParsePeekLine(ps, tokens);
+        var aName = BckParsePeekLex(ps, tokens);
+        if (!BckParseExpectIdent(ps, tokens, diags, text, "expected variant arm identifier")) {
+            BckParseSyncToLineOrBrace(ps, tokens);
+            continue;
+        }
+        if (BckParseEatKind(ps, tokens, TokenKind.LParen)) {
+            while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RParen) {
+                u32 curP = BckParseGetPos(ps);
+                if (
+                    BckParseIsRealIdentAt(tokens, text, curP)
+                    && BckParsePeekKindAt(tokens, AddU32(curP, 1)) == TokenKind.Colon
+                ) {
+                    BckParseAdvance(ps);
+                    BckParseAdvance(ps);
+                    BckParseType(ps, ex, tokens, diags, text);
+                } else {
+                    u32 beforeT = BckParseGetPos(ps);
+                    BckParseType(ps, ex, tokens, diags, text);
+                    if (BckParseGetPos(ps) == beforeT) {
+                        break;
+                    }
+                }
+                if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
+                    break;
+                }
+            }
+            BckParseExpectKind(
+                ps,
+                tokens,
+                diags,
+                text,
+                TokenKind.RParen,
+                "expected `)` closing variant arm payload",
+            );
+        }
+
+        u32 mSlot = BckParseAppendMember(members, mHead, mTail, aName, 0, 0, 0, 1, 0, aLine);
+        if (mHead == u32.MaxValue) {
+            mHead = mSlot;
+        }
+        mTail = mSlot;
+        armCount = AddU32(armCount, 1);
+
+        if (
+            !BckParseEatKind(ps, tokens, TokenKind.Comma)
+            && !BckParseEatKind(ps, tokens, TokenKind.Newline)
+            && BckParsePeekKind(ps, tokens) != TokenKind.RBrace
+            && !BckParseIsEof(ps, tokens)
+        ) {
+            BckParseEmitAtCur(
+                ps,
+                tokens,
+                diags,
+                text,
+                "DK-E100",
+                "E_PARSE",
+                "parse",
+                "expected newline or `,` after variant arm",
+                "separate variant arms with a newline or `,`",
+                "insert newline or `,`",
+            );
+
+            BckParseSyncToLineOrBrace(ps, tokens);
+        }
+    }
+    BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.RBrace,
+        "expected `}` closing `variant` body",
+    );
+
+    BckParseEatTerminator(ps, tokens, diags, text);
+
+    var dId = decls.Spawn(DeclsTag.VariantDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = vName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.MemberCount = armCount;
+        d.MemberFirst = mHead;
+    }
+}
+
+void BckParseFnContracts(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    while (true) {
+        bool isContract = false;
+        if (BckParseIsKw(ps, tokens, text, "require") || BckParseIsKw(ps, tokens, text, "ensure")) {
+            isContract = true;
+        } else if (BckParsePeekKind(ps, tokens) == TokenKind.Newline) {
+            u32 nextIdx = AddU32(BckParseGetPos(ps), 1);
+            if (
+                BckParseIsKwAt(tokens, text, nextIdx, "require")
+                || BckParseIsKwAt(tokens, text, nextIdx, "ensure")
+            ) {
+                BckParseAdvance(ps);
+                isContract = true;
+            }
+        }
+        if (!isContract) {
+            break;
+        }
+        BckParseAdvance(ps);
+        BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+    }
+}
+
+u32 BckParseParamList(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Params params,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    if (!BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.LParen,
+        "expected `(` opening parameter list",
+    )) {
+        return u32.MaxValue;
+    }
+    u32 head = u32.MaxValue;
+    u32 tail = u32.MaxValue;
+    while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RParen) {
+        u32 pLine = BckParsePeekLine(ps, tokens);
+
+        // Parameter attributes: `@flag`, `@short`, `@help`, `@env`, `@default`, `@unused`
+        // Distinguished from shorthand flag parameter `@min_bytes : usize` where `peek_at(2)` is `:`.
+        while (
+            BckParsePeekKind(ps, tokens) == TokenKind.At
+            && BckParsePeekKindAt(tokens, AddU32(BckParseGetPos(ps), 2)) != TokenKind.Colon
+        ) {
+            u32 atPos = BckParseGetPos(ps);
+            u32 atLine = BckParsePeekLineAt(tokens, atPos);
+            u32 atCol = BckParsePeekColAt(tokens, atPos);
+            u32 atStart = BckParsePeekOffAt(tokens, atPos);
+            BckParseAdvance(ps);
+            var attrSym = BckParsePeekLex(ps, tokens);
+            if (!BckParseExpectIdent(
+                ps,
+                tokens,
 pub ParseSummary ParseBckTokens(
     in Tokens tokens,
     u32 tokenCount,
