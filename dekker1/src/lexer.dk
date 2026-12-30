@@ -669,96 +669,230 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             continue;
         }
 
-        // Numeric literals (decimal, hex 0x, floats)
+        // Character literals: 'a', '\n', '\t', '\r', '\\', '\'', '\0', '\xHH'
+        if (ch == 39) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            u32 charCount = 0;
+            bool charValid = true;
+            bool charClosed = false;
+            while (pos < srcLen) {
+                u8 cc = PeekByte(src, srcLen, pos);
+                if (cc == 39) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                    charClosed = true;
+                    break;
+                }
+                if (cc == 10) {
+                    break;
+                }
+                if (cc == 92 && AddU32(pos, 1) < srcLen) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                    u8 esc = PeekByte(src, srcLen, pos);
+                    if (
+                        esc == 110
+                        || esc == 114
+                        || esc == 116
+                        || esc == 48
+                        || esc == 39
+                        || esc == 34
+                        || esc == 92
+                    ) {
+                        pos = AddU32(pos, 1);
+                        col = AddU32(col, 1);
+                    } else if (esc == 120) {
+                        pos = AddU32(pos, 1);
+                        col = AddU32(col, 1);
+                        if (
+                            AddU32(pos, 1) < srcLen
+                            && IsHexDigit(PeekByte(src, srcLen, pos))
+                            && IsHexDigit(PeekByte(src, srcLen, AddU32(pos, 1)))
+                        ) {
+                            pos = AddU32(pos, 2);
+                            col = AddU32(col, 2);
+                        } else {
+                            charValid = false;
+                            LexEmitDiag(
+                                diags,
+                                text,
+                                "DK-E002",
+                                "lex",
+                                startLine,
+                                startCol,
+                                start,
+                                pos,
+                                "invalid hexadecimal escape in character literal; expected two hex digits after `\\x`",
+                                "use two hexadecimal digits after `\\x`, such as `'\\x41'`",
+                                "fix the hex escape sequence",
+                            );
+
+                            unknownCount = AddU32(unknownCount, 1);
+                        }
+                    } else {
+                        pos = AddU32(pos, 1);
+                        if (esc >= 128) {
+                            pos = LexSkipUtf8Cont(src, srcLen, pos);
+                        }
+                        col = AddU32(col, 1);
+                        charValid = false;
+                        LexEmitDiag(
+                            diags,
+                            text,
+                            "DK-E002",
+                            "lex",
+                            startLine,
+                            startCol,
+                            start,
+                            pos,
+                            "unknown escape in character literal",
+                            "use a valid escape (`\\n`, `\\r`, `\\t`, `\\0`, `\\'`, `\\\"`, `\\\\`, or `\\xHH`)",
+                            "replace with a valid character escape",
+                        );
+
+                        unknownCount = AddU32(unknownCount, 1);
+                    }
+                } else if (cc >= 128) {
+                    pos = AddU32(pos, 1);
+                    pos = LexSkipUtf8Cont(src, srcLen, pos);
+                    col = AddU32(col, 1);
+                    charValid = false;
+                    LexEmitDiag(
+                        diags,
+                        text,
+                        "DK-E002",
+                        "lex",
+                        startLine,
+                        startCol,
+                        start,
+                        pos,
+                        "character literal must contain a single byte; use `\\xHH` for byte escapes",
+                        "replace non-ASCII character literals with a `\\xHH` byte escape",
+                        "use `\\xHH` byte escape",
+                    );
+
+                    unknownCount = AddU32(unknownCount, 1);
+                } else {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+                charCount = AddU32(charCount, 1);
+            }
+            if (!charClosed) {
+                LexEmitDiag(
+                    diags,
+                    text,
+                    "DK-E002",
+                    "lex",
+                    startLine,
+                    startCol,
+                    start,
+                    pos,
+                    "unterminated character literal",
+                    "close the character literal with a single quote `'`",
+                    "add a closing `'`",
+                );
+
+                unknownCount = AddU32(unknownCount, 1);
+            } else if (charCount != 1 && charValid) {
+                LexEmitDiag(
+                    diags,
+                    text,
+                    "DK-E002",
+                    "lex",
+                    startLine,
+                    startCol,
+                    start,
+                    pos,
+                    "character literal must contain exactly one character",
+                    "use a single ASCII byte or escape sequence inside `'...'`",
+                    "replace with a single character literal",
+                );
+
+                unknownCount = AddU32(unknownCount, 1);
+            }
+            u32 charLen = SubU32(pos, start);
+            var charSym = text.InternSlice(src, start, charLen);
+            EmitToken(tokens, TokenKind.CharLit, charSym, start, charLen, startLine, startCol);
+            tokCount = AddU32(tokCount, 1);
+            litCount = AddU32(litCount, 1);
+            continue;
+        }
+
+        // Numeric literals (decimal, hex 0x, binary 0b, floats with optional exponent & suffix)
         if (IsDigit(ch)) {
             bool isFloat = false;
             u8 nextCh = PeekByte(src, srcLen, AddU32(pos, 1));
             if (ch == 48 && (nextCh == 120 || nextCh == 88)) {
-                if (pos > u32.MaxValue - 2) {
-                    return LexStatsNow(
-                        tokCount,
-                        kwCount,
-                        identCount,
-                        litCount,
-                        foreignCount,
-                        unknownCount,
-                        line,
-                    );
-                }
-
-                if (col > u32.MaxValue - 2) {
-                    return LexStatsNow(
-                        tokCount,
-                        kwCount,
-                        identCount,
-                        litCount,
-                        foreignCount,
-                        unknownCount,
-                        line,
-                    );
-                }
-
-                if (pos <= u32.MaxValue - 2) {
-                    pos += 2;
-                }
-                if (col <= u32.MaxValue - 2) {
-                    col += 2;
-                }
+                pos = AddU32(pos, 2);
+                col = AddU32(col, 2);
                 while (
                     pos < srcLen
                     && (IsHexDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
                 ) {
-                    if (pos < u32.MaxValue) {
-                        pos += 1;
-                    }
-                    if (col < u32.MaxValue) {
-                        col += 1;
-                    }
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
+                }
+            } else if (ch == 48 && (nextCh == 98 || nextCh == 66)) {
+                pos = AddU32(pos, 2);
+                col = AddU32(col, 2);
+                while (
+                    pos < srcLen
+                    && (LexIsBinDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                ) {
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
                 }
             } else {
                 while (
                     pos < srcLen
                     && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
                 ) {
-                    if (pos < u32.MaxValue) {
-                        pos += 1;
-                    }
-                    if (col < u32.MaxValue) {
-                        col += 1;
-                    }
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
                 }
                 if (
                     PeekByte(src, srcLen, pos) == 46
                     && IsDigit(PeekByte(src, srcLen, AddU32(pos, 1)))
                 ) {
                     isFloat = true;
-                    if (pos < u32.MaxValue) {
-                        pos += 1;
-                    }
-                    if (col < u32.MaxValue) {
-                        col += 1;
-                    }
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
                     while (
                         pos < srcLen
                         && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
                     ) {
-                        if (pos < u32.MaxValue) {
-                            pos += 1;
-                        }
-                        if (col < u32.MaxValue) {
-                            col += 1;
+                        pos = AddU32(pos, 1);
+                        col = AddU32(col, 1);
+                    }
+                }
+                u8 expCh = PeekByte(src, srcLen, pos);
+                if (expCh == 101 || expCh == 69) {
+                    u8 expNext = PeekByte(src, srcLen, AddU32(pos, 1));
+                    u32 expDigPos = AddU32(pos, 1);
+                    if (expNext == 43 || expNext == 45) {
+                        expDigPos = AddU32(pos, 2);
+                    }
+                    if (IsDigit(PeekByte(src, srcLen, expDigPos))) {
+                        isFloat = true;
+                        u32 adv = SubU32(expDigPos, pos);
+                        pos = AddU32(pos, adv);
+                        col = AddU32(col, adv);
+                        while (
+                            pos < srcLen
+                            && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                        ) {
+                            pos = AddU32(pos, 1);
+                            col = AddU32(col, 1);
                         }
                     }
                 }
                 u8 suf = PeekByte(src, srcLen, pos);
-                if (suf == 102 || suf == 109) {
+                if (suf == 102 || suf == 70 || suf == 109) {
                     isFloat = true;
-                    if (pos < u32.MaxValue) {
-                        pos += 1;
-                    }
-                    if (col < u32.MaxValue) {
-                        col += 1;
-                    }
+                    pos = AddU32(pos, 1);
+                    col = AddU32(col, 1);
                 }
             }
             u32 numLen = SubU32(pos, start);
@@ -768,59 +902,59 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             } else {
                 EmitToken(tokens, TokenKind.IntLit, numSym, start, numLen, startLine, startCol);
             }
-            if (tokCount < u32.MaxValue) {
-                tokCount += 1;
-            }
-            if (litCount < u32.MaxValue) {
-                litCount += 1;
-            }
+            tokCount = AddU32(tokCount, 1);
+            litCount = AddU32(litCount, 1);
             continue;
         }
 
         // Identifiers, Dekker keywords, and Foreign-Idiom interceptors
         if (IsIdentStart(ch)) {
             while (pos < srcLen && IsIdentCont(PeekByte(src, srcLen, pos))) {
-                if (pos < u32.MaxValue) {
-                    pos += 1;
-                }
-                if (col < u32.MaxValue) {
-                    col += 1;
-                }
+                pos = AddU32(pos, 1);
+                col = AddU32(col, 1);
             }
             u32 idLen = SubU32(pos, start);
             var idSym = text.InternSlice(src, start, idLen);
             var idStr = text.Get(idSym);
             if (IsDekkerKeyword(idStr)) {
                 EmitToken(tokens, TokenKind.Keyword, idSym, start, idLen, startLine, startCol);
-                if (kwCount < u32.MaxValue) {
-                    kwCount += 1;
-                }
+                kwCount = AddU32(kwCount, 1);
             } else if (IsForeignIdiom(idStr)) {
                 EmitToken(tokens, TokenKind.ForeignIdiom, idSym, start, idLen, startLine, startCol);
-                if (foreignCount < u32.MaxValue) {
-                    foreignCount += 1;
-                }
+                foreignCount = AddU32(foreignCount, 1);
             } else {
                 EmitToken(tokens, TokenKind.Ident, idSym, start, idLen, startLine, startCol);
-                if (identCount < u32.MaxValue) {
-                    identCount += 1;
-                }
+                identCount = AddU32(identCount, 1);
             }
-            if (tokCount < u32.MaxValue) {
-                tokCount += 1;
-            }
+            tokCount = AddU32(tokCount, 1);
             continue;
         }
 
-        // Two-character operators and punctuation
+        // Three-character, two-character, and single-character operators and punctuation
         u8 nextB = PeekByte(src, srcLen, AddU32(pos, 1));
+        u8 thirdB = PeekByte(src, srcLen, AddU32(pos, 2));
         TokenKind kind = TokenKind.Unknown;
         u32 step = 1;
-        if (ch == 124 && nextB == 62) {
+        if (ch == 46 && nextB == 46 && thirdB == 61) {
+            kind = TokenKind.DotDotEq;
+            step = 3;
+        } else if (ch == 46 && nextB == 46 && thirdB == 46) {
+            kind = TokenKind.Ellipsis;
+            step = 3;
+        } else if (ch == 61 && nextB == 61 && thirdB == 62) {
+            kind = TokenKind.DoubleFatArrow;
+            step = 3;
+        } else if (ch == 124 && nextB == 62) {
             kind = TokenKind.PipeArrow;
             step = 2;
         } else if (ch == 61 && nextB == 62) {
             kind = TokenKind.FatArrow;
+            step = 2;
+        } else if (ch == 45 && nextB == 62) {
+            kind = TokenKind.Arrow;
+            step = 2;
+        } else if (ch == 58 && nextB == 58) {
+            kind = TokenKind.ColonColon;
             step = 2;
         } else if (ch == 63 && nextB == 63) {
             kind = TokenKind.Coalesce;
@@ -840,6 +974,12 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
         } else if (ch == 62 && nextB == 61) {
             kind = TokenKind.Ge;
             step = 2;
+        } else if (ch == 60 && nextB == 60) {
+            kind = TokenKind.Shl;
+            step = 2;
+        } else if (ch == 62 && nextB == 62) {
+            kind = TokenKind.Shr;
+            step = 2;
         } else if (ch == 38 && nextB == 38) {
             kind = TokenKind.AndAnd;
             step = 2;
@@ -857,6 +997,18 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             step = 2;
         } else if (ch == 47 && nextB == 61) {
             kind = TokenKind.SlashEq;
+            step = 2;
+        } else if (ch == 37 && nextB == 61) {
+            kind = TokenKind.PercentEq;
+            step = 2;
+        } else if (ch == 38 && nextB == 61) {
+            kind = TokenKind.AmpEq;
+            step = 2;
+        } else if (ch == 124 && nextB == 61) {
+            kind = TokenKind.PipeEq;
+            step = 2;
+        } else if (ch == 94 && nextB == 61) {
+            kind = TokenKind.CaretEq;
             step = 2;
         } else if ((ch == 43 || ch == 45 || ch == 42) && nextB == 37) {
             kind = TokenKind.WrapOp;
@@ -935,24 +1087,49 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                 case 94: {
                     kind = TokenKind.Caret;
                 }
+                case 126: {
+                    kind = TokenKind.Tilde;
+                }
+                case 64: {
+                    kind = TokenKind.At;
+                }
                 default: {
                     kind = TokenKind.Unknown;
-                    if (unknownCount < u32.MaxValue) {
-                        unknownCount += 1;
+                    if (ch >= 128) {
+                        u32 endUtf8 = LexSkipUtf8Cont(src, srcLen, AddU32(pos, 1));
+                        step = SubU32(endUtf8, pos);
                     }
+                    LexEmitDiag(
+                        diags,
+                        text,
+                        "DK-E003",
+                        "lex",
+                        startLine,
+                        startCol,
+                        start,
+                        AddU32(start, step),
+                        "unexpected character in source",
+                        "remove or replace the unexpected character with valid Dekker syntax",
+                        "remove the unexpected character",
+                    );
+
+                    unknownCount = AddU32(unknownCount, 1);
                 }
             }
         }
         var opSym = text.InternSlice(src, start, step);
         EmitToken(tokens, kind, opSym, start, step, startLine, startCol);
         pos = AddU32(pos, step);
-        col = AddU32(col, step);
-        if (tokCount < u32.MaxValue) {
-            tokCount += 1;
+        col = AddU32(col, 1);
+        if (step > 1 && ch < 128) {
+            col = AddU32(col, SubU32(step, 1));
         }
+        tokCount = AddU32(tokCount, 1);
     }
     var eofSym = text.Intern("");
-    EmitToken(tokens, TokenKind.Eof, eofSym, pos, 0, line, col);
+    if (tokens.LiveCount < 131072) {
+        EmitToken(tokens, TokenKind.Eof, eofSym, pos, 0, line, col);
+    }
     return LexStats {
         TokenCount = tokCount,
         KeywordCount = kwCount,
