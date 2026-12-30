@@ -7208,6 +7208,90 @@ impl<'a> FnEmitter<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn format_expr_int_binop(
+        &self,
+        expr_id: ExprId,
+        op: BinaryOp,
+        sk: ScalarKind,
+        lhs_c: &str,
+        rhs_c: &str,
+        rhs_expr: ExprId,
+        bits: &str,
+    ) -> String {
+        let is_unsigned = sk.is_unsigned_int();
+        if proven_emit::can_elide_binop_trap(op, is_unsigned, |k| self.has_expr_trap(expr_id, k)) {
+            let c_ty = sk.c_type();
+            if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+                if let Some(plan) = self.div_plan_for_expr(expr_id) {
+                    if let Some(reduced) = proven_emit::format_div_strength_plan(
+                        plan,
+                        op,
+                        is_unsigned,
+                        c_ty,
+                        lhs_c,
+                        bits,
+                        sk.fixed_bits(),
+                    ) {
+                        let rhs_peeled = peel_ref_move_grouped(&self.ctx.module.arena, rhs_expr);
+                        if matches!(self.ctx.module.arena.expr(rhs_peeled), Expr::IntLit(_)) {
+                            return reduced;
+                        }
+                        return format!("((void)({rhs_c}), {reduced})");
+                    }
+                }
+            }
+            if let Some(unchecked) =
+                proven_emit::format_unchecked_int_binop(op, is_unsigned, c_ty, lhs_c, rhs_c, bits)
+            {
+                return unchecked;
+            }
+        }
+        Self::format_checked_int_binop(op, sk, lhs_c, rhs_c, bits)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn format_stmt_int_binop(
+        &self,
+        stmt_id: StmtId,
+        op: BinaryOp,
+        sk: ScalarKind,
+        lhs_c: &str,
+        rhs_c: &str,
+        rhs_expr: ExprId,
+        bits: &str,
+    ) -> String {
+        let is_unsigned = sk.is_unsigned_int();
+        if proven_emit::can_elide_binop_trap(op, is_unsigned, |k| self.has_stmt_trap(stmt_id, k)) {
+            let c_ty = sk.c_type();
+            if op == BinaryOp::Div {
+                if let Some(plan) = self.span_div_plan_for_stmt(stmt_id) {
+                    if let Some(reduced) = proven_emit::format_div_strength_plan(
+                        plan,
+                        op,
+                        is_unsigned,
+                        c_ty,
+                        lhs_c,
+                        bits,
+                        sk.fixed_bits(),
+                    ) {
+                        let rhs_peeled = peel_ref_move_grouped(&self.ctx.module.arena, rhs_expr);
+                        if matches!(self.ctx.module.arena.expr(rhs_peeled), Expr::IntLit(_)) {
+                            return reduced;
+                        }
+                        return format!("((void)({rhs_c}), {reduced})");
+                    }
+                }
+            }
+            if let Some(unchecked) =
+                proven_emit::format_unchecked_int_binop(op, is_unsigned, c_ty, lhs_c, rhs_c, bits)
+            {
+                return unchecked;
+            }
+        }
+        Self::format_checked_int_binop(op, sk, lhs_c, rhs_c, bits)
+    }
+
     fn format_checked_int_binop(
         op: BinaryOp,
         sk: ScalarKind,
@@ -7366,8 +7450,10 @@ impl<'a> FnEmitter<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_binary_expr(
         &mut self,
+        expr_id: ExprId,
         op: BinaryOp,
         lhs: ExprId,
         rhs: ExprId,
@@ -7375,6 +7461,36 @@ impl<'a> FnEmitter<'a> {
         indent: usize,
         pre: &mut String,
     ) -> EvalExpr {
+        if let Some(rewrite) = self.superopt_for_expr(expr_id).cloned() {
+            let (rw_lhs, rw_rhs) = proven_emit::superopt_operands(&rewrite);
+            let lhs_hint = self.infer_expr_ty(rw_lhs);
+            let rhs_hint = self.infer_expr_ty(rw_rhs);
+            let common_sk =
+                Self::choose_common_scalar(lhs_hint.as_ref(), rhs_hint.as_ref(), expected);
+            let target_sk = common_sk.unwrap_or(match &lhs_hint {
+                Some(BckTy::Scalar(sk)) => *sk,
+                _ => ScalarKind::I64,
+            });
+            if target_sk.is_int() {
+                let op_ty = BckTy::Scalar(target_sk);
+                let lv = self.emit_expr(rw_lhs, Some(&op_ty), indent, pre);
+                let rv = self.emit_expr(rw_rhs, Some(&op_ty), indent, pre);
+                let c_expr = proven_emit::format_superopt_rewrite(
+                    &rewrite,
+                    target_sk.is_unsigned_int(),
+                    target_sk.c_type(),
+                    &lv.c_expr,
+                    &rv.c_expr,
+                    target_sk.bits_expr(),
+                );
+                return EvalExpr {
+                    c_expr,
+                    ty: op_ty,
+                    is_secret: lv.is_secret || rv.is_secret,
+                    is_lvalue: false,
+                };
+            }
+        }
         let pad = Self::pad(indent);
 
         // Short-circuiting boolean operators (`and`, `or`, `=>`)
@@ -7697,7 +7813,8 @@ impl<'a> FnEmitter<'a> {
         }
 
         let bits = target_sk.bits_expr();
-        let c_expr = Self::format_checked_int_binop(op, target_sk, &lv.c_expr, &rv.c_expr, bits);
+        let c_expr =
+            self.format_expr_int_binop(expr_id, op, target_sk, &lv.c_expr, &rv.c_expr, rhs, bits);
         EvalExpr {
             c_expr,
             ty: BckTy::Scalar(target_sk),
@@ -8422,74 +8539,130 @@ impl<'a> FnEmitter<'a> {
         let usize_ty = BckTy::Scalar(ScalarKind::Usize);
 
         match &recv_ty {
-            BckTy::Slice(inner) => match mname {
-                "u8" if **inner == BckTy::Scalar(ScalarKind::U8) => {
-                    let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
-                    return EvalExpr {
-                        c_expr: format!("dk_bck_slice_u8_get({recv_val_c}, {off})"),
-                        ty: BckTy::Scalar(ScalarKind::U8),
-                        is_secret: recv_sec,
-                        is_lvalue: false,
-                    };
+            BckTy::Slice(inner) => {
+                let slice_proven = self.has_expr_trap(call_expr_id, ProvenTrapKind::SliceBounds);
+                match mname {
+                    "u8" if **inner == BckTy::Scalar(ScalarKind::U8) => {
+                        let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
+                        let fn_c = if slice_proven {
+                            "dk_bck_slice_u8_get_unchecked"
+                        } else {
+                            "dk_bck_slice_u8_get"
+                        };
+                        return EvalExpr {
+                            c_expr: format!("{fn_c}({recv_val_c}, {off})"),
+                            ty: BckTy::Scalar(ScalarKind::U8),
+                            is_secret: recv_sec,
+                            is_lvalue: false,
+                        };
+                    }
+                    "u16_le" if **inner == BckTy::Scalar(ScalarKind::U8) => {
+                        let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
+                        let fn_c = if slice_proven {
+                            "dk_bck_slice_u16_le_unchecked"
+                        } else {
+                            "dk_bck_slice_u16_le"
+                        };
+                        return EvalExpr {
+                            c_expr: format!("{fn_c}({recv_val_c}, {off})"),
+                            ty: BckTy::Scalar(ScalarKind::U16),
+                            is_secret: recv_sec,
+                            is_lvalue: false,
+                        };
+                    }
+                    "u32_le" if **inner == BckTy::Scalar(ScalarKind::U8) => {
+                        let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
+                        let fn_c = if slice_proven {
+                            "dk_bck_slice_u32_le_unchecked"
+                        } else {
+                            "dk_bck_slice_u32_le"
+                        };
+                        return EvalExpr {
+                            c_expr: format!("{fn_c}({recv_val_c}, {off})"),
+                            ty: BckTy::Scalar(ScalarKind::U32),
+                            is_secret: recv_sec,
+                            is_lvalue: false,
+                        };
+                    }
+                    "u64_le" if **inner == BckTy::Scalar(ScalarKind::U8) => {
+                        let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
+                        let fn_c = if slice_proven {
+                            "dk_bck_slice_u64_le_unchecked"
+                        } else {
+                            "dk_bck_slice_u64_le"
+                        };
+                        return EvalExpr {
+                            c_expr: format!("{fn_c}({recv_val_c}, {off})"),
+                            ty: BckTy::Scalar(ScalarKind::U64),
+                            is_secret: recv_sec,
+                            is_lvalue: false,
+                        };
+                    }
+                    "slice" => {
+                        let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
+                        let len = self.eval_arg_as_usize(args.get(1).copied(), indent, pre);
+                        let fn_c = if **inner == BckTy::Scalar(ScalarKind::U8) {
+                            if slice_proven {
+                                "dk_bck_slice_sub_unchecked".to_string()
+                            } else {
+                                "dk_bck_slice_sub".to_string()
+                            }
+                        } else if slice_proven {
+                            format!("{}_sub_unchecked", recv_ty.c_type())
+                        } else {
+                            format!("{}_sub", recv_ty.c_type())
+                        };
+                        return EvalExpr {
+                            c_expr: format!("{fn_c}({recv_val_c}, {off}, {len})"),
+                            ty: recv_ty.clone(),
+                            is_secret: recv_sec,
+                            is_lvalue: false,
+                        };
+                    }
+                    "subslice" => {
+                        let start = self.eval_arg_as_usize(args.first().copied(), indent, pre);
+                        let end = self.eval_arg_as_usize(args.get(1).copied(), indent, pre);
+                        let fn_c = if **inner == BckTy::Scalar(ScalarKind::U8) {
+                            if slice_proven {
+                                "dk_bck_slice_subslice_unchecked".to_string()
+                            } else {
+                                "dk_bck_slice_subslice".to_string()
+                            }
+                        } else if slice_proven {
+                            format!("{}_subslice_unchecked", recv_ty.c_type())
+                        } else {
+                            format!("{}_subslice", recv_ty.c_type())
+                        };
+                        return EvalExpr {
+                            c_expr: format!("{fn_c}({recv_val_c}, {start}, {end})"),
+                            ty: recv_ty.clone(),
+                            is_secret: recv_sec,
+                            is_lvalue: false,
+                        };
+                    }
+                    "get" => {
+                        let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
+                        let fn_c = if **inner == BckTy::Scalar(ScalarKind::U8) {
+                            if slice_proven {
+                                "dk_bck_slice_u8_get_unchecked".to_string()
+                            } else {
+                                "dk_bck_slice_u8_get".to_string()
+                            }
+                        } else if slice_proven {
+                            format!("{}_get_unchecked", recv_ty.c_type())
+                        } else {
+                            format!("{}_get", recv_ty.c_type())
+                        };
+                        return EvalExpr {
+                            c_expr: format!("{fn_c}({recv_val_c}, {off})"),
+                            ty: (**inner).clone(),
+                            is_secret: recv_sec,
+                            is_lvalue: false,
+                        };
+                    }
+                    _ => {}
                 }
-                "u16_le" if **inner == BckTy::Scalar(ScalarKind::U8) => {
-                    let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
-                    return EvalExpr {
-                        c_expr: format!("dk_bck_slice_u16_le({recv_val_c}, {off})"),
-                        ty: BckTy::Scalar(ScalarKind::U16),
-                        is_secret: recv_sec,
-                        is_lvalue: false,
-                    };
-                }
-                "u32_le" if **inner == BckTy::Scalar(ScalarKind::U8) => {
-                    let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
-                    return EvalExpr {
-                        c_expr: format!("dk_bck_slice_u32_le({recv_val_c}, {off})"),
-                        ty: BckTy::Scalar(ScalarKind::U32),
-                        is_secret: recv_sec,
-                        is_lvalue: false,
-                    };
-                }
-                "u64_le" if **inner == BckTy::Scalar(ScalarKind::U8) => {
-                    let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
-                    return EvalExpr {
-                        c_expr: format!("dk_bck_slice_u64_le({recv_val_c}, {off})"),
-                        ty: BckTy::Scalar(ScalarKind::U64),
-                        is_secret: recv_sec,
-                        is_lvalue: false,
-                    };
-                }
-                "slice" => {
-                    let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
-                    let len = self.eval_arg_as_usize(args.get(1).copied(), indent, pre);
-                    let fn_c = if **inner == BckTy::Scalar(ScalarKind::U8) {
-                        "dk_bck_slice_sub".to_string()
-                    } else {
-                        format!("{}_sub", recv_ty.c_type())
-                    };
-                    return EvalExpr {
-                        c_expr: format!("{fn_c}({recv_val_c}, {off}, {len})"),
-                        ty: recv_ty.clone(),
-                        is_secret: recv_sec,
-                        is_lvalue: false,
-                    };
-                }
-                "get" => {
-                    let off = self.eval_arg_as_usize(args.first().copied(), indent, pre);
-                    let fn_c = if **inner == BckTy::Scalar(ScalarKind::U8) {
-                        "dk_bck_slice_u8_get".to_string()
-                    } else {
-                        format!("{}_get", recv_ty.c_type())
-                    };
-                    return EvalExpr {
-                        c_expr: format!("{fn_c}({recv_val_c}, {off})"),
-                        ty: (**inner).clone(),
-                        is_secret: recv_sec,
-                        is_lvalue: false,
-                    };
-                }
-                _ => {}
-            },
+            }
             BckTy::Str => match mname {
                 "contains" => {
                     let needle = args.first().map_or_else(
@@ -9283,7 +9456,7 @@ fn emit_standalone_entry_point(ctx: &BckModuleCtx<'_>, out: &mut String) {
 
         // Evaluate default initializers via a tiny temporary FnEmitter
         let empty_specs = Vec::new();
-        let mut init_em = FnEmitter::new_top_stmts(ctx, &empty_specs);
+        let mut init_em = FnEmitter::new_top_stmts(ctx, &empty_specs, None);
 
         for (idx, param) in mf.params.iter().enumerate() {
             let pmeta = ctx.module.arena.bck_param_meta.get(&(mf.name.clone(), idx));
