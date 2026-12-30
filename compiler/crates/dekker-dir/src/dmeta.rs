@@ -2373,3 +2373,234 @@ fn collect_stub_fn_caps(f: &FnDecl) -> Vec<String> {
     caps.into_iter().collect()
 }
 
+/// Renders a `.bcki` outline directly from a decoded `.dmeta` artifact.
+pub fn emit_bcki_from_dmeta(artifact: &DmetaArtifact) -> String {
+    let mut out = String::new();
+    let m = &artifact.stub_module;
+    let ast_hex = sha256_to_hex(&artifact.ast_sha256);
+    let iface_hex = sha256_to_hex(&artifact.interface_sha256);
+    let own_root_hex = sha256_to_hex(&artifact.own_obligations_merkle_root);
+    let merkle_hex = sha256_to_hex(&artifact.proof_merkle_root);
+    let proof_verified = (artifact.flags & DMETA_FLAG_PROOF_VERIFIED) != 0;
+
+    let _ = writeln!(
+        out,
+        "// .bcki outline from DKMETA01 ({} v{})",
+        artifact.package_name, artifact.version
+    );
+    let _ = writeln!(out, "// ast_sha256: {ast_hex}");
+    let _ = writeln!(out, "// interface_sha256: {iface_hex}");
+    let _ = writeln!(out, "// own_obligations_merkle_root: {own_root_hex}");
+    let _ = writeln!(out, "// proof_merkle_root: {merkle_hex}");
+    let _ = writeln!(
+        out,
+        "// obligations: {} | proof_verified: {}",
+        artifact.obligation_count, proof_verified
+    );
+
+    // Policy flags summary
+    let env_name = extract_policy_value(m, "Environment").unwrap_or("Std.Env.Sys");
+    let det = (artifact.flags & DMETA_FLAG_DETERMINISTIC) != 0;
+    let ct = (artifact.flags & DMETA_FLAG_CONSTANT_TIME) != 0;
+    let ndg = (artifact.flags & DMETA_FLAG_NO_DYNAMIC_GROWTH) != 0;
+    let mut pol_parts = vec![
+        format!("Environment = {env_name}"),
+        format!("Deterministic = {det}"),
+        format!("ConstantTime = {ct}"),
+        format!("NoDynamicGrowth = {ndg}"),
+    ];
+    if let Some(v) = extract_policy_value(m, "MaxStackBytes") {
+        pol_parts.push(format!("MaxStackBytes = {v}"));
+    }
+    if let Some(v) = extract_policy_value(m, "MaxMemoryBytes") {
+        pol_parts.push(format!("MaxMemoryBytes = {v}"));
+    }
+    if let Some(v) = extract_policy_value(m, "MaxSolverMs") {
+        pol_parts.push(format!("MaxSolverMs = {v}"));
+    }
+    let forbid = extract_forbid_caps(m);
+    if !forbid.is_empty() {
+        pol_parts.push(format!("ForbidCapabilities = [{}]", forbid.join(", ")));
+    }
+    let _ = writeln!(out, "// policy: {}", pol_parts.join(", "));
+
+    if let Some(prof) = m.profile {
+        let _ = writeln!(out, "@profile({})", profile_name(prof));
+    }
+
+    let exports = collect_artifact_export_names(artifact);
+    let _ = write!(
+        out,
+        "module {} exports [{}]",
+        artifact.namespace,
+        exports.join(", ")
+    );
+    if !artifact.capabilities_used.is_empty() {
+        let _ = write!(out, " using [{}]", artifact.capabilities_used.join(", "));
+    }
+    out.push('\n');
+
+    for u in &m.units {
+        out.push('\n');
+        match &u.expr {
+            Some(expr) => {
+                let _ = writeln!(out, "unit {} = {expr}", u.name);
+            }
+            None => {
+                let _ = writeln!(out, "unit {}", u.name);
+            }
+        }
+    }
+
+    for ta in &m.type_aliases {
+        out.push('\n');
+        let _ = writeln!(out, "type {} = {}", ta.name, ta.base_ty.format_dekker());
+    }
+
+    for c in &m.consts {
+        out.push('\n');
+        let _ = writeln!(
+            out,
+            "const {} : {} = {}",
+            c.name,
+            c.ty.format_dekker(),
+            format_expr_canonical(&m.arena, c.init)
+        );
+    }
+
+    for en in &m.enums {
+        out.push('\n');
+        let _ = writeln!(out, "enum {} {{", en.name);
+        for v in &en.variants {
+            match v.value {
+                Some(val) => {
+                    let _ = writeln!(out, "    {} = {val}", v.name);
+                }
+                None => {
+                    let _ = writeln!(out, "    {}", v.name);
+                }
+            }
+        }
+        out.push_str("}\n");
+    }
+
+    for st in &m.structs {
+        out.push('\n');
+        let kw = if st.is_wire { "wire struct" } else { "struct" };
+        let _ = writeln!(out, "{kw} {} {{", st.name);
+        for f in &st.fields {
+            let _ = writeln!(out, "    {} : {}", f.name, f.ty.format_dekker());
+        }
+        out.push_str("}\n");
+    }
+
+    for iface in &m.interfaces {
+        out.push('\n');
+        let _ = writeln!(out, "interface {} {{", iface.name);
+        for meth in &iface.methods {
+            let params: Vec<String> = meth
+                .params
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{}{} : {}",
+                        p.mode.as_prefix(),
+                        p.name,
+                        p.ty.format_dekker()
+                    )
+                })
+                .collect();
+            let _ = writeln!(
+                out,
+                "    fn {}({}) -> {}",
+                meth.name,
+                params.join(", "),
+                meth.ret_ty.format_dekker()
+            );
+        }
+        out.push_str("}\n");
+    }
+
+    for reg in &m.regions {
+        out.push('\n');
+        let mut r_attrs = Vec::new();
+        for a in &reg.attrs {
+            if a.args.is_empty() {
+                r_attrs.push(format!("[{}]", a.name));
+            } else {
+                let args: Vec<String> = a
+                    .args
+                    .iter()
+                    .map(|arg| match &arg.key {
+                        Some(k) => format!("{k} = {}", arg.value),
+                        None => arg.value.clone(),
+                    })
+                    .collect();
+                r_attrs.push(format!("[{}({})]", a.name, args.join(", ")));
+            }
+        }
+        if !r_attrs.is_empty() {
+            let _ = writeln!(out, "{}", r_attrs.join(" "));
+        }
+        let _ = writeln!(out, "region {}[{}] {{", reg.name, reg.capacity);
+        for member in &reg.members {
+            if let RegionMember::Column(col) = member {
+                let ghost_kw = if col.is_ghost { "ghost " } else { "" };
+                let _ = writeln!(
+                    out,
+                    "    {ghost_kw}{} : {}",
+                    col.name,
+                    col.ty.format_dekker()
+                );
+            }
+        }
+        out.push_str("}\n");
+    }
+
+    for f in &m.functions {
+        out.push('\n');
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}{} : {}",
+                    p.mode.as_prefix(),
+                    p.name,
+                    p.ty.format_dekker()
+                )
+            })
+            .collect();
+        let mut using_entries = collect_stub_fn_caps(f);
+        for eff in format_fn_effect_entries(f) {
+            if !using_entries.contains(&eff) {
+                using_entries.push(eff);
+            }
+        }
+        let using_s = if using_entries.is_empty() {
+            String::new()
+        } else {
+            format!(" using [{}]", using_entries.join(", "))
+        };
+        let ghost_kw = if f.is_ghost { "ghost " } else { "" };
+        let _ = writeln!(
+            out,
+            "{ghost_kw}fn {}({}) -> {}{using_s}",
+            f.name,
+            params.join(", "),
+            f.ret_ty.format_dekker()
+        );
+        for c in &f.contracts {
+            let kw = match c.kind {
+                ContractKind::Requires => "require",
+                ContractKind::Ensures => "ensure",
+                ContractKind::Invariant => "invariant",
+                ContractKind::Decreases => "decreases",
+            };
+            let _ = writeln!(out, "    {kw} {}", c.expr_text);
+        }
+    }
+
+    out
+}
+
