@@ -406,7 +406,7 @@ void AppPopulateProvenElide(in Exprs exprs, in Text text, C23hProvenElide elide)
                             }
                         }
                     }
-                } else if (e.OpKind == TokenKind.Shl || e.OpKind == TokenKind.Shr) {
+                } else if (e.OpKind == TokenKind.Shr) {
                     if (exprs.TryGetAt(e.RhsExpr, out var re)) {
                         var sp = AppParsePositiveDecU64(text.Get(re.Raw));
                         if (re.Tag == ExprsTag.IntLit && sp.Valid && sp.Value < 8) {
@@ -418,6 +418,10 @@ void AppPopulateProvenElide(in Exprs exprs, in Text text, C23hProvenElide elide)
         }
         i = AddU32(i, 1);
     }
+}
+
+bool AppBufTruncated(in Arena buf) {
+    return buf.CapacityBytes <= 32 || buf.UsedBytes >= SubU32(buf.CapacityBytes, 32);
 }
 
 bool AppExtractHeaderArg(str arg, Arena outBuf) {
@@ -1632,6 +1636,10 @@ i32 AppProcessPackageEx(
         c23Buf,
     );
 
+    if (AppBufTruncated(c23Buf)) {
+        PrintStr("[ERROR] C23 output buffer capacity exceeded (fail-closed)");
+        return 1;
+    }
     if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
         PrintStr("[ERROR] Failed to write C23 package output");
         return 1;
@@ -1654,6 +1662,10 @@ i32 AppProcessPackageEx(
             hdrBuf,
         );
 
+        if (AppBufTruncated(hdrBuf)) {
+            PrintStr("[ERROR] C23 header output buffer capacity exceeded (fail-closed)");
+            return 1;
+        }
         if (!WriteOutputFile(headerPath, hdrBuf.AsStr())) {
             PrintStr("[ERROR] Failed to write C23 package header output");
             return 1;
@@ -2308,6 +2320,10 @@ i32 RunCliModeEx(
                 bckC23Buf,
             );
 
+            if (AppBufTruncated(bckC23Buf)) {
+                PrintStr("[ERROR] C23 output buffer capacity exceeded (fail-closed)");
+                return 1;
+            }
             if (!WriteOutputFile(outPath, bckC23Buf.AsStr())) {
                 PrintStr("[ERROR] Failed to write C23 output file");
                 return 1;
@@ -2330,6 +2346,10 @@ i32 RunCliModeEx(
                     bckHdrBuf,
                 );
 
+                if (AppBufTruncated(bckHdrBuf)) {
+                    PrintStr("[ERROR] C23 header output buffer capacity exceeded (fail-closed)");
+                    return 1;
+                }
                 if (!WriteOutputFile(headerPath, bckHdrBuf.AsStr())) {
                     PrintStr("[ERROR] Failed to write C23 header output file");
                     return 1;
@@ -2487,6 +2507,10 @@ i32 RunCliModeEx(
             c23Buf,
         );
 
+        if (AppBufTruncated(c23Buf)) {
+            PrintStr("[ERROR] C23 output buffer capacity exceeded (fail-closed)");
+            return 1;
+        }
         if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
             PrintStr("[ERROR] Failed to write C23 output file");
             return 1;
@@ -2509,6 +2533,10 @@ i32 RunCliModeEx(
                 hdrBuf,
             );
 
+            if (AppBufTruncated(hdrBuf)) {
+                PrintStr("[ERROR] C23 header output buffer capacity exceeded (fail-closed)");
+                return 1;
+            }
             if (!WriteOutputFile(headerPath, hdrBuf.AsStr())) {
                 PrintStr("[ERROR] Failed to write C23 header output file");
                 return 1;
