@@ -1459,33 +1459,212 @@ fn parse_bv_literal(atom: &str, width: Option<u32>) -> Option<BvTerm> {
     None
 }
 
-fn expand_let(list: &[Sexp]) -> Option<Sexp> {
-    if list.len() != 3 || list[0].atom() != Some("let") {
-        return None;
-    }
-    let binds = list[1].list()?;
-    let mut body = list[2].clone();
-    for b in binds.iter().rev() {
-        let pair = b.list()?;
-        if pair.len() != 2 {
-            return None;
+// ----- Arbitrary-width constant folding (shares exact bit-slice semantics) -----
+
+fn fold_bv_term(term: &BvTerm) -> BvTerm {
+    let empty_bv = BTreeMap::new();
+    let empty_bool = BTreeMap::new();
+    let rebuilt = match term {
+        BvTerm::Const { .. } | BvTerm::Var { .. } => return term.clone(),
+        BvTerm::Not(a) => BvTerm::Not(Box::new(fold_bv_term(a))),
+        BvTerm::Neg(a) => BvTerm::Neg(Box::new(fold_bv_term(a))),
+        BvTerm::And(a, b) => BvTerm::And(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Or(a, b) => BvTerm::Or(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Xor(a, b) => BvTerm::Xor(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Add(a, b) => BvTerm::Add(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Sub(a, b) => BvTerm::Sub(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Mul(a, b) => BvTerm::Mul(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::ZeroExtend { extra, arg } => BvTerm::ZeroExtend {
+            extra: *extra,
+            arg: Box::new(fold_bv_term(arg)),
+        },
+        BvTerm::SignExtend { extra, arg } => BvTerm::SignExtend {
+            extra: *extra,
+            arg: Box::new(fold_bv_term(arg)),
+        },
+        BvTerm::Extract { hi, lo, arg } => BvTerm::Extract {
+            hi: *hi,
+            lo: *lo,
+            arg: Box::new(fold_bv_term(arg)),
+        },
+        BvTerm::Repeat { count, arg } => BvTerm::Repeat {
+            count: *count,
+            arg: Box::new(fold_bv_term(arg)),
+        },
+        BvTerm::RotateLeft { amount, arg } => BvTerm::RotateLeft {
+            amount: *amount,
+            arg: Box::new(fold_bv_term(arg)),
+        },
+        BvTerm::RotateRight { amount, arg } => BvTerm::RotateRight {
+            amount: *amount,
+            arg: Box::new(fold_bv_term(arg)),
+        },
+        BvTerm::Concat(a, b) => {
+            BvTerm::Concat(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b)))
         }
-        let name = pair[0].atom()?;
-        body = subst_sexp(&body, name, &pair[1]);
+        BvTerm::Ite(c, t, e) => {
+            let fc = fold_bv_bool(c);
+            let ft = fold_bv_term(t);
+            let fe = fold_bv_term(e);
+            match fc {
+                BvBool::True => return ft,
+                BvBool::False => return fe,
+                _ if ft == fe => return ft,
+                _ => BvTerm::Ite(Box::new(fc), Box::new(ft), Box::new(fe)),
+            }
+        }
+        BvTerm::Shl(a, b) => BvTerm::Shl(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Lshr(a, b) => BvTerm::Lshr(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Ashr(a, b) => BvTerm::Ashr(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Udiv(a, b) => BvTerm::Udiv(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Urem(a, b) => BvTerm::Urem(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Sdiv(a, b) => BvTerm::Sdiv(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Srem(a, b) => BvTerm::Srem(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Smod(a, b) => BvTerm::Smod(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+    };
+    let all_const = match &rebuilt {
+        BvTerm::Not(a)
+        | BvTerm::Neg(a)
+        | BvTerm::ZeroExtend { arg: a, .. }
+        | BvTerm::SignExtend { arg: a, .. }
+        | BvTerm::Extract { arg: a, .. }
+        | BvTerm::Repeat { arg: a, .. }
+        | BvTerm::RotateLeft { arg: a, .. }
+        | BvTerm::RotateRight { arg: a, .. } => a.is_const(),
+        BvTerm::And(a, b)
+        | BvTerm::Or(a, b)
+        | BvTerm::Xor(a, b)
+        | BvTerm::Add(a, b)
+        | BvTerm::Sub(a, b)
+        | BvTerm::Mul(a, b)
+        | BvTerm::Concat(a, b)
+        | BvTerm::Shl(a, b)
+        | BvTerm::Lshr(a, b)
+        | BvTerm::Ashr(a, b)
+        | BvTerm::Udiv(a, b)
+        | BvTerm::Urem(a, b)
+        | BvTerm::Sdiv(a, b)
+        | BvTerm::Srem(a, b)
+        | BvTerm::Smod(a, b) => a.is_const() && b.is_const(),
+        _ => false,
+    };
+    if all_const {
+        if let Some(bits) = eval_bv_term(&rebuilt, &empty_bv, &empty_bool) {
+            return BvTerm::Const {
+                width: bits.len() as u32,
+                bits,
+            };
+        }
     }
-    Some(body)
+    rebuilt
 }
 
-fn count_free_bits(script: &ParsedScript) -> u32 {
-    let mut bits = 0u32;
-    for sort in script.decls.values() {
-        match sort {
-            Sort::Bool => bits = bits.saturating_add(1),
-            Sort::BitVec(w) => bits = bits.saturating_add(*w),
-            Sort::Int => return u32::MAX,
+fn fold_bv_bool(form: &BvBool) -> BvBool {
+    let empty_bv = BTreeMap::new();
+    let empty_bool = BTreeMap::new();
+    match form {
+        BvBool::True | BvBool::False | BvBool::Var(_) => form.clone(),
+        BvBool::Not(x) => match fold_bv_bool(x) {
+            BvBool::True => BvBool::False,
+            BvBool::False => BvBool::True,
+            BvBool::Not(inner) => *inner,
+            other => BvBool::Not(Box::new(other)),
+        },
+        BvBool::And(xs) => {
+            let mut out = Vec::new();
+            for x in xs {
+                match fold_bv_bool(x) {
+                    BvBool::True => {}
+                    BvBool::False => return BvBool::False,
+                    BvBool::And(ys) => out.extend(ys),
+                    other => out.push(other),
+                }
+            }
+            if out.is_empty() {
+                BvBool::True
+            } else if out.len() == 1 {
+                out.pop().unwrap()
+            } else {
+                BvBool::And(out)
+            }
+        }
+        BvBool::Or(xs) => {
+            let mut out = Vec::new();
+            for x in xs {
+                match fold_bv_bool(x) {
+                    BvBool::False => {}
+                    BvBool::True => return BvBool::True,
+                    BvBool::Or(ys) => out.extend(ys),
+                    other => out.push(other),
+                }
+            }
+            if out.is_empty() {
+                BvBool::False
+            } else if out.len() == 1 {
+                out.pop().unwrap()
+            } else {
+                BvBool::Or(out)
+            }
+        }
+        BvBool::Imp(a, b) => {
+            let fa = fold_bv_bool(a);
+            let fb = fold_bv_bool(b);
+            match (&fa, &fb) {
+                (BvBool::False, _) | (_, BvBool::True) => BvBool::True,
+                (BvBool::True, _) => fb,
+                (_, BvBool::False) => fold_bv_bool(&BvBool::Not(Box::new(fa))),
+                _ => BvBool::Imp(Box::new(fa), Box::new(fb)),
+            }
+        }
+        BvBool::EqBool(a, b) => {
+            let fa = fold_bv_bool(a);
+            let fb = fold_bv_bool(b);
+            match (&fa, &fb) {
+                (BvBool::True, BvBool::True) | (BvBool::False, BvBool::False) => BvBool::True,
+                (BvBool::True, BvBool::False) | (BvBool::False, BvBool::True) => BvBool::False,
+                _ if fa == fb => BvBool::True,
+                _ => BvBool::EqBool(Box::new(fa), Box::new(fb)),
+            }
+        }
+        BvBool::Ite(c, t, e) => {
+            let fc = fold_bv_bool(c);
+            let ft = fold_bv_bool(t);
+            let fe = fold_bv_bool(e);
+            match fc {
+                BvBool::True => ft,
+                BvBool::False => fe,
+                _ if ft == fe => ft,
+                _ => BvBool::Ite(Box::new(fc), Box::new(ft), Box::new(fe)),
+            }
+        }
+        BvBool::EqBv(a, b) => fold_bv_pred(a, b, BvBool::EqBv, &empty_bv, &empty_bool),
+        BvBool::Ult(a, b) => fold_bv_pred(a, b, BvBool::Ult, &empty_bv, &empty_bool),
+        BvBool::Ule(a, b) => fold_bv_pred(a, b, BvBool::Ule, &empty_bv, &empty_bool),
+        BvBool::Ugt(a, b) => fold_bv_pred(a, b, BvBool::Ugt, &empty_bv, &empty_bool),
+        BvBool::Uge(a, b) => fold_bv_pred(a, b, BvBool::Uge, &empty_bv, &empty_bool),
+        BvBool::Slt(a, b) => fold_bv_pred(a, b, BvBool::Slt, &empty_bv, &empty_bool),
+        BvBool::Sle(a, b) => fold_bv_pred(a, b, BvBool::Sle, &empty_bv, &empty_bool),
+        BvBool::Sgt(a, b) => fold_bv_pred(a, b, BvBool::Sgt, &empty_bv, &empty_bool),
+        BvBool::Sge(a, b) => fold_bv_pred(a, b, BvBool::Sge, &empty_bv, &empty_bool),
+    }
+}
+
+fn fold_bv_pred(
+    a: &BvTerm,
+    b: &BvTerm,
+    cons: fn(Box<BvTerm>, Box<BvTerm>) -> BvBool,
+    empty_bv: &BTreeMap<String, Vec<bool>>,
+    empty_bool: &BTreeMap<String, bool>,
+) -> BvBool {
+    let fa = fold_bv_term(a);
+    let fb = fold_bv_term(b);
+    let rebuilt = cons(Box::new(fa.clone()), Box::new(fb.clone()));
+    if fa.is_const() && fb.is_const() {
+        if let Some(val) = eval_bv_bool(&rebuilt, empty_bv, empty_bool) {
+            return if val { BvBool::True } else { BvBool::False };
         }
     }
-    bits
+    rebuilt
 }
 
 fn verify_and_format_bv_model(
@@ -1506,7 +1685,7 @@ fn verify_and_format_bv_model(
             Sort::Int => return None,
         }
     }
-    if eval_bv_bool(formula, &bv, &boolean, script) != Some(true) {
+    if eval_bv_bool(formula, &bv, &boolean) != Some(true) {
         return None;
     }
 
@@ -1533,79 +1712,41 @@ fn verify_and_format_bv_model(
     Some(values)
 }
 
-fn enum_solve_bv_with_model(
-    formula: &BvBool,
+fn blast_solve_bv_with_model(
+    folded_formula: &BvBool,
+    raw_formula: &BvBool,
     script: &ParsedScript,
     max_decisions: usize,
+    deadline: Option<Instant>,
 ) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
-    let mut vars: Vec<(String, u32)> = Vec::new();
-    for (name, sort) in &script.decls {
-        match sort {
-            Sort::Bool => vars.push((name.clone(), 1)),
-            Sort::BitVec(w) => vars.push((name.clone(), *w)),
-            Sort::Int => return (SmtAnswer::Unknown, None),
-        }
-    }
-    let total: u32 = vars.iter().map(|(_, w)| *w).sum();
-    if total > MAX_ENUM_BITS {
+    if max_decisions == 0 || deadline.is_some_and(|dl| Instant::now() >= dl) {
         return (SmtAnswer::Unknown, None);
     }
-    let limit = 1u32 << total;
-    for (decisions, mask) in (0..limit).enumerate() {
-        if decisions >= max_decisions {
-            return (SmtAnswer::Unknown, None);
-        }
-        let mut assign_bv: BTreeMap<String, Vec<bool>> = BTreeMap::new();
-        let mut assign_bool: BTreeMap<String, bool> = BTreeMap::new();
-        let mut offset = 0u32;
-        for (name, w) in &vars {
-            if *w == 1 && matches!(script.decls.get(name), Some(Sort::Bool)) {
-                assign_bool.insert(name.clone(), ((mask >> offset) & 1) == 1);
-                offset += 1;
-            } else {
-                let mut bits = vec![false; *w as usize];
-                for i in 0..*w {
-                    bits[i as usize] = ((mask >> (offset + i)) & 1) == 1;
-                }
-                assign_bv.insert(name.clone(), bits);
-                offset += *w;
-            }
-        }
-        match eval_bv_bool(formula, &assign_bv, &assign_bool, script) {
-            Some(true) => {
-                let model = verify_and_format_bv_model(formula, script, assign_bv, assign_bool);
-                return (SmtAnswer::Sat, model);
-            }
-            Some(false) => {}
-            None => return (SmtAnswer::Unknown, None),
-        }
-    }
-    (SmtAnswer::Unsat, None)
-}
-
-fn blast_solve_bv_with_model(
-    formula: &BvBool,
-    script: &ParsedScript,
-    max_decisions: usize,
-) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
     let mut blaster = SatBlaster::new();
-    let Some(lit) = blast_bv_bool(formula, &mut blaster) else {
+    let Some(lit) = blast_bv_bool(folded_formula, &mut blaster, deadline) else {
         return (SmtAnswer::Unknown, None);
     };
     match lit {
         BlastLit::Const(false) => (SmtAnswer::Unsat, None),
         BlastLit::Const(true) => {
+            if !script.decls.is_empty() && max_decisions < 2 {
+                return (SmtAnswer::Sat, None);
+            }
             let model =
-                verify_and_format_bv_model(formula, script, BTreeMap::new(), BTreeMap::new());
+                verify_and_format_bv_model(raw_formula, script, BTreeMap::new(), BTreeMap::new());
             (SmtAnswer::Sat, model)
         }
         BlastLit::Lit(l) => {
             if !blaster.add_clause(vec![l]) {
                 return (SmtAnswer::Unknown, None);
             }
-            let (answer, assignment) = blaster.solve_model_with_limit(max_decisions);
+            let mut rem_fuel = max_decisions;
+            let (answer, assignment) = blaster.solve_model_with_budget(&mut rem_fuel, deadline);
             if answer != SmtAnswer::Sat {
                 return (answer, None);
+            }
+            if !script.decls.is_empty() && rem_fuel == 0 {
+                return (SmtAnswer::Sat, None);
             }
             let model = assignment.and_then(|assignment| {
                 let mut bv = BTreeMap::new();
@@ -1621,7 +1762,7 @@ fn blast_solve_bv_with_model(
                 for (name, &variable) in &blaster.bool_vars {
                     boolean.insert(name.clone(), *assignment.get(variable as usize)?);
                 }
-                verify_and_format_bv_model(formula, script, bv, boolean)
+                verify_and_format_bv_model(raw_formula, script, bv, boolean)
             });
             (SmtAnswer::Sat, model)
         }
@@ -1632,16 +1773,15 @@ fn eval_bv_bool(
     form: &BvBool,
     bv: &BTreeMap<String, Vec<bool>>,
     boolean: &BTreeMap<String, bool>,
-    script: &ParsedScript,
 ) -> Option<bool> {
     match form {
         BvBool::True => Some(true),
         BvBool::False => Some(false),
         BvBool::Var(v) => boolean.get(v).copied(),
-        BvBool::Not(x) => Some(!eval_bv_bool(x, bv, boolean, script)?),
+        BvBool::Not(x) => Some(!eval_bv_bool(x, bv, boolean)?),
         BvBool::And(xs) => {
             for x in xs {
-                if !eval_bv_bool(x, bv, boolean, script)? {
+                if !eval_bv_bool(x, bv, boolean)? {
                     return Some(false);
                 }
             }
@@ -1649,45 +1789,69 @@ fn eval_bv_bool(
         }
         BvBool::Or(xs) => {
             for x in xs {
-                if eval_bv_bool(x, bv, boolean, script)? {
+                if eval_bv_bool(x, bv, boolean)? {
                     return Some(true);
                 }
             }
             Some(false)
         }
-        BvBool::Imp(a, b) => {
-            Some(!eval_bv_bool(a, bv, boolean, script)? || eval_bv_bool(b, bv, boolean, script)?)
-        }
+        BvBool::Imp(a, b) => Some(!eval_bv_bool(a, bv, boolean)? || eval_bv_bool(b, bv, boolean)?),
         BvBool::EqBool(a, b) => {
-            Some(eval_bv_bool(a, bv, boolean, script)? == eval_bv_bool(b, bv, boolean, script)?)
+            Some(eval_bv_bool(a, bv, boolean)? == eval_bv_bool(b, bv, boolean)?)
         }
-        BvBool::EqBv(a, b) => {
-            Some(eval_bv_term(a, bv, boolean, script)? == eval_bv_term(b, bv, boolean, script)?)
-        }
+        BvBool::EqBv(a, b) => Some(eval_bv_term(a, bv, boolean)? == eval_bv_term(b, bv, boolean)?),
         BvBool::Ult(a, b) => Some(bv_bits_ult(
-            &eval_bv_term(a, bv, boolean, script)?,
-            &eval_bv_term(b, bv, boolean, script)?,
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
         )),
         BvBool::Ule(a, b) => Some(!bv_bits_ult(
-            &eval_bv_term(b, bv, boolean, script)?,
-            &eval_bv_term(a, bv, boolean, script)?,
+            &eval_bv_term(b, bv, boolean)?,
+            &eval_bv_term(a, bv, boolean)?,
         )),
         BvBool::Ugt(a, b) => Some(bv_bits_ult(
-            &eval_bv_term(b, bv, boolean, script)?,
-            &eval_bv_term(a, bv, boolean, script)?,
+            &eval_bv_term(b, bv, boolean)?,
+            &eval_bv_term(a, bv, boolean)?,
         )),
         BvBool::Uge(a, b) => Some(!bv_bits_ult(
-            &eval_bv_term(a, bv, boolean, script)?,
-            &eval_bv_term(b, bv, boolean, script)?,
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
+        )),
+        BvBool::Slt(a, b) => Some(bv_bits_slt(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
+        )),
+        BvBool::Sle(a, b) => Some(!bv_bits_slt(
+            &eval_bv_term(b, bv, boolean)?,
+            &eval_bv_term(a, bv, boolean)?,
+        )),
+        BvBool::Sgt(a, b) => Some(bv_bits_slt(
+            &eval_bv_term(b, bv, boolean)?,
+            &eval_bv_term(a, bv, boolean)?,
+        )),
+        BvBool::Sge(a, b) => Some(!bv_bits_slt(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
         )),
         BvBool::Ite(c, t, e) => {
-            if eval_bv_bool(c, bv, boolean, script)? {
-                eval_bv_bool(t, bv, boolean, script)
+            if eval_bv_bool(c, bv, boolean)? {
+                eval_bv_bool(t, bv, boolean)
             } else {
-                eval_bv_bool(e, bv, boolean, script)
+                eval_bv_bool(e, bv, boolean)
             }
         }
     }
+}
+
+fn bv_bits_slt(a: &[bool], b: &[bool]) -> bool {
+    let mut aa = a.to_vec();
+    let mut bb = b.to_vec();
+    if let Some(msb) = aa.last_mut() {
+        *msb = !*msb;
+    }
+    if let Some(msb) = bb.last_mut() {
+        *msb = !*msb;
+    }
+    bv_bits_ult(&aa, &bb)
 }
 
 fn bv_bits_ult(a: &[bool], b: &[bool]) -> bool {
@@ -1706,26 +1870,19 @@ fn eval_bv_term(
     term: &BvTerm,
     bv: &BTreeMap<String, Vec<bool>>,
     boolean: &BTreeMap<String, bool>,
-    script: &ParsedScript,
 ) -> Option<Vec<bool>> {
     match term {
         BvTerm::Const { bits, .. } => Some(bits.clone()),
-        BvTerm::Var { name, width } => {
-            if let Some(bits) = bv.get(name) {
-                return Some(bits.clone());
-            }
-            let _ = (width, script);
-            None
-        }
+        BvTerm::Var { name, .. } => bv.get(name).cloned(),
         BvTerm::Not(a) => Some(
-            eval_bv_term(a, bv, boolean, script)?
+            eval_bv_term(a, bv, boolean)?
                 .into_iter()
                 .map(|b| !b)
                 .collect(),
         ),
         BvTerm::And(a, b) => bv_zip(
-            eval_bv_term(a, bv, boolean, script)?,
-            eval_bv_term(b, bv, boolean, script)?,
+            eval_bv_term(a, bv, boolean)?,
+            eval_bv_term(b, bv, boolean)?,
             |x, y| x & y,
         ),
         BvTerm::Or(a, b) => bv_zip(
