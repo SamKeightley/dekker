@@ -2752,6 +2752,335 @@ void C23hEmitPreambleTextAndArena(Arena outBuf) {
 
     C23hEmitLn(
         outBuf,
+        "        if (start > 0u) { dk_assert(memchr(s, '\\0', (size_t)start) == NULL, \"Text.InternSlice start out of bounds\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        if (len > 0u) { dk_assert(memchr(s + start, '\\0', (size_t)len) == NULL, \"Text.InternSlice range out of bounds\"); }",
+    );
+
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(
+        outBuf,
+        "    const char *p = s + start; const uint64_t h = dk_text_hash(p, len); const uint32_t mask = t->table_cap - 1u; uint32_t idx = (uint32_t)(h & mask);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    for (uint32_t pr = 0u; pr < t->table_cap; pr++) { uint32_t cur = t->table[idx]; if (cur == 0u) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        dk_assert(t->count < t->entry_cap && (uint64_t)t->byte_used + (uint64_t)len + 1ULL <= (uint64_t)t->byte_cap, \"Text cap\");",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        uint32_t off = t->byte_used; if (len > 0u) { memcpy(t->bytes + off, p, (size_t)len); } t->bytes[off + len] = '\\0'; t->byte_used = off + len + 1u;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        uint32_t sl = t->count; t->offsets[sl] = off; t->lens[sl] = len; t->hashes[sl] = h; t->count = sl + 1u; t->table[idx] = t->count; return t->count;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    } uint32_t sl = cur - 1u; if (t->hashes[sl] == h && t->lens[sl] == len && (len == 0u || memcmp(t->bytes + t->offsets[sl], p, len) == 0)) { return cur; } idx = (idx + 1u) & mask; }",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(false, \"Text hash table full\"); return 0u;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkTextId dk_text_intern(DkTextPool *t, const char *s) { return dk_text_intern_slice(t, s, 0u, s ? (uint32_t)strlen(s) : 0u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_text_get(const DkTextPool *t, DkTextId id) { return (id == 0u || id > t->count) ? \"\" : t->bytes + t->offsets[id - 1u]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_text_len(const DkTextPool *t, DkTextId id) { return (id == 0u || id > t->count) ? 0u : t->lens[id - 1u]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_text_free(DkTextPool *t) { if (t && t->vm_base) { dk_vm_release(t->vm_base, t->vm_total_bytes); memset(t, 0, sizeof(*t)); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_arena_init(DkScratchArena *a, size_t bytes) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (!a) { return false; } memset(a, 0, sizeof(*a)); const size_t gran = dk_os_page_granularity();",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (gran == 0u || gran > (size_t)UINT32_MAX / 8u || bytes > (size_t)UINT32_MAX - gran * 4u) { return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t req = bytes == 0u ? gran : (bytes < 64u ? 64u : bytes); const size_t dsz = dk_align_up(req, gran); const size_t csz = dk_align_up(dsz + 1u, gran);",
+    );
+
+    C23hEmitLn(outBuf, "    if (dsz == 0u || csz <= dsz) { return false; }");
+    C23hEmitLn(
+        outBuf,
+        "    const size_t tot = gran + csz + gran; uint8_t *base = (uint8_t *)dk_vm_reserve(tot); if (!base) { return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (!dk_vm_commit(base + gran, csz)) { dk_vm_release(base, tot); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    a->vm_base = base; a->vm_total_bytes = tot; a->data = base + gran; a->capacity = (uint32_t)dsz; a->used = 0u; return true;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_arena_alloc_bytes(DkScratchArena *a, uint32_t n) { dk_assert(a != NULL && a->data != NULL, \"Arena null\"); uint64_t off = ((uint64_t)a->used + 7ULL) & ~7ULL; dk_assert(off <= (uint64_t)a->capacity && (uint64_t)n <= (uint64_t)a->capacity - off, \"Arena cap\"); a->used = (uint32_t)(off + (uint64_t)n); return (uint32_t)off; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_arena_push_u64(DkScratchArena *a, uint64_t val) { uint32_t off = dk_arena_alloc_bytes(a, (uint32_t)sizeof(uint64_t)); memcpy(a->data + off, &val, sizeof(uint64_t)); return off / (uint32_t)sizeof(uint64_t); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_arena_get_u64(const DkScratchArena *a, uint32_t idx) { dk_assert(a != NULL && a->data != NULL, \"Arena.GetU64 null arena\"); uint64_t off = (uint64_t)idx * (uint64_t)sizeof(uint64_t); dk_assert(off <= (uint64_t)a->used && (uint64_t)sizeof(uint64_t) <= (uint64_t)a->used - off, \"Arena.GetU64 out of bounds\"); uint64_t val = 0u; memcpy(&val, a->data + (size_t)off, sizeof(uint64_t)); return val; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_arena_mark(const DkScratchArena *a) { dk_assert(a != NULL && a->data != NULL, \"Arena.Mark null arena\"); return a->used; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_restore(DkScratchArena *a, uint32_t mark) { dk_assert(a != NULL && a->data != NULL, \"Arena.Restore null arena\"); dk_assert(mark <= a->used, \"Arena.Restore mark exceeds current arena offset\"); a->used = mark; a->data[a->used] = '\\0'; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_reset(DkScratchArena *a) { if (a) { a->used = 0u; if (a->data) { a->data[0] = '\\0'; } } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_free(DkScratchArena *a) { if (a && a->vm_base) { dk_vm_release(a->vm_base, a->vm_total_bytes); memset(a, 0, sizeof(*a)); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_arena_byte_at(const DkScratchArena *a, uint32_t idx) { return (!a || !a->data || idx >= a->used) ? 0u : a->data[idx]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_set_byte(DkScratchArena *a, uint32_t idx, uint8_t b) { dk_assert(a && a->data && idx < a->used, \"Arena.SetByte OOB\"); a->data[idx] = b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_byte(DkScratchArena *a, uint8_t b) { dk_assert(a != NULL && a->data != NULL && a->used < a->capacity, \"Arena cap\"); a->data[a->used++] = b; a->data[a->used] = '\\0'; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_char(DkScratchArena *a, uint8_t ch) { dk_arena_append_byte(a, ch); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_str(DkScratchArena *a, const char *s) { if (!s) { return; } dk_assert(a != NULL && a->data != NULL && a->used <= a->capacity, \"Arena null\"); size_t n = strlen(s); dk_assert(n <= (size_t)(a->capacity - a->used), \"Arena cap\"); if (n > 0u) { memcpy(a->data + a->used, s, n); a->used += (uint32_t)n; } a->data[a->used] = '\\0'; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_u64(DkScratchArena *a, uint64_t val) { char b[32]; if (snprintf(b, sizeof(b), \"%\" PRIu64, val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_i64(DkScratchArena *a, int64_t val) { char b[32]; if (snprintf(b, sizeof(b), \"%\" PRId64, val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_f32(DkScratchArena *a, float val) { char b[64]; if (snprintf(b, sizeof(b), \"%.7g\", (double)val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_f64(DkScratchArena *a, double val) { char b[64]; if (snprintf(b, sizeof(b), \"%.15g\", val) > 0) { dk_arena_append_str(a, b); } }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_arena_append_bool(DkScratchArena *a, bool val) { dk_arena_append_str(a, val ? \"true\" : \"false\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_arena_format_finish(DkScratchArena *a, uint32_t mark) { dk_assert(a != NULL && a->data != NULL && mark <= a->used && a->used < a->capacity, \"Arena.Format capacity exceeded\"); a->data[a->used] = '\\0'; a->used += 1u; a->data[a->used] = '\\0'; return (const char *)(a->data + mark); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_arena_finish_str(DkScratchArena *a, uint32_t mark) { return dk_arena_format_finish(a, mark); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_arena_as_str(DkScratchArena *a) { if (!a || !a->data) { return \"\"; } dk_assert(a->used <= a->capacity, \"Arena.AsStr corrupted used\"); a->data[a->used] = '\\0'; return (const char *)a->data; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleIoAndPrint(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_str_len(const char *s) { return s ? (uint32_t)strlen(s) : 0u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_str_byte_at(const char *s, uint32_t idx) { if (!s) { return 0u; } if (idx > 0u && memchr(s, '\\0', (size_t)idx) != NULL) { return 0u; } return (uint8_t)s[idx]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_str_eq(const char *a, const char *b) { return (!a || !b) ? (a == b) : (strcmp(a, b) == 0); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_str(const char *s) { printf(\"%s\\n\", s ? s : \"\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_bool(bool v) { printf(\"%s\\n\", v ? \"true\" : \"false\"); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_u64(uint64_t v) { printf(\"%\" PRIu64 \"\\n\", v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_i64(int64_t v) { printf(\"%\" PRId64 \"\\n\", v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_f32(float v) { printf(\"%.7g\\n\", (double)v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_f64(double v) { printf(\"%.15g\\n\", v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_print_char(uint8_t v) { printf(\"%c\\n\", (int)v); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_fs_read_file(const char *path, DkScratchArena *a) { if (!path || !a || !a->data || a->capacity < 2u) { return false; } FILE *fp = fopen(path, \"rb\"); if (!fp) { return false; } a->used = 0u; size_t mr = (size_t)(a->capacity - 1u); size_t n = fread(a->data, 1u, mr, fp); bool ok = (ferror(fp) == 0); if (ok && n == mr) { int extra = fgetc(fp); ok = (extra == EOF) && (ferror(fp) == 0); } fclose(fp); a->data[n] = '\\0'; a->used = (uint32_t)n; return ok; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_fs_write_file(const char *path, const char *c) { if (!path || !c) { return false; } FILE *fp = fopen(path, \"wb\"); if (!fp) { return false; } size_t n = strlen(c); size_t w = n > 0u ? fwrite(c, 1u, n, fp) : 0u; fclose(fp); return w == n; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_fs_write_arena(const char *path, const DkScratchArena *a) { if (!path || !a || !a->data) { return false; } FILE *fp = fopen(path, \"wb\"); if (!fp) { return false; } size_t n = (size_t)a->used; size_t w = n > 0u ? fwrite(a->data, 1u, n, fp) : 0u; fclose(fp); return w == n; }",
+    );
+
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static int dk_cli_argc = 0;");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static char **dk_cli_argv = NULL;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_cli_arg_count(void) { return dk_cli_argc > 0 ? (uint32_t)dk_cli_argc : 0u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const char *dk_cli_arg_at(uint32_t idx) { return (idx < dk_cli_arg_count()) ? dk_cli_argv[idx] : \"\"; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleBody(C23hHeaderFlags fl, in C23hOpts opts, Arena outBuf) {
+    C23hEmitIncludesCore(fl, opts, outBuf);
+    C23hEmitLn(outBuf, "#ifndef DK_STAGE1_PREAMBLE_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_STAGE1_PREAMBLE_DEFINED");
+    C23hEmitPreambleRegionCore(outBuf);
+    C23hEmitPreambleTextAndArena(outBuf);
+    C23hEmitPreambleIoAndPrint(outBuf);
+    C23hEmitArithHelpers(outBuf);
+    C23hEmitProvenUncheckedHelpers(outBuf);
+    C23hEmitLn(outBuf, "#endif /* DK_STAGE1_PREAMBLE_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+pub void C23hEmitHeaderIncludes(
+    in Decls decls,
+    in Members members,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    in Text text,
+    Arena outBuf,
+) {
+    var fl = C23hScanHeaderFlagsBase(decls, members, attrs, typeNodes, text);
+    if (fl.NeedPar == 0 && C23hScanParInStmtsAndExprs(stmts, exprs, text) == 1) {
+        fl.NeedPar = 1;
+    }
+    C23hEmitIncludesCore(fl, opts, outBuf);
+}
+
+pub void C23hEmitPreambleEx(
+    in Decls decls,
+    in Members members,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    in Text text,
+    Arena outBuf,
+) {
+    var fl = C23hScanHeaderFlagsBase(decls, members, attrs, typeNodes, text);
+    if (fl.NeedPar == 0 && C23hScanParInStmtsAndExprs(stmts, exprs, text) == 1) {
+        fl.NeedPar = 1;
+    }
+    C23hEmitPreambleBody(fl, opts, outBuf);
 }
 
 pub void C23hEmitPreamble(
