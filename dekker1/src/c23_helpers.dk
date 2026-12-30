@@ -3678,6 +3678,336 @@ TextId C23hExtractInitRegionSym(in Exprs exprs, in Text text, u32 initExpr) {
             return be.Sym;
         }
         if (be.Tag == ExprsTag.Field) {
+            return be.FieldName;
+        }
+    }
+    return 0;
+}
+
+// Classifies a receiver variable name against target region `regName`:
+// 0=unknown (fail closed -> may target regName), 1=matches regName, 2=proven exclusively other region(s)
+u32 C23hClassifyReceiverVar(
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    TextId recvSym,
+    str regName,
+) {
+    str recvStr = text.Get(recvSym);
+    if (C23hStrEqOrTail(regName, recvStr)) {
+        return 1;
+    }
+    if (C23hIsAnyDeclaredRegion(decls, text, recvStr)) {
+        return 2;
+    }
+    bool sawOther = false;
+    u32 sIdx = 0;
+    while (sIdx < stmts.LiveCount) {
+        if (stmts.TryGetAt(sIdx, out var s)) {
+            if (s.Tag == StmtsTag.VarDecl && s.VarName == recvSym) {
+                if (s.VarType != 0) {
+                    str vt = text.Get(s.VarType);
+                    if (C23hStrEqOrTail(regName, vt)) {
+                        return 1;
+                    }
+                    if (C23hIsAnyDeclaredRegion(decls, text, vt)) {
+                        sawOther = true;
+                    }
+                }
+                TextId initReg = C23hExtractInitRegionSym(exprs, text, s.InitExpr);
+                if (initReg != 0) {
+                    str irStr = text.Get(initReg);
+                    if (C23hStrEqOrTail(regName, irStr)) {
+                        return 1;
+                    }
+                    if (C23hIsAnyDeclaredRegion(decls, text, irStr)) {
+                        sawOther = true;
+                    }
+                }
+            }
+        }
+        sIdx = AddU32(sIdx, 1);
+    }
+    if (sawOther) {
+        return 2;
+    }
+    return 0;
+}
+
+bool C23hRegionDisqualifiedByAttrs(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "Frame")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "StrictEpoch")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Snapshot")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "PageFlip")
+    ) {
+        return true;
+    }
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "OwnedIsland")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "AppendDelta")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Persistent")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "SharedMem")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "SharedCap")
+    ) {
+        return true;
+    }
+    return C23hRegionHasCascadeCol(decls, members, attrs, text, regDeclSlot);
+}
+
+pub bool C23hIsRegionAutoMonotonic(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (regDeclSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return false;
+    }
+    if (rd.Tag != DeclsTag.RegionDecl) {
+        return false;
+    }
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "Monotonic")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Interned")
+    ) {
+        return true;
+    }
+    if (C23hRegionDisqualifiedByAttrs(decls, members, attrs, text, regDeclSlot)) {
+        return false;
+    }
+    str regName = text.Get(rd.Name);
+    u32 eIdx = 0;
+    while (eIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(eIdx, out var e)) {
+            if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (
+                        ce.Tag == ExprsTag.Field
+                        && C23hIsDestructiveMethod(text.Get(ce.FieldName))
+                    ) {
+                        if (ce.BaseExpr == u32.MaxValue) {
+                            return false;
+                        }
+                        if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                            if (be.Tag == ExprsTag.Ident) {
+                                u32 cls = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.Sym,
+                                    regName,
+                                );
+
+                                if (cls != 2) {
+                                    return false;
+                                }
+                            } else if (be.Tag == ExprsTag.Field) {
+                                u32 cls2 = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.FieldName,
+                                    regName,
+                                );
+
+                                if (cls2 != 2) {
+                                    return false;
+                                }
+                            } else {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
+                    } else if (
+                        ce.Tag == ExprsTag.Ident
+                        && C23hIsDestructiveMethod(text.Get(ce.Sym))
+                    ) {
+                        // Unqualified destructive call (e.g. inside `implement` block): check first arg if present
+                        if (e.ArgFirst != u32.MaxValue) {
+                            if (args.TryGetAt(e.ArgFirst, out var a0)) {
+                                if (a0.ExprSlot != u32.MaxValue) {
+                                    if (exprs.TryGetAt(a0.ExprSlot, out var ae0)) {
+                                        if (ae0.Tag == ExprsTag.Ident) {
+                                            u32 clsA = C23hClassifyReceiverVar(
+                                                decls,
+                                                stmts,
+                                                exprs,
+                                                text,
+                                                ae0.Sym,
+                                                regName,
+                                            );
+
+                                            if (clsA == 2) {
+                                                eIdx = AddU32(eIdx, 1);
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        eIdx = AddU32(eIdx, 1);
+    }
+    return true;
+}
+
+pub bool C23hIsRegionAutoMonotonicWithParams(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (regDeclSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return false;
+    }
+    if (rd.Tag != DeclsTag.RegionDecl) {
+        return false;
+    }
+    if (
+        C23hHasRegionAttr(attrs, text, regDeclSlot, "Monotonic")
+        || C23hHasRegionAttr(attrs, text, regDeclSlot, "Interned")
+    ) {
+        return true;
+    }
+    if (C23hRegionDisqualifiedByAttrs(decls, members, attrs, text, regDeclSlot)) {
+        return false;
+    }
+    str regName = text.Get(rd.Name);
+    u32 eIdx = 0;
+    while (eIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(eIdx, out var e)) {
+            if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (
+                        ce.Tag == ExprsTag.Field
+                        && C23hIsDestructiveMethod(text.Get(ce.FieldName))
+                    ) {
+                        if (ce.BaseExpr == u32.MaxValue) {
+                            return false;
+                        }
+                        if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                            if (be.Tag == ExprsTag.Ident) {
+                                u32 cls = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.Sym,
+                                    regName,
+                                );
+
+                                if (cls == 1) {
+                                    return false;
+                                }
+                                if (cls == 0) {
+                                    // Check function parameters before failing closed
+                                    bool matchedOtherParam = false;
+                                    u32 pIdx = 0;
+                                    while (pIdx < params.LiveCount) {
+                                        if (params.TryGetAt(pIdx, out var p)) {
+                                            if (p.Name == be.Sym) {
+                                                str pt = text.Get(p.TypeName);
+                                                if (C23hStrEqOrTail(regName, pt)) {
+                                                    return false;
+                                                }
+                                                if (C23hIsAnyDeclaredRegion(decls, text, pt)) {
+                                                    matchedOtherParam = true;
+                                                } else {
+                                                    return false;
+                                                }
+                                            }
+                                        }
+                                        pIdx = AddU32(pIdx, 1);
+                                    }
+                                    if (!matchedOtherParam) {
+                                        return false;
+                                    }
+                                }
+                            } else if (be.Tag == ExprsTag.Field) {
+                                u32 clsF = C23hClassifyReceiverVar(
+                                    decls,
+                                    stmts,
+                                    exprs,
+                                    text,
+                                    be.FieldName,
+                                    regName,
+                                );
+
+                                if (clsF != 2) {
+                                    return false;
+                                }
+                            } else {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
+                    } else if (
+                        ce.Tag == ExprsTag.Ident
+                        && C23hIsDestructiveMethod(text.Get(ce.Sym))
+                    ) {
+                        if (e.ArgFirst != u32.MaxValue) {
+                            if (args.TryGetAt(e.ArgFirst, out var a0)) {
+                                if (a0.ExprSlot != u32.MaxValue) {
+                                    if (exprs.TryGetAt(a0.ExprSlot, out var ae0)) {
+                                        if (ae0.Tag == ExprsTag.Ident) {
+                                            u32 clsA2 = C23hClassifyReceiverVar(
+                                                decls,
+                                                stmts,
+                                                exprs,
+                                                text,
+                                                ae0.Sym,
+                                                regName,
+                                            );
+
+                                            if (clsA2 == 2) {
+                                                eIdx = AddU32(eIdx, 1);
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        eIdx = AddU32(eIdx, 1);
+    }
+    return true;
 }
 
 pub u32 C23hParseInterpExprSnippet(
@@ -3694,9 +4024,22 @@ pub u32 C23hParseInterpExprSnippet(
     TypeNodes typeNodes,
     Contracts contracts,
 ) {
+    u32 snipLen = StrLen(snippet);
+    if (snipLen == 0 || decls.LiveCount == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    using var wrapBuf = Arena.Scratch(16.KB);
+    C23hPushStr(wrapBuf, "void _() { var _v = ");
+    C23hPushStr(wrapBuf, snippet);
+    C23hPushStr(wrapBuf, "; }");
+
     using var tmpToks = Tokens.Init();
     using var tmpDiags = Diagnostics.Init();
-    var ls = LexSourceWithDiagnostics(snippet, text, tmpToks, tmpDiags);
+    using var tmpDecls = Decls.Init();
+    var ls = LexSourceWithDiagnostics(wrapBuf.AsStr(), text, tmpToks, tmpDiags);
+    if (ls.UnknownCount > 0 || ls.TokenCount == 0) {
+        return u32.MaxValue;
+    }
     var ps = ParseTokensFull(
         tmpToks,
         ls.TokenCount,
@@ -3705,7 +4048,7 @@ pub u32 C23hParseInterpExprSnippet(
         members,
         args,
         arms,
-        decls,
+        tmpDecls,
         stmts,
         exprs,
         attrs,
@@ -3714,8 +4057,21 @@ pub u32 C23hParseInterpExprSnippet(
         tmpDiags,
     );
 
-    if (ps.ErrorCount == u32.MaxValue) {
+    if (ps.ErrorCount > 0) {
         return u32.MaxValue;
+    }
+    u32 dIdx = 0;
+    while (dIdx < tmpDecls.LiveCount) {
+        if (tmpDecls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.BodyFirst != u32.MaxValue) {
+                if (stmts.TryGetAt(d.BodyFirst, out var vs)) {
+                    if (vs.Tag == StmtsTag.VarDecl) {
+                        return vs.InitExpr;
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
     }
     return u32.MaxValue;
 }
