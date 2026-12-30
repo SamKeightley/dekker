@@ -10324,239 +10324,46 @@ void SssaWalkLoop(
                     if (st.TryGetAt(0, out var sc2)) {
                         sc2.InContract = prevInC;
                     }
-
-                    using var stDesc = Arena.Scratch(1.KB);
-                    SmtcPushStr(stDesc, "loop invariant `");
-                    SmtcPushStr(stDesc, text.Get(lc.RawText));
-                    SmtcPushStr(stDesc, "` is preserved by loop body");
-
-                    u32 fCount = SssaGetFactCount(st);
-                    bool fastOk = SssaFactsEntailExactBool(terms, facts, fCount, invStep);
-                    SssaEmitLiaVc(
-                        decls,
-                        params,
-                        members,
-                        typeNodes,
-                        st,
-                        terms,
-                        ssaDecls,
-                        facts,
-                        SssaMkNot(terms, invStep),
-                        fastOk,
-                        u32.MaxValue,
-                        "loop_invariant_step",
-                        stDesc.AsStr(),
-                        lc.ExprSlot,
-                        stmtSlot,
-                        u32.MaxValue,
-                        0,
-                        0,
-                        "loop invariant is not preserved by loop body",
-                        opts,
-                        text,
-                        obs,
-                        scratchModel,
-                    );
+                    SssaPushFactFlattened(terms, st, vars, facts, invExit, 1, 0);
                 }
             }
-
             li = AddU32(li, 1);
         }
 
-        if (decCount > 0) {
-            u32 lexDecrease = SssaMkBool(terms, false);
-            u32 eqPrefix = SssaMkBool(terms, true);
-            TextId decRaw2 = 0;
-            u32 decFirstExpr2 = u32.MaxValue;
-            li = savedLtc;
-            while (li < curLtc) {
-                if (loopCtcs.TryGetAt(li, out var lc)) {
-                    if ((lc.Kind == 3 || lc.Kind == 7) && lc.ExprSlot != u32.MaxValue) {
-                        if (lc.Kind == 3 && decRaw2 == 0) {
-                            decRaw2 = lc.RawText;
-                            decFirstExpr2 = lc.ExprSlot;
-                        }
-                        u32 preT = lc.PreTerm;
-                        u32 prevInC = 0;
-                        if (st.TryGetAt(0, out var sc1)) {
-                            prevInC = sc1.InContract;
-                            sc1.InContract = 1;
-                        }
-                        SssaIncGhostDepth(st);
-                        u32 postT = SssaLowerExpr(
-                            decls,
-                            params,
-                            members,
-                            args,
-                            arms,
-                            stmts,
-                            exprs,
-                            typeNodes,
-                            contracts,
-                            fnEffects,
-                            st,
-                            terms,
-                            ssaDecls,
-                            vars,
-                            facts,
-                            deltas,
-                            pureCalls,
-                            subst,
-                            opts,
-                            text,
-                            obs,
-                            scratchModel,
-                            lc.ExprSlot,
-                            SssaUnknownType(),
-                            AddU32(depth, 1),
-                        );
-
-                        SssaDecGhostDepth(st);
-                        if (st.TryGetAt(0, out var sc2)) {
-                            sc2.InContract = prevInC;
-                        }
-                        u32 ltCur = SssaMkBin(terms, 8, postT, preT);
-                        u32 branchOk = SssaMkBin(terms, 12, eqPrefix, ltCur);
-                        lexDecrease = SssaMkBin(terms, 13, lexDecrease, branchOk);
-                        u32 eqCur = SssaMkBin(terms, 6, postT, preT);
-                        eqPrefix = SssaMkBin(terms, 12, eqPrefix, eqCur);
-                    }
-                }
-                li = AddU32(li, 1);
-            }
-
-            using var decDesc = Arena.Scratch(1.KB);
-            SmtcPushStr(decDesc, "loop measure `decreases(");
-            SmtcPushStr(decDesc, text.Get(decRaw2));
-            SmtcPushStr(decDesc, ")` strictly decreases");
-
-            SssaEmitLiaVc(
+        // If loop has condition and no `break`, post-loop exit satisfies `!cond`
+        if (condExpr != u32.MaxValue) {
+            SssaIncGhostDepth(st);
+            u32 condExit = SssaLowerExpr(
                 decls,
                 params,
                 members,
+                args,
+                arms,
+                stmts,
+                exprs,
                 typeNodes,
+                contracts,
+                fnEffects,
                 st,
                 terms,
                 ssaDecls,
+                vars,
                 facts,
-                SssaMkNot(terms, lexDecrease),
-                false,
-                u32.MaxValue,
-                "loop_decreases_step",
-                decDesc.AsStr(),
-                decFirstExpr2,
-                stmtSlot,
-                u32.MaxValue,
-                0,
-                0,
-                "loop decreases measure does not strictly decrease",
+                deltas,
+                pureCalls,
+                subst,
                 opts,
                 text,
                 obs,
                 scratchModel,
+                condExpr,
+                SssaBoolType(text),
+                AddU32(depth, 1),
             );
+
+            SssaDecGhostDepth(st);
+            SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, condExit), 1, 0);
         }
-    }
-
-    // 9. Post-loop exit state: restore scope, havoc modified outer vars, assume invariants && !cond
-    SssaSetVarCount(st, outerVars);
-    SssaSetFactCount(st, savedFacts);
-    if (st.TryGetAt(0, out var sExit)) {
-        sExit.Terminated = 0;
-        sExit.BreakHit = 0;
-        sExit.ContHit = 0;
-    }
-
-    mi = savedMod;
-    while (mi < endMod) {
-        if (modVars.TryGetAt(mi, out var mv)) {
-            SssaBumpVar(st, vars, ssaDecls, text, mv.VarIdx, u32.MaxValue);
-        }
-        mi = AddU32(mi, 1);
-    }
-
-    // Assume all invariants at post-loop exit
-    li = savedLtc;
-    while (li < curLtc) {
-        if (loopCtcs.TryGetAt(li, out var lc)) {
-            if (lc.Kind == 2 && lc.ExprSlot != u32.MaxValue) {
-                u32 prevInC = 0;
-                if (st.TryGetAt(0, out var sc1)) {
-                    prevInC = sc1.InContract;
-                    sc1.InContract = 1;
-                }
-                SssaIncGhostDepth(st);
-                u32 invExit = SssaLowerExpr(
-                    decls,
-                    params,
-                    members,
-                    args,
-                    arms,
-                    stmts,
-                    exprs,
-                    typeNodes,
-                    contracts,
-                    fnEffects,
-                    st,
-                    terms,
-                    ssaDecls,
-                    vars,
-                    facts,
-                    deltas,
-                    pureCalls,
-                    subst,
-                    opts,
-                    text,
-                    obs,
-                    scratchModel,
-                    lc.ExprSlot,
-                    SssaBoolType(text),
-                    AddU32(depth, 1),
-                );
-
-                SssaDecGhostDepth(st);
-                if (st.TryGetAt(0, out var sc2)) {
-                    sc2.InContract = prevInC;
-                }
-                SssaPushFactFlattened(terms, st, vars, facts, invExit, 1, 0);
-            }
-        }
-        li = AddU32(li, 1);
-    }
-
-    // If loop has condition and no `break`, post-loop exit satisfies `!cond`
-    if (condExpr != u32.MaxValue && !SssaBodyHasBreak(arms, stmts, bodyFirst, 0)) {
-        SssaIncGhostDepth(st);
-        u32 condExit = SssaLowerExpr(
-            decls,
-            params,
-            members,
-            args,
-            arms,
-            stmts,
-            exprs,
-            typeNodes,
-            contracts,
-            fnEffects,
-            st,
-            terms,
-            ssaDecls,
-            vars,
-            facts,
-            deltas,
-            pureCalls,
-            subst,
-            opts,
-            text,
-            obs,
-            scratchModel,
-            condExpr,
-            SssaBoolType(text),
-            AddU32(depth, 1),
-        );
-
-        SssaDecGhostDepth(st);
-        SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, condExit), 1, 0);
     }
 
     // Pop loop scratch stacks
@@ -10592,6 +10399,7 @@ void SssaWalkRangeFor(
     SssaSubst subst,
     SssaModVars modVars,
     SssaLoopContracts loopCtcs,
+    SssaLoopCtx loopCtx,
     SmtcOptions opts,
     Text text,
     SmtcObligations obs,
@@ -10697,7 +10505,23 @@ void SssaWalkRangeFor(
     if (st.TryGetAt(0, out var sm0)) {
         savedMod = sm0.ModCount;
     }
-    SssaScanModStmts(arms, stmts, exprs, st, vars, modVars, savedMod, outerVars, bodyFirst, 0);
+    SssaScanModStmts(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        st,
+        vars,
+        modVars,
+        text,
+        savedMod,
+        outerVars,
+        bodyFirst,
+        0,
+    );
+
     u32 endMod = 0;
     if (st.TryGetAt(0, out var sm1)) {
         endMod = sm1.ModCount;
@@ -10761,6 +10585,7 @@ void SssaWalkRangeFor(
         }
     }
 
+    SssaPushLoopCtx(st, loopCtx, stmtSlot, u32.MaxValue, 0, 0, 0, 0);
     SssaWalkStmts(
         decls,
         params,
@@ -10783,6 +10608,7 @@ void SssaWalkRangeFor(
         subst,
         modVars,
         loopCtcs,
+        loopCtx,
         opts,
         text,
         obs,
@@ -10790,6 +10616,8 @@ void SssaWalkRangeFor(
         bodyFirst,
         AddU32(depth, 1),
     );
+
+    SssaPopLoopCtx(st, loopCtx);
 
     SssaSetVarCount(st, outerVars);
     SssaSetFactCount(st, savedFacts);
@@ -10834,6 +10662,7 @@ void SssaWalkStmt(
     SssaSubst subst,
     SssaModVars modVars,
     SssaLoopContracts loopCtcs,
+    SssaLoopCtx loopCtx,
     SmtcOptions opts,
     Text text,
     SmtcObligations obs,
@@ -10875,6 +10704,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11185,6 +11015,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11197,11 +11028,14 @@ void SssaWalkStmt(
         u32 thenSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
         u32 thenSnapEnd = SssaGetSnapTop(st);
 
-        // Restore pre-if state for else-branch
+        // Restore pre-if state for else-branch (fail-closed havoc on snapshot overflow)
         SssaSetVarCount(st, outerVars);
         SssaSetFactCount(st, outerFacts);
         SssaSetDeltaCount(st, outerDeltas);
         SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+        if (SssaGetSnapOverflow(st) != 0) {
+            SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+        }
         if (st.TryGetAt(0, out var sR1)) {
             sR1.Terminated = 0;
             sR1.BreakHit = 0;
@@ -11235,6 +11069,7 @@ void SssaWalkStmt(
                 subst,
                 modVars,
                 loopCtcs,
+                loopCtx,
                 opts,
                 text,
                 obs,
@@ -11251,6 +11086,9 @@ void SssaWalkStmt(
             SssaSetFactCount(st, outerFacts);
             SssaSetDeltaCount(st, outerDeltas);
             SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+            if (SssaGetSnapOverflow(st) != 0) {
+                SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+            }
             if (st.TryGetAt(0, out var sR2)) {
                 sR2.Terminated = 0;
                 sR2.BreakHit = 0;
@@ -11258,9 +11096,16 @@ void SssaWalkStmt(
             }
         }
 
-        // Join control-flow outcomes
+        // Join control-flow outcomes (fail-closed havoc on snapshot overflow)
         if (thenTerm == 1 && elseTerm == 1) {
             SssaSetTerminated(st, 1);
+        } else if (SssaGetSnapOverflow(st) != 0) {
+            SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+            if (thenTerm == 1 && elseTerm == 0) {
+                SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, condT), 1, 0);
+            } else if (thenTerm == 0 && elseTerm == 1) {
+                SssaPushFactFlattened(terms, st, vars, facts, condT, 1, 0);
+            }
         } else if (thenTerm == 1 && elseTerm == 0) {
             SssaRestoreSnapshot(snaps, vars, deltas, elseSnapStart, elseSnapEnd);
             SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, condT), 1, 0);
@@ -11334,12 +11179,16 @@ void SssaWalkStmt(
                 break;
             }
             SssaScanModStmts(
+                decls,
+                params,
+                args,
                 arms,
                 stmts,
                 exprs,
                 st,
                 vars,
                 modVars,
+                text,
                 savedMod,
                 outerVars,
                 arm.BodyFirst,
@@ -11424,6 +11273,7 @@ void SssaWalkStmt(
                 subst,
                 modVars,
                 loopCtcs,
+                loopCtx,
                 opts,
                 text,
                 obs,
@@ -11436,6 +11286,9 @@ void SssaWalkStmt(
             SssaSetFactCount(st, outerFacts);
             SssaSetDeltaCount(st, outerDeltas);
             SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+            if (SssaGetSnapOverflow(st) != 0) {
+                SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+            }
             if (st.TryGetAt(0, out var sRs)) {
                 sRs.Terminated = 0;
                 sRs.BreakHit = 0;
@@ -11446,6 +11299,9 @@ void SssaWalkStmt(
         }
 
         // Havoc any outer vars modified inside switch arms
+        if (SssaGetSnapOverflow(st) != 0) {
+            SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+        }
         u32 endMod = 0;
         if (st.TryGetAt(0, out var sm1)) {
             endMod = sm1.ModCount;
@@ -11487,6 +11343,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11526,6 +11383,7 @@ void SssaWalkStmt(
                 subst,
                 modVars,
                 loopCtcs,
+                loopCtx,
                 opts,
                 text,
                 obs,
@@ -11557,6 +11415,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11596,6 +11455,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11671,6 +11531,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11797,6 +11658,15 @@ void SssaWalkStmt(
     }
 
     if (s.Tag == StmtsTag.BreakStmt) {
+        u32 lDepth = 0;
+        if (st.TryGetAt(0, out var sb0)) {
+            lDepth = sb0.LoopCtxDepth;
+        }
+        if (lDepth > 0 && lDepth <= 32) {
+            if (loopCtx.TryGetAt(SubU32(lDepth, 1), out var lctxB)) {
+                lctxB.SawBreak = 1;
+            }
+        }
         if (st.TryGetAt(0, out var sb)) {
             sb.Terminated = 1;
             sb.BreakHit = 1;
