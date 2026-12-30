@@ -29596,6 +29596,121 @@ void C23fEmitOneStructDef(
     C23hEmitLn(outBuf, "");
 }
 
+bool C23fIsPendingStructName(
+    in Decls decls,
+    in C23hMonoSpecs monoSpecs,
+    in Arena seenStructs,
+    Text text,
+    str candName,
+) {
+    if (StrLen(candName) == 0 || C23fArenaContainsLine(seenStructs, candName)) {
+        return false;
+    }
+    if (C23fFindMonoBySpecName(monoSpecs, text, 1, candName) != u32.MaxValue) {
+        return true;
+    }
+    u32 sSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, candName);
+    if (sSlot != u32.MaxValue) {
+        if (decls.TryGetAt(sSlot, out var sd)) {
+            if (sd.GenericFirst == u32.MaxValue && (sd.DeclFlags & 2) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool C23fStructDepsReady(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    in Arena seenStructs,
+    u32 declSlot,
+    Text text,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return true;
+    }
+    u32 curM = d.MemberFirst;
+    while (curM != u32.MaxValue) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if ((m.MemberFlags & 2) == 0) {
+            u32 uSlot = C23fUnwrapRefinedNode(typeNodes, m.TypeSlot);
+            bool checkedNode = false;
+            if (uSlot != u32.MaxValue) {
+                if (typeNodes.TryGetAt(uSlot, out var tn)) {
+                    if (tn.Kind == 4) {
+                        str baseStr = text.Get(C23fStripName(text, 0, text.Get(tn.Name)));
+                        u32 sSlot = C23fFindDeclByKindAndName(
+                            decls,
+                            text,
+                            DeclsTag.StructDecl,
+                            baseStr,
+                        );
+
+                        if (sSlot != u32.MaxValue) {
+                            var ta = C23fResolveNodeTypeArgs(
+                                typeNodes,
+                                consts,
+                                aliases,
+                                tenv,
+                                uSlot,
+                                text,
+                            );
+
+                            u32 mIdx = C23fFindMonoSpec(monoSpecs, text, sSlot, 1, ta);
+                            TextId depSym = 0;
+                            if (mIdx != u32.MaxValue) {
+                                if (monoSpecs.TryGetAt(mIdx, out var msDep)) {
+                                    depSym = msDep.SpecName;
+                                }
+                            } else {
+                                depSym = C23fBuildMangledSpecName(aliases, text, baseStr, ta);
+                            }
+                            if (depSym != 0) {
+                                if (C23fIsPendingStructName(
+                                    decls,
+                                    monoSpecs,
+                                    seenStructs,
+                                    text,
+                                    text.Get(depSym),
+                                )) {
+                                    return false;
+                                }
+                            }
+                            checkedNode = true;
+                        }
+                    }
+                }
+            }
+            if (!checkedNode) {
+                TextId subSym = C23fSubstSym(tenv, m.TypeName);
+                if (subSym != 0) {
+                    using var resBuf = Arena.Scratch(256);
+                    C23hResolveAliasToArena(aliases, text, text.Get(subSym), resBuf);
+                    if (C23fIsPendingStructName(
+                        decls,
+                        monoSpecs,
+                        seenStructs,
+                        text,
+                        resBuf.AsStr(),
+                    )) {
+                        return false;
+                    }
+                }
+            }
+        }
+        curM = m.NextMember;
+    }
+    return true;
+}
+
 void C23fEmitAllStructs(
     in Decls decls,
     in Members members,
@@ -29609,88 +29724,87 @@ void C23fEmitAllStructs(
     using var emptyEnv = C23fTypeEnv.Init();
     using var seenStructs = Arena.Scratch(4.KB);
 
-    // 1. Concrete non-generic structs
-    u32 i = 0;
-    while (i < decls.LiveCount) {
-        if (decls.TryGetAt(i, out var d)) {
-            if (
-                d.Tag == DeclsTag.StructDecl
-                && d.GenericFirst == u32.MaxValue
-                && (d.DeclFlags & 2) == 0
-            ) {
-                str sName = text.Get(d.Name);
-                if (!C23fArenaContainsLine(seenStructs, sName)) {
-                    C23fArenaAddLine(seenStructs, sName);
-                    C23fEmitOneStructDef(
-                        decls,
-                        members,
-                        typeNodes,
-                        consts,
-                        aliases,
-                        monoSpecs,
-                        emptyEnv,
-                        i,
-                        sName,
-                        text,
-                        outBuf,
-                    );
+    // Emit concrete and monomorphized generic structs in topological dependency order
+    u32 passIdx = 0;
+    while (passIdx < 16) {
+        bool forceEmit = (passIdx == 15);
+        u32 emitted = 0;
+
+        u32 i = 0;
+        while (i < decls.LiveCount) {
+            if (decls.TryGetAt(i, out var d)) {
+                if (
+                    d.Tag == DeclsTag.StructDecl
+                    && d.GenericFirst == u32.MaxValue
+                    && (d.DeclFlags & 2) == 0
+                ) {
+                    str sName = text.Get(d.Name);
+                    if (!C23fArenaContainsLine(seenStructs, sName)) {
+                        if (
+                            forceEmit
+                            || C23fStructDepsReady(decls, members, typeNodes, consts, aliases, monoSpecs, emptyEnv, seenStructs, i, text)
+                        ) {
+                            C23fArenaAddLine(seenStructs, sName);
+                            C23fEmitOneStructDef(
+                                decls,
+                                members,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                monoSpecs,
+                                emptyEnv,
+                                i,
+                                sName,
+                                text,
+                                outBuf,
+                            );
+
+                            emitted = AddU32(emitted, 1);
+                        }
+                    }
                 }
             }
+            i = AddU32(i, 1);
         }
 
-        i = AddU32(i, 1);
-    }
-
-    // 2. Monomorphized generic structs (`monoSpecs` Kind == 1) in dependency order:
-    //    emit simpler/leaf structs first, then wrapper structs (e.g. `Pair_u32_i32` before `Wrap_Pair_u32_i32`)
-    u32 passIdx = 0;
-    while (passIdx < 2) {
         u32 mi = 0;
         while (mi < monoSpecs.LiveCount) {
             if (monoSpecs.TryGetAt(mi, out var ms)) {
                 if (ms.Kind == 1 && ms.SpecName != 0) {
                     str spName = text.Get(ms.SpecName);
-                    bool isNested = false;
-                    u32 k = 0;
-                    while (k < 4) {
-                        TextId taSym = 0;
-                        if (k == 0) {
-                            taSym = ms.TypeArg0;
-                        } else if (k == 1) {
-                            taSym = ms.TypeArg1;
-                        } else if (k == 2) {
-                            taSym = ms.TypeArg2;
-                        } else {
-                            taSym = ms.TypeArg3;
-                        }
-                        if (taSym != 0 && C23fStrContainsByte(text.Get(taSym), 95)) {
-                            isNested = true;
-                        }
-                        k = AddU32(k, 1);
-                    }
-                    bool emitThisPass = ((passIdx == 0 && !isNested) || passIdx == 1);
-                    if (emitThisPass && !C23fArenaContainsLine(seenStructs, spName)) {
-                        C23fArenaAddLine(seenStructs, spName);
+                    if (!C23fArenaContainsLine(seenStructs, spName)) {
                         using var sEnv = C23fTypeEnv.Init();
                         C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, mi, sEnv);
-                        C23fEmitOneStructDef(
-                            decls,
-                            members,
-                            typeNodes,
-                            consts,
-                            aliases,
-                            monoSpecs,
-                            sEnv,
-                            ms.DeclSlot,
-                            spName,
-                            text,
-                            outBuf,
-                        );
+                        if (
+                            forceEmit
+                            || C23fStructDepsReady(decls, members, typeNodes, consts, aliases, monoSpecs, sEnv, seenStructs, ms.DeclSlot, text)
+                        ) {
+                            C23fArenaAddLine(seenStructs, spName);
+                            C23fEmitOneStructDef(
+                                decls,
+                                members,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                monoSpecs,
+                                sEnv,
+                                ms.DeclSlot,
+                                spName,
+                                text,
+                                outBuf,
+                            );
+
+                            emitted = AddU32(emitted, 1);
+                        }
                     }
                 }
             }
-
             mi = AddU32(mi, 1);
+        }
+
+        if (emitted == 0 && !forceEmit) {
+            passIdx = 15;
+            continue;
         }
         passIdx = AddU32(passIdx, 1);
     }
@@ -30477,13 +30591,25 @@ pub void EmitC23ModuleFull(
             outBuf,
         );
 
+        bool mainIsVoid = true;
+        if (decls.TryGetAt(mainSlot, out var mainD)) {
+            if (!StrEq(text.Get(mainD.RetType), "void")) {
+                mainIsVoid = false;
+            }
+        }
         C23hEmitLn(outBuf, "int main(int argc, char **argv) {");
-        C23hEmitLn(outBuf, "    dk_g_argc = argc;");
-        C23hEmitLn(outBuf, "    dk_g_argv = argv;");
-        C23hPushStr(outBuf, "    ");
-        C23hPushStr(outBuf, mainName.AsStr());
-        C23hEmitLn(outBuf, "();");
-        C23hEmitLn(outBuf, "    return 0;");
+        C23hEmitLn(outBuf, "    dk_cli_argc = argc;");
+        C23hEmitLn(outBuf, "    dk_cli_argv = argv;");
+        if (mainIsVoid) {
+            C23hPushStr(outBuf, "    ");
+            C23hPushStr(outBuf, mainName.AsStr());
+            C23hEmitLn(outBuf, "();");
+            C23hEmitLn(outBuf, "    return 0;");
+        } else {
+            C23hPushStr(outBuf, "    return (int)");
+            C23hPushStr(outBuf, mainName.AsStr());
+            C23hEmitLn(outBuf, "();");
+        }
         C23hEmitLn(outBuf, "}");
     }
 }
