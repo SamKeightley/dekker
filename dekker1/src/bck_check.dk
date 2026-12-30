@@ -1540,6 +1540,386 @@ void BchkFormatTypeStr(
             outBuf.AppendByte(93);
         }
     } else if (t.Kind == 5) {
+        outBuf.AppendStr("Text");
+    } else if (t.Kind == 6) {
+        outBuf.AppendStr("i64");
+    } else if (t.Kind == 7) {
+        outBuf.AppendStr("f32");
+    } else if (t.Kind == 8) {
+        outBuf.AppendStr("Slice[");
+        BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
+        outBuf.AppendByte(93);
+    } else if (t.Kind == 9) {
+        outBuf.AppendStr("Columnar[");
+        BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
+        outBuf.AppendByte(93);
+    } else if (t.Kind == 10) {
+        outBuf.AppendStr("topology[");
+        outBuf.AppendStr(text.Get(t.Name));
+        outBuf.AppendByte(93);
+        if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
+            outBuf.AppendStr(" @");
+            outBuf.AppendStr(text.Get(t.BrandSym));
+        }
+    } else if (t.Kind == 11) {
+        outBuf.AppendStr("Link[");
+        outBuf.AppendStr(text.Get(t.Name));
+        if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
+            outBuf.AppendStr(" @");
+            outBuf.AppendStr(text.Get(t.BrandSym));
+        }
+        outBuf.AppendByte(93);
+    } else if (t.Kind == 12) {
+        outBuf.AppendStr("Mmio[");
+        outBuf.AppendStr(text.Get(t.Name));
+        outBuf.AppendByte(93);
+    } else if (t.Kind == 13) {
+        outBuf.AppendStr("SpscRing[");
+        BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
+        outBuf.AppendByte(93);
+    } else if (t.Kind == 14) {
+        outBuf.AppendStr("ReadFile");
+    } else if (t.Kind == 15) {
+        outBuf.AppendStr("WriteDir");
+    } else if (t.Kind == 16) {
+        outBuf.AppendStr("Lines");
+    } else if (t.Kind == 17) {
+        outBuf.AppendStr(text.Get(t.Name));
+        if (t.StateSym != 0 && StrLen(text.Get(t.StateSym)) > 0) {
+            outBuf.AppendByte(64);
+            outBuf.AppendStr(text.Get(t.StateSym));
+        } else if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
+            outBuf.AppendStr("[@");
+            outBuf.AppendStr(text.Get(t.BrandSym));
+            outBuf.AppendByte(93);
+        }
+    } else if (t.Kind == 18 || t.Kind == 21 || t.Kind == 22) {
+        outBuf.AppendStr(text.Get(t.Name));
+    } else if (t.Kind == 19) {
+        BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
+        outBuf.AppendByte(63);
+    } else if (t.Kind == 20) {
+        BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
+        outBuf.AppendStr(" ! ");
+        BchkFormatTypeStr(tyPool, units, text, t.ErrIdx, outBuf, AddU32(depth, 1));
+    } else {
+        outBuf.AppendStr("unknown");
+    }
+}
+
+// =========================================================================
+// TypeNode Resolution (`TypeNodes` -> `BchkTypePool`)
+// =========================================================================
+u32 BchkResolveTypeNode(
+    in TypeNodes typeNodes,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkVariants variants,
+    BchkAliases aliases,
+    Text text,
+    u32 tnSlot,
+    u32 depth,
+) {
+    if (tnSlot == u32.MaxValue || depth >= 32) {
+        return 0;
+    }
+    if (!typeNodes.TryGetAt(tnSlot, out var tn)) {
+        return 0;
+    }
+    u32 capQual = 0;
+    if ((tn.Flags & 1) != 0) {
+        capQual = 1;
+    } else if ((tn.Flags & 2) != 0 || (tn.Flags & 16) != 0) {
+        capQual = 2;
+    }
+    u32 isSec = 0;
+    if ((tn.Flags & 4) != 0) {
+        isSec = 1;
+    }
+
+    // Optional: `T?` / `Option[T]`
+    if (tn.Kind == 1) {
+        u32 innerT = BchkResolveTypeNode(
+            typeNodes,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            variants,
+            aliases,
+            text,
+            tn.InnerSlot,
+            AddU32(depth, 1),
+        );
+
+        u32 innerSec = isSec;
+        if (BchkTySecret(tyPool, innerT) == 1) {
+            innerSec = 1;
+        }
+        return BchkAddType(tyPool, 19, 0, tn.Name, 0, 0, 0, innerT, 0, capQual, innerSec);
+    }
+
+    // Result: `T ! E`
+    if (tn.Kind == 2) {
+        u32 okT = BchkResolveTypeNode(
+            typeNodes,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            variants,
+            aliases,
+            text,
+            tn.InnerSlot,
+            AddU32(depth, 1),
+        );
+
+        u32 errT = BchkResolveTypeNode(
+            typeNodes,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            variants,
+            aliases,
+            text,
+            tn.ErrSlot,
+            AddU32(depth, 1),
+        );
+
+        return BchkAddType(tyPool, 20, 0, tn.Name, 0, 0, 0, okT, errT, capQual, isSec);
+    }
+
+    // Link[T @G]
+    if (tn.Kind == 7) {
+        TextId targetSym = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        u32 arg0 = tn.ArgFirst;
+        if (arg0 == u32.MaxValue) {
+            arg0 = tn.InnerSlot;
+        }
+        if (arg0 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg0, out var a0)) {
+                targetSym = a0.Name;
+                if (StrLen(text.Get(brandSym)) == 0 && StrLen(text.Get(a0.UnitOrBrand)) > 0) {
+                    brandSym = a0.UnitOrBrand;
+                }
+            }
+        }
+        return BchkAddType(tyPool, 11, 0, targetSym, brandSym, 0, 0, 0, 0, capQual, isSec);
+    }
+
+    // topology[T] @G
+    if (tn.Kind == 8) {
+        TextId elemSym = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        u32 arg0 = tn.ArgFirst;
+        if (arg0 == u32.MaxValue) {
+            arg0 = tn.InnerSlot;
+        }
+        if (arg0 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg0, out var a0)) {
+                elemSym = a0.Name;
+                if (StrLen(text.Get(brandSym)) == 0 && StrLen(text.Get(a0.UnitOrBrand)) > 0) {
+                    brandSym = a0.UnitOrBrand;
+                }
+            }
+        }
+        return BchkAddType(tyPool, 10, 0, elemSym, brandSym, 0, 0, 0, 0, capQual, isSec);
+    }
+
+    // Slice[T] / Span / ROSpan
+    if (tn.Kind == 9 || tn.Kind == 11 || tn.Kind == 12) {
+        u32 arg0 = tn.ArgFirst;
+        if (arg0 == u32.MaxValue) {
+            arg0 = tn.InnerSlot;
+        }
+        u32 elemT = BchkResolveTypeNode(
+            typeNodes,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            variants,
+            aliases,
+            text,
+            arg0,
+            AddU32(depth, 1),
+        );
+
+        return BchkAddType(tyPool, 8, 0, tn.Name, 0, 0, 0, elemT, 0, capQual, isSec);
+    }
+
+    // Columnar[T, N]
+    if (tn.Kind == 10) {
+        u32 arg0 = tn.ArgFirst;
+        if (arg0 == u32.MaxValue) {
+            arg0 = tn.InnerSlot;
+        }
+        u32 elemT = BchkResolveTypeNode(
+            typeNodes,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            variants,
+            aliases,
+            text,
+            arg0,
+            AddU32(depth, 1),
+        );
+
+        return BchkAddType(tyPool, 9, 0, tn.Name, 0, 0, 0, elemT, 0, capQual, isSec);
+    }
+
+    str nameStr = text.Get(tn.Name);
+    str uobStr = text.Get(tn.UnitOrBrand);
+
+    // Mmio[Dev]
+    if (StrEq(nameStr, "Mmio")) {
+        TextId devSym = 0;
+        if (tn.ArgFirst != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.ArgFirst, out var da)) {
+                devSym = da.Name;
+            }
+        }
+        return BchkAddType(tyPool, 12, 0, devSym, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+
+    // SpscRing[T, N]
+    if (StrEq(nameStr, "SpscRing")) {
+        u32 elemT = BchkResolveTypeNode(
+            typeNodes,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            variants,
+            aliases,
+            text,
+            tn.ArgFirst,
+            AddU32(depth, 1),
+        );
+
+        return BchkAddType(tyPool, 13, 0, tn.Name, 0, 0, 0, elemT, 0, capQual, isSec);
+    }
+
+    // SealedPool / Topology alias
+    if (StrEq(nameStr, "SealedPool") || StrEq(nameStr, "Topology")) {
+        TextId elemSym = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        if (tn.ArgFirst != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.ArgFirst, out var ta)) {
+                elemSym = ta.Name;
+                if (StrLen(text.Get(brandSym)) == 0 && StrLen(text.Get(ta.UnitOrBrand)) > 0) {
+                    brandSym = ta.UnitOrBrand;
+                }
+            }
+        }
+        return BchkAddType(tyPool, 10, 0, elemSym, brandSym, 0, 0, 0, 0, capQual, isSec);
+    }
+
+    // Type alias expansion (preserving `iso`, `mut`, `secret` from alias target!)
+    u32 aliasIdx = BchkFindAlias(aliases, text, nameStr);
+    if (aliasIdx != u32.MaxValue) {
+        u32 rawSlot = u32.MaxValue;
+        u32 already = 0;
+        u32 inProg = 0;
+        if (aliases.TryGetAt(aliasIdx, out var al)) {
+            rawSlot = al.RawTypeSlot;
+            already = al.ResolvedTyIdx;
+            inProg = al.Resolving;
+        }
+        if (already == 0 && inProg == 0 && rawSlot != u32.MaxValue) {
+            if (aliases.TryGetAt(aliasIdx, out var alM)) {
+                alM.Resolving = 1;
+            }
+            already = BchkResolveTypeNode(
+                typeNodes,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                variants,
+                aliases,
+                text,
+                rawSlot,
+                AddU32(depth, 1),
+            );
+
+            if (aliases.TryGetAt(aliasIdx, out var alDone)) {
+                alDone.ResolvedTyIdx = already;
+                alDone.Resolving = 0;
+            }
+        }
+        if (already != 0) {
+            if (tyPool.TryGetAt(already, out var alTy)) {
+                u32 mergedCap = capQual;
+                if (mergedCap == 0) {
+                    mergedCap = alTy.CapQual;
+                }
+                u32 mergedSec = isSec;
+                if (alTy.IsSecret == 1) {
+                    mergedSec = 1;
+                }
+                TextId mergedState = alTy.StateSym;
+                TextId mergedBrand = alTy.BrandSym;
+                if (StrLen(uobStr) > 0) {
+                    if (BchkFindState(states, text, uobStr) != u32.MaxValue) {
+                        mergedState = tn.UnitOrBrand;
+                    } else {
+                        mergedBrand = tn.UnitOrBrand;
+                    }
+                }
+                return BchkAddType(
+                    tyPool,
+                    alTy.Kind,
+                    alTy.SubKind,
+                    alTy.Name,
+                    mergedBrand,
+                    mergedState,
+                    alTy.UnitId,
+                    alTy.InnerIdx,
+                    alTy.ErrIdx,
+                    mergedCap,
+                    mergedSec,
+                );
+            }
+        }
+
+        return 0;
+    }
+
+    // Numeric integer primitives
+    u32 intKind = BchkIntKindFromName(nameStr);
+    if (intKind != 0) {
+        u32 uId = 0;
+        if (StrLen(uobStr) > 0) {
+            uId = BchkParseUnitStr(uCur, units, text, uobStr);
+        }
+        return BchkAddType(tyPool, 3, intKind, tn.Name, 0, 0, uId, 0, 0, capQual, isSec);
+    }
+
+    // Float primitives
+    if (StrEq(nameStr, "f32") || StrEq(nameStr, "f64")) {
+        u32 bits = 32;
+        if (StrEq(nameStr, "f64")) {
+            bits = 64;
+        }
+        u32 uId = 0;
+        if (StrLen(uobStr) > 0) {
+            uId = BchkParseUnitStr(uCur, units, text, uobStr);
+        }
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
