@@ -957,3 +957,324 @@ i32 GoodRemReq(i32 a, i32 b)
     }
 }
 
+#[test]
+fn signed_bv_comparisons_and_wrapping_arithmetic_avoid_vacuous_unsat() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.SignedBvAndWrap;
+
+void NeedPos(u32 v)
+    requires(v > 0)
+{
+    return;
+}
+
+void NeedZero(u32 v)
+    requires(v == 0)
+{
+    return;
+}
+
+i32 NegateAfterSignedGeBad(i32 x) {
+    if (x >= 0) {
+        return 0;
+    }
+    return -x;
+}
+
+i32 NegateAfterSignedGeGood(i32 x) {
+    if (x >= 0 || x == i32.MinValue) {
+        return 0;
+    }
+    return -x;
+}
+
+i32 SignedAddMaxGood(i32 a)
+    requires(a >= -10 && a <= 100)
+{
+    return a + 50;
+}
+
+i32 SignedAddMaxBad(i32 a)
+    requires(a >= 0)
+{
+    return a + 1;
+}
+
+void WrapDoesNotCauseVacuousUnsat() {
+    u32 x = u32.MaxValue +% 1;
+    NeedPos(x);
+}
+
+void WrapExactZeroProves() {
+    u32 x = u32.MaxValue +% 1;
+    NeedZero(x);
+}
+
+u32 WrapDivZeroRefutes() {
+    u32 x = u32.MaxValue +% 1;
+    return 10 / x;
+}
+
+u8 SaturatingAddClampsExact() {
+    u8 s = 250 +| 10;
+    return 255 - s;
+}
+
+u8 SaturatingAddDivZeroRefutes() {
+    u8 s = 250 +| 10;
+    u8 d = 255 - s;
+    return 10 / d;
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("signed_bv.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    assert!(
+        report.obligations.iter().any(|o| {
+            o.subject == "NegateAfterSignedGeBad"
+                && o.kind == "overflow_guard"
+                && o.status == ProofStatus::Failed
+        }),
+        "signed `-x` after `if (x >= 0) return 0;` must refute at i32.MinValue"
+    );
+    assert!(
+        report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "NegateAfterSignedGeGood" && o.kind == "overflow_guard")
+            .all(|o| o.status == ProofStatus::Proven),
+        "guarded `-x` must prove"
+    );
+    assert!(
+        report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "SignedAddMaxGood" && o.kind == "overflow_guard")
+            .all(|o| o.status == ProofStatus::Proven),
+        "bounded signed addition must prove with fixed signed bv_max"
+    );
+    assert!(
+        report.obligations.iter().any(|o| {
+            o.subject == "SignedAddMaxBad"
+                && o.kind == "overflow_guard"
+                && o.status == ProofStatus::Failed
+        }),
+        "unbounded upper i32 addition must fail at i32.MaxValue"
+    );
+    assert!(
+        report.obligations.iter().any(|o| {
+            o.subject == "WrapDoesNotCauseVacuousUnsat"
+                && o.kind == "call_requires"
+                && o.status == ProofStatus::Failed
+        }),
+        "`u32.MaxValue +% 1` must wrap to 0 and NOT make downstream QF_LIA VCs vacuously UNSAT: {:?}",
+        report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "WrapDoesNotCauseVacuousUnsat")
+            .map(|o| (&o.kind, o.status, &o.smt2_script))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "WrapExactZeroProves" && o.kind == "call_requires")
+            .all(|o| o.status == ProofStatus::Proven),
+        "`u32.MaxValue +% 1` should prove `x == 0`"
+    );
+    assert!(
+        report.obligations.iter().any(|o| {
+            o.subject == "WrapDivZeroRefutes"
+                && o.kind == "div_by_zero"
+                && o.status == ProofStatus::Failed
+        }),
+        "`u32.MaxValue +% 1` must refute `10 / x` in QF_BV"
+    );
+    assert!(
+        report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == "SaturatingAddClampsExact" && o.kind == "underflow_guard")
+            .all(|o| o.status == ProofStatus::Proven),
+        "`250 +| 10` must clamp to 255"
+    );
+    assert!(
+        report.obligations.iter().any(|o| {
+            o.subject == "SaturatingAddDivZeroRefutes"
+                && o.kind == "div_by_zero"
+                && o.status == ProofStatus::Failed
+        }),
+        "`255 - (250 +| 10)` is 0 and must refute division"
+    );
+}
+
+#[test]
+fn loop_with_inner_if_does_not_force_back_edge_false() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.LoopInnerIf;
+
+u8 OverflowOnIterOne(bool c) {
+    u8 x = 0;
+    for (u8 i = 0; i < 2; i += 1) {
+        u8 y = x + 100;
+        if (c) {
+            x = 200;
+        } else {
+            x = 10;
+        }
+        x = y - y + x;
+    }
+    return x;
+}
+
+u8 SafeAcrossBothBranches(bool c) {
+    u8 x = 0;
+    for (u8 i = 0; i < 2; i += 1) {
+        u8 y = x + 100;
+        if (c) {
+            x = 50;
+        } else {
+            x = 10;
+        }
+    }
+    return x;
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("loop_if.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    let bad_ovf: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "OverflowOnIterOne" && o.kind == "overflow_guard")
+        .collect();
+    assert!(!bad_ovf.is_empty());
+    assert!(
+        bad_ovf.iter().any(|o| o.status == ProofStatus::Failed),
+        "loop with inner `if (c)` that overflows on iteration 1 must be refuted: {:?}",
+        bad_ovf
+            .iter()
+            .map(|o| (&o.description, o.status))
+            .collect::<Vec<_>>()
+    );
+
+    let good_ovf: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "SafeAcrossBothBranches" && o.kind == "overflow_guard")
+        .collect();
+    assert!(!good_ovf.is_empty());
+    assert!(
+        good_ovf.iter().all(|o| o.status == ProofStatus::Proven),
+        "loop with inner `if (c)` safe on all iterations must prove: {:?}",
+        good_ovf
+            .iter()
+            .map(|o| (&o.description, o.status))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn cross_row_region_index_aliasing_refutes_and_same_row_proves() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.CrossRowAlias;
+
+region Accounts[8] {
+    u64 Balance;
+}
+
+void CrossRowBad(Accounts r, Id<Accounts> id1, Id<Accounts> id2, u64 amt) {
+    if (r[id1].Balance < amt) {
+        return;
+    }
+    r[id2].Balance -= amt;
+}
+
+void SameRowOk(Accounts r, Id<Accounts> id1, u64 amt) {
+    if (r[id1].Balance < amt) {
+        return;
+    }
+    r[id1].Balance -= amt;
+}
+
+void AliasingWriteInvalidatesGuard(Accounts r, Id<Accounts> id1, Id<Accounts> id2, u64 amt) {
+    if (r[id1].Balance < amt) {
+        return;
+    }
+    r[id2].Balance = 0;
+    r[id1].Balance -= amt;
+}
+
+void LoopMutatesRegionColBad(Accounts r, Id<Accounts> id1) {
+    if (r[id1].Balance < 10) {
+        return;
+    }
+    for (u32 i = 0; i < 2; i += 1) {
+        r[id1].Balance -= 6;
+    }
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("cross_row.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    for bad in [
+        "CrossRowBad",
+        "AliasingWriteInvalidatesGuard",
+        "LoopMutatesRegionColBad",
+    ] {
+        let under: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == bad && o.kind == "underflow_guard")
+            .collect();
+        assert!(!under.is_empty(), "{bad} should emit underflow_guard");
+        assert!(
+            under.iter().any(|o| o.status == ProofStatus::Failed),
+            "{bad} must fail underflow_guard due to cross-row / loop aliasing: {:?}",
+            under
+                .iter()
+                .map(|o| (&o.description, o.status))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let ok_under: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "SameRowOk" && o.kind == "underflow_guard")
+        .collect();
+    assert!(!ok_under.is_empty());
+    assert!(
+        ok_under.iter().all(|o| o.status == ProofStatus::Proven),
+        "same-row guard should prove underflow freedom"
+    );
+}
+
