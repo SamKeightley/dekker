@@ -8797,6 +8797,386 @@ void FmtRenderCleanTypeNode(
         if (StrLen(ubStr) > 0 && !StrEq(nameStr, ubStr)) {
             outBuf.AppendByte(64);
             outBuf.AppendStr(ubStr);
+        }
+        outBuf.AppendByte(91);
+        u32 curG = tn.ArgFirst;
+        u32 gIdx = 0;
+        while (curG != u32.MaxValue) {
+            if (!typeNodes.TryGetAt(curG, out var ga)) {
+                break;
+            }
+            if (gIdx > 0) {
+                outBuf.AppendStr(", ");
+            }
+            FmtRenderCleanTypeNode(typeNodes, text, curG, 0, false, scratch, outBuf, nd);
+            gIdx = AddU32(gIdx, 1);
+            curG = ga.NextType;
+        }
+        outBuf.AppendByte(93);
+        return;
+    }
+    if (StrLen(ubStr) > 0) {
+        if (StrEq(nameStr, ubStr)) {
+            outBuf.AppendByte(64);
+            outBuf.AppendStr(nameStr);
+        } else if (insideLinkArg) {
+            outBuf.AppendStr(nameStr);
+            outBuf.AppendStr(" @");
+            outBuf.AppendStr(ubStr);
+        } else {
+            outBuf.AppendStr(nameStr);
+            outBuf.AppendByte(64);
+            outBuf.AppendStr(ubStr);
+        }
+        return;
+    }
+    outBuf.AppendStr(nameStr);
+}
+
+void FmtRenderCleanGenParamsNode(
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 genFirst,
+    Arena scratch,
+    Arena outBuf,
+) {
+    if (genFirst == u32.MaxValue) {
+        return;
+    }
+    outBuf.AppendByte(91);
+    u32 cur = genFirst;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (!typeNodes.TryGetAt(cur, out var gp)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        if ((gp.Flags & 32) != 0) {
+            outBuf.AppendStr(text.Get(gp.Name));
+            outBuf.AppendStr(" : ");
+            if (gp.InnerSlot != u32.MaxValue) {
+                FmtRenderCleanTypeNode(typeNodes, text, gp.InnerSlot, 0, false, scratch, outBuf, 0);
+            } else {
+                outBuf.AppendStr("usize");
+            }
+        } else if (
+            StrLen(text.Get(gp.UnitOrBrand)) > 0
+            && StrEq(text.Get(gp.Name), text.Get(gp.UnitOrBrand))
+        ) {
+            outBuf.AppendByte(64);
+            outBuf.AppendStr(text.Get(gp.Name));
+        } else {
+            outBuf.AppendStr(text.Get(gp.Name));
+        }
+        idx = AddU32(idx, 1);
+        cur = gp.NextType;
+    }
+    outBuf.AppendByte(93);
+}
+
+u32 FmtTokenBinPrecClean(TokenKind k) {
+    if (k == TokenKind.OrOr) {
+        return 1;
+    }
+    if (k == TokenKind.AndAnd) {
+        return 2;
+    }
+    if (
+        k == TokenKind.EqEq
+        || k == TokenKind.NotEq
+        || k == TokenKind.LAngle
+        || k == TokenKind.Le
+        || k == TokenKind.RAngle
+        || k == TokenKind.Ge
+    ) {
+        return 3;
+    }
+    if (
+        k == TokenKind.Pipe
+        || k == TokenKind.Caret
+        || k == TokenKind.Amp
+        || k == TokenKind.Shl
+        || k == TokenKind.Shr
+    ) {
+        return 4;
+    }
+    if (
+        k == TokenKind.Plus
+        || k == TokenKind.Minus
+        || k == TokenKind.DotDot
+        || k == TokenKind.DotDotEq
+    ) {
+        return 5;
+    }
+    if (k == TokenKind.Star || k == TokenKind.Slash || k == TokenKind.Percent) {
+        return 6;
+    }
+    return 0;
+}
+
+bool FmtAstChildNeedsParensClean(in Exprs exprs, u32 childSlot, TokenKind parentOp, bool isRhs) {
+    if (childSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(childSlot, out var c)) {
+        return false;
+    }
+    u32 parentPrec = FmtTokenBinPrecClean(parentOp);
+    if (c.Tag == ExprsTag.Binary) {
+        if (parentOp == TokenKind.OrOr && c.OpKind == TokenKind.AndAnd) {
+            return true;
+        }
+        if (parentOp == TokenKind.AndAnd && c.OpKind == TokenKind.OrOr) {
+            return true;
+        }
+        u32 cPrec = FmtTokenBinPrecClean(c.OpKind);
+        if (cPrec > 0 && parentPrec > 0) {
+            if (cPrec < parentPrec) {
+                return true;
+            }
+            if (isRhs && cPrec == parentPrec && parentPrec >= 3) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (c.Tag == ExprsTag.Unary && c.OpKind == TokenKind.Bang) {
+        return parentPrec >= 3;
+    }
+    return false;
+}
+
+void FmtRenderCleanAstCallArgs(
+    u32 argFirst,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    Arena scratch,
+    Arena outBuf,
+    u32 depth,
+) {
+    u32 cur = argFirst;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (!args.TryGetAt(cur, out var a)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        var lblStr = text.Get(a.FieldName);
+        if (StrLen(lblStr) > 0) {
+            bool isPunned = false;
+            if (a.ExprSlot != u32.MaxValue) {
+                if (exprs.TryGetAt(a.ExprSlot, out var ae)) {
+                    if (ae.Tag == ExprsTag.Ident && StrEq(text.Get(ae.Sym), lblStr)) {
+                        isPunned = true;
+                    }
+                }
+            }
+            outBuf.AppendByte(64);
+            outBuf.AppendStr(lblStr);
+            if (!isPunned) {
+                outBuf.AppendByte(32);
+                FmtRenderCleanAstExpr(
+                    a.ExprSlot,
+                    args,
+                    exprs,
+                    typeNodes,
+                    text,
+                    scratch,
+                    outBuf,
+                    depth,
+                );
+            }
+        } else {
+            FmtRenderCleanAstExpr(a.ExprSlot, args, exprs, typeNodes, text, scratch, outBuf, depth);
+        }
+        idx = AddU32(idx, 1);
+        cur = a.NextArg;
+    }
+}
+
+void FmtRenderCleanAstExpr(
+    u32 exprSlot,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    Arena scratch,
+    Arena outBuf,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 128) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    u32 nd = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            outBuf.AppendStr(text.Get(e.Raw));
+            if (e.UnitSym != 0 && StrLen(text.Get(e.UnitSym)) > 0) {
+                outBuf.AppendByte(91);
+                FmtFormatUnitSpacingStr(text.Get(e.UnitSym), scratch, outBuf);
+                outBuf.AppendByte(93);
+            }
+        }
+        case ExprsTag.FloatLit: {
+            outBuf.AppendStr(text.Get(e.Raw));
+            if (e.UnitSym != 0 && StrLen(text.Get(e.UnitSym)) > 0) {
+                outBuf.AppendByte(91);
+                FmtFormatUnitSpacingStr(text.Get(e.UnitSym), scratch, outBuf);
+                outBuf.AppendByte(93);
+            }
+        }
+        case ExprsTag.StrLit: {
+            var rawS = text.Get(e.Raw);
+            if (StrLen(rawS) >= 2 && StrByteAt(rawS, 0) == 34) {
+                outBuf.AppendStr(rawS);
+            } else {
+                outBuf.AppendByte(34);
+                CastEscapeStr(rawS, outBuf);
+                outBuf.AppendByte(34);
+            }
+        }
+        case ExprsTag.BoolLit: {
+            if (e.BoolVal != 0) {
+                outBuf.AppendStr("true");
+            } else {
+                outBuf.AppendStr("false");
+            }
+        }
+        case ExprsTag.Ident: {
+            outBuf.AppendStr(text.Get(e.Sym));
+            if (e.TypeSlot != u32.MaxValue) {
+                outBuf.AppendByte(91);
+                u32 curT = e.TypeSlot;
+                u32 tIdx = 0;
+                while (curT != u32.MaxValue) {
+                    if (!typeNodes.TryGetAt(curT, out var tn)) {
+                        break;
+                    }
+                    if (tIdx > 0) {
+                        outBuf.AppendStr(", ");
+                    }
+                    FmtRenderCleanTypeNode(typeNodes, text, curT, 0, false, scratch, outBuf, 0);
+                    tIdx = AddU32(tIdx, 1);
+                    curT = tn.NextType;
+                }
+                outBuf.AppendByte(93);
+            }
+        }
+        case ExprsTag.Field: {
+            FmtRenderCleanAstExpr(e.BaseExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+            outBuf.AppendByte(46);
+            outBuf.AppendStr(text.Get(e.FieldName));
+            if (e.TypeSlot != u32.MaxValue) {
+                outBuf.AppendByte(91);
+                u32 curTf = e.TypeSlot;
+                u32 tfIdx = 0;
+                while (curTf != u32.MaxValue) {
+                    if (!typeNodes.TryGetAt(curTf, out var tnf)) {
+                        break;
+                    }
+                    if (tfIdx > 0) {
+                        outBuf.AppendStr(", ");
+                    }
+                    FmtRenderCleanTypeNode(typeNodes, text, curTf, 0, false, scratch, outBuf, 0);
+                    tfIdx = AddU32(tfIdx, 1);
+                    curTf = tnf.NextType;
+                }
+                outBuf.AppendByte(93);
+            }
+        }
+        case ExprsTag.OptField: {
+            FmtRenderCleanAstExpr(e.BaseExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+            outBuf.AppendStr(" ~> ");
+            outBuf.AppendStr(text.Get(e.FieldName));
+        }
+        case ExprsTag.MorphExpr: {
+            FmtRenderCleanAstExpr(e.BaseExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+            outBuf.AppendByte(64);
+            outBuf.AppendStr(text.Get(e.FieldName));
+            outBuf.AppendByte(40);
+            FmtRenderCleanAstCallArgs(
+                e.ArgFirst,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                outBuf,
+                nd,
+            );
+
+            outBuf.AppendByte(41);
+        }
+        case ExprsTag.Call: {
+            FmtRenderCleanAstExpr(e.CalleeExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+            outBuf.AppendByte(40);
+            FmtRenderCleanAstCallArgs(
+                e.ArgFirst,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                outBuf,
+                nd,
+            );
+
+            outBuf.AppendByte(41);
+        }
+        case ExprsTag.Unary: {
+            bool wrapR = false;
+            if (e.RhsExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                    if (e.OpKind == TokenKind.Minus) {
+                        wrapR = re.Tag == ExprsTag.Binary || (re.Tag == ExprsTag.Unary && re.OpKind == TokenKind.Bang);
+                    } else {
+                        wrapR = re.Tag == ExprsTag.Binary && (re.OpKind == TokenKind.AndAnd || re.OpKind == TokenKind.OrOr);
+                    }
+                }
+            }
+            if (e.OpKind == TokenKind.Minus) {
+                outBuf.AppendByte(45);
+            } else {
+                outBuf.AppendStr("not ");
+            }
+            if (wrapR) {
+                outBuf.AppendByte(40);
+                FmtRenderCleanAstExpr(e.RhsExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+                outBuf.AppendByte(41);
+            } else {
+                FmtRenderCleanAstExpr(e.RhsExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+            }
+        }
+        case ExprsTag.Binary: {
+            if (e.OpKind == TokenKind.DotDot || e.OpKind == TokenKind.DotDotEq) {
+                FmtRenderCleanAstExpr(e.LhsExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+                if (e.OpKind == TokenKind.DotDotEq) {
+                    outBuf.AppendStr("..=");
+                } else {
+                    outBuf.AppendStr("..");
+                }
+                FmtRenderCleanAstExpr(e.RhsExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+                return;
+            }
+            bool lPar = FmtAstChildNeedsParensClean(exprs, e.LhsExpr, e.OpKind, false);
+            bool rPar = FmtAstChildNeedsParensClean(exprs, e.RhsExpr, e.OpKind, true);
+            if (lPar) {
+                outBuf.AppendByte(40);
+            }
+            FmtRenderCleanAstExpr(e.LhsExpr, args, exprs, typeNodes, text, scratch, outBuf, nd);
+            if (lPar) {
+                outBuf.AppendByte(41);
+            }
+            outBuf.AppendByte(32);
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
