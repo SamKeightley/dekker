@@ -9880,4 +9880,384 @@ pub void C23lEmitClassicHeader(
                                 C23hEmitLn(outBuf, "0");
                             }
                             C23hEmitLn(outBuf, "#endif");
+                            emittedConsts = true;
+                        }
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+    if (emittedConsts) {
+        C23hEmitLn(outBuf, "");
+    }
+
+    // 4. Emit exported EnumDecls & Variant Region Tag Enums
+    dIdx = 0;
+    while (dIdx < dCount) {
+        if (C23lHeaderIsDeclExported(expMarks, dIdx)) {
+            if (decls.TryGetAt(dIdx, out var d)) {
+                if (d.Tag == DeclsTag.EnumDecl) {
+                    str eName = text.Get(d.Name);
+                    C23hPushStr(outBuf, "#ifndef DK_ENUM_");
+                    C23hPushStr(outBuf, eName);
+                    C23hEmitLn(outBuf, "_DEFINED");
+                    C23hPushStr(outBuf, "#define DK_ENUM_");
+                    C23hPushStr(outBuf, eName);
+                    C23hEmitLn(outBuf, "_DEFINED");
+                    C23hPushStr(outBuf, "typedef enum ");
+                    C23hPushStr(outBuf, eName);
+                    C23hEmitLn(outBuf, " {");
+                    u32 curV = d.MemberFirst;
+                    u32 vIdx = 0;
+                    while (curV != u32.MaxValue && vIdx < 512) {
+                        if (!members.TryGetAt(curV, out var v)) {
+                            break;
+                        }
+                        if (vIdx > 0) {
+                            C23hEmitLn(outBuf, ",");
+                        }
+                        C23hPushStr(outBuf, "    ");
+                        C23hPushStr(outBuf, eName);
+                        C23hPushByte(outBuf, 95);
+                        C23hPushStr(outBuf, text.Get(v.Name));
+                        if (v.HasVal == 1) {
+                            C23hPushStr(outBuf, " = ");
+                            C23hEmitCleanNum(outBuf, text.Get(v.ValLit));
+                        }
+                        vIdx = AddU32(vIdx, 1);
+                        curV = v.NextMember;
+                    }
+                    if (vIdx == 0) {
+                        C23hPushStr(outBuf, "    ");
+                        C23hPushStr(outBuf, eName);
+                        C23hPushStr(outBuf, "__EMPTY = 0");
+                    }
+                    C23hPushByte(outBuf, 10);
+                    C23hPushStr(outBuf, "} ");
+                    C23hPushStr(outBuf, eName);
+                    C23hEmitLn(outBuf, ";");
+                    C23hEmitLn(outBuf, "#endif");
+                    C23hEmitLn(outBuf, "");
+                } else if (
+                    d.Tag == DeclsTag.RegionDecl
+                    && d.IsVariant == 1
+                    && !C23lIsGenericDecl(decls, typeNodes, dIdx)
+                ) {
+                    str rName = text.Get(d.Name);
+                    C23hPushStr(outBuf, "#ifndef DK_ENUM_");
+                    C23hPushStr(outBuf, rName);
+                    C23hEmitLn(outBuf, "Tag_DEFINED");
+                    C23hPushStr(outBuf, "#define DK_ENUM_");
+                    C23hPushStr(outBuf, rName);
+                    C23hEmitLn(outBuf, "Tag_DEFINED");
+                    C23hPushStr(outBuf, "typedef enum ");
+                    C23hPushStr(outBuf, rName);
+                    C23hEmitLn(outBuf, "Tag {");
+                    u32 curC = d.MemberFirst;
+                    u32 cIdx = 0;
+                    u32 cGuard = 0;
+                    while (curC != u32.MaxValue && cGuard < 512) {
+                        if (!members.TryGetAt(curC, out var m)) {
+                            break;
+                        }
+                        if (m.IsCase == 1) {
+                            if (cIdx > 0) {
+                                C23hEmitLn(outBuf, ",");
+                            }
+                            C23hPushStr(outBuf, "    ");
+                            C23hPushStr(outBuf, rName);
+                            C23hPushStr(outBuf, "Tag_");
+                            C23hPushStr(outBuf, text.Get(m.Name));
+                            C23hPushStr(outBuf, " = ");
+                            C23hPushU64(outBuf, AddU32(cIdx, 1).ProvenTo<u64>());
+                            cIdx = AddU32(cIdx, 1);
+                        }
+                        curC = m.NextMember;
+                        cGuard = AddU32(cGuard, 1);
+                    }
+                    if (cIdx == 0) {
+                        C23hPushStr(outBuf, "    ");
+                        C23hPushStr(outBuf, rName);
+                        C23hPushStr(outBuf, "Tag__EMPTY = 0");
+                    }
+                    C23hPushByte(outBuf, 10);
+                    C23hPushStr(outBuf, "} ");
+                    C23hPushStr(outBuf, rName);
+                    C23hEmitLn(outBuf, "Tag;");
+                    C23hEmitLn(outBuf, "#endif");
+                    C23hEmitLn(outBuf, "");
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // 5. Emit non-struct `DkOpt_*` typedefs before structs
+    u32 oi = 0;
+    while (oi < optSet.LiveCount) {
+        if (optSet.TryGetAt(oi, out var o)) {
+            if (o.IsStruct == 0 && o.Emitted == 0) {
+                o.Emitted = 1;
+                C23lEmitOptTypedef(
+                    decls,
+                    aliases,
+                    monoSpecs,
+                    text,
+                    text.Get(o.InnerRaw),
+                    text.Get(o.Mangled),
+                    outBuf,
+                );
+            }
+        }
+
+        oi = AddU32(oi, 1);
+    }
+
+    // 6. Emit exported concrete & monomorphized StructDecls in topological order (+ wire codecs)
+    using var sList = C23lStructEmit.Init();
+
+    // Queue monomorphized structs first (often referenced by concrete wrapper structs)
+    u32 msI = 0;
+    while (msI < monoSpecs.LiveCount && sList.LiveCount < 1_024) {
+        if (monoSpecs.TryGetAt(msI, out var ms)) {
+            if (ms.Kind == 1 && C23lHeaderIsDeclExported(expMarks, ms.DeclSlot)) {
+                var sid = sList.Spawn();
+                if (sList.TryGet(sid, out var se)) {
+                    se.IsMono = 1;
+                    se.SourceIdx = msI;
+                    se.EmitName = ms.SpecName;
+                    se.Emitted = 0;
+                }
+            }
+        }
+        msI = AddU32(msI, 1);
+    }
+    dIdx = 0;
+    while (dIdx < dCount && sList.LiveCount < 1_024) {
+        if (C23lHeaderIsDeclExported(expMarks, dIdx)) {
+            if (decls.TryGetAt(dIdx, out var d)) {
+                if (d.Tag == DeclsTag.StructDecl && !C23lIsGenericDecl(decls, typeNodes, dIdx)) {
+                    var sid = sList.Spawn();
+                    if (sList.TryGet(sid, out var se)) {
+                        se.IsMono = 0;
+                        se.SourceIdx = dIdx;
+                        se.EmitName = d.Name;
+                        se.Emitted = 0;
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    u32 remaining = sList.LiveCount;
+    u32 topoPass = 0;
+    while (remaining > 0 && topoPass < 1_024) {
+        u32 progressed = 0;
+        u32 si = 0;
+        while (si < sList.LiveCount) {
+            u32 isE = 1;
+            u32 isM = 0;
+            u32 srcI = 0;
+            TextId eNameSym = 0;
+            if (sList.TryGetAt(si, out var item)) {
+                isE = item.Emitted;
+                isM = item.IsMono;
+                srcI = item.SourceIdx;
+                eNameSym = item.EmitName;
+            }
+            if (isE == 0) {
+                if (!C23lStructDependsOnUnemitted(
+                    decls,
+                    members,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    monoSpecs,
+                    sList,
+                    env,
+                    envCur,
+                    text,
+                    si,
+                )) {
+                    if (sList.TryGetAt(si, out var itemMark)) {
+                        itemMark.Emitted = 1;
+                    }
+                    C23lEmitOneHeaderStruct(
+                        decls,
+                        members,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        optSet,
+                        env,
+                        envCur,
+                        text,
+                        isM,
+                        srcI,
+                        text.Get(eNameSym),
+                        outBuf,
+                    );
+
+                    remaining = SubU32(remaining, 1);
+                    progressed = 1;
+                }
+            }
+            si = AddU32(si, 1);
+        }
+        if (progressed == 0) {
+            // Break cycle conservatively by emitting remaining structs in declaration order
+            u32 sj = 0;
+            while (sj < sList.LiveCount) {
+                u32 isE2 = 1;
+                u32 isM2 = 0;
+                u32 srcI2 = 0;
+                TextId eNameSym2 = 0;
+                if (sList.TryGetAt(sj, out var item2)) {
+                    isE2 = item2.Emitted;
+                    isM2 = item2.IsMono;
+                    srcI2 = item2.SourceIdx;
+                    eNameSym2 = item2.EmitName;
+                }
+                if (isE2 == 0) {
+                    if (sList.TryGetAt(sj, out var itemMark2)) {
+                        itemMark2.Emitted = 1;
+                    }
+                    C23lEmitOneHeaderStruct(
+                        decls,
+                        members,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        optSet,
+                        env,
+                        envCur,
+                        text,
+                        isM2,
+                        srcI2,
+                        text.Get(eNameSym2),
+                        outBuf,
+                    );
+                }
+
+                sj = AddU32(sj, 1);
+            }
+            break;
+        }
+        topoPass = AddU32(topoPass, 1);
+    }
+
+    // Emit any leftover struct `DkOpt_*` typedefs
+    oi = 0;
+    while (oi < optSet.LiveCount) {
+        if (optSet.TryGetAt(oi, out var o)) {
+            if (o.Emitted == 0) {
+                o.Emitted = 1;
+                C23lEmitOptTypedef(
+                    decls,
+                    aliases,
+                    monoSpecs,
+                    text,
+                    text.Get(o.InnerRaw),
+                    text.Get(o.Mangled),
+                    outBuf,
+                );
+            }
+        }
+
+        oi = AddU32(oi, 1);
+    }
+
+    // 7. Emit guarded `DkSpan_*` / `DkRoSpan_*` typedefs
+    u32 spi = 0;
+    while (spi < spanSet.LiveCount) {
+        if (spanSet.TryGetAt(spi, out var sp)) {
+            str mang = text.Get(sp.Mangled);
+            using var elCBuf = Arena.Scratch(256);
+            C23lEmitHeaderCType(decls, aliases, monoSpecs, text, text.Get(sp.ElemRaw), elCBuf);
+            str elC = elCBuf.AsStr();
+            if (sp.NeedMut == 1) {
+                C23hPushStr(outBuf, "#ifndef DK_SPAN_");
+                C23hPushStr(outBuf, mang);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "#define DK_SPAN_");
+                C23hPushStr(outBuf, mang);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "typedef struct DkSpan_");
+                C23hPushStr(outBuf, mang);
+                C23hPushStr(outBuf, " { ");
+                C23hPushStr(outBuf, elC);
+                C23hPushStr(outBuf, " *ptr; uint32_t len; } DkSpan_");
+                C23hPushStr(outBuf, mang);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "#endif");
+            }
+            if (sp.NeedRo == 1) {
+                C23hPushStr(outBuf, "#ifndef DK_ROSPAN_");
+                C23hPushStr(outBuf, mang);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "#define DK_ROSPAN_");
+                C23hPushStr(outBuf, mang);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "typedef struct DkRoSpan_");
+                C23hPushStr(outBuf, mang);
+                C23hPushStr(outBuf, " { ");
+                if (StrEq(elC, "const char *")) {
+                    C23hPushStr(outBuf, "const char * const ");
+                } else {
+                    C23hPushStr(outBuf, "const ");
+                    C23hPushStr(outBuf, elC);
+                    C23hPushByte(outBuf, 32);
+                }
+                C23hPushStr(outBuf, "*ptr; uint32_t len; } DkRoSpan_");
+                C23hPushStr(outBuf, mang);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "#endif");
+            }
+            C23hEmitLn(outBuf, "");
+        }
+        spi = AddU32(spi, 1);
+    }
+
+    // 8. Emit guarded `DkRes_*` typedefs
+    u32 ri = 0;
+    while (ri < resSet.LiveCount) {
+        if (resSet.TryGetAt(ri, out var rs)) {
+            str okM = text.Get(rs.OkMangled);
+            str errM = text.Get(rs.ErrMangled);
+            C23hPushStr(outBuf, "#ifndef DK_RES_");
+            C23hPushStr(outBuf, okM);
+            C23hPushByte(outBuf, 95);
+            C23hPushStr(outBuf, errM);
+            C23hEmitLn(outBuf, "_DEFINED");
+            C23hPushStr(outBuf, "#define DK_RES_");
+            C23hPushStr(outBuf, okM);
+            C23hPushByte(outBuf, 95);
+            C23hPushStr(outBuf, errM);
+            C23hEmitLn(outBuf, "_DEFINED");
+            C23hPushStr(outBuf, "typedef struct DkRes_");
+            C23hPushStr(outBuf, okM);
+            C23hPushByte(outBuf, 95);
+            C23hPushStr(outBuf, errM);
+            C23hEmitLn(outBuf, " {");
+            C23hEmitLn(outBuf, "    bool is_ok;");
+            if (!StrEq(text.Get(rs.OkRaw), "void")) {
+                C23hPushStr(outBuf, "    ");
+                C23lEmitHeaderCType(decls, aliases, monoSpecs, text, text.Get(rs.OkRaw), outBuf);
+                C23hEmitLn(outBuf, " ok;");
+            }
+            C23hPushStr(outBuf, "    ");
+            C23lEmitHeaderCType(decls, aliases, monoSpecs, text, text.Get(rs.ErrRaw), outBuf);
+            C23hEmitLn(outBuf, " err;");
+            C23hPushStr(outBuf, "} DkRes_");
+            C23hPushStr(outBuf, okM);
+            C23hPushByte(outBuf, 95);
+            C23hPushStr(outBuf, errM);
+            C23hEmitLn(outBuf, ";");
+            C23hEmitLn(outBuf, "#endif");
 }
