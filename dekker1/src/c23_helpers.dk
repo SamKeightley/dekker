@@ -2372,6 +2372,386 @@ C23hHeaderFlags C23hScanHeaderFlagsBase(
         }
         dIdx = AddU32(dIdx, 1);
     }
+
+    u32 mIdx = 0;
+    while (mIdx < members.LiveCount) {
+        if (members.TryGetAt(mIdx, out var m)) {
+            if (StrEq(text.Get(m.TypeName), "Channel")) {
+                needPar = 1;
+            }
+        }
+        mIdx = AddU32(mIdx, 1);
+    }
+
+    u32 tIdx = 0;
+    while (tIdx < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(tIdx, out var tn)) {
+            if (tn.Kind == 14 || StrEq(text.Get(tn.Name), "Channel")) {
+                needPar = 1;
+            }
+        }
+        tIdx = AddU32(tIdx, 1);
+    }
+
+    u32 aIdx = 0;
+    while (aIdx < attrs.LiveCount) {
+        if (attrs.TryGetAt(aIdx, out var a)) {
+            str an = text.Get(a.Name);
+            if (StrEq(an, "Interned") || StrEq(an, "AppendDelta")) {
+                needInterned = 1;
+            } else if (
+                StrEq(an, "Compressed")
+                || StrEq(an, "FuseBits")
+                || StrEq(an, "PackedBits")
+                || StrEq(an, "AoSoA")
+            ) {
+                needCompress = 1;
+            } else if (
+                StrEq(an, "Mpk")
+                || StrEq(an, "Mte")
+                || StrEq(an, "SharedCap")
+                || StrEq(an, "Scratch")
+            ) {
+                needSilicon = 1;
+            }
+        }
+        aIdx = AddU32(aIdx, 1);
+    }
+
+    return C23hHeaderFlags {
+        NeedPar = needPar,
+        NeedInterned = needInterned,
+        NeedCompress = needCompress,
+        NeedSilicon = needSilicon,
+    };
+}
+
+u32 C23hScanParInStmtsAndExprs(in Stmts stmts, in Exprs exprs, in Text text) {
+    u32 sIdx = 0;
+    while (sIdx < stmts.LiveCount) {
+        if (stmts.TryGetAt(sIdx, out var s)) {
+            if (s.Tag == StmtsTag.ParallelStmt) {
+                return 1;
+            }
+            if (s.Tag == StmtsTag.ForeachStmt) {
+                if (s.IsParallel == 1 || s.ReduceFirst != u32.MaxValue || (s.StmtFlags & 8) != 0) {
+                    return 1;
+                }
+            }
+            if (s.Tag == StmtsTag.VarDecl && StrEq(text.Get(s.VarType), "Channel")) {
+                return 1;
+            }
+        }
+        sIdx = AddU32(sIdx, 1);
+    }
+    u32 eIdx = 0;
+    while (eIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(eIdx, out var e)) {
+            if (e.Tag == ExprsTag.Ident && StrEq(text.Get(e.Sym), "Channel")) {
+                return 1;
+            }
+        }
+        eIdx = AddU32(eIdx, 1);
+    }
+    return 0;
+}
+
+void C23hEmitIncludesCore(C23hHeaderFlags fl, in C23hOpts opts, Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef _CRT_SECURE_NO_WARNINGS");
+    C23hEmitLn(outBuf, "#define _CRT_SECURE_NO_WARNINGS");
+    C23hEmitLn(outBuf, "#endif");
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            if (o.SingleThreadDet == 1) {
+                C23hEmitLn(outBuf, "#ifndef DK_SINGLE_THREAD_DETERMINISTIC");
+                C23hEmitLn(outBuf, "#define DK_SINGLE_THREAD_DETERMINISTIC 1");
+                C23hEmitLn(outBuf, "#endif");
+            }
+        }
+    }
+    C23hEmitLn(outBuf, "#include \"dekker_region.h\"");
+    if (fl.NeedPar == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_region_par.h\"");
+    }
+    if (fl.NeedInterned == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_interned.h\"");
+    }
+    if (fl.NeedCompress == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_compress.h\"");
+    }
+    if (fl.NeedSilicon == 1) {
+        C23hEmitLn(outBuf, "#include \"dekker_silicon.h\"");
+    }
+    C23hEmitLn(outBuf, "#include <float.h>");
+    C23hEmitLn(outBuf, "#include <inttypes.h>");
+    C23hEmitLn(outBuf, "#include <math.h>");
+    C23hEmitLn(outBuf, "#include <stdbool.h>");
+    C23hEmitLn(outBuf, "#include <stddef.h>");
+    C23hEmitLn(outBuf, "#include <stdint.h>");
+    C23hEmitLn(outBuf, "#include <stdio.h>");
+    C23hEmitLn(outBuf, "#include <stdlib.h>");
+    C23hEmitLn(outBuf, "#include <string.h>");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleRegionCore(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_MAYBE_UNUSED");
+    C23hEmitLn(outBuf, "#if defined(__GNUC__) || defined(__clang__)");
+    C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED __attribute__((unused))");
+    C23hEmitLn(outBuf, "#else");
+    C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "#ifndef DK_SIMD_LOOP_PRAGMA");
+    C23hEmitLn(outBuf, "#if defined(__clang__)");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA _Pragma(\"clang loop vectorize(enable)\")");
+    C23hEmitLn(outBuf, "#elif defined(__GNUC__)");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA _Pragma(\"GCC ivdep\")");
+    C23hEmitLn(outBuf, "#elif defined(_MSC_VER)");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA __pragma(loop(ivdep))");
+    C23hEmitLn(outBuf, "#else");
+    C23hEmitLn(outBuf, "#define DK_SIMD_LOOP_PRAGMA");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "#ifdef DEKKER_REGION_PAR_H");
+    C23hEmitLn(outBuf, "#ifndef DK_CHANNEL_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_CHANNEL_DEFINED");
+    C23hEmitLn(outBuf, "typedef DkIdChannel DkChannel;");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_assert(bool cond, const char *expr) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (!cond) {");
+    C23hEmitLn(outBuf, "#ifdef DK_PAR_HAVE_TRAP_CAPTURE");
+    C23hEmitLn(
+        outBuf,
+        "        if (dk_par_in_checked_dispatch()) { dk_par_raise_trap(1u, expr); }",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "        fprintf(stderr, \"DEKKER ASSERT FAILED: %s\\n\", expr);");
+    C23hEmitLn(outBuf, "        exit(1);");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_spawn_or_trap(DkId id) {");
+    C23hEmitLn(outBuf, "    dk_assert(id != DK_ID_NONE, \"region capacity exhausted\");");
+    C23hEmitLn(outBuf, "    return id;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_compact_or_trap(DkRegion *p, const DkFkColRef *fk_cols, uint32_t fk_count) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(dk_region_compact_auto(p, fk_cols, fk_count), \"region compaction failed\");",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_region_release_owned(DkRegion *p, DkId *id_slot) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkId v = *id_slot;");
+    C23hEmitLn(outBuf, "    *id_slot = DK_ID_NONE;");
+    C23hEmitLn(outBuf, "    (void)dk_region_destroy(p, v);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_region_try_get_slot(const DkRegion *p, uint32_t slot, uint32_t *out_slot) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (p->is_monotonic || p->is_frame) {");
+    C23hEmitLn(outBuf, "        if (slot >= p->live_count) { return false; }");
+    C23hEmitLn(outBuf, "        *out_slot = slot; return true;");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    if (slot >= p->capacity) { return false; }");
+    C23hEmitLn(
+        outBuf,
+        "    if (!((p->liveness[slot >> 6] >> (slot & 63u)) & 1ULL)) { return false; }",
+    );
+
+    C23hEmitLn(outBuf, "    *out_slot = slot; return true;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_region_try_spawn_default(DkRegion *p) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkId id = dk_region_try_spawn(p);");
+    C23hEmitLn(outBuf, "    if (id == DK_ID_NONE) { return DK_ID_NONE; }");
+    C23hEmitLn(
+        outBuf,
+        "    uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);",
+    );
+
+    C23hEmitLn(outBuf, "#ifdef DEKKER_INTERNED_H");
+    C23hEmitLn(outBuf, "    if (p->is_append_delta && dk_region_delta_is_frozen(p)) {");
+    C23hEmitLn(outBuf, "        for (uint32_t c = 0u; c < p->col_count; c++) {");
+    C23hEmitLn(
+        outBuf,
+        "            dk_assert(dk_region_delta_zero_slot(p, c, slot), \"append-delta spawn default failed\");",
+    );
+
+    C23hEmitLn(outBuf, "        }");
+    C23hEmitLn(outBuf, "        return id;");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "    for (uint32_t c = 0u; c < p->col_count; c++) {");
+    C23hEmitLn(outBuf, "        DkColMapping *col = &p->cols[c];");
+    C23hEmitLn(outBuf, "        uint32_t n_banks = (col->flags & DK_COL_TMR) ? 3u : 1u;");
+    C23hEmitLn(outBuf, "        for (uint32_t b = 0u; b < n_banks; b++) {");
+    C23hEmitLn(
+        outBuf,
+        "            memset(col->banks[b] + (size_t)slot * col->elem_size, 0, col->elem_size);",
+    );
+
+    C23hEmitLn(outBuf, "        }");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    return id;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_region_spawn_default(DkRegion *p) {");
+
+    C23hEmitLn(outBuf, "    return dk_spawn_or_trap(dk_region_try_spawn_default(p));");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_chunk_get_opt(const DkChunkPool *pool, DkChunkRange range, uint32_t idx) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t out = DK_ID_NONE;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_chunk_get(pool, &range, idx, &out) ? (DkId)out : DK_ID_NONE;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_slice_builder_get_opt(const DkSliceBuilder *sb, uint32_t idx) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkId out = DK_ID_NONE;");
+    C23hEmitLn(outBuf, "    return dk_slice_builder_get(sb, idx, &out) ? out : DK_ID_NONE;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23hEmitPreambleTextAndArena(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_SLICE_RANGE_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_SLICE_RANGE_DEFINED");
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkSliceRange { uint32_t Offset; uint32_t Len; } DkSliceRange;",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkSliceRange dk_slice_range_new(uint32_t off, uint32_t len) {",
+    );
+
+    C23hEmitLn(outBuf, "    return (DkSliceRange){ .Offset = off, .Len = len };");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#ifndef DK_TEXT_POOL_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_TEXT_POOL_DEFINED");
+    C23hEmitLn(outBuf, "typedef uint32_t DkTextId;");
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkTextPool { uint8_t *vm_base; size_t vm_total_bytes; uint32_t entry_cap; uint32_t table_cap; uint32_t byte_cap; uint32_t count; uint32_t byte_used; uint32_t *offsets; uint32_t *lens; uint64_t *hashes; uint32_t *table; char *bytes; } DkTextPool;",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#ifndef DK_SCRATCH_ARENA_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_SCRATCH_ARENA_DEFINED");
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkScratchArena { uint8_t *vm_base; size_t vm_total_bytes; uint8_t *data; uint32_t capacity; uint32_t used; } DkScratchArena;",
+    );
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_text_hash(const char *s, uint32_t len) { uint64_t h = 0xcbf29ce484222325ULL; for (uint32_t i = 0u; i < len; i++) { h ^= (uint8_t)s[i]; h *= 0x100000001b3ULL; } return h; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_text_init(DkTextPool *t, uint32_t byte_capacity) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    memset(t, 0, sizeof(*t)); const uint32_t ec = 65536u; const uint32_t tc = 131072u; const size_t gran = dk_os_page_granularity();",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t bc = dk_align_up((size_t)(byte_capacity < 4096u ? 4096u : byte_capacity), gran);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t o1 = dk_align_up((size_t)ec * sizeof(uint32_t), DK_COL_ALIGN);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t o2 = dk_align_up(o1 + (size_t)ec * sizeof(uint32_t), DK_COL_ALIGN);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t o3 = dk_align_up(o2 + (size_t)ec * sizeof(uint64_t), DK_COL_ALIGN);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t msz = dk_align_up(o3 + (size_t)tc * sizeof(uint32_t), gran);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    const size_t tot = gran + msz + gran + bc + gran; uint8_t *base = (uint8_t *)dk_vm_reserve(tot); if (!base) { return false; }",
+    );
+
+    C23hEmitLn(outBuf, "    uint8_t *meta = base + gran; uint8_t *bytes = meta + msz + gran;");
+    C23hEmitLn(
+        outBuf,
+        "    if (!dk_vm_commit(meta, msz) || !dk_vm_commit(bytes, bc)) { dk_vm_release(base, tot); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    t->vm_base = base; t->vm_total_bytes = tot; t->entry_cap = ec; t->table_cap = tc; t->byte_cap = (uint32_t)bc;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    t->offsets = (uint32_t *)meta; t->lens = (uint32_t *)(meta + o1); t->hashes = (uint64_t *)(meta + o2); t->table = (uint32_t *)(meta + o3); t->bytes = (char *)bytes; return true;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkTextId dk_text_intern_slice(DkTextPool *t, const char *s, uint32_t start, uint32_t len) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(t != NULL, \"Text.InternSlice null pool\");");
+    C23hEmitLn(
+        outBuf,
+        "    if (!s) { dk_assert(start == 0u && len == 0u, \"Text.InternSlice null string\"); s = \"\"; } else {",
+    );
+
+    C23hEmitLn(
+        outBuf,
 }
 
 pub void C23hEmitPreamble(
