@@ -987,6 +987,62 @@ C23hEvalRes C23hEvalExprDepth(
                     return C23hEvalBool(0);
                 }
                 return C23hEvalNone();
+            }
+            if (lhs.Kind == 4 && rhs.Kind == 4 && lhs.IntVal >= 0 && rhs.IntVal >= 0) {
+                u32 lSlot = lhs.IntVal.ProvenTo<u32>();
+                u32 rSlot = rhs.IntVal.ProvenTo<u32>();
+                if (exprs.TryGetAt(lSlot, out var leStr)) {
+                    if (exprs.TryGetAt(rSlot, out var reStr)) {
+                        if (leStr.Tag == ExprsTag.StrLit && reStr.Tag == ExprsTag.StrLit) {
+                            bool eq = StrEq(text.Get(leStr.Raw), text.Get(reStr.Raw));
+                            if (e.OpKind == TokenKind.EqEq) {
+                                if (eq) {
+                                    return C23hEvalBool(1);
+                                }
+                                return C23hEvalBool(0);
+                            }
+                            if (e.OpKind == TokenKind.NotEq) {
+                                if (!eq) {
+                                    return C23hEvalBool(1);
+                                }
+                                return C23hEvalBool(0);
+                            }
+                        }
+                    }
+                }
+                return C23hEvalNone();
+            }
+            if ((lhs.Kind == 1 || lhs.Kind == 3) && (rhs.Kind == 1 || rhs.Kind == 3)) {
+                return C23hEvalIntBinop(e.OpKind, lhs.IntVal, rhs.IntVal);
+            }
+            return C23hEvalNone();
+        }
+        default: {
+            return C23hEvalNone();
+        }
+    }
+}
+
+pub C23hEvalRes C23hTryEvalIntExpr(
+    in Exprs exprs,
+    in C23hConsts consts,
+    in Text text,
+    u32 exprSlot,
+) {
+    return C23hEvalExprDepth(exprs, consts, text, exprSlot, 0);
+}
+
+void C23hAddConstEntry(C23hConsts consts, TextId cName, TextId cType, C23hEvalRes res) {
+    if (consts.LiveCount >= 1_024) {
+        return;
+    }
+    var cid = consts.Spawn();
+    if (consts.TryGet(cid, out var c)) {
+        c.Name = cName;
+        c.ValKind = res.Kind;
+        c.IntVal = res.IntVal;
+        c.BoolVal = res.BoolVal;
+        c.TypeName = cType;
     }
 }
 
@@ -997,18 +1053,89 @@ pub void C23hEvalConsts(
     in Text text,
     C23hConsts consts,
 ) {
-    u32 sink = decls.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ text.Count ^ consts.LiveCount;
-    if (sink == u32.MaxValue) {
-        return;
+    u32 passIdx = 0;
+    while (passIdx < 16) {
+        u32 changed = 0;
+        u32 dIdx = 0;
+        while (dIdx < decls.LiveCount) {
+            if (decls.TryGetAt(dIdx, out var d)) {
+                if (d.Tag == DeclsTag.ConstDecl) {
+                    if (C23hLookupConst(consts, text, text.Get(d.Name)) == u32.MaxValue) {
+                        var res = C23hEvalExprDepth(exprs, consts, text, d.BodyFirst, 0);
+                        if (res.Valid == 1) {
+                            C23hAddConstEntry(consts, d.Name, d.RetType, res);
+                            changed = 1;
+                        }
+                    }
+                }
+            }
+            dIdx = AddU32(dIdx, 1);
+        }
+
+        // Also evaluate local `const` VarDecls (StmtFlags bit 1) so comptime if sees local const bindings
+        u32 sIdx = 0;
+        while (sIdx < stmts.LiveCount) {
+            if (stmts.TryGetAt(sIdx, out var s)) {
+                if (s.Tag == StmtsTag.VarDecl && (s.StmtFlags & 1) != 0) {
+                    if (C23hLookupConst(consts, text, text.Get(s.VarName)) == u32.MaxValue) {
+                        var sRes = C23hEvalExprDepth(exprs, consts, text, s.InitExpr, 0);
+                        if (sRes.Valid == 1) {
+                            C23hAddConstEntry(consts, s.VarName, s.VarType, sRes);
+                            changed = 1;
+                        }
+                    }
+                }
+            }
+            sIdx = AddU32(sIdx, 1);
+        }
+        if (changed == 0) {
+            break;
+        }
+        passIdx = AddU32(passIdx, 1);
     }
 }
 
 pub u32 C23hEvalComptimeCond(in Exprs exprs, in C23hConsts consts, in Text text, u32 condExpr) {
-    u32 sink = exprs.LiveCount ^ consts.LiveCount ^ text.Count ^ condExpr;
-    if (sink == u32.MaxValue) {
-        return 0;
+    var res = C23hEvalExprDepth(exprs, consts, text, condExpr, 0);
+    if (res.Valid == 1 && res.Kind == 2 && res.BoolVal == 1) {
+        return 1;
     }
     return 0;
+}
+
+// ============================================================================
+// 3. Type Alias Resolver
+// ============================================================================
+u32 C23hUnwrapRefinedTypeSlot(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 cur = typeSlot;
+    u32 hop = 0;
+    while (cur != u32.MaxValue && hop < 16) {
+        if (typeNodes.TryGetAt(cur, out var tn)) {
+            if (tn.Kind == 6 && tn.InnerSlot != u32.MaxValue) {
+                cur = tn.InnerSlot;
+                hop = AddU32(hop, 1);
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    return cur;
+}
+
+u32 C23hFindAliasIdx(in C23hAliases aliases, in Text text, str tyName) {
+    u32 count = aliases.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (aliases.TryGetAt(i, out var a)) {
+            if (C23hStrEqOrTail(text.Get(a.Name), tyName)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
 }
 
 pub void C23hBuildAliases(
@@ -1017,24 +1144,140 @@ pub void C23hBuildAliases(
     in Text text,
     C23hAliases aliases,
 ) {
-    u32 sink = decls.LiveCount ^ typeNodes.LiveCount ^ text.Count ^ aliases.LiveCount;
-    if (sink == u32.MaxValue) {
-        return;
+    u32 i = 0;
+    while (i < decls.LiveCount && aliases.LiveCount < 512) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl) {
+                TextId baseSym = d.TargetType;
+                if (baseSym == 0) {
+                    baseSym = d.RetType;
+                }
+                u32 baseSlot = C23hUnwrapRefinedTypeSlot(typeNodes, d.RetTypeSlot);
+                if (baseSym == 0 && baseSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(baseSlot, out var btn)) {
+                        baseSym = btn.Name;
+                    }
+                }
+                var aid = aliases.Spawn();
+                if (aliases.TryGet(aid, out var a)) {
+                    a.Name = d.Name;
+                    a.BaseTypeName = baseSym;
+                    a.BaseTypeSlot = baseSlot;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Chase transitive alias chains (bounded < 16 hops)
+    u32 count = aliases.LiveCount;
+    u32 idx = 0;
+    while (idx < count) {
+        TextId curSym = 0;
+        u32 curSlot = u32.MaxValue;
+        if (aliases.TryGetAt(idx, out var startA)) {
+            curSym = startA.BaseTypeName;
+            curSlot = startA.BaseTypeSlot;
+        }
+        u32 hop = 0;
+        while (hop < 16 && curSym != 0) {
+            u32 nextIdx = C23hFindAliasIdx(aliases, text, text.Get(curSym));
+            if (nextIdx == u32.MaxValue || nextIdx == idx) {
+                break;
+            }
+            if (aliases.TryGetAt(nextIdx, out var nextA)) {
+                curSym = nextA.BaseTypeName;
+                curSlot = nextA.BaseTypeSlot;
+            } else {
+                break;
+            }
+            hop = AddU32(hop, 1);
+        }
+        if (aliases.TryGetAt(idx, out var updA)) {
+            updA.BaseTypeName = curSym;
+            updA.BaseTypeSlot = curSlot;
+        }
+        idx = AddU32(idx, 1);
     }
 }
 
 pub str C23hResolveAliasName(in C23hAliases aliases, in Text text, str tyName) {
-    u32 sink = aliases.LiveCount ^ text.Count ^ StrLen(tyName);
-    if (sink == u32.MaxValue) {
-        return tyName;
+    str cur = tyName;
+    u32 hop = 0;
+    while (hop < 16) {
+        u32 idx = C23hFindAliasIdx(aliases, text, cur);
+        if (idx == u32.MaxValue) {
+            break;
+        }
+        if (aliases.TryGetAt(idx, out var a)) {
+            str nextStr = text.Get(a.BaseTypeName);
+            if (StrLen(nextStr) == 0 || StrEq(nextStr, cur)) {
+                break;
+            }
+            cur = nextStr;
+        } else {
+            break;
+        }
+        hop = AddU32(hop, 1);
     }
-    return tyName;
+    return cur;
 }
 
-pub bool C23hCanElideBinopTrap(in C23hProvenElide elide, u32 exprSlot, u32 trapBit) {
-    u32 sink = elide.LiveCount ^ exprSlot ^ trapBit;
-    if (sink == u32.MaxValue) {
+bool C23hEndsWithByte(str s, u8 target) {
+    u32 len = StrLen(s);
+    if (len == 0) {
         return false;
+    }
+    return StrByteAt(s, SubU32(len, 1)) == target;
+}
+
+pub void C23hResolveAliasToArena(in C23hAliases aliases, in Text text, str tyName, Arena outBuf) {
+    u32 len = StrLen(tyName);
+    if (len == 0) {
+        return;
+    }
+    bool hasQ = C23hEndsWithByte(tyName, 63);
+    if (!hasQ) {
+        str resolved = C23hResolveAliasName(aliases, text, tyName);
+        C23hStripUnitSuffix(resolved, outBuf);
+        return;
+    }
+
+    // Check if the full `T?` itself is an alias first
+    u32 fullIdx = C23hFindAliasIdx(aliases, text, tyName);
+    if (fullIdx != u32.MaxValue) {
+        str resolvedFull = C23hResolveAliasName(aliases, text, tyName);
+        C23hStripUnitSuffix(resolvedFull, outBuf);
+        return;
+    }
+    using var innerBuf = Arena.Scratch(1.KB);
+    C23hPushSlice(innerBuf, tyName, 0, SubU32(len, 1));
+    str resolvedInner = C23hResolveAliasName(aliases, text, innerBuf.AsStr());
+    using var strippedBuf = Arena.Scratch(1.KB);
+    C23hStripUnitSuffix(resolvedInner, strippedBuf);
+    str finalInner = strippedBuf.AsStr();
+    C23hPushStr(outBuf, finalInner);
+    if (!C23hEndsWithByte(finalInner, 63)) {
+        C23hPushByte(outBuf, 63);
+    }
+}
+
+// ============================================================================
+// 4. Proof-Driven Trap Elision Helpers (R036)
+// ============================================================================
+pub bool C23hCanElideBinopTrap(in C23hProvenElide elide, u32 exprSlot, u32 trapBit) {
+    if (exprSlot == u32.MaxValue || trapBit == 0) {
+        return false;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.ExprSlot == exprSlot && (e.TrapMask & trapBit) == trapBit) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
     }
     return false;
 }
