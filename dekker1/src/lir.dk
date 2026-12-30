@@ -34,7 +34,10 @@ using Dekker1.Token;
 //   5 = Per-fn staging slab overflow, 6 = LirBlocks/Preds/Succs overflow,
 //   7 = LirVRegs/Insts/Ops/Consts overflow, 8 = LirPhis/PhiArgs overflow,
 //   9 = Missing live predecessor value for Phi,
-//  10 = Malformed Dyn table or invalid DynDispatch target
+//  10 = Malformed Dyn table or invalid DynDispatch target,
+//  11 = Malformed BCAST Theta sub-region reference,
+//  12 = BCAST LoadCol/StoreCol unmapped or stripped column,
+//  13 = BCAST Apply unmapped or stripped function
 [Static]
 region LirlState[16] {
     u32 CurFnGen;
@@ -177,7 +180,7 @@ region LirlAux[65_536] {
     u32 SnapDefBlk;
 }
 
-// Iterative structured lowering frames (0..127), loop context stack (0..63), cond eval stack (0..63)
+// Iterative structured lowering frames (0..511) and loop context stack (0..63)
 [Static]
 region LirlFrames[512] {
     u8 Kind;
@@ -205,11 +208,6 @@ region LirlFrames[512] {
     u32 LcIvPhi;
     u32 LcIvVReg;
     u32 LcIvStep;
-    u32 CsNodeId;
-    u8 CsStage;
-    u32 CsResA;
-    u32 CsResB;
-    u32 CsResC;
 }
 
 // ============================================================================
@@ -275,6 +273,15 @@ str LirlFailMessage(u32 code) {
     }
     if (code == 10) {
         return "malformed Dyn table or out-of-bounds DynDispatch target";
+    }
+    if (code == 11) {
+        return "malformed BCAST Theta sub-region reference";
+    }
+    if (code == 12) {
+        return "BCAST LoadCol/StoreCol references unmapped or stripped column";
+    }
+    if (code == 13) {
+        return "BCAST Apply references unmapped or stripped function";
     }
     return "LIR lowering failed closed due to static capacity or invariant violation";
 }
@@ -1812,6 +1819,7 @@ bool LirlLoopHasS0Scratch(
     in BcastRegions bRegions,
     in BcastNodes nodes,
     u32 bFnIdx,
+    u32 condReg,
     u32 bodyReg,
     u32 stepReg,
 ) {
@@ -1820,11 +1828,10 @@ bool LirlLoopHasS0Scratch(
     u32 ri = 0;
     while (ri < regCnt) {
         if (bRegions.TryGetAt(ri, out var reg)) {
-            if (
-                reg.OwnerFn == bFnIdx
-                && (LirlRegionIsDescendant(bRegions, ri, bodyReg) || LirlRegionIsDescendant(bRegions, ri, stepReg))
-            ) {
-                if (reg.Stratum == BcastStratumS0 && reg.NodeCount > 0) {
+            bool inBodyOrStep = LirlRegionIsDescendant(bRegions, ri, bodyReg) || LirlRegionIsDescendant(bRegions, ri, stepReg);
+            bool inCond = LirlRegionIsDescendant(bRegions, ri, condReg);
+            if (reg.OwnerFn == bFnIdx && (inBodyOrStep || inCond)) {
+                if (inBodyOrStep && reg.Stratum == BcastStratumS0 && reg.NodeCount > 0) {
                     return true;
                 }
                 u32 ni = 0;
@@ -1859,6 +1866,7 @@ bool LirlLoopModifiesSym(
     in BcastRegions bRegions,
     in BcastNodes nodes,
     u32 bFnIdx,
+    u32 condReg,
     u32 bodyReg,
     u32 stepReg,
     u32 nameSym,
@@ -1873,7 +1881,7 @@ bool LirlLoopModifiesSym(
         if (bRegions.TryGetAt(ri, out var reg)) {
             if (
                 reg.OwnerFn == bFnIdx
-                && (LirlRegionIsDescendant(bRegions, ri, bodyReg) || LirlRegionIsDescendant(bRegions, ri, stepReg))
+                && (LirlRegionIsDescendant(bRegions, ri, condReg) || LirlRegionIsDescendant(bRegions, ri, bodyReg) || LirlRegionIsDescendant(bRegions, ri, stepReg))
             ) {
                 u32 ni = 0;
                 while (ni < reg.NodeCount) {
@@ -1975,6 +1983,7 @@ void LirlPushLoopPhis(
     LirlStPhis stPhis,
     LirlAux aux,
     u32 bFnIdx,
+    u32 condReg,
     u32 bodyReg,
     u32 stepReg,
     u32 preheaderBlk,
@@ -2000,7 +2009,7 @@ void LirlPushLoopPhis(
         if (
             sym != 0
             && preV != u32.MaxValue
-            && LirlLoopModifiesSym(bRegions, nodes, bFnIdx, bodyReg, stepReg, sym)
+            && LirlLoopModifiesSym(bRegions, nodes, bFnIdx, condReg, bodyReg, stepReg, sym)
         ) {
             u32 lpIdx = 0;
             if (st.TryGetAt(0, out var s1)) {
@@ -2038,7 +2047,6 @@ void LirlPushLoopPhis(
                 }
             }
             LirlAddStPhiArg(st, stPhis, aux, hPhi, preheaderBlk, preV);
-            LirlAddStPhiArg(st, stPhis, aux, ePhi, headerBlk, hVReg);
             if (stPhis.TryGetAt(lpIdx, out var lp)) {
                 lp.LpVarIdx = vi;
                 lp.LpHeaderPhi = hPhi;
@@ -2747,8 +2755,7 @@ void LirlLowerLeafMemCall(
     if (op == BcastOpLoadCol) {
         u32 lci = LirlLookupMappedCol(maps, n16.InA);
         if (lci == u32.MaxValue) {
-            u32 zc = LirlEmitZeroInBlk(st, stBlks, stInsts, lConsts, curBlk, valTy, strat, 0);
-            LirlBindNodeVReg(st, nodeMap, nid, zc, curBlk);
+            LirlMarkFail(st, 12, 0);
             return;
         }
         u8 colTy = valTy;
@@ -2802,6 +2809,7 @@ void LirlLowerLeafMemCall(
     if (op == BcastOpStoreCol) {
         u32 lciS = LirlLookupMappedCol(maps, n16.InA);
         if (lciS == u32.MaxValue) {
+            LirlMarkFail(st, 12, 0);
             return;
         }
         u8 isStream = 0;
@@ -3356,10 +3364,7 @@ void LirlLowerLeafMemCall(
     if (op == BcastOpApply) {
         u32 tFn = LirlLookupMappedFn(maps, n16.InA);
         if (tFn == u32.MaxValue) {
-            if (rawTy != LirTyVoid) {
-                u32 fbC = LirlEmitZeroInBlk(st, stBlks, stInsts, lConsts, curBlk, rawTy, strat, 0);
-                LirlBindNodeVReg(st, nodeMap, nid, fbC, curBlk);
-            }
+            LirlMarkFail(st, 13, 0);
             return;
         }
         u32 opStart = 0;
@@ -3589,6 +3594,10 @@ void LirlLowerLeafMemCall(
             LirlMarkFail(st, 10, dLine);
             return;
         }
+        if (hNid == u32.MaxValue || hNid >= nodes.LiveCount) {
+            LirlMarkFail(st, 10, dLine);
+            return;
+        }
         u32 vH = LirlGetNodeVReg(
             nodes,
             bTypes,
@@ -3600,28 +3609,12 @@ void LirlLowerLeafMemCall(
             aux,
             lConsts,
             hNid,
-            LirTyDynHandle,
+            LirTyI32,
         );
 
-        if (vH == u32.MaxValue) {
+        if (vH == u32.MaxValue || LirlGetVRegTy(stInsts, vH) != LirTyDynHandle) {
             LirlMarkFail(st, 10, dLine);
             return;
-        }
-        if (LirlGetVRegTy(stInsts, vH) != LirTyDynHandle) {
-            vH = LirlCoerceVRegTy(
-                st,
-                stBlks,
-                stInsts,
-                curBlk,
-                vH,
-                LirTyDynHandle,
-                BcastStratumS3,
-                dLine,
-            );
-
-            if (vH == u32.MaxValue) {
-                return;
-            }
         }
 
         u32 dOpStart = 0;
