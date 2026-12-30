@@ -6758,7 +6758,7 @@ void FmtCleanTypeFromCast(
     // OwnedId<Region, Proto.State> -> iso Region@State
     if (StrEq(nameStr, "OwnedId") && t.HasUnit != 0) {
         u32 uMark = scratch.Mark();
-        scratch.AppendStr(text.Get(t.Unit));
+        FmtBufPushStr(scratch, text.Get(t.Unit));
         u32 uEnd = scratch.UsedBytes;
         u32 cm = FmtFindTopLevelComma(scratch, uMark, uEnd);
         if (cm != u32.MaxValue) {
@@ -6768,115 +6768,115 @@ void FmtCleanTypeFromCast(
             u32 pE = FmtTrimEndSlice(scratch, pS, uEnd);
             u32 dot = FmtRFindByteInSlice(scratch, pS, pE, 46);
             if (dot != u32.MaxValue) {
-                outBuf.AppendStr("iso ");
+                FmtBufPushStr(outBuf, "iso ");
                 FmtConvertAnglesToBracketsSlice(scratch, rS, rE, outBuf, 0);
-                outBuf.AppendByte(64);
+                FmtBufPushByte(outBuf, 64);
                 u32 stS = FmtTrimStartSlice(scratch, AddU32(dot, 1), pE);
                 u32 stE = FmtTrimEndSlice(scratch, stS, pE);
                 FmtCopyRange(scratch, stS, stE, outBuf);
-                scratch.Restore(uMark);
+                FmtRestoreScratchOut(scratch, uMark, outBuf);
                 if (t.Optional != 0) {
-                    outBuf.AppendByte(63);
+                    FmtBufPushByte(outBuf, 63);
                 }
                 if (t.ErrTypeSlot != u32.MaxValue) {
-                    outBuf.AppendStr(" ! ");
+                    FmtBufPushStr(outBuf, " ! ");
                     FmtCleanTypeFromCast(types, text, t.ErrTypeSlot, 0, scratch, outBuf, nd);
                 }
                 return;
             }
         }
-        scratch.Restore(uMark);
+        FmtRestoreScratchOut(scratch, uMark, outBuf);
     }
 
     // OwnedRegion<Schema[, Cap]> -> iso Columnar[Schema[, Cap]]
     if (StrEq(nameStr, "OwnedRegion") && t.HasUnit != 0) {
         u32 oMark = scratch.Mark();
-        scratch.AppendStr(text.Get(t.Unit));
+        FmtBufPushStr(scratch, text.Get(t.Unit));
         u32 oS = FmtTrimStartSlice(scratch, oMark, scratch.UsedBytes);
         u32 oE = FmtTrimEndSlice(scratch, oS, scratch.UsedBytes);
         if (oS < oE) {
-            outBuf.AppendStr("iso Columnar[");
+            FmtBufPushStr(outBuf, "iso Columnar[");
             u32 cm2 = FmtFindTopLevelComma(scratch, oS, oE);
             if (cm2 != u32.MaxValue) {
                 FmtConvertAnglesToBracketsSlice(scratch, oS, cm2, outBuf, 0);
-                outBuf.AppendStr(", ");
+                FmtBufPushStr(outBuf, ", ");
                 u32 capS = FmtTrimStartSlice(scratch, AddU32(cm2, 1), oE);
                 u32 capE = FmtTrimEndSlice(scratch, capS, oE);
                 FmtCopyRange(scratch, capS, capE, outBuf);
             } else {
                 FmtConvertAnglesToBracketsSlice(scratch, oS, oE, outBuf, 0);
             }
-            outBuf.AppendByte(93);
-            scratch.Restore(oMark);
+            FmtBufPushByte(outBuf, 93);
+            FmtRestoreScratchOut(scratch, oMark, outBuf);
             if (t.Optional != 0) {
-                outBuf.AppendByte(63);
+                FmtBufPushByte(outBuf, 63);
             }
             return;
         }
-        scratch.Restore(oMark);
+        FmtRestoreScratchOut(scratch, oMark, outBuf);
     }
 
     // ReadOnlySpan<T> -> Slice[T], Span<T> -> mut Slice[T]
     if ((StrEq(nameStr, "Span") || StrEq(nameStr, "ReadOnlySpan")) && t.HasUnit != 0) {
         u32 spMark = scratch.Mark();
-        scratch.AppendStr(text.Get(t.Unit));
+        FmtBufPushStr(scratch, text.Get(t.Unit));
         u32 spS = FmtTrimStartSlice(scratch, spMark, scratch.UsedBytes);
         u32 spE = FmtTrimEndSlice(scratch, spS, scratch.UsedBytes);
         if (spS < spE) {
             if (StrEq(nameStr, "Span")) {
-                outBuf.AppendStr("mut ");
+                FmtBufPushStr(outBuf, "mut ");
             } else if (capMode == 2) {
-                outBuf.AppendStr("mut ");
+                FmtBufPushStr(outBuf, "mut ");
             } else if (capMode == 1) {
-                outBuf.AppendStr("iso ");
+                FmtBufPushStr(outBuf, "iso ");
             }
-            outBuf.AppendStr("Slice[");
+            FmtBufPushStr(outBuf, "Slice[");
             FmtConvertAnglesToBracketsSlice(scratch, spS, spE, outBuf, 0);
-            outBuf.AppendByte(93);
-            scratch.Restore(spMark);
+            FmtBufPushByte(outBuf, 93);
+            FmtRestoreScratchOut(scratch, spMark, outBuf);
             if (t.Optional != 0) {
-                outBuf.AppendByte(63);
+                FmtBufPushByte(outBuf, 63);
             }
             return;
         }
-        scratch.Restore(spMark);
+        FmtRestoreScratchOut(scratch, spMark, outBuf);
     }
 
     bool forceIso = StrEq(nameStr, "OwnedId");
     if (forceIso || capMode == 1) {
-        outBuf.AppendStr("iso ");
+        FmtBufPushStr(outBuf, "iso ");
     } else if (capMode == 2) {
-        outBuf.AppendStr("mut ");
+        FmtBufPushStr(outBuf, "mut ");
     }
 
     u32 nMark = scratch.Mark();
-    scratch.AppendStr(nameStr);
+    FmtBufPushStr(scratch, nameStr);
     u32 nEnd = scratch.UsedBytes;
     bool isNum = FmtIsNumericScalarSlice(scratch, nMark, nEnd);
     if (StrEq(nameStr, "Id") || StrEq(nameStr, "ProvenId") || StrEq(nameStr, "OwnedId")) {
-        outBuf.AppendStr("Link");
+        FmtBufPushStr(outBuf, "Link");
     } else if (StrEq(nameStr, "fn") && t.HasUnit != 0) {
-        outBuf.AppendStr("fn");
-        outBuf.AppendStr(text.Get(t.Unit));
-        scratch.Restore(nMark);
+        FmtBufPushStr(outBuf, "fn");
+        FmtBufPushStr(outBuf, text.Get(t.Unit));
+        FmtRestoreScratchOut(scratch, nMark, outBuf);
         if (t.Optional != 0) {
-            outBuf.AppendByte(63);
+            FmtBufPushByte(outBuf, 63);
         }
         if (t.ErrTypeSlot != u32.MaxValue) {
-            outBuf.AppendStr(" ! ");
+            FmtBufPushStr(outBuf, " ! ");
             FmtCleanTypeFromCast(types, text, t.ErrTypeSlot, 0, scratch, outBuf, nd);
         }
         return;
     } else {
         FmtMapClassicBaseToCleanSlice(scratch, nMark, nEnd, outBuf);
     }
-    scratch.Restore(nMark);
+    FmtRestoreScratchOut(scratch, nMark, outBuf);
 
     if (t.HasUnit != 0) {
         u32 aMark = scratch.Mark();
-        scratch.AppendStr(text.Get(t.Unit));
+        FmtBufPushStr(scratch, text.Get(t.Unit));
         u32 aEnd = scratch.UsedBytes;
-        outBuf.AppendByte(91);
+        FmtBufPushByte(outBuf, 91);
         if (isNum) {
             FmtFormatUnitSpacingSlice(scratch, aMark, aEnd, outBuf);
         } else {
@@ -6892,7 +6892,7 @@ void FmtCleanTypeFromCast(
                 u32 te = FmtTrimEndSlice(scratch, ts, segE);
                 if (ts < te) {
                     if (idx > 0) {
-                        outBuf.AppendStr(", ");
+                        FmtBufPushStr(outBuf, ", ");
                     }
                     FmtConvertAnglesToBracketsSlice(scratch, ts, te, outBuf, 0);
                     idx = AddU32(idx, 1);
@@ -6903,14 +6903,14 @@ void FmtCleanTypeFromCast(
                 cur = AddU32(cm3, 1);
             }
         }
-        outBuf.AppendByte(93);
-        scratch.Restore(aMark);
+        FmtBufPushByte(outBuf, 93);
+        FmtRestoreScratchOut(scratch, aMark, outBuf);
     }
     if (t.Optional != 0) {
-        outBuf.AppendByte(63);
+        FmtBufPushByte(outBuf, 63);
     }
     if (t.ErrTypeSlot != u32.MaxValue) {
-        outBuf.AppendStr(" ! ");
+        FmtBufPushStr(outBuf, " ! ");
         FmtCleanTypeFromCast(types, text, t.ErrTypeSlot, 0, scratch, outBuf, nd);
     }
 }
@@ -6930,8 +6930,8 @@ void FmtCleanParamFromCast(
     if (!meta.TryGetAt(paramSlot, out var p)) {
         return;
     }
-    outBuf.AppendStr(text.Get(p.Name));
-    outBuf.AppendStr(" : ");
+    FmtBufPushStr(outBuf, text.Get(p.Name));
+    FmtBufPushStr(outBuf, " : ");
 
     // Special Classic region parameter projection: `Drones d` -> `mut Columnar[Drones, Cap]`
     if (p.TySlot != u32.MaxValue) {
@@ -6948,17 +6948,17 @@ void FmtCleanParamFromCast(
                             && StrEq(text.Get(rd.Name), tyName)
                         ) {
                             if (p.Mode != 1) {
-                                outBuf.AppendStr("mut ");
+                                FmtBufPushStr(outBuf, "mut ");
                             }
-                            outBuf.AppendStr("Columnar[");
-                            outBuf.AppendStr(tyName);
-                            outBuf.AppendStr(", ");
+                            FmtBufPushStr(outBuf, "Columnar[");
+                            FmtBufPushStr(outBuf, tyName);
+                            FmtBufPushStr(outBuf, ", ");
                             if ((rd.Flags & 2) != 0) {
-                                outBuf.AppendStr(text.Get(rd.AuxSym));
+                                FmtBufPushStr(outBuf, text.Get(rd.AuxSym));
                             } else {
-                                outBuf.AppendU64(rd.CapVal.ClampTo<u64>());
+                                FmtBufPushU64(outBuf, rd.CapVal.ClampTo<u64>());
                             }
-                            outBuf.AppendByte(93);
+                            FmtBufPushByte(outBuf, 93);
                             return;
                         }
                     }
@@ -6995,11 +6995,11 @@ void FmtCleanRetSpecFromCast(
     if (isUnitOk && rt.ErrTypeSlot == u32.MaxValue) {
         return;
     }
-    outBuf.AppendStr(" -> ");
+    FmtBufPushStr(outBuf, " -> ");
     if (isUnitOk) {
-        outBuf.AppendStr("unit");
+        FmtBufPushStr(outBuf, "unit");
         if (rt.ErrTypeSlot != u32.MaxValue) {
-            outBuf.AppendStr(" ! ");
+            FmtBufPushStr(outBuf, " ! ");
             FmtCleanTypeFromCast(types, text, rt.ErrTypeSlot, 0, scratch, outBuf, 0);
         }
     } else {
@@ -7018,7 +7018,7 @@ void FmtCleanGenParamsFromCast(
     if (genFirst == u32.MaxValue) {
         return;
     }
-    outBuf.AppendByte(91);
+    FmtBufPushByte(outBuf, 91);
     u32 cur = genFirst;
     u32 idx = 0;
     while (cur != u32.MaxValue) {
@@ -7026,26 +7026,30 @@ void FmtCleanGenParamsFromCast(
             break;
         }
         if (idx > 0) {
-            outBuf.AppendStr(", ");
+            FmtBufPushStr(outBuf, ", ");
         }
         if (g.Kind == 2) {
-            outBuf.AppendStr(text.Get(g.Name));
-            outBuf.AppendStr(" : ");
+            FmtBufPushStr(outBuf, text.Get(g.Name));
+            FmtBufPushStr(outBuf, " : ");
             if (g.TySlot != u32.MaxValue) {
+                if (FmtBufOverflowed(scratch) || FmtBufOverflowed(outBuf)) {
+                    FmtBufMarkFull(outBuf);
+                    return;
+                }
                 u32 tMark = scratch.Mark();
                 CastFormatTypeRef(types, text, g.TySlot, scratch);
                 FmtConvertAnglesToBracketsSlice(scratch, tMark, scratch.UsedBytes, outBuf, 0);
-                scratch.Restore(tMark);
+                FmtRestoreScratchOut(scratch, tMark, outBuf);
             } else {
-                outBuf.AppendStr("usize");
+                FmtBufPushStr(outBuf, "usize");
             }
         } else {
-            outBuf.AppendStr(text.Get(g.Name));
+            FmtBufPushStr(outBuf, text.Get(g.Name));
         }
         idx = AddU32(idx, 1);
         cur = g.NextNode;
     }
-    outBuf.AppendByte(93);
+    FmtBufPushByte(outBuf, 93);
 }
 
 u32 FmtCleanBinPrec(u32 op) {
@@ -7125,47 +7129,47 @@ void FmtCleanExprFromCast(
             FmtStripAndConvertNumLitClean(text.Get(e.Sym), scratch, outBuf);
         }
         case 2: {
-            outBuf.AppendByte(34);
-            CastEscapeStr(text.Get(e.Sym), outBuf);
-            outBuf.AppendByte(34);
+            FmtBufPushByte(outBuf, 34);
+            FmtPushEscapedStr(text.Get(e.Sym), outBuf);
+            FmtBufPushByte(outBuf, 34);
         }
         case 3: {
-            outBuf.AppendByte(34);
+            FmtBufPushByte(outBuf, 34);
             u32 curP = e.A;
             while (curP != u32.MaxValue) {
                 if (!eaux.TryGetAt(curP, out var p)) {
                     break;
                 }
                 if ((p.Flags & 1) == 0) {
-                    CastEscapeStr(text.Get(p.Sym1), outBuf);
+                    FmtPushEscapedStr(text.Get(p.Sym1), outBuf);
                 } else {
-                    outBuf.AppendByte(123);
+                    FmtBufPushByte(outBuf, 123);
                     FmtCleanExprFromCast(p.Expr1, exprs, eaux, meta, text, scratch, outBuf, nd);
-                    outBuf.AppendByte(125);
+                    FmtBufPushByte(outBuf, 125);
                 }
                 curP = p.NextAux;
             }
-            outBuf.AppendByte(34);
+            FmtBufPushByte(outBuf, 34);
         }
         case 4: {
-            outBuf.AppendU64(e.Op.ClampTo<u64>());
+            FmtBufPushU64(outBuf, e.Op.ClampTo<u64>());
         }
         case 5: {
             if (e.Op != 0) {
-                outBuf.AppendStr("true");
+                FmtBufPushStr(outBuf, "true");
             } else {
-                outBuf.AppendStr("false");
+                FmtBufPushStr(outBuf, "false");
             }
         }
         case 6: {
-            outBuf.AppendStr("none");
+            FmtBufPushStr(outBuf, "none");
         }
         case 7: {
-            outBuf.AppendStr(text.Get(e.Sym));
+            FmtBufPushStr(outBuf, text.Get(e.Sym));
         }
         case 8: {
-            outBuf.AppendStr(text.Get(e.Sym));
-            outBuf.AppendByte(91);
+            FmtBufPushStr(outBuf, text.Get(e.Sym));
+            FmtBufPushByte(outBuf, 91);
             u32 curG = e.A;
             u32 gIdx = 0;
             while (curG != u32.MaxValue) {
@@ -7173,50 +7177,50 @@ void FmtCleanExprFromCast(
                     break;
                 }
                 if (gIdx > 0) {
-                    outBuf.AppendStr(", ");
+                    FmtBufPushStr(outBuf, ", ");
                 }
                 FmtConvertAnglesToBracketsStr(text.Get(gm.Name), scratch, outBuf);
                 gIdx = AddU32(gIdx, 1);
                 curG = gm.NextNode;
             }
-            outBuf.AppendByte(93);
+            FmtBufPushByte(outBuf, 93);
         }
         case 9: {
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(46);
-            outBuf.AppendStr(text.Get(e.Sym));
+            FmtBufPushByte(outBuf, 46);
+            FmtBufPushStr(outBuf, text.Get(e.Sym));
         }
         case 10: {
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(46);
-            outBuf.AppendStr(text.Get(e.Sym));
+            FmtBufPushByte(outBuf, 46);
+            FmtBufPushStr(outBuf, text.Get(e.Sym));
         }
         case 11: {
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(46);
-            outBuf.AppendStr(text.Get(e.Sym));
-            outBuf.AppendByte(91);
+            FmtBufPushByte(outBuf, 46);
+            FmtBufPushStr(outBuf, text.Get(e.Sym));
+            FmtBufPushByte(outBuf, 91);
             FmtConvertAnglesToBracketsStr(text.Get(e.Sym2), scratch, outBuf);
-            outBuf.AppendStr("]()");
+            FmtBufPushStr(outBuf, "]()");
         }
         case 12: {
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendStr(".at(");
+            FmtBufPushStr(outBuf, ".at(");
             FmtCleanExprFromCast(e.B, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(41);
+            FmtBufPushByte(outBuf, 41);
         }
         case 13: {
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendStr(".slice(");
+            FmtBufPushStr(outBuf, ".slice(");
             FmtCleanExprFromCast(e.C, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendStr(", ");
+            FmtBufPushStr(outBuf, ", ");
             FmtCleanExprFromCast(e.B, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(41);
+            FmtBufPushByte(outBuf, 41);
         }
         case 14: {
-            outBuf.AppendByte(40);
+            FmtBufPushByte(outBuf, 40);
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(41);
+            FmtBufPushByte(outBuf, 41);
         }
         case 15: {
             bool wrapRhs = false;
@@ -7230,94 +7234,94 @@ void FmtCleanExprFromCast(
                 }
             }
             if (e.Op == 0) {
-                outBuf.AppendByte(45);
+                FmtBufPushByte(outBuf, 45);
             } else {
-                outBuf.AppendStr("not ");
+                FmtBufPushStr(outBuf, "not ");
             }
             if (wrapRhs) {
-                outBuf.AppendByte(40);
+                FmtBufPushByte(outBuf, 40);
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendByte(41);
+                FmtBufPushByte(outBuf, 41);
             } else {
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
             }
         }
         case 16: {
             if (e.Op == 25) {
-                outBuf.AppendStr("(not (");
+                FmtBufPushStr(outBuf, "(not (");
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendStr(")) or (");
+                FmtBufPushStr(outBuf, ")) or (");
                 FmtCleanExprFromCast(e.B, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendByte(41);
+                FmtBufPushByte(outBuf, 41);
                 return;
             }
             if (e.Op == 24) {
-                outBuf.AppendStr("unwrap_or(");
+                FmtBufPushStr(outBuf, "unwrap_or(");
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendStr(", ");
+                FmtBufPushStr(outBuf, ", ");
                 FmtCleanExprFromCast(e.B, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendByte(41);
+                FmtBufPushByte(outBuf, 41);
                 return;
             }
             bool lPar = FmtCastChildNeedsParensClean(exprs, e.A, e.Op, false);
             bool rPar = FmtCastChildNeedsParensClean(exprs, e.B, e.Op, true);
             if (lPar) {
-                outBuf.AppendByte(40);
+                FmtBufPushByte(outBuf, 40);
             }
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
             if (lPar) {
-                outBuf.AppendByte(41);
+                FmtBufPushByte(outBuf, 41);
             }
-            outBuf.AppendByte(32);
+            FmtBufPushByte(outBuf, 32);
             if (e.Op == 0 || e.Op == 5 || e.Op == 8) {
-                outBuf.AppendByte(43);
+                FmtBufPushByte(outBuf, 43);
             } else if (e.Op == 1 || e.Op == 6 || e.Op == 9) {
-                outBuf.AppendByte(45);
+                FmtBufPushByte(outBuf, 45);
             } else if (e.Op == 2 || e.Op == 7 || e.Op == 10) {
-                outBuf.AppendByte(42);
+                FmtBufPushByte(outBuf, 42);
             } else if (e.Op == 3) {
-                outBuf.AppendByte(47);
+                FmtBufPushByte(outBuf, 47);
             } else if (e.Op == 4) {
-                outBuf.AppendByte(37);
+                FmtBufPushByte(outBuf, 37);
             } else if (e.Op == 11) {
-                outBuf.AppendStr("==");
+                FmtBufPushStr(outBuf, "==");
             } else if (e.Op == 12) {
-                outBuf.AppendStr("!=");
+                FmtBufPushStr(outBuf, "!=");
             } else if (e.Op == 13) {
-                outBuf.AppendByte(60);
+                FmtBufPushByte(outBuf, 60);
             } else if (e.Op == 14) {
-                outBuf.AppendStr("<=");
+                FmtBufPushStr(outBuf, "<=");
             } else if (e.Op == 15) {
-                outBuf.AppendByte(62);
+                FmtBufPushByte(outBuf, 62);
             } else if (e.Op == 16) {
-                outBuf.AppendStr(">=");
+                FmtBufPushStr(outBuf, ">=");
             } else if (e.Op == 17) {
-                outBuf.AppendStr("and");
+                FmtBufPushStr(outBuf, "and");
             } else if (e.Op == 18) {
-                outBuf.AppendStr("or");
+                FmtBufPushStr(outBuf, "or");
             } else if (e.Op == 19) {
-                outBuf.AppendByte(38);
+                FmtBufPushByte(outBuf, 38);
             } else if (e.Op == 20) {
-                outBuf.AppendByte(124);
+                FmtBufPushByte(outBuf, 124);
             } else if (e.Op == 21) {
-                outBuf.AppendByte(94);
+                FmtBufPushByte(outBuf, 94);
             } else if (e.Op == 22) {
-                outBuf.AppendStr("<<");
+                FmtBufPushStr(outBuf, "<<");
             } else {
-                outBuf.AppendStr(">>");
+                FmtBufPushStr(outBuf, ">>");
             }
-            outBuf.AppendByte(32);
+            FmtBufPushByte(outBuf, 32);
             if (rPar) {
-                outBuf.AppendByte(40);
+                FmtBufPushByte(outBuf, 40);
             }
             FmtCleanExprFromCast(e.B, exprs, eaux, meta, text, scratch, outBuf, nd);
             if (rPar) {
-                outBuf.AppendByte(41);
+                FmtBufPushByte(outBuf, 41);
             }
         }
         case 17: {
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(40);
+            FmtBufPushByte(outBuf, 40);
             u32 curA = e.B;
             u32 aIdx = 0;
             while (curA != u32.MaxValue) {
@@ -7325,22 +7329,22 @@ void FmtCleanExprFromCast(
                     break;
                 }
                 if (aIdx > 0) {
-                    outBuf.AppendStr(", ");
+                    FmtBufPushStr(outBuf, ", ");
                 }
                 FmtCleanExprFromCast(ax.Expr1, exprs, eaux, meta, text, scratch, outBuf, nd);
                 aIdx = AddU32(aIdx, 1);
                 curA = ax.NextAux;
             }
-            outBuf.AppendByte(41);
+            FmtBufPushByte(outBuf, 41);
         }
         case 18: {
             if ((e.Flags & 1) != 0) {
-                outBuf.AppendStr(text.Get(e.Sym));
+                FmtBufPushStr(outBuf, text.Get(e.Sym));
             } else {
-                outBuf.AppendStr("Record");
+                FmtBufPushStr(outBuf, "Record");
             }
             if (e.A != u32.MaxValue) {
-                outBuf.AppendByte(91);
+                FmtBufPushByte(outBuf, 91);
                 u32 curTa = e.A;
                 u32 taIdx = 0;
                 while (curTa != u32.MaxValue) {
@@ -7348,15 +7352,15 @@ void FmtCleanExprFromCast(
                         break;
                     }
                     if (taIdx > 0) {
-                        outBuf.AppendStr(", ");
+                        FmtBufPushStr(outBuf, ", ");
                     }
                     FmtConvertAnglesToBracketsStr(text.Get(tm.Name), scratch, outBuf);
                     taIdx = AddU32(taIdx, 1);
                     curTa = tm.NextNode;
                 }
-                outBuf.AppendByte(93);
+                FmtBufPushByte(outBuf, 93);
             }
-            outBuf.AppendByte(40);
+            FmtBufPushByte(outBuf, 40);
             u32 curF = e.B;
             u32 fIdx = 0;
             while (curF != u32.MaxValue) {
@@ -7364,16 +7368,16 @@ void FmtCleanExprFromCast(
                     break;
                 }
                 if (fIdx > 0) {
-                    outBuf.AppendStr(", ");
+                    FmtBufPushStr(outBuf, ", ");
                 }
-                outBuf.AppendByte(64);
-                outBuf.AppendStr(text.Get(fx.Sym1));
-                outBuf.AppendByte(32);
+                FmtBufPushByte(outBuf, 64);
+                FmtBufPushStr(outBuf, text.Get(fx.Sym1));
+                FmtBufPushByte(outBuf, 32);
                 FmtCleanExprFromCast(fx.Expr1, exprs, eaux, meta, text, scratch, outBuf, nd);
                 fIdx = AddU32(fIdx, 1);
                 curF = fx.NextAux;
             }
-            outBuf.AppendByte(41);
+            FmtBufPushByte(outBuf, 41);
         }
         case 19: {
             if (e.B != u32.MaxValue) {
@@ -7392,35 +7396,35 @@ void FmtCleanExprFromCast(
                     return;
                 }
             }
-            outBuf.AppendStr("??");
+            FmtBufPushStr(outBuf, "??");
         }
         case 20: {
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-            outBuf.AppendByte(63);
+            FmtBufPushByte(outBuf, 63);
         }
         case 21: {
-            outBuf.AppendStr(text.Get(e.Sym));
+            FmtBufPushStr(outBuf, text.Get(e.Sym));
         }
         case 22: {
-            outBuf.AppendStr("mut ");
+            FmtBufPushStr(outBuf, "mut ");
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
         }
         case 23: {
-            outBuf.AppendStr("iso ");
+            FmtBufPushStr(outBuf, "iso ");
             FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
         }
         case 24: {
             if (e.Op == 2) {
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendStr(" != none");
+                FmtBufPushStr(outBuf, " != none");
             } else if (e.Op == 0) {
-                outBuf.AppendStr("is_ok(");
+                FmtBufPushStr(outBuf, "is_ok(");
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendByte(41);
+                FmtBufPushByte(outBuf, 41);
             } else {
-                outBuf.AppendStr("is_err(");
+                FmtBufPushStr(outBuf, "is_err(");
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
-                outBuf.AppendByte(41);
+                FmtBufPushByte(outBuf, 41);
             }
         }
         case 25: {
@@ -7430,9 +7434,9 @@ void FmtCleanExprFromCast(
                 if (!eaux.TryGetAt(curQ, out var q)) {
                     break;
                 }
-                outBuf.AppendStr(" |> ");
-                outBuf.AppendStr(text.Get(q.Sym1));
-                outBuf.AppendStr("()");
+                FmtBufPushStr(outBuf, " |> ");
+                FmtBufPushStr(outBuf, text.Get(q.Sym1));
+                FmtBufPushStr(outBuf, "()");
                 curQ = q.NextAux;
             }
         }
@@ -7440,14 +7444,14 @@ void FmtCleanExprFromCast(
             if ((e.Flags & 1) == 0) {
                 FmtCleanExprFromCast(e.B, exprs, eaux, meta, text, scratch, outBuf, nd);
             } else {
-                outBuf.AppendStr("??");
+                FmtBufPushStr(outBuf, "??");
             }
         }
         case 27: {
             if ((e.Flags & 1) != 0) {
                 FmtCleanExprFromCast(e.A, exprs, eaux, meta, text, scratch, outBuf, nd);
             } else {
-                outBuf.AppendStr("true");
+                FmtBufPushStr(outBuf, "true");
             }
         }
         default: {
@@ -7474,42 +7478,42 @@ void FmtCleanMatchPatFromCast(
     switch (a.TyOrPatKind) {
         case 3: {
             if ((a.Flags & 1) != 0) {
-                outBuf.AppendStr("some(");
-                outBuf.AppendStr(text.Get(a.Sym1));
-                outBuf.AppendByte(41);
+                FmtBufPushStr(outBuf, "some(");
+                FmtBufPushStr(outBuf, text.Get(a.Sym1));
+                FmtBufPushByte(outBuf, 41);
             } else {
-                outBuf.AppendStr("some(_)");
+                FmtBufPushStr(outBuf, "some(_)");
             }
         }
         case 4: {
-            outBuf.AppendStr("none");
+            FmtBufPushStr(outBuf, "none");
         }
         case 5: {
-            outBuf.AppendByte(95);
+            FmtBufPushByte(outBuf, 95);
         }
         case 1: {
             if ((a.Flags & 1) != 0) {
-                outBuf.AppendStr("Ok(");
-                outBuf.AppendStr(text.Get(a.Sym1));
-                outBuf.AppendByte(41);
+                FmtBufPushStr(outBuf, "Ok(");
+                FmtBufPushStr(outBuf, text.Get(a.Sym1));
+                FmtBufPushByte(outBuf, 41);
             } else {
-                outBuf.AppendStr("Ok(_)");
+                FmtBufPushStr(outBuf, "Ok(_)");
             }
         }
         case 2: {
             if ((a.Flags & 1) != 0) {
-                outBuf.AppendStr("Err(");
-                outBuf.AppendStr(text.Get(a.Sym1));
-                outBuf.AppendByte(41);
+                FmtBufPushStr(outBuf, "Err(");
+                FmtBufPushStr(outBuf, text.Get(a.Sym1));
+                FmtBufPushByte(outBuf, 41);
             } else {
-                outBuf.AppendStr("Err(_)");
+                FmtBufPushStr(outBuf, "Err(_)");
             }
         }
         default: {
             if (a.Expr1 != u32.MaxValue) {
                 if (exprs.TryGetAt(a.Expr1, out var pe)) {
                     if (pe.Kind == 9) {
-                        outBuf.AppendStr(text.Get(pe.Sym));
+                        FmtBufPushStr(outBuf, text.Get(pe.Sym));
                         return;
                     }
                 }
@@ -7552,59 +7556,59 @@ void FmtCleanStmtFromCast(
             bool needsMut = !isConstStmt && FmtHasMutLocal(muts, mutCount, vName, text);
             FmtPushSpaces(rawBuf, indentSpaces);
             if (needsMut) {
-                rawBuf.AppendStr("var ");
+                FmtBufPushStr(rawBuf, "var ");
             } else {
-                rawBuf.AppendStr("let ");
+                FmtBufPushStr(rawBuf, "let ");
             }
-            rawBuf.AppendStr(vName);
+            FmtBufPushStr(rawBuf, vName);
             if (s.TySlot != u32.MaxValue) {
-                rawBuf.AppendStr(" : ");
+                FmtBufPushStr(rawBuf, " : ");
                 FmtCleanTypeFromCast(types, text, s.TySlot, 0, scratch, rawBuf, 0);
             }
-            rawBuf.AppendStr(" := ");
+            FmtBufPushStr(rawBuf, " := ");
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendByte(10);
+            FmtBufPushByte(rawBuf, 10);
         }
         case 1: {
             FmtPushSpaces(rawBuf, indentSpaces);
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
             if (s.Op == 0) {
-                rawBuf.AppendStr(" <- ");
+                FmtBufPushStr(rawBuf, " <- ");
                 FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
             } else if (s.Op == 1) {
-                rawBuf.AppendStr(" += ");
+                FmtBufPushStr(rawBuf, " += ");
                 FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
             } else if (s.Op == 2) {
-                rawBuf.AppendStr(" -= ");
+                FmtBufPushStr(rawBuf, " -= ");
                 FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
             } else if (s.Op == 3) {
-                rawBuf.AppendStr(" *= ");
+                FmtBufPushStr(rawBuf, " *= ");
                 FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
             } else {
-                rawBuf.AppendStr(" <- ");
+                FmtBufPushStr(rawBuf, " <- ");
                 FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-                rawBuf.AppendStr(" / (");
+                FmtBufPushStr(rawBuf, " / (");
                 FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
-                rawBuf.AppendByte(41);
+                FmtBufPushByte(rawBuf, 41);
             }
-            rawBuf.AppendByte(10);
+            FmtBufPushByte(rawBuf, 10);
         }
         case 2: {
             FmtPushSpaces(rawBuf, indentSpaces);
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendByte(10);
+            FmtBufPushByte(rawBuf, 10);
         }
         case 16: {
             FmtPushSpaces(rawBuf, indentSpaces);
             if (s.A == u32.MaxValue) {
-                rawBuf.AppendStr("return\n");
+                FmtBufPushStr(rawBuf, "return\n");
                 return;
             }
             if (exprs.TryGetAt(s.A, out var re)) {
                 if (re.Kind == 28) {
-                    rawBuf.AppendStr("fail ");
+                    FmtBufPushStr(rawBuf, "fail ");
                     FmtCleanExprFromCast(re.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-                    rawBuf.AppendByte(10);
+                    FmtBufPushByte(rawBuf, 10);
                     return;
                 }
                 if (re.Kind == 27) {
