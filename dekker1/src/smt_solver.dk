@@ -15211,6 +15211,386 @@ u32 SsolBvElabBool(
             expSet,
             scopeBase,
             localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 3),
+            AddU32(recDepth, 1),
+        );
+
+        return SsolTseitinIte(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, c, t, e);
+    }
+    if (StrEq(op, "=") && listLen >= 3) {
+        u32 firstSexp = SsolSexpChildAt(sexps, sexpIdx, 1);
+        u32 acc = 4_294_967_294;
+        u32 i = 2;
+        while (i < listLen) {
+            u32 eqI = SsolBvElabEqPair(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                firstSexp,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinAnd(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                acc,
+                eqI,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "distinct") && listLen >= 3) {
+        u32 acc = 4_294_967_294;
+        u32 i = 1;
+        while (i < listLen) {
+            u32 j = AddU32(i, 1);
+            while (j < listLen) {
+                u32 eqPair = SsolBvElabEqPair(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    bvVars,
+                    bvBools,
+                    bits,
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    locals,
+                    expSet,
+                    scopeBase,
+                    localLen,
+                    expLen,
+                    curDepth,
+                    SsolSexpChildAt(sexps, sexpIdx, i),
+                    SsolSexpChildAt(sexps, sexpIdx, j),
+                    AddU32(recDepth, 1),
+                );
+
+                acc = SsolTseitinAnd(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    acc,
+                    SsolLitNeg(eqPair),
+                );
+
+                if (acc == 4_294_967_293) {
+                    return 4_294_967_293;
+                }
+                j = AddU32(j, 1);
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (listLen == 3) {
+        bool isBvCmp = StrEq(op, "bvult") || StrEq(op, "bvule") || StrEq(op, "bvugt") || StrEq(op, "bvuge") || StrEq(op, "bvslt") || StrEq(op, "bvsle") || StrEq(op, "bvsgt") || StrEq(op, "bvsge");
+        if (isBvCmp) {
+            SsolBvVec a = SsolBvElabTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, 1),
+                AddU32(recDepth, 1),
+            );
+
+            SsolBvVec b = SsolBvElabTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, 2),
+                AddU32(recDepth, 1),
+            );
+
+            if (a.Valid == 0 || b.Valid == 0 || a.Width != b.Width) {
+                return 4_294_967_293;
+            }
+            if (StrEq(op, "bvult")) {
+                return SsolBvOpUlt(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    a,
+                    b,
+                );
+            }
+
+            if (StrEq(op, "bvuge")) {
+                return SsolBvOpUge(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    a,
+                    b,
+                );
+            }
+
+            if (StrEq(op, "bvule")) {
+                return SsolBvOpUge(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    b,
+                    a,
+                );
+            }
+
+            if (StrEq(op, "bvugt")) {
+                return SsolBvOpUlt(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    b,
+                    a,
+                );
+            }
+
+            if (StrEq(op, "bvslt")) {
+                return SsolBvOpSlt(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    a,
+                    b,
+                );
+            }
+
+            if (StrEq(op, "bvsge")) {
+                return SsolLitNeg(SsolBvOpSlt(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, a, b));
+            }
+            if (StrEq(op, "bvsgt")) {
+                return SsolBvOpSlt(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    b,
+                    a,
+                );
+            }
+
+            return SsolLitNeg(SsolBvOpSlt(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, b, a));
+        }
+    }
+    return 4_294_967_293;
+}
+
+// Top-level assertion fast encoder: flattens `and`, directly asserts BV `=` / `not =`
+bool SsolBvAssertTop(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    in Text text,
+    in SsolBvVars bvVars,
+    in SsolBvBools bvBools,
+    SsolBvBits bits,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 sexpIdx,
+    u32 recDepth,
+) {
+    if (recDepth >= 32) {
+        u32 litD = SsolBvElabBool(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            0,
+            u32.MaxValue,
+            0,
+            0,
+            sexpIdx,
+            0,
+        );
+
+        if (litD == 4_294_967_293) {
+            return false;
+        }
+        return SsolCdclAdd1(st, wh, wn, clauses, lits, units, buf, litD);
+    }
+    u32 listLen = SsolSexpListLen(sexps, sexpIdx);
+    if (listLen != u32.MaxValue && listLen >= 2) {
+        TextId opSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, sexpIdx, 0));
+        if (opSym != 0) {
+            str op = text.Get(opSym);
+            if (StrEq(op, "and")) {
+                u32 i = 1;
+                while (i < listLen) {
+                    if (!SsolBvAssertTop(
+                        sexps,
+                        decls,
+                        funParams,
+                        declStart,
+                        text,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
