@@ -8737,3 +8737,383 @@ C23fExprInfo C23fInferDeclaredFnRet(
     in SwitchArms arms,
     in Exprs exprs,
     in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 fnSlot,
+    u32 calleeSlot,
+    u32 argFirst,
+    Text text,
+) {
+    if (!decls.TryGetAt(fnSlot, out var fd)) {
+        return C23fEmptyInfo();
+    }
+    var inf = C23fEmptyInfo();
+    inf.Kind = 1;
+    if (fd.Tag == DeclsTag.PipelineDecl) {
+        inf.DkType = text.Intern("void");
+        return inf;
+    }
+    if (fd.Tag == DeclsTag.LatticeDecl) {
+        inf.DkType = fd.RetType;
+        inf.TypeSlot = fd.RetTypeSlot;
+        return inf;
+    }
+    inf.ErrType = fd.RetErrType;
+    inf.TypeSlot = fd.RetTypeSlot;
+
+    // Check OwnedRegion return
+    u32 rNode = C23fUnwrapRefinedNode(typeNodes, fd.RetTypeSlot);
+    if (rNode != u32.MaxValue) {
+        if (typeNodes.TryGetAt(rNode, out var rtn)) {
+            if (rtn.Kind == 13 || StrEq(text.Get(rtn.Name), "OwnedRegion")) {
+                inf.DkType = text.Intern("OwnedRegion");
+                inf.RegionName = C23fOwnedRegionCName(
+                    typeNodes,
+                    consts,
+                    aliases,
+                    tenv,
+                    rNode,
+                    text,
+                );
+
+                inf.Kind = 2;
+                return inf;
+            }
+        }
+    }
+
+    if (fd.GenericFirst != u32.MaxValue && fd.HasSchema == 0) {
+        var ta = C23fResolveCallTypeArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            fnSlot,
+            calleeSlot,
+            argFirst,
+            text,
+        );
+
+        using var callEnv = C23fTypeEnv.Init();
+        u32 curG = fd.GenericFirst;
+        u32 k = 0;
+        while (curG != u32.MaxValue && k < ta.Count) {
+            if (typeNodes.TryGetAt(curG, out var gp)) {
+                TextId av = 0;
+                if (k == 0) {
+                    av = ta.Arg0;
+                } else if (k == 1) {
+                    av = ta.Arg1;
+                } else if (k == 2) {
+                    av = ta.Arg2;
+                } else if (k == 3) {
+                    av = ta.Arg3;
+                }
+                if (av != 0) {
+                    C23fPushTypeEnv(callEnv, gp.Name, av, 0);
+                }
+                curG = gp.NextType;
+            } else {
+                break;
+            }
+            k = AddU32(k, 1);
+        }
+        if (rNode != u32.MaxValue) {
+            if (typeNodes.TryGetAt(rNode, out var rtn2)) {
+                if (rtn2.Kind == 4) {
+                    str rBase = text.Get(C23fStripName(text, 0, text.Get(rtn2.Name)));
+                    u32 rsSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, rBase);
+                    if (rsSlot != u32.MaxValue) {
+                        var rta = C23fResolveNodeTypeArgs(
+                            typeNodes,
+                            consts,
+                            aliases,
+                            callEnv,
+                            rNode,
+                            text,
+                        );
+
+                        u32 rmIdx = C23fFindMonoSpec(monoSpecs, text, rsSlot, 1, rta);
+                        if (rmIdx != u32.MaxValue) {
+                            if (monoSpecs.TryGetAt(rmIdx, out var rms)) {
+                                inf.DkType = rms.SpecName;
+                                inf.OrigDeclSlot = rsSlot;
+                                inf.MonoIdx = rmIdx;
+                                return inf;
+                            }
+                        }
+                        inf.DkType = C23fBuildMangledSpecName(aliases, text, rBase, rta);
+                        inf.OrigDeclSlot = rsSlot;
+                        return inf;
+                    }
+                }
+            }
+        }
+        inf.DkType = C23fSubstSym(callEnv, fd.RetType);
+        return inf;
+    }
+    inf.DkType = C23fSubstSym(tenv, fd.RetType);
+    return inf;
+}
+
+C23fExprInfo C23fInferExprInfo(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 exprSlot,
+    Text text,
+) {
+    return C23fInferExprInfoDepth(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        exprSlot,
+        0,
+        text,
+    );
+}
+
+// ============================================================================
+// Section C: Shims, Additive Mono Discovery, OwnedRegion, Typedefs & Conv
+// ============================================================================
+void C23fEmitCoreShims(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_C23F_SHIMS_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_C23F_SHIMS_DEFINED");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_region_id_to_slot(const DkRegion *p, DkId id) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    return (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_c23f_span_idx(uint32_t idx, uint32_t len) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(idx < len, \"span index out of bounds\");");
+    C23hEmitLn(outBuf, "    return idx;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_c23f_span_slice_check(uint32_t start, uint32_t len, uint32_t total) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(start <= total && len <= total - start, \"span slice out of bounds\");",
+    );
+
+    C23hEmitLn(outBuf, "    return start;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#ifdef DEKKER_REGION_PAR_H");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_c23f_chan_send(DkIdChannel *ch, DkId id) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(ch != NULL && id != DK_ID_NONE, \"Channel.Send invalid handle\");",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(dk_channel_send(ch, id), \"Channel.Send on closed channel\");",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_c23f_chan_try_send_opt(DkIdChannel *ch, DkId id) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(ch != NULL && id != DK_ID_NONE, \"Channel.TrySend invalid handle\");",
+    );
+
+    C23hEmitLn(outBuf, "    return dk_channel_try_send(ch, id) ? DK_ID_NONE : id;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_c23f_chan_try_recv_opt(DkIdChannel *ch) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkId out_id = DK_ID_NONE;");
+    C23hEmitLn(
+        outBuf,
+        "    return (ch != NULL && dk_channel_try_recv(ch, &out_id)) ? out_id : DK_ID_NONE;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif /* DEKKER_REGION_PAR_H */");
+    C23hEmitLn(outBuf, "#endif /* DK_C23F_SHIMS_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23fEmitVariantSpawnShims(in Decls decls, in Text text, Arena outBuf) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.RegionDecl
+                && d.IsVariant == 1
+                && d.GenericFirst == u32.MaxValue
+            ) {
+                str rName = text.Get(d.Name);
+                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_c23f_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_spawn_case(DkRegion * restrict p, ");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "Tag tag) {");
+                C23hPushStr(outBuf, "    DkId id = dk_");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "_spawn(p);");
+                C23hPushStr(outBuf, "    dk_");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "_set_Tag(p, dk_region_id_to_slot(p, id), tag);");
+                C23hEmitLn(outBuf, "    return id;");
+                C23hEmitLn(outBuf, "}");
+                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_c23f_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_try_spawn_case(DkRegion * restrict p, ");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "Tag tag) {");
+                C23hPushStr(outBuf, "    DkId id = dk_");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "_try_spawn(p);");
+                C23hPushStr(outBuf, "    if (id != DK_ID_NONE) { dk_");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "_set_Tag(p, dk_region_id_to_slot(p, id), tag); }");
+                C23hEmitLn(outBuf, "    return id;");
+                C23hEmitLn(outBuf, "}");
+                C23hEmitLn(outBuf, "");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23fEmitOwnedRegionHelpers(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    Text text,
+    Arena outBuf,
+) {
+    using var seen = Arena.Scratch(4.KB);
+    using var emptyEnv = C23fTypeEnv.Init();
+    u32 i = 0;
+    while (i < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(i, out var tn)) {
+            if (tn.Kind == 13 || (tn.Kind == 4 && StrEq(text.Get(tn.Name), "OwnedRegion"))) {
+                var ta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, emptyEnv, i, text);
+                if (ta.Count >= 1 && ta.Arg0 != 0) {
+                    TextId ownedSym = C23fOwnedRegionCName(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        emptyEnv,
+                        i,
+                        text,
+                    );
+
+                    str oName = text.Get(ownedSym);
+                    if (!C23fArenaContainsLine(seen, oName)) {
+                        u32 schSlot = C23fFindDeclByKindAndName(
+                            decls,
+                            text,
+                            DeclsTag.ColumnsDecl,
+                            text.Get(ta.Arg0),
+                        );
+
+                        if (schSlot != u32.MaxValue) {
+                            C23fArenaAddLine(seen, oName);
+                            if (decls.TryGetAt(schSlot, out var sd)) {
+                                C23hEmitLn(outBuf, "enum {");
+                                u32 colIdx = 0;
+                                u32 curM = sd.MemberFirst;
+                                while (curM != u32.MaxValue) {
+                                    if (members.TryGetAt(curM, out var m)) {
+                                        if ((m.MemberFlags & 2) == 0 && (m.MemberFlags & 1) == 0) {
+                                            C23hPushStr(outBuf, "    DK_");
+                                            C23hPushStr(outBuf, oName);
+                                            C23hPushStr(outBuf, "_COL_");
+                                            C23hPushStr(outBuf, text.Get(m.Name));
+                                            C23hPushStr(outBuf, " = ");
+                                            C23hPushU64(outBuf, colIdx.ProvenTo<u64>());
+                                            C23hEmitLn(outBuf, ",");
+                                            colIdx = AddU32(colIdx, 1);
+                                        }
+                                        curM = m.NextMember;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                C23hPushStr(outBuf, "    DK_");
+                                C23hPushStr(outBuf, oName);
+                                C23hPushStr(outBuf, "_COL_COUNT = ");
+                                C23hPushU64(outBuf, colIdx.ProvenTo<u64>());
+                                C23hEmitLn(outBuf, "");
+                                C23hEmitLn(outBuf, "};");
+                                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_init_");
+                                C23hPushStr(outBuf, oName);
+                                C23hEmitLn(outBuf, "(DkRegion *p, bool eager_commit) {");
+                                C23hPushStr(outBuf, "    const DkColSpec specs[DK_");
+                                C23hPushStr(outBuf, oName);
+                                C23hEmitLn(outBuf, "_COL_COUNT] = {");
+                                u32 curS = sd.MemberFirst;
+                                u32 emitN = 0;
+                                while (curS != u32.MaxValue) {
+                                    if (members.TryGetAt(curS, out var m2)) {
+                                        if (
+                                            (m2.MemberFlags & 2) == 0
+                                            && (m2.MemberFlags & 1) == 0
+                                        ) {
+                                            C23hPushStr(outBuf, "        { sizeof(");
+                                            C23hEmitCTypeFromNode(
+                                                decls,
