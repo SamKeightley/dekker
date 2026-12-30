@@ -10258,6 +10258,386 @@ void SspcVerifyEquivalencePair(
         );
 
         return;
+    }
+
+    using var meta = SspcEqMeta.Init();
+    using var locals = SspcEqLocals.Init();
+    using var retLocals = SspcEqRetLocals.Init();
+    using var cols = SspcEqCols.Init();
+    using var cursors = SspcEqCursors.Init();
+    using var handles = SspcEqHandles.Init();
+    using var snapLocals = SspcEqSnapLocals.Init();
+    using var snapCols = SspcEqSnapCols.Init();
+    using var snapRets = SspcEqSnapRets.Init();
+    using var refCols = SspcEqRefCols.Init();
+    using var refOutParams = SspcEqRefOutParams.Init();
+    using var declBuf = Arena.Scratch(16.KB);
+    using var assertBuf = Arena.Scratch(32.KB);
+
+    var mid = meta.Spawn();
+    if (meta.TryGet(mid, out var mInit)) {
+        mInit.NextTmp = 0;
+        mInit.LocalLen = 0;
+        mInit.ColLen = 0;
+        mInit.CursorLen = 0;
+        mInit.RetLocalLen = 0;
+        mInit.HandleLen = 0;
+        mInit.SnapLocalLen = 0;
+        mInit.SnapColLen = 0;
+        mInit.SnapRetLen = 0;
+        mInit.AllowFreeVars = 0;
+    }
+
+    // Declare shared symbolic input constants for all parameters
+    rpCur = refParamFirst;
+    u32 pIdx = 0;
+    while (rpCur != u32.MaxValue && pIdx < 32) {
+        if (!params.TryGetAt(rpCur, out var rp)) {
+            break;
+        }
+        SspcEqVal pTy = SspcEqClassifyType(decls, typeNodes, text, rp.TypeName, rp.TypeSlot);
+        if (pTy.Valid == 0) {
+            SspcEmitEquivFail(
+                claimDeclIdx,
+                subjSym,
+                descStr,
+                3,
+                "unsupported parameter type",
+                text,
+                obs,
+            );
+
+            return;
+        }
+        u32 isOut = 0;
+        if (rp.ParamMode == 2 || rp.ParamMode == 3) {
+            isOut = 1;
+        }
+        using var inName = Arena.Scratch(128);
+        SmtcPushStr(inName, "in_");
+        SmtcPushU64(inName, pIdx.ClampTo<u64>());
+        SmtcPushByte(inName, 95);
+        SmtcPushSanitizedIdent(inName, text.Get(rp.Name));
+
+        SspcEqVal pVal = pTy;
+        if (pTy.Kind == 0) {
+            SspcEqDeclareBv(declBuf, inName.AsStr(), pTy.Bits);
+            pVal.SmtExpr = text.Intern(inName.AsStr());
+        } else if (pTy.Kind == 1) {
+            SspcEqDeclare(declBuf, inName.AsStr(), "Bool");
+            pVal.SmtExpr = text.Intern(inName.AsStr());
+        } else if (pTy.Kind == 4) {
+            SspcEqDeclareBv(declBuf, inName.AsStr(), 32);
+            pVal.SmtExpr = text.Intern(inName.AsStr());
+        } else if (pTy.Kind == 3) {
+            pVal.RegIdx = pIdx;
+            if (handles.LiveCount < 32) {
+                var hid = handles.Spawn();
+                if (handles.TryGet(hid, out var h)) {
+                    h.RegIdx = pIdx;
+                    h.RegTypeName = pTy.SmtExpr;
+                    h.HandleSmt = 0;
+                    h.TryGetOkSmt = 0;
+                }
+                if (meta.TryGetAt(0, out var mh)) {
+                    mh.HandleLen = AddU32(mh.HandleLen, 1);
+                }
+            }
+        }
+        SspcEqSetLocal(meta, locals, rp.Name, pVal, isOut, pIdx);
+        if (
+            isOut == 1
+            && (pTy.Kind == 0 || pTy.Kind == 1 || pTy.Kind == 4)
+            && retLocals.LiveCount < 64
+        ) {
+            var rlid = retLocals.Spawn();
+            if (retLocals.TryGet(rlid, out var rl)) {
+                rl.ParamIdx = pIdx;
+                rl.Name = rp.Name;
+                rl.Kind = pVal.Kind;
+                rl.SmtExpr = pVal.SmtExpr;
+                rl.Bits = pVal.Bits;
+                rl.IsSigned = pVal.IsSigned;
+                rl.HasConst = 0;
+                rl.ConstVal = 0;
+            }
+            if (meta.TryGetAt(0, out var mr)) {
+                mr.RetLocalLen = AddU32(mr.RetLocalLen, 1);
+            }
+        }
+        rpCur = rp.NextParam;
+        pIdx = AddU32(pIdx, 1);
+    }
+
+    // Evaluate RefFn requires
+    SspcEqBool reqRef = SspcEqEvalFnRequires(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        meta,
+        locals,
+        retLocals,
+        cols,
+        cursors,
+        handles,
+        snapLocals,
+        snapCols,
+        snapRets,
+        declBuf,
+        assertBuf,
+        text,
+        refDeclIdx,
+    );
+
+    if (reqRef.Valid == 0) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            3,
+            "could not encode reference requires",
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    // Save initial input local values into snapLocals[0..pIdx] before executing RefFn
+    u32 k = 0;
+    while (k < pIdx && k < locals.LiveCount) {
+        if (locals.TryGetAt(k, out var il)) {
+            if (snapLocals.LiveCount < 2_048) {
+                var sid = snapLocals.Spawn();
+                if (snapLocals.TryGet(sid, out var sl)) {
+                    sl.Name = il.Name;
+                    sl.Kind = il.Kind;
+                    sl.SmtExpr = il.SmtExpr;
+                    sl.Bits = il.Bits;
+                    sl.IsSigned = il.IsSigned;
+                    sl.HasConst = il.HasConst;
+                    sl.ConstVal = il.ConstVal;
+                    sl.RegIdx = il.RegIdx;
+                    sl.IsOutParam = il.IsOutParam;
+                    sl.ParamIdx = il.ParamIdx;
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    if (meta.TryGetAt(0, out var mS0)) {
+        mS0.SnapLocalLen = pIdx;
+    }
+
+    // Execute RefFn body
+    SspcEqExecState refInitSt = SspcEqExecState {
+        Valid = 1,
+        IsUnsupported = 0,
+        ErrMsg = 0,
+        Returned = SspcEqBoolConst(text, 0),
+        Broken = SspcEqBoolConst(text, 0),
+        Continued = SspcEqBoolConst(text, 0),
+        Trapped = SspcEqBoolConst(text, 0),
+        HasRetVal = 0,
+        RetVal = SspcEqValErr(0, 0),
+    };
+
+    SspcEqExecState refRes = SspcEqExecStmts(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        meta,
+        locals,
+        retLocals,
+        cols,
+        cursors,
+        handles,
+        snapLocals,
+        snapCols,
+        snapRets,
+        declBuf,
+        assertBuf,
+        text,
+        refBodyFirst,
+        refInitSt,
+        retTy,
+        0,
+    );
+
+    if (refRes.Valid == 0) {
+        u32 failSt = 2;
+        if (refRes.IsUnsupported == 1) {
+            failSt = 3;
+        }
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            failSt,
+            text.Get(refRes.ErrMsg),
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    // Snapshot RefFn final columns & ref/out params
+    u32 colCountAfterRef = 0;
+    u32 retLocCount = 0;
+    if (meta.TryGetAt(0, out var mAfterRef)) {
+        colCountAfterRef = mAfterRef.ColLen;
+        retLocCount = mAfterRef.RetLocalLen;
+    }
+    k = 0;
+    while (k < colCountAfterRef && k < cols.LiveCount) {
+        if (cols.TryGetAt(k, out var col)) {
+            SspcEqVal rCv = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = col.Kind,
+                SmtExpr = col.RetSmt,
+                Bits = col.Bits,
+                IsSigned = col.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal fCv = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = col.Kind,
+                SmtExpr = col.CurSmt,
+                Bits = col.Bits,
+                IsSigned = col.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal finCv = SspcEqMkIteVal(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                refRes.Returned,
+                rCv,
+                fCv,
+            );
+
+            if (refCols.LiveCount < 128) {
+                var rcid = refCols.Spawn();
+                if (refCols.TryGet(rcid, out var rc)) {
+                    rc.RegIdx = col.RegIdx;
+                    rc.RegTypeName = col.RegTypeName;
+                    rc.ColName = col.ColName;
+                    rc.Kind = col.Kind;
+                    rc.Bits = col.Bits;
+                    rc.IsSigned = col.IsSigned;
+                    rc.FinalSmt = finCv.SmtExpr;
+                }
+            }
+
+            // Reset column to initial symbolic state for OptFn
+            col.CurSmt = col.InitSmt;
+            col.RetSmt = col.InitSmt;
+            col.Dirty = 0;
+        }
+        k = AddU32(k, 1);
+    }
+    k = 0;
+    while (k < retLocCount && k < retLocals.LiveCount) {
+        if (retLocals.TryGetAt(k, out var rl)) {
+            SspcEqVal curL = SspcEqLookupLocal(meta, locals, rl.Name);
+            SspcEqVal retL = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = rl.Kind,
+                SmtExpr = rl.SmtExpr,
+                Bits = rl.Bits,
+                IsSigned = rl.IsSigned,
+                HasConst = rl.HasConst,
+                ConstVal = rl.ConstVal,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal finL = SspcEqMkIteVal(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                refRes.Returned,
+                retL,
+                curL,
+            );
+
+            if (refOutParams.LiveCount < 64) {
+                var opid = refOutParams.Spawn();
+                if (refOutParams.TryGet(opid, out var rop)) {
+                    rop.ParamIdx = rl.ParamIdx;
+                    rop.Name = rl.Name;
+                    rop.Kind = rl.Kind;
+                    rop.Bits = rl.Bits;
+                    rop.IsSigned = rl.IsSigned;
+                    rop.FinalSmt = finL.SmtExpr;
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    // Rebind OptFn parameter names to the exact same shared symbolic inputs
+    if (meta.TryGetAt(0, out var mOptReset)) {
+        mOptReset.LocalLen = 0;
+        mOptReset.CursorLen = 0;
+    }
+    opCur = optParamFirst;
+    k = 0;
+    u32 retLocW = 0;
+    while (opCur != u32.MaxValue && k < pIdx) {
+        if (!params.TryGetAt(opCur, out var op)) {
+            break;
+        }
+        if (snapLocals.TryGetAt(k, out var sl)) {
+            SspcEqVal sharedV = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = sl.Kind,
+                SmtExpr = sl.SmtExpr,
+                Bits = sl.Bits,
+                IsSigned = sl.IsSigned,
+                HasConst = sl.HasConst,
+                ConstVal = sl.ConstVal,
+                RegIdx = sl.RegIdx,
+                ErrMsg = 0,
+            };
+
+            SspcEqSetLocal(meta, locals, op.Name, sharedV, sl.IsOutParam, k);
+            if (sl.IsOutParam == 1 && retLocW < retLocCount) {
+                if (retLocals.TryGetAt(retLocW, out var rlOpt)) {
+                    rlOpt.Name = op.Name;
+                    rlOpt.SmtExpr = sl.SmtExpr;
+                    rlOpt.HasConst = 0;
+                    rlOpt.ConstVal = 0;
+                }
+                retLocW = AddU32(retLocW, 1);
+            }
+        }
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
