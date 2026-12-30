@@ -1292,3 +1292,383 @@ fn proven_wire_parse(buf : Slice[u8], vals : Slice[u32]) -> u64 {
     }
     return 0
 }
+
+fn unproven_wire_parse(buf : Slice[u8]) -> u64 {
+    let b0 : u64 := buf.u8(0)
+    let w16 : u64 := buf.u16_le(2)
+    let w32 : u64 := buf.u32_le(4)
+    let w64 : u64 := buf.u64_le(8)
+    let tail : Slice[u8] := buf.slice(2, 6)
+    let mid : Slice[u8] := buf.subslice(4, 8)
+    let t0 : u64 := tail[0]
+    let m0 : u64 := mid[0]
+    if tail.len == 6 and mid.len == 4 {
+        return b0 + w16 + w32 + w64 + t0 + m0
+    }
+    return 0
+}
+
+verify p35_bck_runtime {
+    check proven_arith(56, 8, 12) == 48
+    check partial_signed_div(-20, 4) == -5
+
+    var raw := columnar_new[u8, 16]()
+    // b0=1, b1=2, w16=0x0403 (1027), w32=0x08070605 (134678021), w64=0x0000000000000010 (16)
+    raw.push(1)
+    raw.push(2)
+    raw.push(3)
+    raw.push(4)
+    raw.push(5)
+    raw.push(6)
+    raw.push(7)
+    raw.push(8)
+    raw.push(16)
+    raw.push(0)
+    raw.push(0)
+    raw.push(0)
+    raw.push(0)
+    raw.push(0)
+    raw.push(0)
+    raw.push(0)
+
+    var nums := columnar_new[u32, 4]()
+    nums.push(100)
+    nums.push(200)
+
+    let r_proven : u64 := proven_wire_parse(raw.as_slice(), nums.as_slice())
+    let r_unproven : u64 := unproven_wire_parse(raw.as_slice())
+    // proven adds b1(2) + v0(100) + v1(200) + vs0(100) + vm1(200) = 602 more than unproven
+    check r_proven == r_unproven + 602
+}
+"#;
+    let (module, dir) = parse_and_lower_bck(src);
+    let mut proven = ProvenOps::default();
+
+    // Mark all traps, div plans, bit bounds, and superopt in `proven_arith`
+    let (pa_exprs, pa_stmts) = collect_fn_nodes(&module, "proven_arith");
+    let mut avg_init_eid = None;
+    for &sid in &pa_stmts {
+        if let Stmt::VarDecl { name, init, .. } = module.arena.stmt(sid) {
+            if module.arena.text.resolve(*name) == "avg" {
+                avg_init_eid = Some(*init);
+            }
+        }
+    }
+    for eid in pa_exprs {
+        if Some(eid) == avg_init_eid {
+            if let Expr::Binary { lhs, rhs, .. } = module.arena.expr(eid) {
+                proven.superopt_rewrites.insert(
+                    eid,
+                    SuperoptRewrite::OverflowFreeFloorAvg {
+                        lhs: *lhs,
+                        rhs: *rhs,
+                    },
+                );
+                continue;
+            }
+        }
+        match module.arena.expr(eid) {
+            Expr::Unary {
+                op: UnaryOp::Neg, ..
+            } => proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow),
+            Expr::BitIndex { .. } | Expr::BitSlice { .. } => {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::BitBounds);
+            }
+            Expr::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                ..
+            } => {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow);
+            }
+            Expr::Binary {
+                op: BinaryOp::Div,
+                rhs,
+                ..
+            } => {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::DivByZero);
+                if let Expr::IntLit(raw) = module.arena.expr(*rhs) {
+                    match raw.as_str() {
+                        "8" => {
+                            proven
+                                .div_plans
+                                .insert(eid, DivStrengthPlan::UnsignedShift { k: 3 });
+                        }
+                        "7" => {
+                            proven.div_plans.insert(
+                                eid,
+                                DivStrengthPlan::UnsignedMagicMulU32 {
+                                    divisor: 7,
+                                    magic: 0x2492_4925,
+                                    add_indicator: true,
+                                    post_shift: 3,
+                                },
+                            );
+                        }
+                        "4" => {
+                            proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow);
+                            proven.div_plans.insert(
+                                eid,
+                                DivStrengthPlan::SignedPow2Branchless { k: 2, bits: 32 },
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for sid in pa_stmts {
+        if matches!(
+            module.arena.stmt(sid),
+            Stmt::Assign {
+                op: AssignOp::AddAssign,
+                ..
+            }
+        ) {
+            proven.record_stmt_trap(sid, None, None, ProvenTrapKind::ArithOverflow);
+        }
+    }
+
+    // Fail-closed partial VC on `partial_signed_div`: ONLY DivByZero (no ArithOverflow)
+    let (psd_exprs, _) = collect_fn_nodes(&module, "partial_signed_div");
+    for eid in psd_exprs {
+        if matches!(
+            module.arena.expr(eid),
+            Expr::Binary {
+                op: BinaryOp::Div,
+                ..
+            }
+        ) {
+            proven.record_expr_trap(eid, None, None, ProvenTrapKind::DivByZero);
+        }
+    }
+
+    // Mark all Slice[u8] / Slice[u32] bounds & addition overflow in `proven_wire_parse`
+    let (pw_exprs, _) = collect_fn_nodes(&module, "proven_wire_parse");
+    for eid in pw_exprs {
+        match module.arena.expr(eid) {
+            Expr::Call { .. } | Expr::BitIndex { .. } => {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::SliceBounds);
+            }
+            Expr::Binary {
+                op: BinaryOp::Add, ..
+            } => {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow);
+            }
+            _ => {}
+        }
+    }
+
+    let c_code = emit_c23_with_options(
+        &module,
+        &dir,
+        &C23EmitOptions {
+            proven_ops: Some(proven),
+            ..C23EmitOptions::default()
+        },
+    );
+
+    let pa_body = extract_c_fn_body(&c_code, "bck_proven_arith");
+    assert!(pa_body.contains("dk_unchecked_add_u"), "{pa_body}");
+    assert!(pa_body.contains("dk_unchecked_sub_u"), "{pa_body}");
+    assert!(pa_body.contains(">> 3u"), "{pa_body}");
+    assert!(pa_body.contains("dk_div_magic_add_u32"), "{pa_body}");
+    assert!(pa_body.contains("dk_superopt_floor_avg_u"), "{pa_body}");
+    assert!(pa_body.contains("dk_unchecked_neg_i"), "{pa_body}");
+    assert!(pa_body.contains("dk_div_pow2_branchless_i"), "{pa_body}");
+    assert!(
+        !pa_body.contains("_trap_"),
+        "unexpected trap in bck_proven_arith:\n{pa_body}"
+    );
+
+    let psd_body = extract_c_fn_body(&c_code, "bck_partial_signed_div");
+    assert!(psd_body.contains("dk_div_trap_i"), "{psd_body}");
+    assert!(!psd_body.contains("dk_unchecked_div_i"), "{psd_body}");
+
+    let pw_body = extract_c_fn_body(&c_code, "bck_proven_wire_parse");
+    assert!(
+        pw_body.contains("dk_bck_slice_u8_get_unchecked("),
+        "{pw_body}"
+    );
+    assert!(
+        pw_body.contains("dk_bck_slice_u16_le_unchecked("),
+        "{pw_body}"
+    );
+    assert!(
+        pw_body.contains("dk_bck_slice_u32_le_unchecked("),
+        "{pw_body}"
+    );
+    assert!(
+        pw_body.contains("dk_bck_slice_u64_le_unchecked("),
+        "{pw_body}"
+    );
+    assert!(pw_body.contains("dk_bck_slice_sub_unchecked("), "{pw_body}");
+    assert!(
+        pw_body.contains("dk_bck_slice_subslice_unchecked("),
+        "{pw_body}"
+    );
+    assert!(
+        pw_body.contains("DkBckSlice_u32_get_unchecked("),
+        "{pw_body}"
+    );
+    assert!(
+        pw_body.contains("DkBckSlice_u32_sub_unchecked("),
+        "{pw_body}"
+    );
+    assert!(
+        pw_body.contains("DkBckSlice_u32_subslice_unchecked("),
+        "{pw_body}"
+    );
+    assert!(!pw_body.contains("dk_bck_slice_u8_get("), "{pw_body}");
+    assert!(!pw_body.contains("dk_bck_slice_u16_le("), "{pw_body}");
+    assert!(!pw_body.contains("dk_bck_slice_u32_le("), "{pw_body}");
+    assert!(!pw_body.contains("dk_bck_slice_u64_le("), "{pw_body}");
+    assert!(!pw_body.contains("dk_bck_slice_sub("), "{pw_body}");
+    assert!(!pw_body.contains("dk_bck_slice_subslice("), "{pw_body}");
+    assert!(!pw_body.contains("dk_assert("), "{pw_body}");
+    assert!(!pw_body.contains("_trap_"), "{pw_body}");
+
+    let uw_body = extract_c_fn_body(&c_code, "bck_unproven_wire_parse");
+    assert!(uw_body.contains("dk_bck_slice_u8_get("), "{uw_body}");
+    assert!(uw_body.contains("dk_bck_slice_u16_le("), "{uw_body}");
+    assert!(uw_body.contains("dk_bck_slice_u32_le("), "{uw_body}");
+    assert!(uw_body.contains("dk_bck_slice_u64_le("), "{uw_body}");
+    assert!(uw_body.contains("dk_bck_slice_sub("), "{uw_body}");
+    assert!(uw_body.contains("dk_bck_slice_subslice("), "{uw_body}");
+    assert!(!uw_body.contains("_unchecked"), "{uw_body}");
+
+    compile_and_run_strict_c11(&c_code, "bck_wire_and_arith");
+}
+
+#[test]
+fn span_keyed_proven_ops_fallback_works_for_dk_and_bck_without_cross_fn_bleed() {
+    let dk_src = r#"
+namespace P35.SpanKeyed;
+
+u32 SpanProven(u32 a, u32 b) {
+    return (a + b) / 7;
+}
+
+u32 SpanOther(u32 a, u32 b) {
+    return (a + b) / 7;
+}
+
+i32 Main() {
+    if (SpanProven(20, 1) != 3) { return 1; }
+    if (SpanOther(20, 1) != 3) { return 2; }
+    return 0;
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(dk_src);
+    let mut proven = ProvenOps::default();
+    let (exprs, _) = collect_fn_nodes(&module, "SpanProven");
+    for eid in exprs {
+        let sp = module.arena.expr_span(eid);
+        match module.arena.expr(eid) {
+            Expr::Binary {
+                op: BinaryOp::Add, ..
+            } => {
+                proven
+                    .span_traps
+                    .entry(("SpanProven".to_string(), (sp.start, sp.end)))
+                    .or_default()
+                    .insert(ProvenTrapKind::ArithOverflow);
+            }
+            Expr::Binary {
+                op: BinaryOp::Div, ..
+            } => {
+                proven
+                    .span_traps
+                    .entry(("SpanProven".to_string(), (sp.start, sp.end)))
+                    .or_default()
+                    .insert(ProvenTrapKind::DivByZero);
+                proven.span_div_plans.insert(
+                    ("SpanProven".to_string(), (sp.start, sp.end)),
+                    DivStrengthPlan::UnsignedMagicMulU32 {
+                        divisor: 7,
+                        magic: 0x2492_4925,
+                        add_indicator: true,
+                        post_shift: 3,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    let c23 = emit_c23_with_options(
+        &module,
+        &dir,
+        &C23EmitOptions {
+            proven_ops: Some(proven),
+            ..C23EmitOptions::default()
+        },
+    );
+    let p_body = extract_c_fn_body(&c23, "dk_SpanProven");
+    assert!(p_body.contains("dk_unchecked_add_u"), "{p_body}");
+    assert!(p_body.contains("dk_div_magic_add_u32"), "{p_body}");
+    assert!(!p_body.contains("_trap_"), "{p_body}");
+
+    let o_body = extract_c_fn_body(&c23, "dk_SpanOther");
+    assert!(o_body.contains("dk_add_trap_u"), "{o_body}");
+    assert!(o_body.contains("dk_div_trap_u"), "{o_body}");
+
+    compile_and_run_strict_c11(&c23, "dk_span_keyed_fallback");
+
+    // Also verify span-keyed fallback in Clean `.bck` (including `span_traps` + `span_div_plans`
+    // and zero cross-function bleed between `span_proven` and `span_other`).
+    let bck_src = r#"
+@profile(systems)
+module p35.bck_span_keyed exports [span_proven, span_other]
+
+fn span_proven(a : u32, b : u32) -> u32 {
+    return (a + b) / 7
+}
+
+fn span_other(a : u32, b : u32) -> u32 {
+    return (a + b) / 7
+}
+
+verify p35_bck_span_fallback {
+    check span_proven(20, 1) == 3
+    check span_other(20, 1) == 3
+}
+"#;
+    let (bck_mod, bck_dir) = parse_and_lower_bck(bck_src);
+    let mut bck_proven = ProvenOps::default();
+    let (bck_exprs, _) = collect_fn_nodes(&bck_mod, "span_proven");
+    for eid in bck_exprs {
+        let sp = bck_mod.arena.expr_span(eid);
+        match bck_mod.arena.expr(eid) {
+            Expr::Binary {
+                op: BinaryOp::Add, ..
+            } => {
+                bck_proven
+                    .span_traps
+                    .entry(("span_proven".to_string(), (sp.start, sp.end)))
+                    .or_default()
+                    .insert(ProvenTrapKind::ArithOverflow);
+            }
+            Expr::Binary {
+                op: BinaryOp::Div, ..
+            } => {
+                bck_proven
+                    .span_traps
+                    .entry(("span_proven".to_string(), (sp.start, sp.end)))
+                    .or_default()
+                    .insert(ProvenTrapKind::DivByZero);
+                bck_proven.span_div_plans.insert(
+                    ("span_proven".to_string(), (sp.start, sp.end)),
+                    DivStrengthPlan::UnsignedMagicMulU32 {
+                        divisor: 7,
+                        magic: 0x2492_4925,
+                        add_indicator: true,
+                        post_shift: 3,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    let bck_c = emit_c23_with_options(
+        &bck_mod,
