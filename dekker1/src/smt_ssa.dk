@@ -9133,6 +9133,386 @@ void SssaWalkRangeFor(
     SssaSetFactCount(st, savedFacts);
     if (st.TryGetAt(0, out var sExit)) {
         sExit.Terminated = 0;
+        sExit.BreakHit = 0;
+        sExit.ContHit = 0;
+        sExit.ModCount = savedMod;
+    }
+    mi = savedMod;
+    while (mi < endMod) {
+        if (modVars.TryGetAt(mi, out var mv)) {
+            SssaBumpVar(st, vars, ssaDecls, text, mv.VarIdx, u32.MaxValue);
+        }
+        mi = AddU32(mi, 1);
+    }
+    u32 keepStmt = stmtSlot;
+    if (keepStmt == u32.MaxValue) {
+        return;
+    }
+}
+
+void SssaWalkStmt(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaFacts facts,
+    SssaSnaps snaps,
+    SssaSumDelta deltas,
+    SssaPureCalls pureCalls,
+    SssaSubst subst,
+    SssaModVars modVars,
+    SssaLoopContracts loopCtcs,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 stmtSlot,
+    u32 depth,
+) {
+    if (stmtSlot == u32.MaxValue || depth >= 36 || SssaGetTerminated(st) != 0) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    if (st.TryGetAt(0, out var sCur)) {
+        sCur.CurStmtSlot = stmtSlot;
+    }
+
+    if (s.Tag == StmtsTag.GhostBlock) {
+        SssaIncGhostDepth(st);
+        SssaWalkStmts(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            snaps,
+            deltas,
+            pureCalls,
+            subst,
+            modVars,
+            loopCtcs,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            s.BodyFirst,
+            AddU32(depth, 1),
+        );
+
+        SssaDecGhostDepth(st);
+        return;
+    }
+
+    if (s.Tag == StmtsTag.VarDecl) {
+        bool isGhostStmt = (s.StmtFlags & 2) != 0;
+        bool isConstStmt = (s.StmtFlags & 1) != 0;
+        if (isGhostStmt) {
+            SssaIncGhostDepth(st);
+        }
+        SssaTypeInfo declTy = SssaResolveTypeInfo(decls, typeNodes, text, s.VarType, s.TypeSlot);
+        if (declTy.Kind == 0 && s.InitExpr != u32.MaxValue) {
+            declTy = SssaInferExprType(
+                decls,
+                members,
+                exprs,
+                typeNodes,
+                st,
+                vars,
+                text,
+                s.InitExpr,
+                0,
+            );
+
+            if (declTy.Kind == 7) {
+                declTy = SssaIntTypeFromName(text, "u64");
+            }
+        }
+        u32 initT = u32.MaxValue;
+        u32 initPlainLit = 0;
+        if (s.InitExpr != u32.MaxValue) {
+            initT = SssaLowerExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                deltas,
+                pureCalls,
+                subst,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                s.InitExpr,
+                declTy,
+                AddU32(depth, 1),
+            );
+
+            if (!isConstStmt && !isGhostStmt && SssaGetGhostDepth(st) == 0) {
+                if (exprs.TryGetAt(s.InitExpr, out var ie)) {
+                    if (ie.Tag == ExprsTag.IntLit) {
+                        initPlainLit = 1;
+                    } else if (ie.Tag == ExprsTag.Unary && ie.OpKind == TokenKind.Minus) {
+                        if (exprs.TryGetAt(ie.RhsExpr, out var ire)) {
+                            if (ire.Tag == ExprsTag.IntLit) {
+                                initPlainLit = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        u32 gFlag = 0;
+        if (isGhostStmt || SssaGetGhostDepth(st) > 0) {
+            gFlag = 1;
+        }
+        u32 cFlag = 0;
+        if (isConstStmt) {
+            cFlag = 1;
+        }
+        u32 vIdx = SssaPushVar(
+            st,
+            vars,
+            ssaDecls,
+            text,
+            s.VarName,
+            0,
+            declTy,
+            gFlag,
+            cFlag,
+            initPlainLit,
+            initT,
+        );
+
+        // Check local var type refinements (e.g. `PositivePercent p = 50;`)
+        if (vIdx != u32.MaxValue && s.TypeSlot != u32.MaxValue) {
+            using var varRefs = SmtcRefPreds.Init();
+            SmtcCollectTypeRefinements(decls, typeNodes, text, s.VarType, s.TypeSlot, varRefs);
+            if (varRefs.LiveCount > 0) {
+                u32 vRefSsa = u32.MaxValue;
+                if (vars.TryGetAt(vIdx, out var vRef)) {
+                    vRefSsa = vRef.CurSsaId;
+                }
+                if (vRefSsa != u32.MaxValue) {
+                    u32 savedSub = 0;
+                    if (st.TryGetAt(0, out var ss0)) {
+                        savedSub = ss0.SubstCount;
+                    }
+                    SssaPushSubst(
+                        st,
+                        subst,
+                        text.Intern("self"),
+                        SssaMkVar(terms, ssaDecls, vRefSsa),
+                        0,
+                        0,
+                    );
+
+                    SssaIncGhostDepth(st);
+                    u32 ri = 0;
+                    while (ri < varRefs.LiveCount) {
+                        if (varRefs.TryGetAt(ri, out var rp)) {
+                            if (rp.PredExprSlot != u32.MaxValue) {
+                                u32 rpt = SssaLowerExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    typeNodes,
+                                    contracts,
+                                    fnEffects,
+                                    st,
+                                    terms,
+                                    ssaDecls,
+                                    vars,
+                                    facts,
+                                    deltas,
+                                    pureCalls,
+                                    subst,
+                                    opts,
+                                    text,
+                                    obs,
+                                    scratchModel,
+                                    rp.PredExprSlot,
+                                    SssaBoolType(text),
+                                    AddU32(depth, 1),
+                                );
+
+                                SssaPushFactFlattened(terms, st, vars, facts, rpt, 0, 0);
+                            }
+                        }
+                        ri = AddU32(ri, 1);
+                    }
+                    SssaDecGhostDepth(st);
+                    if (st.TryGetAt(0, out var ss1)) {
+                        ss1.SubstCount = savedSub;
+                    }
+                }
+            }
+        }
+        if (isGhostStmt) {
+            SssaDecGhostDepth(st);
+        }
+        return;
+    }
+
+    if (s.Tag == StmtsTag.Assign) {
+        bool isGhostAssign = (s.StmtFlags & 2) != 0;
+        if (isGhostAssign) {
+            SssaIncGhostDepth(st);
+        }
+        SssaWalkAssign(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            stmtSlot,
+            s.TargetExpr,
+            s.AssignOp,
+            s.ValueExpr,
+            depth,
+        );
+
+        if (isGhostAssign) {
+            SssaDecGhostDepth(st);
+        }
+        return;
+    }
+
+    if (s.Tag == StmtsTag.ExprStmt || s.Tag == StmtsTag.CheckStmt) {
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            s.ExprSlot,
+            SssaUnknownType(),
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+
+    if (s.Tag == StmtsTag.IfStmt || s.Tag == StmtsTag.WhenStmt) {
+        // Lower condition BEFORE recording savedVars so `if (!r.TryGet(id, out var src))` binds `src` in outer scope!
+        u32 condT = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            s.CondExpr,
+            SssaBoolType(text),
+            AddU32(depth, 1),
+        );
+
+        u32 outerVars = SssaGetVarCount(st);
+        u32 outerFacts = SssaGetFactCount(st);
+        u32 outerDeltas = SssaGetDeltaCount(st);
+        u32 preSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+        u32 preSnapEnd = SssaGetSnapTop(st);
+
+        // Execute then-branch under `condT`
+        SssaPushFactFlattened(terms, st, vars, facts, condT, 1, 0);
+        SssaWalkStmts(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
