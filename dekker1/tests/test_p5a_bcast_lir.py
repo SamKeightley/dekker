@@ -37,7 +37,7 @@ def find_c_compiler():
     raise RuntimeError("No Clang/GCC C11 compiler found on PATH")
 
 
-def compile_and_run_c11(cc, c_path: Path, exe_path: Path):
+def compile_c11(cc, c_path: Path, exe_path: Path):
     res = subprocess.run(
         [
             cc,
@@ -61,6 +61,10 @@ def compile_and_run_c11(cc, c_path: Path, exe_path: Path):
         timeout=120,
     )
     assert res.returncode == 0, f"Strict C11 compile failed for {c_path}:\n{res.stderr}\n{res.stdout}"
+
+
+def compile_and_run_c11(cc, c_path: Path, exe_path: Path):
+    compile_c11(cc, c_path, exe_path)
     run = subprocess.run(
         [str(exe_path)],
         cwd=ROOT,
@@ -74,7 +78,30 @@ def compile_and_run_c11(cc, c_path: Path, exe_path: Path):
     return run.stdout.replace("\r\n", "\n")
 
 
+def compile_and_run_c11_expect_trap(cc, c_path: Path, exe_path: Path, expect_substr: str = ""):
+    compile_c11(cc, c_path, exe_path)
+    run = subprocess.run(
+        [str(exe_path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    combined = (run.stdout + "\n" + run.stderr).replace("\r\n", "\n")
+    assert run.returncode != 0, (
+        f"Expected runtime trap (non-zero exit) for {exe_path}, but exited 0:\n{combined}"
+    )
+    if expect_substr:
+        assert expect_substr in combined, (
+            f"Expected trap diagnostic {expect_substr!r} in output for {exe_path}:\n{combined}"
+        )
+    return combined
+
+
 def verify_bcast_binary(bin_path: Path):
+    assert struct.calcsize("<BBHIII") == 16, "BcastNode16 packed layout must be exactly 16 bytes"
     data = bin_path.read_bytes()
     assert len(data) >= 16, f"BCAST128 binary too short: {len(data)}"
     assert data[:8] == b"BCAST128", f"Bad BCAST128 magic: {data[:8]!r}"
@@ -86,6 +113,30 @@ def verify_bcast_binary(bin_path: Path):
         op, _fl, _ty, _a, _b, _c = struct.unpack_from("<BBHIII", data, 16 + i * 16)
         assert op <= 31, f"Invalid BCAST opcode {op} at node {i}"
     return node_count
+
+
+def assert_bcast_binary_rejected(bin_path: Path, label: str):
+    try:
+        verify_bcast_binary(bin_path)
+    except AssertionError:
+        return
+    raise AssertionError(f"Corrupt/tampered BCAST128 binary ({label}) was unexpectedly accepted!")
+
+
+def extract_lir_fn_body(lir_txt: str, fn_name: str) -> str:
+    marker = f"fn @{fn_name} "
+    start = lir_txt.find(marker)
+    assert start != -1, f"Function @{fn_name} not found in LIR output:\n{lir_txt[:1000]}"
+    end = lir_txt.find("\n}\n", start)
+    if end == -1:
+        end = len(lir_txt)
+    else:
+        end += 3
+    return lir_txt[start:end]
+
+
+def write_lf(path: Path, text: str):
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def main():
@@ -101,8 +152,10 @@ def main():
         tmp = Path(td)
 
         # ------------------------------------------------------------------
-        # 1. BCAST128 16-byte binary codec, determinism & sizeof(BcastNode16) == 16
+        # 1. BCAST128 16-byte binary codec, determinism, tamper rejection & SSA LIR
         # ------------------------------------------------------------------
+        assert struct.calcsize("<BBHIII") == 16, "BcastNode16 must be exactly 16 bytes"
+        sample_valid_bytes = None
         for label, tgt in [
             ("ledger", "compiler/examples/ledger.dk"),
             ("std_core", "std/core/dekker.toml"),
@@ -118,9 +171,12 @@ def main():
             assert r1.returncode == 0, f"build --emit=bcast-bin {label} failed:\n{r1.stdout}\n{r1.stderr}"
             r2 = run_cmd(d1, "build", tgt, "--emit=bcast-bin", "-o", b2)
             assert r2.returncode == 0
-            assert b1.read_bytes() == b2.read_bytes(), f"BCAST128 binary not deterministic on {label}"
+            raw1 = b1.read_bytes()
+            assert raw1 == b2.read_bytes(), f"BCAST128 binary not deterministic on {label}"
             nc = verify_bcast_binary(b1)
             assert nc > 0, f"Expected >0 BCAST nodes for {label}"
+            if sample_valid_bytes is None:
+                sample_valid_bytes = raw1
 
             rt = run_cmd(d1, "build", tgt, "--emit=bcast", "-o", t1)
             assert rt.returncode == 0, f"build --emit=bcast {label} failed:\n{rt.stdout}\n{rt.stderr}"
@@ -131,13 +187,38 @@ def main():
             lir_txt = l1.read_text(encoding="utf-8")
             assert "; Dekker Stage 1 Flat SoA SSA LIR v1" in lir_txt
             assert "idom=" in lir_txt
-        print("[PASS] 1. BCAST128 16B binary round-trip/determinism & SSA LIR emission verified across .dk/.bck/manifests")
+
+        # Tampered / corrupt BCAST128 binary codec rejection
+        assert sample_valid_bytes is not None and len(sample_valid_bytes) >= 32
+        tampered_cases = [
+            ("bad_magic", b"BCAST999" + sample_valid_bytes[8:]),
+            ("bad_version_0", sample_valid_bytes[:8] + struct.pack("<I", 0) + sample_valid_bytes[12:]),
+            ("bad_version_2", sample_valid_bytes[:8] + struct.pack("<I", 2) + sample_valid_bytes[12:]),
+            ("truncated_header", sample_valid_bytes[:15]),
+            ("truncated_payload", sample_valid_bytes[:-1]),
+            ("trailing_garbage", sample_valid_bytes + b"\x00"),
+            (
+                "invalid_opcode",
+                sample_valid_bytes[:16] + bytes([255]) + sample_valid_bytes[17:],
+            ),
+        ]
+        for tlabel, tbytes in tampered_cases:
+            tp = tmp / f"tampered_{tlabel}.bcastbin"
+            tp.write_bytes(tbytes)
+            assert_bcast_binary_rejected(tp, tlabel)
+
+        print(
+            "[PASS] 1. BCAST128 16B binary round-trip/determinism, tamper rejection "
+            f"({len(tampered_cases)} corrupt cases) & SSA LIR emission verified"
+        )
 
         # ------------------------------------------------------------------
-        # 2. RVSDG Strata S0..S3, DPS, OMEGA_SIMD, U1 StoreColNT, U5 Trap Elision & B3/C7 Stripping
+        # 2. RVSDG Strata S0..S3, DPS, OMEGA_SIMD, U1 StoreColNT, U5 Trap Elision,
+        #    B3/C7 Stripping, Variant Columns (A-B2), Const Kinds (A-B1) & CLI Reset (A-M1)
         # ------------------------------------------------------------------
         rich_dk = tmp / "rich_ir.dk"
-        rich_dk.write_text(
+        write_lf(
+            rich_dk,
             "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
             "namespace Test.RichIr;\n\n"
             "[Static]\n"
@@ -185,7 +266,6 @@ def main():
             "    Sweep(p, 5, out total);\n"
             "    return 0;\n"
             "}\n",
-            encoding="utf-8",
         )
 
         # Without --prove-elide
@@ -226,13 +306,144 @@ def main():
         assert r_ins_lib.returncode == 0
         j_lib = json.loads(r_ins_lib.stdout.strip())
         assert j_lib["lir"]["verify"]["ok"] is True
-        print("[PASS] 2. Strata S0..S3, DPS, OMEGA_SIMD, U1 StoreColNT, U5 trap elision & B3/C7 stripping verified")
+
+        # A-B2: Variant region with live + dead common and payload columns
+        variant_dk = tmp / "variant_cols.dk"
+        write_lf(
+            variant_dk,
+            "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
+            "namespace Test.VariantCols;\n\n"
+            "[Static]\n"
+            "variant region Items[32] {\n"
+            "    u32 LiveCommon;\n"
+            "    u32 DeadCommon;\n"
+            "    case KindA {\n"
+            "        u32 LivePayloadA;\n"
+            "        u32 DeadPayloadA;\n"
+            "    }\n"
+            "    case KindB {\n"
+            "        u32 LivePayloadB;\n"
+            "    }\n"
+            "}\n\n"
+            "u32 EvalItem(in Items it, Id<Items> id) {\n"
+            "    if (!it.TryGet(id, out var row)) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    switch (row.Tag) {\n"
+            "        case ItemsTag.KindA: {\n"
+            "            return row.LiveCommon +% row.LivePayloadA;\n"
+            "        }\n"
+            "        case ItemsTag.KindB: {\n"
+            "            return row.LiveCommon +% row.LivePayloadB;\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            "i32 Main() {\n"
+            "    using var it = Items.Init();\n"
+            "    var aId = it.Spawn(ItemsTag.KindA);\n"
+            "    var bId = it.Spawn(ItemsTag.KindB);\n"
+            "    if (it.TryGet(aId, out var ra)) {\n"
+            "        ra.LiveCommon = 10;\n"
+            "        ra.LivePayloadA = 22;\n"
+            "    }\n"
+            "    if (it.TryGet(bId, out var rb)) {\n"
+            "        rb.LiveCommon = 100;\n"
+            "        rb.LivePayloadB = 55;\n"
+            "    }\n"
+            "    PrintU64(\"va\", EvalItem(it, aId));\n"
+            "    PrintU64(\"vb\", EvalItem(it, bId));\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        var_bcast = tmp / "variant_cols.bcast"
+        var_lir = tmp / "variant_cols.lir"
+        var_c = tmp / "variant_cols.c"
+        assert run_cmd(d1, "build", variant_dk, "--emit=bcast", "-o", var_bcast).returncode == 0
+        assert run_cmd(d1, "build", variant_dk, "--emit=lir", "-o", var_lir).returncode == 0
+        r_var_ins = run_cmd(d1, "inspect", variant_dk, "--json")
+        assert r_var_ins.returncode == 0, f"inspect variant_cols failed:\n{r_var_ins.stdout}\n{r_var_ins.stderr}"
+        j_var = json.loads(r_var_ins.stdout.strip())
+        assert j_var["bcast"]["ok"] is True and j_var["lir"]["verify"]["ok"] is True
+        assert j_var["bcast"]["live_cols"] >= 4, f"Expected >=4 live variant cols (Tag+3 live): {j_var}"
+        assert j_var["bcast"]["stripped_cols"] >= 2, f"Expected >=2 stripped variant cols: {j_var}"
+        vb_txt = var_bcast.read_text(encoding="utf-8")
+        vl_txt = var_lir.read_text(encoding="utf-8")
+        for live_col in ("Items.LiveCommon", "Items.LivePayloadA", "Items.LivePayloadB", "Items.Tag"):
+            assert live_col in vb_txt, f"Live variant column {live_col} was wrongly stripped from BCAST:\n{vb_txt}"
+        for dead_col in ("DeadCommon", "DeadPayloadA"):
+            assert dead_col not in vb_txt, f"Dead variant column {dead_col} leaked into BCAST!"
+            assert dead_col not in vl_txt, f"Dead variant column {dead_col} leaked into LIR!"
+        assert run_cmd(d1, "build", variant_dk, var_c).returncode == 0
+        out_var = compile_and_run_c11(cc, var_c, tmp / f"variant_cols{exe_ext}")
+        assert "va: 32" in out_var and "vb: 155" in out_var, f"Unexpected variant_cols output:\n{out_var}"
+
+        # A-B1: Float / String / Bool constants lowered accurately from BCAST -> LIR
+        consts_dk = tmp / "consts_ir.dk"
+        write_lf(
+            consts_dk,
+            "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
+            "namespace Test.ConstsIr;\n\n"
+            "f64 GetPi() {\n"
+            "    return 3.14159;\n"
+            "}\n\n"
+            "str GetLabel() {\n"
+            "    return \"hello_bcast_lir\";\n"
+            "}\n\n"
+            "bool GetFlag() {\n"
+            "    return true;\n"
+            "}\n\n"
+            "i32 Main() {\n"
+            "    f64 p = GetPi();\n"
+            "    str s = GetLabel();\n"
+            "    bool flag = GetFlag();\n"
+            "    if (flag && p > 3.0) {\n"
+            "        PrintStr(s);\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        consts_lir = tmp / "consts_ir.lir"
+        assert run_cmd(d1, "build", consts_dk, "--emit=lir", "-o", consts_lir).returncode == 0
+        cl_txt = consts_lir.read_text(encoding="utf-8")
+        pi_fn = extract_lir_fn_body(cl_txt, "GetPi")
+        lbl_fn = extract_lir_fn_body(cl_txt, "GetLabel")
+        flg_fn = extract_lir_fn_body(cl_txt, "GetFlag")
+        assert "const.f64" in pi_fn and "const.str" not in pi_fn, (
+            f"Expected const.f64 in @GetPi LIR (A-B1):\n{pi_fn}"
+        )
+        assert "const.str" in lbl_fn and "const.f64" not in lbl_fn, (
+            f"Expected const.str in @GetLabel LIR (A-B1):\n{lbl_fn}"
+        )
+        assert "const.i" in flg_fn and "const.f64" not in flg_fn and "const.str" not in flg_fn, (
+            f"Expected const.i in @GetFlag LIR (A-B1):\n{flg_fn}"
+        )
+        r_c_ins = run_cmd(d1, "inspect", consts_dk, "--json")
+        assert r_c_ins.returncode == 0
+        j_c = json.loads(r_c_ins.stdout.strip())
+        assert j_c["bcast"]["ok"] is True and j_c["lir"]["verify"]["ok"] is True
+        assert j_c["lir"]["verify"]["errors"] == 0
+
+        # A-M1: CLI `--emit=bcast --emit=c23` resets emitTarget cleanly to C23
+        reset_c = tmp / "consts_reset.c"
+        r_reset = run_cmd(d1, "build", consts_dk, "--emit=bcast", "--emit=c23", "-o", reset_c)
+        assert r_reset.returncode == 0, f"--emit=bcast --emit=c23 failed:\n{r_reset.stdout}\n{r_reset.stderr}"
+        reset_txt = reset_c.read_text(encoding="utf-8")
+        assert "; BCAST128" not in reset_txt, "--emit=c23 failed to reset emitTarget after --emit=bcast!"
+        out_reset = compile_and_run_c11(cc, reset_c, tmp / f"consts_reset{exe_ext}")
+        assert "hello_bcast_lir" in out_reset, f"Unexpected consts_reset output:\n{out_reset}"
+
+        print(
+            "[PASS] 2. Strata S0..S3, DPS, OMEGA_SIMD, U1 StoreColNT, U5 trap elision, "
+            "B3/C7 stripping, variant cols (A-B2), float/str/bool consts (A-B1) & --emit=c23 reset verified"
+        )
 
         # ------------------------------------------------------------------
         # 3. End-to-End Bounded Slab-Backed Dyn<Proto, @G> (Classic .dk)
+        #    + Multi-Brand (@A + @B) + Advanced Optional/Region/Struct/Void/Dual-Proto/.Pack
         # ------------------------------------------------------------------
         dyn_dk = tmp / "dyn_classic.dk"
-        dyn_dk.write_text(
+        write_lf(
+            dyn_dk,
             "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
             "namespace Test.DynClassic;\n\n"
             "interface Worker {\n"
@@ -289,7 +500,6 @@ def main():
             "    PrintU64(\"eq\", same);\n"
             "    return 0;\n"
             "}\n",
-            encoding="utf-8",
         )
 
         dyn_c = tmp / "dyn_classic.c"
