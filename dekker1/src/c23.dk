@@ -19757,3 +19757,383 @@ void C23fEmitCallExpr(
             return;
         }
 
+        // Closure variable call: `f(a, b)` -> `f.fn(f.env, a, b)`
+        u32 cvSlot = C23fFindActiveVar(vars, ce.Sym);
+        if (cvSlot != u32.MaxValue) {
+            if (vars.TryGetAt(cvSlot, out var cv)) {
+                if (cv.Kind == 19) {
+                    C23hPushStr(outBuf, fnStr);
+                    C23hPushStr(outBuf, ".fn(");
+                    C23hPushStr(outBuf, fnStr);
+                    C23hPushStr(outBuf, ".env");
+                    u32 curCa = argFirst;
+                    while (curCa != u32.MaxValue) {
+                        if (args.TryGetAt(curCa, out var cal)) {
+                            C23hPushStr(outBuf, ", ");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                cal.ExprSlot,
+                                text,
+                                outBuf,
+                            );
+
+                            curCa = cal.NextArg;
+                        } else {
+                            break;
+                        }
+                    }
+                    C23hPushByte(outBuf, 41);
+                    return;
+                }
+            }
+        }
+
+        // Declared user function / pipeline / lattice
+        TextId cleanFn = C23fStripName(text, C23fStNsSym(st), fnStr);
+        u32 fnSlot = C23fFindFnDeclSlot(decls, text, text.Get(cleanFn));
+        if (fnSlot != u32.MaxValue) {
+            C23fEmitResolvedFnCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                fnSlot,
+                calleeSlot,
+                argFirst,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+    }
+
+    // Fallback indirect call
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        calleeSlot,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 40);
+    C23fEmitUserFnCallArgs(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        u32.MaxValue,
+        argFirst,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 41);
+}
+
+void C23fEmitResolvedFnCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 fnSlot,
+    u32 calleeSlot,
+    u32 argFirst,
+    Text text,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(fnSlot, out var fd)) {
+        C23hPushStr(outBuf, "0");
+        return;
+    }
+    str fnName = text.Get(fd.Name);
+    u32 pFirst = u32.MaxValue;
+    if (fd.Tag == DeclsTag.FnDecl) {
+        pFirst = fd.ParamFirst;
+        if (fd.TypeParam != 0 && fd.HasSchema != 0) {
+            // `where P : has Schema` call: resolve concrete region from matching param arg
+            u32 curP = fd.ParamFirst;
+            u32 curA = argFirst;
+            TextId regArgName = 0;
+            while (curP != u32.MaxValue && curA != u32.MaxValue) {
+                if (!params.TryGetAt(curP, out var p)) {
+                    break;
+                }
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                if (p.TypeName == fd.TypeParam) {
+                    var aInf = C23fInferExprInfo(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        al.ExprSlot,
+                        text,
+                    );
+
+                    if (aInf.RegionName != 0) {
+                        regArgName = aInf.RegionName;
+                    }
+                }
+                curP = p.NextParam;
+                curA = al.NextArg;
+            }
+            C23hPushStr(outBuf, "dk_");
+            C23hPushStr(outBuf, fnName);
+            if (regArgName != 0) {
+                C23hPushByte(outBuf, 95);
+                C23hPushStr(outBuf, text.Get(regArgName));
+            }
+            C23hPushByte(outBuf, 40);
+            C23fEmitUserFnCallArgs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                pFirst,
+                argFirst,
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 41);
+            return;
+        }
+        if (fd.GenericFirst != u32.MaxValue) {
+            var ta = C23fResolveCallTypeArgs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                fnSlot,
+                calleeSlot,
+                argFirst,
+                text,
+            );
+
+            u32 mIdx = C23fFindMonoSpec(monoSpecs, text, fnSlot, 0, ta);
+            bool emittedSpecFn = false;
+            if (mIdx != u32.MaxValue) {
+                if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+                    emittedSpecFn = true;
+                    if (ms.CanonicalCName != 0 && C23fIsFirstInSizeClass(monoSpecs, mIdx)) {
+                        C23hPushStr(outBuf, text.Get(ms.CanonicalCName));
+                    } else {
+                        C23hPushStr(outBuf, "dk_");
+                        C23hPushStr(outBuf, text.Get(ms.SpecName));
+                    }
+                }
+            }
+            if (!emittedSpecFn) {
+                TextId fbSpec = C23fBuildMangledSpecName(aliases, text, fnName, ta);
+                C23hPushStr(outBuf, "dk_");
+                C23hPushStr(outBuf, text.Get(fbSpec));
+            }
+            C23hPushByte(outBuf, 40);
+            C23fEmitUserFnCallArgs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                pFirst,
+                argFirst,
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 41);
+            return;
+        }
+    } else if (fd.Tag == DeclsTag.PipelineDecl) {
+        pFirst = fd.ParamFirst;
+    } else if (fd.Tag == DeclsTag.LatticeDecl) {
+        pFirst = fd.ParamFirst;
+    }
+    C23hPushStr(outBuf, "dk_");
+    C23hPushStr(outBuf, fnName);
+    C23hPushByte(outBuf, 40);
+    C23fEmitUserFnCallArgs(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        pFirst,
+        argFirst,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 41);
+}
+
+void C23fEmitStructLitFields(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    str structCName,
+    u32 fieldFirst,
+    Text text,
+    Arena outBuf,
+) {
+    C23hPushByte(outBuf, 40);
+    C23hPushStr(outBuf, structCName);
+    if (fieldFirst == u32.MaxValue) {
+        C23hPushStr(outBuf, "){ 0 }");
+        return;
+    }
+    C23hPushStr(outBuf, "){ ");
+    u32 curF = fieldFirst;
+    u32 fIdx = 0;
+    while (curF != u32.MaxValue) {
+        if (args.TryGetAt(curF, out var fl)) {
+            if (fIdx > 0) {
+                C23hPushStr(outBuf, ", ");
+            }
+            str fname = text.Get(fl.FieldName);
+            var sfInf = C23fLookupStructFieldInfo(
+                decls,
