@@ -4153,3 +4153,332 @@ fn lower_refinement_pred(pred: &str, var: &SsaVar) -> Option<SsaExpr> {
     lower_standalone_expr(&arena, eid, var)
 }
 
+#[allow(clippy::type_complexity)]
+fn callee_summary(
+    module: &Module,
+    dir: &DirModule,
+    callee: ExprId,
+) -> Option<(
+    String,
+    Vec<dekker_front::ast::ParamDecl>,
+    Vec<dekker_front::ast::ContractClause>,
+    BTreeSet<String>,
+)> {
+    match module.arena.expr(callee) {
+        Expr::Ident(sym) => {
+            let name = module.arena.text.resolve(*sym);
+            module.functions.iter().find(|f| f.name == name).map(|f| {
+                (
+                    f.name.clone(),
+                    f.params.clone(),
+                    f.contracts.clone(),
+                    callee_mutated_params(f, &module.arena),
+                )
+            })
+        }
+        Expr::Field { base, field } => {
+            let name = module.arena.text.resolve(*field);
+            let recv_ty = dir
+                .expr_types
+                .get(base)
+                .map(|t| t.name.trim_end_matches('?').to_string());
+            if let Some(ty) = recv_ty.as_deref() {
+                if let Some(&idx) = dir.interface_index.get(ty) {
+                    if let Some(sig) = module.interfaces[idx]
+                        .methods
+                        .iter()
+                        .find(|m| m.name == name)
+                    {
+                        return Some((
+                            format!("{ty}.{name}"),
+                            sig.params.clone(),
+                            sig.contracts.clone(),
+                            BTreeSet::new(),
+                        ));
+                    }
+                }
+            }
+            let mut matches = Vec::new();
+            for imp in &module.implements {
+                if recv_ty.as_deref().is_some_and(|ty| ty != imp.target_ty) {
+                    continue;
+                }
+                if let Some(method) = imp.methods.iter().find(|m| m.name == name) {
+                    matches.push((
+                        format!("{}.{}", imp.target_ty, method.name),
+                        method.params.clone(),
+                        method.contracts.clone(),
+                        callee_mutated_params(method, &module.arena),
+                    ));
+                }
+            }
+            if matches.len() == 1 {
+                matches.pop()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn lower_standalone_expr(
+    arena: &dekker_front::ast::AstArena,
+    eid: ExprId,
+    self_var: &SsaVar,
+) -> Option<SsaExpr> {
+    match arena.expr(eid) {
+        Expr::Ident(sym) if arena.text.resolve(*sym) == "self" => {
+            Some(SsaExpr::Var(self_var.clone()))
+        }
+        Expr::Field { base, field } => {
+            let fname = arena.text.resolve(*field);
+            if matches!(arena.expr(*base), Expr::Ident(s) if arena.text.resolve(*s) == "self") {
+                if matches!(fname, "Len" | "Length" | "len") {
+                    return Some(SsaExpr::SpanLen(self_var.clone()));
+                }
+                if fname == "UsedBytes" {
+                    return Some(SsaExpr::ArenaUsed(self_var.clone()));
+                }
+            }
+            None
+        }
+        Expr::IntLit(s) => parse_int_lit(s).map(SsaExpr::IntConst),
+        Expr::BoolLit(b) => Some(SsaExpr::BoolConst(*b)),
+        Expr::Grouped(inner) => lower_standalone_expr(arena, *inner, self_var),
+        Expr::Unary { op, rhs } => {
+            let rhs = lower_standalone_expr(arena, *rhs, self_var)?;
+            Some(SsaExpr::Unary {
+                op: match op {
+                    dekker_front::ast::UnaryOp::Neg => SsaUnOp::Neg,
+                    dekker_front::ast::UnaryOp::Not => SsaUnOp::Not,
+                },
+                rhs: Box::new(rhs),
+                sort: if matches!(op, dekker_front::ast::UnaryOp::Not) {
+                    SsaSort::Bool
+                } else {
+                    self_var.sort.clone()
+                },
+            })
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let l = lower_standalone_expr(arena, *lhs, self_var)?;
+            let r = lower_standalone_expr(arena, *rhs, self_var)?;
+            let ssa_op = map_bin_op(*op)?;
+            let sort = if matches!(
+                ssa_op,
+                SsaBinOp::Eq
+                    | SsaBinOp::Ne
+                    | SsaBinOp::Lt
+                    | SsaBinOp::Le
+                    | SsaBinOp::Gt
+                    | SsaBinOp::Ge
+                    | SsaBinOp::And
+                    | SsaBinOp::Or
+                    | SsaBinOp::Implies
+            ) {
+                SsaSort::Bool
+            } else {
+                self_var.sort.clone()
+            };
+            Some(bin(ssa_op, l, r, sort))
+        }
+        _ => None,
+    }
+}
+
+fn sort_of_type(name: &str) -> Option<SsaSort> {
+    Some(match name {
+        "u8" | "byte" => SsaSort::Int {
+            signed: false,
+            bits: 8,
+        },
+        "u16" => SsaSort::Int {
+            signed: false,
+            bits: 16,
+        },
+        "u32" => SsaSort::Int {
+            signed: false,
+            bits: 32,
+        },
+        "u64" | "usize" => SsaSort::Int {
+            signed: false,
+            bits: 64,
+        },
+        "i8" => SsaSort::Int {
+            signed: true,
+            bits: 8,
+        },
+        "i16" => SsaSort::Int {
+            signed: true,
+            bits: 16,
+        },
+        "i32" => SsaSort::Int {
+            signed: true,
+            bits: 32,
+        },
+        "i64" | "isize" => SsaSort::Int {
+            signed: true,
+            bits: 64,
+        },
+        "bool" => SsaSort::Bool,
+        "f32" => SsaSort::Float { bits: 32 },
+        "f64" => SsaSort::Float { bits: 64 },
+        n if n.starts_with("Span")
+            || n.starts_with("ReadOnlySpan")
+            || n == "Slice"
+            || n.starts_with("Slice<")
+            || n.starts_with("Slice[") =>
+        {
+            SsaSort::Span { elem_bytes: 1 }
+        }
+        "Arena" => SsaSort::Arena,
+        _ => return None,
+    })
+}
+
+fn parse_int_lit(s: &str) -> Option<i128> {
+    let cleaned = s.replace('_', "");
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        i128::from_str_radix(hex, 16).ok()
+    } else {
+        cleaned.parse().ok()
+    }
+}
+
+fn type_bound_sort(eid: ExprId, arena: &dekker_front::ast::AstArena) -> Option<SsaSort> {
+    match arena.expr(eid) {
+        Expr::Grouped(inner) => type_bound_sort(*inner, arena),
+        Expr::Field { base, field } => {
+            let fname = arena.text.resolve(*field);
+            if fname == "MaxValue" || fname == "MinValue" {
+                if let Expr::Ident(sym) = arena.expr(*base) {
+                    return sort_of_type(arena.text.resolve(*sym))
+                        .filter(|s| matches!(s, SsaSort::Int { .. }));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn signed_min_literal(eid: ExprId, rhs: ExprId, module: &Module, dir: &DirModule) -> Option<i128> {
+    let Expr::IntLit(s) = module.arena.expr(rhs) else {
+        return None;
+    };
+    let v = parse_int_lit(s)?;
+    let bits = dir
+        .expr_types
+        .get(&eid)
+        .and_then(|t| sort_of_type(&t.name))
+        .and_then(|s| match s {
+            SsaSort::Int { signed: true, bits } => Some(bits),
+            _ => None,
+        })?;
+    let min = -(1i128 << (bits - 1));
+    if v == (1i128 << (bits - 1)) {
+        Some(min)
+    } else {
+        None
+    }
+}
+
+fn collect_fn_idents(f: &FnDecl, arena: &dekker_front::ast::AstArena) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let FnBody::Block(stmts) = &f.body {
+        collect_stmt_idents(stmts, arena, &mut out);
+    }
+    for contract in &f.contracts {
+        if let Some(eid) = contract.expr {
+            collect_expr_idents(eid, arena, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_stmt_idents(
+    stmts: &[StmtId],
+    arena: &dekker_front::ast::AstArena,
+    out: &mut BTreeSet<String>,
+) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => collect_expr_idents(*init, arena, out),
+            Stmt::Assign { target, value, .. } => {
+                collect_expr_idents(*target, arena, out);
+                collect_expr_idents(*value, arena, out);
+            }
+            Stmt::ExprStmt(eid) | Stmt::Return(Some(eid)) => collect_expr_idents(*eid, arena, out),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_expr_idents(*cond, arena, out);
+                collect_stmt_idents(then_body, arena, out);
+                collect_stmt_idents(else_body, arena, out);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_expr_idents(*init, arena, out);
+                collect_stmt_idents(body, arena, out);
+                collect_stmt_idents(else_body, arena, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_expr_idents(*scrutinee, arena, out);
+                for arm in arms {
+                    collect_stmt_idents(&arm.body, arena, out);
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_expr_idents(*cond, arena, out);
+                collect_stmt_idents(body, arena, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(s) = init {
+                    collect_stmt_idents(&[*s], arena, out);
+                }
+                if let Some(c) = cond {
+                    collect_expr_idents(*c, arena, out);
+                }
+                if let Some(s) = step {
+                    collect_stmt_idents(&[*s], arena, out);
+                }
+                collect_stmt_idents(body, arena, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_idents(*start, arena, out);
+                collect_expr_idents(*end, arena, out);
+                collect_stmt_idents(body, arena, out);
+            }
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::GhostBlock(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. } => {
+                if let Stmt::Foreach { region_expr, .. } | Stmt::Snapshot { region_expr, .. } =
+                    arena.stmt(sid)
+                {
+                    collect_expr_idents(*region_expr, arena, out);
+                }
+                collect_stmt_idents(body, arena, out);
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
