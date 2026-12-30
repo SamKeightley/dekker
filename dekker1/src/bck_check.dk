@@ -3258,11 +3258,23 @@ void BchkValidateDynAndImpls(
         di = AddU32(di, 1);
     }
 
-    // 2. Validate every `Dyn[Proto @G]` TypeNode (`Kind == 15`): DK-E220, DK-E330, DK-E307
+    // 2. Validate every `Dyn[Proto @G]` TypeNode (`Kind == 15`) and reject bare `Dyn` (`Kind == 0`): DK-E220, DK-E330, DK-E307
     u32 ti = 0;
     while (ti < typeNodes.LiveCount) {
         if (typeNodes.TryGetAt(ti, out var tn)) {
-            if (tn.Kind == 15) {
+            if (tn.Kind == 0 && tn.Name != 0 && StrEq(text.Get(tn.Name), "Dyn")) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E330",
+                    "E_BRAND",
+                    tn.Line,
+                    "bounded `Dyn[Proto @G]` requires explicit protocol and `@Brand` parameters",
+                    "annotate `Dyn` with both a protocol and an explicit `@Brand`, such as `Dyn[Proto @G]`",
+                    "replace bare `Dyn` with `Dyn[Proto @G]`",
+                );
+            } else if (tn.Kind == 15) {
                 TextId protoSym = 0;
                 u32 pSlot = tn.InnerSlot;
                 if (pSlot == u32.MaxValue) {
@@ -3662,10 +3674,7 @@ void BchkVerifyAssignable(
 
         return;
     }
-    if (
-        ft.Kind == 23
-        && (et.Kind == 3 || et.Kind == 4 || et.Kind == 6 || et.Kind == 7 || et.Kind == 11)
-    ) {
+    if (ft.Kind == 23 && et.Kind != 23 && et.Kind != 22 && et.Kind != 0) {
         BchkEmitDiag(
             ctx,
             diags,
@@ -3673,9 +3682,9 @@ void BchkVerifyAssignable(
             "DK-E328",
             "E_LINK_FORGE",
             line,
-            "unforgeable `Dyn[Proto @G]` cannot be coerced to a numeric or raw link type",
+            "unforgeable `Dyn[Proto @G]` cannot be coerced or assigned to an incompatible target type",
             "`Dyn[Proto @G]` handles are opaque and unforgeable",
-            "remove numeric coercion of `Dyn`",
+            "align the target type with `Dyn[Proto @G]`",
         );
 
         return;
@@ -4271,6 +4280,20 @@ BchkVal BchkCheckBinaryExpr(
 
     // Logical ops (`and`, `or`)
     if (opKind == TokenKind.AndAnd || opKind == TokenKind.OrOr) {
+        if (lk == 23 || rk == 23) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E328",
+                "E_LINK_FORGE",
+                line,
+                "logical operator (`and`/`or`) on unforgeable `Dyn[Proto @G]` handle is forbidden",
+                "only `==` and `!=` between `Dyn[Proto @G]` handles of the same protocol and brand are permitted",
+                "compare `Dyn` handles with `==` or `!=` instead of `and` / `or`",
+            );
+        }
+
         u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, isSec);
         return BchkMakeRval(boolTy, isSec);
     }
@@ -5624,6 +5647,26 @@ BchkVal BchkCheckMethodCall(
     return BchkMakeUnknownVal();
 }
 
+bool BchkExprRootIsSelf(in Exprs exprs, in Text text, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return StrEq(text.Get(e.Sym), "self");
+        }
+        if (e.Tag == ExprsTag.Field) {
+            cur = e.BaseExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
 BchkVal BchkCheckUserFnCall(
     in ArgLinks args,
     in SwitchArms arms,
@@ -5871,6 +5914,20 @@ BchkVal BchkCheckUserFnCall(
                 pTy,
                 AddU32(depth, 1),
             );
+
+            if (pMode == 2 && av.IsMutPlace == 0 && BchkExprRootIsSelf(exprs, text, argExpr)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "E_IMMUT_SELF",
+                    line,
+                    "cannot pass read-only implicit `self` to `mut` parameter",
+                    "declare an explicit `mut self` parameter when mutating `self` in an `implement` method",
+                    "add `mut self` to the method parameter list",
+                );
+            }
 
             if (pMode == 4) {
                 BchkConsumeExprIfAffine(exprs, ctx, locals, text, argExpr, true);
@@ -6477,6 +6534,21 @@ BchkVal BchkCheckCallExpr(
                 "second argument to `DynPack` must be an unforgeable `Link[T @G]` handle",
                 "mint a `Link[T @G]` from `pool.mint(...)` instead of forging an integer",
                 "pass a pool-minted `Link[T @G]`",
+            );
+        }
+
+        // Pool element schema must match Link target schema (`DK-E307`)
+        if (pk == 10 && lk == 11 && !StrEq(text.Get(poolElemSym), text.Get(linkElemSym))) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "`DynPack` pool schema does not match `Link` schema",
+                "pass a `topology[T] @G` pool and a `Link[T @G]` minted from the same schema `T`",
+                "align the `topology` pool and `Link` schemas in `DynPack`",
             );
         }
 
@@ -7301,6 +7373,21 @@ BchkVal BchkCheckExpr(
 
             str fName = text.Get(e.FieldName);
             u32 bk = BchkTyKind(tyPool, bv.TyIdx);
+            if (bk == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "cannot access internal fields of unforgeable `Dyn[Proto @G]` handle",
+                    "`Dyn[Proto @G]` handles are opaque; only declared protocol method calls, copy, and equality are permitted",
+                    "remove the direct field access on `Dyn[Proto @G]`",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             if (StrEq(fName, "len") && (bk == 8 || bk == 9 || bk == 16 || bk == 5)) {
                 u32 usTy = BchkAddType(
                     tyPool,
@@ -7377,6 +7464,21 @@ BchkVal BchkCheckExpr(
 
             str fName = text.Get(e.FieldName);
             u32 bk = BchkTyKind(tyPool, bv.TyIdx);
+            if (bk == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "cannot dereference (`~>`) internal fields of unforgeable `Dyn[Proto @G]` handle",
+                    "`Dyn[Proto @G]` handles are opaque; invoke declared protocol methods instead of `~>` field access",
+                    "remove `~>` field access on `Dyn[Proto @G]`",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             if (bk == 11) {
                 TextId targetName = 0;
                 TextId linkBrand = 0;
@@ -8338,6 +8440,25 @@ BchkVal BchkCheckExpr(
                 }
                 guard = AddU32(guard, 1);
             }
+            u32 ek = BchkTyKind(tyPool, expTy);
+            if (ek == 19) {
+                ek = BchkTyKind(tyPool, BchkTyInner(tyPool, expTy));
+            }
+            if (ek == 11 || ek == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "cannot forge unforgeable `Link` or `Dyn` handle from an anonymous struct literal",
+                    "mint `Link[T @G]` via `pool.mint(...)` and construct `Dyn[Proto @G]` exclusively via `DynPack[Proto @G](pool, link)`",
+                    "replace `{ ... }` with `pool.mint(...)` or `DynPack[Proto @G](pool, link)`",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             return BchkMakeRval(expTy, 0);
         }
         default: {
@@ -9023,6 +9144,40 @@ bool BchkCheckStmt(
                         "do not store local slice in outer variable",
                     );
                 }
+            }
+
+            if (tv.IsMutPlace == 0 && BchkExprRootIsSelf(exprs, text, s.TargetExpr)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "E_IMMUT_SELF",
+                    line,
+                    "cannot mutate read-only implicit `self` in `implement` method",
+                    "declare an explicit `mut self` parameter when mutating `self` in an `implement` method",
+                    "add `mut self` to the method parameter list",
+                );
+            }
+
+            bool isCompoundOp = (s.AssignOp == TokenKind.PlusEq || s.AssignOp == TokenKind.MinusEq || s.AssignOp == TokenKind.StarEq || s.AssignOp == TokenKind.SlashEq || s.AssignOp == TokenKind.PercentEq || s.AssignOp == TokenKind.AmpEq || s.AssignOp == TokenKind.PipeEq || s.AssignOp == TokenKind.CaretEq);
+
+            u32 tvk = BchkTyKind(tyPool, tv.TyIdx);
+            u32 vvk = BchkTyKind(tyPool, vv.TyIdx);
+            if (isCompoundOp && (tvk == 23 || vvk == 23)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "compound assignment on unforgeable `Dyn[Proto @G]` handle is forbidden",
+                    "only plain assignment (`<-`), copy, equality, and protocol method calls are permitted on `Dyn[Proto @G]`",
+                    "remove compound assignment on `Dyn[Proto @G]`",
+                );
+
+                return false;
             }
 
             if (s.AssignOp == TokenKind.PlusEq || s.AssignOp == TokenKind.MinusEq) {
@@ -10442,10 +10597,11 @@ void BchkCheckAllBodies(
             pk = AddU32(pk, 1);
         }
 
-        // For `implement Proto for Target` methods without explicit `self`, bind implicit `self : Target`
+        // For `implement Proto for Target` methods without explicit `self`, bind implicit `self : Target` read-only
+        // (matches c23_bck.dk `const bck_<Schema> * DK_RESTRICT self`; require explicit `mut self` to mutate)
         if (implTargetSym != 0 && BchkLookupLocal(ctx, locals, text, "self") == u32.MaxValue) {
-            u32 selfTy = BchkAddType(tyPool, 17, 0, implTargetSym, 0, 0, 0, 0, 0, 2, 0);
-            BchkAddLocal(locals, text.Intern("self"), selfTy, 2, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0);
+            u32 selfTy = BchkAddType(tyPool, 17, 0, implTargetSym, 0, 0, 0, 0, 0, 0, 0);
+            BchkAddLocal(locals, text.Intern("self"), selfTy, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0);
         }
 
         // Check `require` / `ensure` contracts on this function (`InContract = 1`)
