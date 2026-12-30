@@ -1255,6 +1255,386 @@ fn predicate_implies(have: &str, want: &str, name: &str) -> bool {
 fn guard_implies_pred(
     cond: ExprId,
     truth: bool,
+    name: &str,
+    pred: &str,
+    callee_fn: &FnDecl,
+    stmts: &[StmtId],
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_grouped(cond, arena)) else {
+        return false;
+    };
+    let left = returned_ident(*lhs, arena);
+    let right = returned_ident(*rhs, arena);
+    let left_c = const_int_value(*lhs, arena, dir);
+    let right_c = const_int_value(*rhs, arena, dir);
+    let other_is_unmodified_param = |other: &str| {
+        callee_fn
+            .params
+            .iter()
+            .any(|p| p.name == other && !matches!(p.mode, ParamMode::Out))
+            && !param_is_assigned(stmts, module, arena, other)
+    };
+    if truth {
+        if left.as_deref() == Some(name) {
+            if let Some(other) = right.as_deref() {
+                if other_is_unmodified_param(other) {
+                    if pred == format!("self < {other}") && *op == BinaryOp::Lt {
+                        return true;
+                    }
+                    if pred == format!("self <= {other}")
+                        && matches!(*op, BinaryOp::Lt | BinaryOp::Le)
+                    {
+                        return true;
+                    }
+                }
+            }
+        } else if right.as_deref() == Some(name) {
+            if let Some(other) = left.as_deref() {
+                if other_is_unmodified_param(other) {
+                    if pred == format!("self < {other}") && *op == BinaryOp::Gt {
+                        return true;
+                    }
+                    if pred == format!("self <= {other}")
+                        && matches!(*op, BinaryOp::Gt | BinaryOp::Ge)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    let (var, konst, op) = if left.as_deref() == Some(name) {
+        (name, right_c, *op)
+    } else if right.as_deref() == Some(name) {
+        (name, left_c, flip_cmp(*op))
+    } else {
+        return false;
+    };
+    let is_unsigned = callee_fn
+        .params
+        .iter()
+        .find(|p| p.name == var && !matches!(p.mode, ParamMode::Out))
+        .is_some_and(|p| {
+            let base = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+            integer_range(&base.name).is_some_and(|(lo, _)| lo >= 0)
+        });
+    match (pred, truth, op, konst) {
+        ("self != 0", true, BinaryOp::Ne, Some(0))
+        | ("self != 0", false, BinaryOp::Eq, Some(0))
+        | ("self != 0", true, BinaryOp::Gt, Some(0))
+        | ("self != 0", true, BinaryOp::Lt, Some(0))
+        | ("self > 0" | "self >= 1", true, BinaryOp::Gt, Some(0))
+        | ("self > 0" | "self >= 1", false, BinaryOp::Le, Some(0)) => true,
+        ("self > 0" | "self >= 1", true, BinaryOp::Ne, Some(0))
+        | ("self > 0" | "self >= 1", false, BinaryOp::Eq, Some(0)) => is_unsigned,
+        (p, true, BinaryOp::Le, Some(c)) if p == format!("self <= {c}") => true,
+        (p, true, BinaryOp::Lt, Some(c)) if p == format!("self < {c}") => true,
+        (p, false, BinaryOp::Gt, Some(c)) if p == format!("self <= {c}") => true,
+        (p, false, BinaryOp::Ge, Some(c)) if p == format!("self < {c}") => true,
+        (p, true, BinaryOp::Eq, Some(c)) if p == format!("self == {c}") => true,
+        (p, true, BinaryOp::Ge, Some(c)) if p == format!("self >= {c}") => true,
+        _ => false,
+    }
+}
+
+fn folded_constant_arith(expr: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_grouped(expr, arena)) else {
+        return None;
+    };
+    let l = const_int_value(*lhs, arena, dir)?;
+    let r = const_int_value(*rhs, arena, dir)?;
+    match op {
+        BinaryOp::Add => l.checked_add(r),
+        BinaryOp::Sub if l >= r => l.checked_sub(r),
+        BinaryOp::Mul => l.checked_mul(r),
+        _ => None,
+    }
+}
+
+fn bounded_increment(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    callee_fn: &FnDecl,
+    stmts: &[StmtId],
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Option<i128> {
+    let Expr::Binary {
+        op: BinaryOp::Add,
+        lhs,
+        rhs,
+    } = arena.expr(unwrap_grouped(expr, arena))
+    else {
+        return None;
+    };
+    let (name, delta) = if let Some(name) = returned_ident(*lhs, arena) {
+        (name, const_int_value(*rhs, arena, dir)?)
+    } else {
+        let name = returned_ident(*rhs, arena)?;
+        (name, const_int_value(*lhs, arena, dir)?)
+    };
+    if delta < 0 {
+        return None;
+    }
+    let param = callee_fn
+        .params
+        .iter()
+        .find(|p| p.name == name && !matches!(p.mode, ParamMode::Out))?;
+    if param_is_assigned(stmts, module, arena, &name) {
+        return None;
+    }
+    let base = unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+    let (_, hi) = integer_range(&base.name)?;
+    let limit = hi.checked_sub(delta)?;
+    let mut bound_preds: Vec<String> =
+        effective_refinement_predicates(&param.ty, &dir.type_aliases);
+    for contract in &callee_fn.contracts {
+        if contract.kind == ContractKind::Requires {
+            bound_preds.push(contract.expr_text.clone());
+        }
+    }
+    let bounded = guards.iter().any(|(cond, truth)| {
+        guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self <= {limit}"),
+            callee_fn,
+            stmts,
+            module,
+            arena,
+            dir,
+        ) || guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self < {}", limit + 1),
+            callee_fn,
+            stmts,
+            module,
+            arena,
+            dir,
+        )
+    }) || bound_preds
+        .iter()
+        .any(|pred| predicate_upper_bound(pred, &name).is_some_and(|hi_bound| hi_bound <= limit));
+    let unsigned = integer_range(&base.name).is_some_and(|(lo, _)| lo >= 0);
+    if bounded && unsigned && delta > 0 {
+        Some(delta)
+    } else {
+        None
+    }
+}
+
+fn predicate_upper_bound(pred: &str, name: &str) -> Option<i128> {
+    let compact = pred.replace(' ', "");
+    for prefix in [format!("{name}<="), "self<=".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            return rest.parse().ok();
+        }
+    }
+    for prefix in [format!("{name}<"), "self<".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            let bound: i128 = rest.parse().ok()?;
+            return bound.checked_sub(1);
+        }
+    }
+    None
+}
+
+fn increment_satisfies_pred(
+    expr: ExprId,
+    delta: i128,
+    pred: &str,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let _ = (expr, arena, dir);
+    if delta <= 0 {
+        return false;
+    }
+    pred == "self != 0"
+        || pred == "self > 0"
+        || pred == "self >= 1"
+        || pred == format!("self >= {delta}")
+}
+
+fn flip_cmp(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Lt => BinaryOp::Gt,
+        BinaryOp::Le => BinaryOp::Ge,
+        BinaryOp::Gt => BinaryOp::Lt,
+        BinaryOp::Ge => BinaryOp::Le,
+        other => other,
+    }
+}
+
+fn returned_parameter(callee_fn: &FnDecl, module: &Module, arena: &AstArena) -> Option<String> {
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return None;
+    };
+    let mut returns = Vec::new();
+    collect_return_exprs(stmts, arena, &mut returns);
+    if returns.is_empty() {
+        return None;
+    }
+    let mut chosen: Option<String> = None;
+    for expr in returns {
+        let name = returned_ident(expr, arena)?;
+        if !callee_fn
+            .params
+            .iter()
+            .any(|p| p.name == name && !matches!(p.mode, ParamMode::Out))
+        {
+            return None;
+        }
+        match &chosen {
+            None => chosen = Some(name),
+            Some(prev) if prev == &name => {}
+            Some(_) => return None,
+        }
+    }
+    let name = chosen?;
+    if param_is_assigned(stmts, module, arena, &name) {
+        return None;
+    }
+    Some(name)
+}
+
+fn returned_ident(expr: ExprId, arena: &AstArena) -> Option<String> {
+    match arena.expr(unwrap_grouped(expr, arena)) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        _ => None,
+    }
+}
+
+fn collect_return_exprs(stmts: &[StmtId], arena: &AstArena, out: &mut Vec<ExprId>) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => out.push(*expr),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_return_exprs(then_body, arena, out);
+                collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body) => collect_return_exprs(body, arena, out),
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                collect_return_exprs(body, arena, out);
+                collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    collect_return_exprs(&arm.body, arena, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expr_roots_at_ident(mut expr_id: ExprId, arena: &AstArena, name: &str) -> bool {
+    loop {
+        match arena.expr(expr_id) {
+            Expr::Ident(sym) => return arena.text.resolve(*sym) == name,
+            Expr::Grouped(inner)
+            | Expr::Ref(inner)
+            | Expr::Move(inner)
+            | Expr::Field { base: inner, .. }
+            | Expr::OptionalField { base: inner, .. }
+            | Expr::BitIndex { base: inner, .. }
+            | Expr::BitSlice { base: inner, .. } => expr_id = *inner,
+            _ => return false,
+        }
+    }
+}
+
+fn call_mutates_arg_at(callee: ExprId, idx: usize, module: &Module, arena: &AstArena) -> bool {
+    match arena.expr(unwrap_grouped(callee, arena)) {
+        Expr::Ident(sym) => {
+            let fn_name = arena.text.resolve(*sym);
+            if let Some(f) = module.functions.iter().find(|f| f.name == fn_name) {
+                return f.params.get(idx).is_some_and(|p| {
+                    matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                });
+            }
+            // Builtins (`Assert`, `Print`, `StrLen`, ...) do not mutate scalar integer args;
+            // indirect callable parameters/locals could accept `ref`/`out`, so check known builtins.
+            !matches!(
+                fn_name,
+                "Assert"
+                    | "Print"
+                    | "PrintStr"
+                    | "PrintU64"
+                    | "PrintI64"
+                    | "PrintF32"
+                    | "StrLen"
+                    | "StrByteAt"
+                    | "StrEq"
+                    | "CliArgCount"
+                    | "CliArgAt"
+            )
+        }
+        Expr::Field { field, .. } => {
+            let method_name = arena.text.resolve(*field);
+            module.implements.iter().any(|imp| {
+                imp.methods.iter().any(|m| {
+                    m.name == method_name
+                        && m.params.get(idx).is_some_and(|p| {
+                            matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                        })
+                })
+            }) || module.interfaces.iter().any(|iface| {
+                iface.methods.iter().any(|m| {
+                    m.name == method_name
+                        && m.params.get(idx).is_some_and(|p| {
+                            matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                        })
+                })
+            })
+        }
+        _ => true,
+    }
+}
+
+fn expr_mutates_or_shadows_param(
+    expr_id: ExprId,
+    module: &Module,
+    arena: &AstArena,
+    name: &str,
+) -> bool {
+    match arena.expr(expr_id) {
+        Expr::OutVar(sym) => arena.text.resolve(*sym) == name,
+        Expr::Ref(inner) | Expr::Move(inner) => {
+            expr_roots_at_ident(*inner, arena, name)
+                || expr_mutates_or_shadows_param(*inner, module, arena, name)
+        }
+        Expr::Grouped(inner)
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::Field { base: inner, .. }
+        | Expr::OptionalField { base: inner, .. }
+        | Expr::NumericConversion {
+            receiver: inner, ..
+        }
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner) => expr_mutates_or_shadows_param(*inner, module, arena, name),
+        Expr::IsPattern {
 }
 
 /// Checks refinement obligations for a compound assignment (`x += delta` or `x -= delta`).
