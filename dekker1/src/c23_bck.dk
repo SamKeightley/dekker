@@ -3050,6 +3050,386 @@ void C23bVisitCompositeTypeDepth(
         return;
     }
     if (!types.TryGetAt(tyId, out var t)) {
+        return;
+    }
+    u32 kind = t.Kind;
+    TextId nm = t.Name;
+    u32 innerTy = t.InnerTy;
+    u32 errTy = t.ErrTy;
+    u32 cap = t.Cap;
+    u32 dSlot = t.DeclSlot;
+
+    if (kind == 9) {
+        u32 sIdx = C23bFindSchemaByName(schemas, text, text.Get(nm));
+        if (sIdx != u32.MaxValue) {
+            if (schemas.TryGetAt(sIdx, out var sc)) {
+                C23bAddComposite(comps, 1, tyId, sc.DeclSlot, sc.Name, 0);
+            }
+        }
+        return;
+    }
+    if (kind == 10) {
+        u32 vIdx = C23bFindVariantByName(variants, text, text.Get(nm));
+        if (vIdx != u32.MaxValue) {
+            if (variants.TryGetAt(vIdx, out var vr)) {
+                C23bAddComposite(comps, 2, tyId, vr.DeclSlot, vr.Name, 0);
+            }
+        }
+        return;
+    }
+    if (kind == 12) {
+        C23bVisitCompositeTypeDepth(
+            schemas,
+            variants,
+            types,
+            comps,
+            text,
+            innerTy,
+            AddU32(depth, 1),
+        );
+
+        // Slice[u8] is already provided in runtime preamble
+        if (!(C23bTypeKind(types, innerTy) == 1 && C23bTypeSubKind(types, innerTy) == 2)) {
+            C23bAddComposite(comps, 3, tyId, u32.MaxValue, 0, 0);
+        }
+        return;
+    }
+    if (kind == 13) {
+        C23bVisitCompositeTypeDepth(
+            schemas,
+            variants,
+            types,
+            comps,
+            text,
+            innerTy,
+            AddU32(depth, 1),
+        );
+
+        // DkOpt_DkLink is already provided in runtime preamble
+        if (C23bTypeKind(types, innerTy) != 3) {
+            C23bAddComposite(comps, 4, tyId, u32.MaxValue, 0, 0);
+        }
+        return;
+    }
+    if (kind == 14) {
+        C23bVisitCompositeTypeDepth(
+            schemas,
+            variants,
+            types,
+            comps,
+            text,
+            innerTy,
+            AddU32(depth, 1),
+        );
+
+        C23bVisitCompositeTypeDepth(schemas, variants, types, comps, text, errTy, AddU32(depth, 1));
+        C23bAddComposite(comps, 5, tyId, u32.MaxValue, 0, 0);
+        return;
+    }
+    if (kind == 15) {
+        C23bVisitCompositeTypeDepth(
+            schemas,
+            variants,
+            types,
+            comps,
+            text,
+            innerTy,
+            AddU32(depth, 1),
+        );
+
+        u32 slTy = C23bMkSlice(types, innerTy);
+        C23bVisitCompositeTypeDepth(schemas, variants, types, comps, text, slTy, AddU32(depth, 1));
+        C23bAddComposite(comps, 6, tyId, u32.MaxValue, 0, cap);
+        return;
+    }
+    if (kind == 16) {
+        u32 sIdxT = C23bFindSchemaByName(schemas, text, text.Get(nm));
+        u32 sDecl = dSlot;
+        if (sIdxT != u32.MaxValue) {
+            if (schemas.TryGetAt(sIdxT, out var sct)) {
+                sDecl = sct.DeclSlot;
+                u32 elemTy = C23bInternType(types, 9, 0, sct.Name, 0, 0, 0, 0, sDecl);
+                C23bAddComposite(comps, 1, elemTy, sDecl, sct.Name, 0);
+                u32 optElemTy = C23bMkOption(types, elemTy);
+                C23bVisitCompositeTypeDepth(
+                    schemas,
+                    variants,
+                    types,
+                    comps,
+                    text,
+                    optElemTy,
+                    AddU32(depth, 1),
+                );
+            }
+        }
+
+        C23bAddComposite(comps, 7, tyId, sDecl, nm, cap);
+        return;
+    }
+    if (kind == 17) {
+        C23bVisitCompositeTypeDepth(
+            schemas,
+            variants,
+            types,
+            comps,
+            text,
+            innerTy,
+            AddU32(depth, 1),
+        );
+
+        u32 optInTy = C23bMkOption(types, innerTy);
+        C23bVisitCompositeTypeDepth(
+            schemas,
+            variants,
+            types,
+            comps,
+            text,
+            optInTy,
+            AddU32(depth, 1),
+        );
+
+        C23bAddComposite(comps, 8, tyId, u32.MaxValue, 0, cap);
+    }
+}
+
+void C23bVisitCompositeType(
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    C23bTypes types,
+    C23bComposites comps,
+    in Text text,
+    u32 tyId,
+) {
+    C23bVisitCompositeTypeDepth(schemas, variants, types, comps, text, tyId, 0);
+}
+
+void C23bScanExprCompositesDepth(
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    C23bComposites comps,
+    Text text,
+    u32 exprSlot,
+    u32 encErrTy,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 32) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    switch (e.Tag) {
+        case ExprsTag.Call: {
+            u32 callee = e.CalleeExpr;
+            if (callee != u32.MaxValue) {
+                if (exprs.TryGetAt(callee, out var ce)) {
+                    // Generic container construction: columnar_new[T, N](), pool_new[T, N](), spsc_ring[T, N]()
+                    if (ce.Tag == ExprsTag.Ident && ce.TypeSlot != u32.MaxValue) {
+                        str gname = text.Get(ce.Sym);
+                        u32 a0 = ce.TypeSlot;
+                        u32 a1 = u32.MaxValue;
+                        if (typeNodes.TryGetAt(a0, out var tn0)) {
+                            a1 = tn0.NextType;
+                        }
+                        u32 gCap = 256;
+                        if (a1 != u32.MaxValue) {
+                            if (typeNodes.TryGetAt(a1, out var tn1)) {
+                                gCap = C23bResolveCapVal(capSub, consts, text, text.Get(tn1.Name));
+                            }
+                        }
+                        if (StrEq(gname, "columnar_new") || StrEq(gname, "Columnar")) {
+                            u32 elTy = C23bResolveTypeNode(
+                                decls,
+                                typeNodes,
+                                schemas,
+                                variants,
+                                consts,
+                                capSub,
+                                types,
+                                text,
+                                a0,
+                                0,
+                            );
+
+                            u32 colTy = C23bMkColumnar(types, elTy, gCap);
+                            C23bVisitCompositeType(schemas, variants, types, comps, text, colTy);
+                        } else if (
+                            StrEq(gname, "spsc_ring")
+                            || StrEq(gname, "spsc_ring_new")
+                            || StrEq(gname, "SpscRing")
+                        ) {
+                            u32 elTy2 = C23bResolveTypeNode(
+                                decls,
+                                typeNodes,
+                                schemas,
+                                variants,
+                                consts,
+                                capSub,
+                                types,
+                                text,
+                                a0,
+                                0,
+                            );
+
+                            u32 rTy = C23bMkSpscRing(types, elTy2, gCap);
+                            C23bVisitCompositeType(schemas, variants, types, comps, text, rTy);
+                        } else if (
+                            StrEq(gname, "pool")
+                            || StrEq(gname, "pool_new")
+                            || StrEq(gname, "topology")
+                            || StrEq(gname, "Topology")
+                            || StrEq(gname, "topology_new")
+                        ) {
+                            TextId elSym = 0;
+                            if (typeNodes.TryGetAt(a0, out var tnE)) {
+                                elSym = tnE.Name;
+                            }
+                            u32 tTy = C23bMkTopology(types, elSym, gCap, 0);
+                            C23bVisitCompositeType(schemas, variants, types, comps, text, tTy);
+                        }
+                    } else if (ce.Tag == ExprsTag.Field) {
+                        str mname = text.Get(ce.FieldName);
+                        u32 effErr = encErrTy;
+                        if (effErr == 0) {
+                            effErr = C23bInternType(types, 8, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+                        }
+                        if (StrEq(mname, "lines")) {
+                            u32 linesTy = C23bInternType(types, 7, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+                            u32 resL = C23bMkResult(types, linesTy, effErr);
+                            C23bVisitCompositeType(schemas, variants, types, comps, text, resL);
+                        } else if (StrEq(mname, "write_atomic")) {
+                            u32 resW = C23bMkResult(types, 0, effErr);
+                            C23bVisitCompositeType(schemas, variants, types, comps, text, resW);
+                        } else if (StrEq(mname, "recv_bounded")) {
+                            u32 u8Ty = C23bMkScalar(types, 2);
+                            u32 slU8 = C23bMkSlice(types, u8Ty);
+                            u32 resN = C23bMkResult(types, slU8, effErr);
+                            C23bVisitCompositeType(schemas, variants, types, comps, text, resN);
+                        } else if (StrEq(mname, "append_batch")) {
+                            u32 u64Ty = C23bMkScalar(types, 5);
+                            u32 resS = C23bMkResult(types, u64Ty, effErr);
+                            C23bVisitCompositeType(schemas, variants, types, comps, text, resS);
+                        }
+                    }
+                }
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    callee,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+
+            u32 aCur = e.ArgFirst;
+            u32 guard = 0;
+            while (aCur != u32.MaxValue && guard < 128) {
+                if (!args.TryGetAt(aCur, out var al)) {
+                    break;
+                }
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    al.ExprSlot,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                aCur = al.NextArg;
+                guard = AddU32(guard, 1);
+            }
+        }
+        case ExprsTag.Binary: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.LhsExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.RhsExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.TryFallbackExpr: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.LhsExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.RhsExpr,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
