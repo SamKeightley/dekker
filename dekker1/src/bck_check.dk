@@ -7620,6 +7620,386 @@ bool BchkCheckSwitchStmt(
                         "E_NONEXHAUSTIVE",
                         line,
                         "non-exhaustive `match` on variant `",
+                        vName,
+                        "`: missing variant arm(s) and no `_` wildcard",
+                        "add every missing `match` arm or an explicit `_ => ...` wildcard arm",
+                        "add missing variant arms or `_ => ...`",
+                    );
+                }
+            }
+        } else if (sk == 19) {
+            if (!covSome || !covNone) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E320",
+                    "E_NONEXHAUSTIVE",
+                    line,
+                    "non-exhaustive `match` on optional type: both `some(...)` and `none` (or `_`) are required",
+                    "cover both `some(...)` and `none` or add `_ => ...`",
+                    "add missing optional arm",
+                );
+            }
+        } else if (sk == 2) {
+            if (!covTrue || !covFalse) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E320",
+                    "E_NONEXHAUSTIVE",
+                    line,
+                    "non-exhaustive `match` on `bool`: both `true` and `false` (or `_`) are required",
+                    "cover both `true` and `false` or add `_ => ...`",
+                    "add missing boolean arm",
+                );
+            }
+        } else if (sk == 3 || sk == 5 || sk == 6 || armCount == 0) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E320",
+                "E_NONEXHAUSTIVE",
+                line,
+                "non-exhaustive `match` requires a `_` wildcard arm",
+                "add an explicit `_ => ...` wildcard arm",
+                "add `_ => ...` arm",
+            );
+        }
+    }
+
+    return allDiv;
+}
+
+bool BchkCheckStmt(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    u32 stmtSlot,
+    u32 depth,
+) {
+    if (stmtSlot == u32.MaxValue || depth >= 64) {
+        return false;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return false;
+    }
+    u32 line = s.Line;
+
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            u32 declTy = 0;
+            if (s.TypeSlot != u32.MaxValue) {
+                declTy = BchkResolveTypeNode(
+                    typeNodes,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    variants,
+                    aliases,
+                    text,
+                    s.TypeSlot,
+                    0,
+                );
+
+                if (BchkTyCap(tyPool, declTy) == 2) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E311",
+                        "E_REF_ESCAPE",
+                        line,
+                        "second-class `mut` borrow cannot be stored in a local binding",
+                        "use `var` for mutable local storage instead of storing a `mut` borrow",
+                        "remove `mut` qualifier from binding type",
+                    );
+                }
+            }
+
+            BchkVal iv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.InitExpr,
+                declTy,
+                AddU32(depth, 1),
+            );
+
+            BchkConsumeExprIfAffine(exprs, ctx, locals, text, s.InitExpr, false);
+            if (declTy != 0) {
+                BchkVerifyAssignable(
+                    units,
+                    tyPool,
+                    schemas,
+                    sfields,
+                    ctx,
+                    text,
+                    diags,
+                    declTy,
+                    iv,
+                    line,
+                    0,
+                );
+            }
+
+            u32 finalTy = iv.TyIdx;
+            if (declTy != 0) {
+                finalTy = declTy;
+            }
+            u32 curDepth = 1;
+            if (ctx.TryGetAt(0, out var cd)) {
+                curDepth = cd.ScopeDepth;
+            }
+            u32 locOwn = iv.LocalOwnerDepth;
+            u32 fk = BchkTyKind(tyPool, finalTy);
+            if (locOwn == 0 && (fk == 9 || fk == 10 || fk == 13)) {
+                locOwn = curDepth;
+            }
+            u32 isMut = 0;
+            if (s.IsUsing == 1) {
+                isMut = 1;
+            }
+            u32 capQ = iv.CapQual;
+            if (declTy != 0 && BchkTyCap(tyPool, declTy) != 0) {
+                capQ = BchkTyCap(tyPool, declTy);
+            }
+            u32 isIso = 0;
+            if (capQ == 1) {
+                isIso = 1;
+            }
+            u32 isNc = 0;
+            if (BchkTypeIsNonCopy(tyPool, schemas, sfields, text, finalTy, 0)) {
+                isNc = 1;
+            }
+            u32 isSec = iv.IsSecret | BchkTySecret(tyPool, finalTy);
+            TextId locBr = 0;
+            if (fk == 10) {
+                if (tyPool.TryGetAt(finalTy, out var tt)) {
+                    locBr = tt.BrandSym;
+                }
+            }
+            BchkAddLocal(
+                locals,
+                s.VarName,
+                finalTy,
+                capQ,
+                isSec,
+                iv.OriginKind,
+                iv.OriginDepth,
+                locOwn,
+                0,
+                isMut,
+                isIso,
+                isNc,
+                curDepth,
+                locBr,
+            );
+
+            return false;
+        }
+        case StmtsTag.Assign: {
+            BchkVal tv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.TargetExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            BchkVal vv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.ValueExpr,
+                tv.TyIdx,
+                AddU32(depth, 1),
+            );
+
+            BchkConsumeExprIfAffine(exprs, ctx, locals, text, s.ValueExpr, false);
+
+            // Check local slice escape into outer-scope binding (`DK-E311`)
+            if (
+                vv.OriginKind == 2
+                && (BchkTypeCarriesSlice(tyPool, schemas, sfields, text, tv.TyIdx, 0) || BchkTypeCarriesSlice(tyPool, schemas, sfields, text, vv.TyIdx, 0))
+            ) {
+                u32 targetDepth = 0;
+                if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                    if (te.Tag == ExprsTag.Ident) {
+                        u32 tLoc = BchkLookupLocal(ctx, locals, text, text.Get(te.Sym));
+                        if (tLoc != u32.MaxValue) {
+                            if (locals.TryGetAt(tLoc, out var tl)) {
+                                if (tl.IsParam == 1) {
+                                    targetDepth = 0;
+                                } else {
+                                    targetDepth = tl.ScopeDepth;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (targetDepth < vv.OriginDepth) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E311",
+                        "E_REF_ESCAPE",
+                        line,
+                        "cannot assign local-backed `Slice` into outliving scope",
+                        "keep `Slice[T]` borrows strictly within the lexical scope of their backing owner",
+                        "do not store local slice in outer variable",
+                    );
+                }
+            }
+
+            if (s.AssignOp == TokenKind.PlusEq || s.AssignOp == TokenKind.MinusEq) {
+                if (BchkTyIsNumeric(tyPool, tv.TyIdx) && BchkTyIsNumeric(tyPool, vv.TyIdx)) {
+                    if (!BchkUnitsEq(
+                        units,
+                        text,
+                        BchkTyUnit(tyPool, tv.TyIdx),
+                        BchkTyUnit(tyPool, vv.TyIdx),
+                    )) {
+                        BchkEmitDiag(
+                            ctx,
+                            diags,
+                            text,
+                            "DK-E312",
+                            "E_UNIT_MISMATCH",
+                            line,
+                            "physical unit mismatch in compound assignment",
+                            "match physical unit dimensions on both sides of `+=` / `-=`",
+                            "align physical units",
+                        );
+                    }
+                }
+            } else {
+                BchkVerifyAssignable(
+                    units,
+                    tyPool,
+                    schemas,
+                    sfields,
+                    ctx,
+                    text,
+                    diags,
+                    tv.TyIdx,
+                    vv,
+                    line,
+                    0,
+                );
+            }
+
+            return false;
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
