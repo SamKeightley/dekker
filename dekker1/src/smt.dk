@@ -8,14 +8,33 @@
 namespace Dekker1.Smt;
 
 using Dekker1.Ast;
+using Dekker1.DirEffects;
+using Dekker1.Dmeta;
+using Dekker1.Manifest;
+using Dekker1.SmtCheck;
+using Dekker1.SmtCore;
+using Dekker1.SmtSolver;
+using Dekker1.SmtSpec;
+using Dekker1.SmtSsa;
 using Dekker1.Token;
 
-struct ProofSummary {
+pub struct ProofSummary {
     u32 ProvenCount;
     u32 FailedCount;
     u32 ClaimCount;
     u32 UnderflowChecks;
     u32 OverflowChecks;
+}
+
+pub struct ProofSummaryFull {
+    u32 ProvenCount;
+    u32 TrappedCount;
+    u32 FailedCount;
+    u32 UnimplementedCount;
+    u32 ClaimCount;
+    u32 UnderflowChecks;
+    u32 OverflowChecks;
+    SmtcBudgetRes Budget;
 }
 
 // Dominating arithmetic guard facts collected along a function's happy path
@@ -593,4 +612,245 @@ pub void EmitProofsManifestJson(
     outBuf.AppendByte(10);
     outBuf.AppendStr("}");
     outBuf.AppendByte(10);
+}
+
+// Full P4.4 native Stage 1 SSA WP + CDCL(T) SMT prover orchestrator
+pub ProofSummaryFull ProveModuleFull(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in MfstPackage pkg,
+    SmtcOptions baseOpts,
+    Text text,
+    TextId nsSym,
+    SmtcObligations obs,
+    SmtcFnProven fnProven,
+    SmtcElide elide,
+    SmtcModel scratchModel,
+) {
+    SmtcOptions opts = SmtcExtractModulePolicy(decls, attrs, pkg, text, baseOpts);
+
+    // 1. Static stack & WCMC memory budgets (R044 / M12)
+    SmtcBudgetRes budget = SspcVerifyBudgets(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        opts,
+        text,
+        nsSym,
+        obs,
+        scratchModel,
+    );
+
+    // 2. Module const refinement checks
+    SchkVerifyConstRefinements(
+        decls,
+        members,
+        args,
+        exprs,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    // 3. Per-function SSA WP, refinements + F6 liquid + PackedBits, and F20 MaxUlp
+    u32 dIdx = 0;
+    u32 claimCount = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl) {
+                SssaVerifyFunction(
+                    dIdx,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    opts,
+                    text,
+                    obs,
+                    elide,
+                    scratchModel,
+                );
+
+                SchkVerifyFnRefinementsAndPackedBits(
+                    dIdx,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                );
+
+                SspcVerifyFnMaxUlp(
+                    dIdx,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                );
+            } else if (d.Tag == DeclsTag.ClaimDecl || d.Tag == DeclsTag.VerifyDecl) {
+                claimCount = AddU32(claimCount, 1);
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // 4. Schema migrations (F17) & pipeline overlays (M8)
+    SchkVerifyMigrationsAndOverlays(
+        decls,
+        members,
+        args,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        waves,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    // 5. CRDT semilattices (F22)
+    SchkVerifyCrdtLattices(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        fnProven,
+        scratchModel,
+    );
+
+    // 6. Compositional `requires` reconciliation & SmtcFnProven finalization
+    SspcEmitFnRequiresAndReconcile(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        opts,
+        text,
+        obs,
+        fnProven,
+        scratchModel,
+    );
+
+    // 7. Claim blocks, static_proof, policy, F1 equivalence & .bck verify checks
+    SspcVerifyClaimsAndEquiv(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        opts,
+        text,
+        nsSym,
+        obs,
+        fnProven,
+        scratchModel,
+    );
+
+    // 8. Harvest R036 proven trap elisions & superopt plans
+    SssaHarvestSuperopt(decls, exprs, obs, opts, text, elide);
+
+    // 9. Tally summary counters
+    u32 provenCnt = 0;
+    u32 trappedCnt = 0;
+    u32 failedCnt = 0;
+    u32 unimplCnt = 0;
+    u32 underflowCnt = 0;
+    u32 overflowCnt = 0;
+    u32 oi = 0;
+    while (oi < obs.LiveCount) {
+        if (obs.TryGetAt(oi, out var ob)) {
+            if (ob.Status == 0) {
+                provenCnt = AddU32(provenCnt, 1);
+            } else if (ob.Status == 1) {
+                trappedCnt = AddU32(trappedCnt, 1);
+            } else if (ob.Status == 3) {
+                unimplCnt = AddU32(unimplCnt, 1);
+            } else {
+                failedCnt = AddU32(failedCnt, 1);
+            }
+            str kStr = text.Get(ob.Kind);
+            if (StrEq(kStr, "underflow_guard")) {
+                underflowCnt = AddU32(underflowCnt, 1);
+            } else if (StrEq(kStr, "overflow_guard")) {
+                overflowCnt = AddU32(overflowCnt, 1);
+            }
+        }
+        oi = AddU32(oi, 1);
+    }
+
+    return ProofSummaryFull {
+        ProvenCount = provenCnt,
+        TrappedCount = trappedCnt,
+        FailedCount = failedCnt,
+        UnimplementedCount = unimplCnt,
+        ClaimCount = claimCount,
+        UnderflowChecks = underflowCnt,
+        OverflowChecks = overflowCnt,
+        Budget = budget,
+    };
 }
