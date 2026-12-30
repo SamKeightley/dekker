@@ -9960,6 +9960,42 @@ void SchkEmitOverlayGroupVc(
     );
 }
 
+bool SchkIsOvlDelim(u8 b) {
+    if (b == 44 || b == 32 || b == 9 || b == 10 || b == 13) {
+        return true;
+    }
+    return b == 40 || b == 41;
+}
+
+bool SchkCsvContainsIdent(str csv, str ident) {
+    if (StrLen(ident) == 0) {
+        return false;
+    }
+    u32 len = StrLen(csv);
+    u32 i = 0;
+    using var tokBuf = Arena.Scratch(1.KB);
+    while (i < len) {
+        while (i < len && SchkIsOvlDelim(StrByteAt(csv, i))) {
+            i = AddU32(i, 1);
+        }
+        if (i >= len) {
+            break;
+        }
+        tokBuf.Reset();
+        bool tokOk = true;
+        while (i < len && !SchkIsOvlDelim(StrByteAt(csv, i))) {
+            if (!SmtcPushByte(tokBuf, StrByteAt(csv, i))) {
+                tokOk = false;
+            }
+            i = AddU32(i, 1);
+        }
+        if (tokOk && StrEq(tokBuf.AsStr(), ident)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SchkVerifyPipelineOverlays(
     in Decls decls,
     in Params emptyParams,
@@ -10094,40 +10130,61 @@ void SchkVerifyPipelineOverlays(
                     wi = AddU32(wi, 1);
                 }
 
-                // Check explicit `[Overlay(...)]` attribute on this pipeline (forces listed columns into one group)
+                // Check explicit `[Overlay(...)]` attribute(s) on this pipeline (forces listed columns into one group)
                 u32 nextGroupId = 0;
-                u32 ovlAttr = AstFindDeclAttr(attrs, text, pIdx, "Overlay");
-                if (ovlAttr != u32.MaxValue) {
-                    str rawOvl = AstAttrRaw(attrs, text, ovlAttr);
-                    u32 oi = 0;
-                    u32 matchedOvl = 0;
-                    while (oi < ovlCols.LiveCount) {
-                        if (ovlCols.TryGetAt(oi, out var oc)) {
-                            if (oc.Active == 1 && SmtcStrContains(rawOvl, text.Get(oc.ColName))) {
-                                oc.GroupId = nextGroupId;
-                                matchedOvl = AddU32(matchedOvl, 1);
+                u32 firstAutoGroup = 0;
+                u32 ovlAttrIdx = 0;
+                while (ovlAttrIdx < attrs.LiveCount) {
+                    TextId rawOvlSym = 0;
+                    bool isOvlAttr = false;
+                    if (attrs.TryGetAt(ovlAttrIdx, out var oa)) {
+                        if (
+                            oa.OwnerKind == 1
+                            && oa.OwnerSlot == pIdx
+                            && StrEq(text.Get(oa.Name), "Overlay")
+                        ) {
+                            rawOvlSym = oa.ArgsRaw;
+                            isOvlAttr = true;
+                        }
+                    }
+                    if (isOvlAttr) {
+                        str rawOvl = text.Get(rawOvlSym);
+                        using var qualBuf = Arena.Scratch(1.KB);
+                        u32 oi = 0;
+                        u32 matchedOvl = 0;
+                        while (oi < ovlCols.LiveCount) {
+                            if (ovlCols.TryGetAt(oi, out var oc)) {
+                                if (oc.Active == 1 && oc.GroupId == u32.MaxValue) {
+                                    str colName = text.Get(oc.ColName);
+                                    qualBuf.Reset();
+                                    bool qualOk = SmtcPushStr(qualBuf, text.Get(oc.RegName)) && SmtcPushByte(qualBuf, 46) && SmtcPushStr(qualBuf, colName);
+                                    if (
+                                        SchkCsvContainsIdent(rawOvl, colName)
+                                        || (qualOk && SchkCsvContainsIdent(rawOvl, qualBuf.AsStr()))
+                                    ) {
+                                        oc.GroupId = nextGroupId;
+                                        matchedOvl = AddU32(matchedOvl, 1);
+                                    }
+                                }
+                            }
+                            oi = AddU32(oi, 1);
+                        }
+                        if (matchedOvl >= 2) {
+                            nextGroupId = AddU32(nextGroupId, 1);
+                            firstAutoGroup = nextGroupId;
+                        } else if (matchedOvl > 0) {
+                            u32 resetIdx = 0;
+                            while (resetIdx < ovlCols.LiveCount) {
+                                if (ovlCols.TryGetAt(resetIdx, out var ocReset)) {
+                                    if (ocReset.GroupId == nextGroupId) {
+                                        ocReset.GroupId = u32.MaxValue;
+                                    }
+                                }
+                                resetIdx = AddU32(resetIdx, 1);
                             }
                         }
-                        oi = AddU32(oi, 1);
                     }
-                    if (matchedOvl >= 2) {
-                        SchkEmitOverlayGroupVc(
-                            pIdx,
-                            pd.Name,
-                            nextGroupId,
-                            ovlCols,
-                            decls,
-                            emptyParams,
-                            members,
-                            typeNodes,
-                            opts,
-                            text,
-                            obs,
-                            scratchModel,
-                        );
-
-                        nextGroupId = AddU32(nextGroupId, 1);
-                    }
+                    ovlAttrIdx = AddU32(ovlAttrIdx, 1);
                 }
 
                 // Greedy interval coloring for remaining active `[Scratch]` columns
@@ -10145,7 +10202,7 @@ void SchkVerifyPipelineOverlays(
                     }
                     if (needAssign) {
                         u32 chosenG = u32.MaxValue;
-                        u32 g = 0;
+                        u32 g = firstAutoGroup;
                         while (g < nextGroupId) {
                             bool fitsG = true;
                             u32 kj = 0;
@@ -13406,7 +13463,7 @@ bool SchkVerifyPackedCustomClosure(
     SmtcObligations obs,
     SmtcModel scratchModel,
 ) {
-    if (colDom.IsBool == 1 || latDom.IsBool == 1) {
+    if (colDom.Valid == 1 && latDom.Valid == 1 && (colDom.IsBool == 1 || latDom.IsBool == 1)) {
         return true;
     }
     using var descB = Arena.Scratch(1.KB);
@@ -13416,67 +13473,71 @@ bool SchkVerifyPackedCustomClosure(
     SmtcPushStr(descB, text.Get(latNameSym));
     SmtcPushStr(descB, ")` range closure");
 
-    if (rootNode == u32.MaxValue || !SchkSymIsLiaCompat(nodes, rootNode, 0)) {
-        using var badSmt = Arena.Scratch(2.KB);
-        SmtcPushStr(
-            badSmt,
-            "; Fail-closed PackedBits CRDT closure\n(set-logic QF_BOOL)\n(declare-const unsupported Bool)\n(assert unsupported)\n(check-sat)\n",
-        );
+    if (
+        colDom.Valid == 1
+        && latDom.Valid == 1
+        && rootNode != u32.MaxValue
+        && SchkSymIsLiaCompat(nodes, rootNode, 0)
+    ) {
+        using var dB = Arena.Scratch(4.KB);
+        using var aB = Arena.Scratch(8.KB);
+        using var tSt = SchkEmitTmp.Init();
+        SchkDeclLiaBoundedInput("x", colDom.Min, colDom.Max, dB, aB);
+        SchkDeclLiaBoundedInput("y", colDom.Min, colDom.Max, dB, aB);
+        if (SchkEmitLiaJoinApp(
+            nodes,
+            rootNode,
+            "x",
+            "y",
+            "j_xy",
+            latDom.Min,
+            latDom.Max,
+            dB,
+            aB,
+            tSt,
+        )) {
+            using var smtBuf = Arena.Scratch(16.KB);
+            SmtcPushStr(smtBuf, "; CRDT PackedBits Range Closure\n(set-logic QF_LIA)\n");
+            SmtcPushStr(smtBuf, dB.AsStr());
+            SmtcPushStr(smtBuf, aB.AsStr());
+            SmtcPushStr(smtBuf, "(assert (or (< j_xy ");
+            SmtcFmtSmtInt(colDom.Min, smtBuf);
+            SmtcPushStr(smtBuf, ") (> j_xy ");
+            SmtcFmtSmtInt(colDom.Max, smtBuf);
+            SmtcPushStr(smtBuf, ")))\n(check-sat)\n");
 
-        return SchkCheckSingleLawSmt(
-            badSmt,
-            regDeclIdx,
-            subjectSym,
-            "crdt_packed_range",
-            descB.AsStr(),
-            "cannot prove `[PackedBits]` range closure for custom lattice",
-            decls,
-            params,
-            members,
-            typeNodes,
-            opts,
-            text,
-            obs,
-            scratchModel,
-        );
+            return SchkCheckSingleLawSmt(
+                smtBuf,
+                regDeclIdx,
+                subjectSym,
+                "crdt_packed_range",
+                descB.AsStr(),
+                "custom lattice can produce value outside `[PackedBits]` range",
+                decls,
+                params,
+                members,
+                typeNodes,
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
     }
 
-    using var dB = Arena.Scratch(4.KB);
-    using var aB = Arena.Scratch(8.KB);
-    using var tSt = SchkEmitTmp.Init();
-    SchkDeclLiaBoundedInput("x", colDom.Min, colDom.Max, dB, aB);
-    SchkDeclLiaBoundedInput("y", colDom.Min, colDom.Max, dB, aB);
-    if (!SchkEmitLiaJoinApp(
-        nodes,
-        rootNode,
-        "x",
-        "y",
-        "j_xy",
-        latDom.Min,
-        latDom.Max,
-        dB,
-        aB,
-        tSt,
-    )) {
-        return false;
-    }
-    using var smtBuf = Arena.Scratch(16.KB);
-    SmtcPushStr(smtBuf, "; CRDT PackedBits Range Closure\n(set-logic QF_LIA)\n");
-    SmtcPushStr(smtBuf, dB.AsStr());
-    SmtcPushStr(smtBuf, aB.AsStr());
-    SmtcPushStr(smtBuf, "(assert (or (< j_xy ");
-    SmtcFmtSmtInt(colDom.Min, smtBuf);
-    SmtcPushStr(smtBuf, ") (> j_xy ");
-    SmtcFmtSmtInt(colDom.Max, smtBuf);
-    SmtcPushStr(smtBuf, ")))\n(check-sat)\n");
+    using var badSmt = Arena.Scratch(2.KB);
+    SmtcPushStr(
+        badSmt,
+        "; Fail-closed PackedBits CRDT closure\n(set-logic QF_BOOL)\n(declare-const unsupported Bool)\n(assert unsupported)\n(check-sat)\n",
+    );
 
-    return SchkCheckSingleLawSmt(
-        smtBuf,
+    SchkCheckSingleLawSmt(
+        badSmt,
         regDeclIdx,
         subjectSym,
         "crdt_packed_range",
         descB.AsStr(),
-        "custom lattice can produce value outside `[PackedBits]` range",
+        "cannot prove `[PackedBits]` range closure for custom lattice",
         decls,
         params,
         members,
@@ -13486,6 +13547,8 @@ bool SchkVerifyPackedCustomClosure(
         obs,
         scratchModel,
     );
+
+    return false;
 }
 
 bool SchkVerifyLwwLaws(
