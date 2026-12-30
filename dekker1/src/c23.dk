@@ -12537,3 +12537,383 @@ void C23fEmitInterpIntoArena(
             continue;
         }
         if (b == 125 && AddU32(pos, 1) < endIdx && StrByteAt(rawInterp, AddU32(pos, 1)) == 125) {
+            C23hPushByte(litBuf, 125);
+            pos = AddU32(pos, 2);
+            continue;
+        }
+        if (b == 92 && AddU32(pos, 1) < endIdx) {
+            u8 esc = StrByteAt(rawInterp, AddU32(pos, 1));
+            if (esc == 110) {
+                C23hPushByte(litBuf, 10);
+            } else if (esc == 114) {
+                C23hPushByte(litBuf, 13);
+            } else if (esc == 116) {
+                C23hPushByte(litBuf, 9);
+            } else {
+                C23hPushByte(litBuf, esc);
+            }
+            pos = AddU32(pos, 2);
+            continue;
+        }
+        if (b == 123) {
+            if (litBuf.UsedBytes > 0) {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "dk_arena_append_str(");
+                C23hPushStr(outBuf, arenaPtrStr);
+                C23hPushStr(outBuf, ", ");
+                C23hEmitEscapedStr(outBuf, litBuf.AsStr());
+                C23hEmitLn(outBuf, ");");
+                litBuf.Reset();
+            }
+            u32 closeIdx = C23fScanInterpExprEnd(rawInterp, AddU32(pos, 1), endIdx);
+            using var vNameBuf = Arena.Scratch(128);
+            using var vTyBuf = Arena.Scratch(128);
+            C23fArenaGetLineAt(partVarNames, partIdx, vNameBuf);
+            C23fArenaGetLineAt(partDkTypes, partIdx, vTyBuf);
+            u32 pKind = 1;
+            if (partIdx < partKinds.UsedBytes && partKinds.ByteAt(partIdx) == 56) {
+                pKind = 8;
+            }
+            C23fEmitArenaAppendTyped(
+                aliases,
+                text,
+                arenaPtrStr,
+                vNameBuf.AsStr(),
+                text.Intern(vTyBuf.AsStr()),
+                pKind,
+                indent,
+                outBuf,
+            );
+
+            partIdx = AddU32(partIdx, 1);
+            pos = AddU32(closeIdx, 1);
+            continue;
+        }
+        C23hPushByte(litBuf, b);
+        pos = AddU32(pos, 1);
+    }
+    if (litBuf.UsedBytes > 0) {
+        C23hEmitIndent(outBuf, indent);
+        C23hPushStr(outBuf, "dk_arena_append_str(");
+        C23hPushStr(outBuf, arenaPtrStr);
+        C23hPushStr(outBuf, ", ");
+        C23hEmitEscapedStr(outBuf, litBuf.AsStr());
+        C23hEmitLn(outBuf, ");");
+    }
+    if (wrapWithMark && resultVarSym != 0) {
+        C23hEmitIndent(outBuf, indent);
+        C23hPushStr(outBuf, "const char *");
+        C23hPushStr(outBuf, text.Get(resultVarSym));
+        C23hPushStr(outBuf, " = dk_arena_format_finish(");
+        C23hPushStr(outBuf, arenaPtrStr);
+        C23hPushStr(outBuf, ", ");
+        C23hPushStr(outBuf, text.Get(markSym));
+        C23hEmitLn(outBuf, ");");
+    }
+}
+
+void C23fArenaGetLineAt(in Arena buf, u32 targetIdx, Arena outLine) {
+    u32 used = buf.UsedBytes;
+    u32 curLine = 0;
+    u32 i = 0;
+    while (i < used) {
+        u8 b = buf.ByteAt(i);
+        if (b == 10) {
+            if (curLine == targetIdx) {
+                return;
+            }
+            curLine = AddU32(curLine, 1);
+        } else if (curLine == targetIdx) {
+            C23hPushByte(outLine, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool C23fSwitchNeedsIfChain(
+    in SwitchArms arms,
+    in Exprs exprs,
+    in C23fExprInfo scrInf,
+    in Text text,
+    u32 armFirst,
+) {
+    if (scrInf.DkType != 0 && StrEq(text.Get(scrInf.DkType), "bool")) {
+        return true;
+    }
+    if (scrInf.ErrType != 0 || scrInf.Kind == 7) {
+        return true;
+    }
+    u32 cur = armFirst;
+    while (cur != u32.MaxValue) {
+        if (arms.TryGetAt(cur, out var a)) {
+            if (a.PatKind == 2 || a.PatKind == 3 || a.PatKind == 4 || a.PatKind == 5) {
+                return true;
+            }
+            if (a.PatExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(a.PatExpr, out var pe)) {
+                    if (pe.Tag == ExprsTag.BoolLit) {
+                        return true;
+                    }
+                }
+            }
+            cur = a.NextArm;
+        } else {
+            break;
+        }
+    }
+    return false;
+}
+
+void C23fHoistSwitchExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 swExprSlot,
+    TextId expectedDkTy,
+    u32 expectedTySlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (!exprs.TryGetAt(swExprSlot, out var sw)) {
+        return;
+    }
+    C23fHoistExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        defers,
+        loops,
+        snaps,
+        hoisted,
+        tenv,
+        st,
+        sw.ScrutineeExpr,
+        0,
+        u32.MaxValue,
+        depth,
+        indent,
+        text,
+        trampBuf,
+        outBuf,
+    );
+
+    var swInf = C23fInferExprInfo(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        swExprSlot,
+        text,
+    );
+
+    TextId resDkTy = expectedDkTy;
+    TextId resErrTy = 0;
+    u32 resTySlot = expectedTySlot;
+    if (swInf.ErrType != 0) {
+        resDkTy = swInf.DkType;
+        resErrTy = swInf.ErrType;
+        resTySlot = swInf.TypeSlot;
+    } else if (resDkTy == 0) {
+        resDkTy = swInf.DkType;
+        resTySlot = swInf.TypeSlot;
+    }
+    if (resDkTy == 0) {
+        resDkTy = text.Intern("u64");
+    }
+    bool isVoid = (resErrTy == 0 && StrEq(text.Get(resDkTy), "void"));
+    TextId tmpSwSym = C23fMakeTmpSym(st, text, "dk_sw_");
+    if (!isVoid) {
+        C23hEmitIndent(outBuf, indent);
+        C23fEmitReturnCTypeSpec(
+            decls,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            tenv,
+            resTySlot,
+            resDkTy,
+            resErrTy,
+            text,
+            outBuf,
+        );
+
+        C23hPushByte(outBuf, 32);
+        C23hPushStr(outBuf, text.Get(tmpSwSym));
+        C23hEmitLn(outBuf, ";");
+    }
+
+    var scrInf = C23fInferExprInfo(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        sw.ScrutineeExpr,
+        text,
+    );
+
+    bool useIf = C23fSwitchNeedsIfChain(arms, exprs, scrInf, text, sw.ArgFirst);
+    if (useIf) {
+        TextId scrTmpSym = C23fMakeTmpSym(st, text, "dk_scr_");
+        str scrTmp = text.Get(scrTmpSym);
+        C23hEmitIndent(outBuf, indent);
+        if (scrInf.ErrType != 0) {
+            C23fEmitReturnCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                scrInf.TypeSlot,
+                scrInf.DkType,
+                scrInf.ErrType,
+                text,
+                outBuf,
+            );
+        } else if (scrInf.DkType != 0) {
+            C23fEmitCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                scrInf.TypeSlot,
+                scrInf.DkType,
+                text,
+                outBuf,
+            );
+        } else {
+            C23hPushStr(outBuf, "uint64_t");
+        }
+        C23hPushByte(outBuf, 32);
+        C23hPushStr(outBuf, scrTmp);
+        C23hPushStr(outBuf, " = ");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            sw.ScrutineeExpr,
+            text,
+            outBuf,
+        );
+
+        C23hEmitLn(outBuf, ";");
+
+        bool scrIsOptId = (scrInf.Kind == 7 || (scrInf.DkType != 0 && C23fStrIsOptId(aliases, text, text.Get(scrInf.DkType))));
+        u32 curArm = sw.ArgFirst;
+        u32 armIdx = 0;
+        bool hasElse = false;
+        while (curArm != u32.MaxValue) {
+            if (!arms.TryGetAt(curArm, out var arm)) {
+                break;
+            }
+            bool isDef = (arm.PatKind == 0 && arm.PatExpr == u32.MaxValue);
+            C23hEmitIndent(outBuf, indent);
+            if (isDef) {
+                hasElse = true;
+                if (armIdx == 0) {
+                    C23hEmitLn(outBuf, "{");
+                } else {
+                    C23hEmitLn(outBuf, "} else {");
+                }
+            } else {
+                if (armIdx == 0) {
+                    C23hPushStr(outBuf, "if (");
+                } else {
+                    C23hPushStr(outBuf, "} else if (");
+                }
+                if (arm.PatKind == 2) {
+                    C23hPushStr(outBuf, scrTmp);
+                    C23hPushStr(outBuf, ".is_ok");
+                } else if (arm.PatKind == 3) {
+                    C23hPushStr(outBuf, "!");
+                    C23hPushStr(outBuf, scrTmp);
+                    C23hPushStr(outBuf, ".is_ok");
+                } else if (arm.PatKind == 4) {
+                    C23hPushStr(outBuf, scrTmp);
+                    if (scrIsOptId) {
+                        C23hPushStr(outBuf, " != DK_ID_NONE");
+                    } else {
+                        C23hPushStr(outBuf, ".is_some");
+                    }
+                } else if (arm.PatKind == 5) {
+                    if (scrIsOptId) {
+                        C23hPushStr(outBuf, scrTmp);
+                        C23hPushStr(outBuf, " == DK_ID_NONE");
+                    } else {
+                        C23hPushStr(outBuf, "!");
+                        C23hPushStr(outBuf, scrTmp);
+                        C23hPushStr(outBuf, ".is_some");
+                    }
+                } else {
+                    C23hPushStr(outBuf, "(");
+                    C23hPushStr(outBuf, scrTmp);
