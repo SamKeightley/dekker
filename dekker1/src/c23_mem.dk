@@ -2640,6 +2640,386 @@ void C23mAddMemberCol(
     C23mSubst subst,
     u32 regIsTmr,
     u32 regIsPinL2,
+    u32 regIsTcm,
+    u32 regIsMpk,
+    u32 mSlot,
+    Text text,
+    C23mRegCols outCols,
+    C23mFusedGroups fusedGroups,
+    u32 depth,
+) {
+    if (mSlot == u32.MaxValue || depth >= 8) {
+        return;
+    }
+    if (!members.TryGetAt(mSlot, out var m)) {
+        return;
+    }
+    if (m.IsCase == 1) {
+        return;
+    }
+    if (m.IsInclude == 1) {
+        u32 schSlot = C23mFindColumnsDecl(decls, text, text.Get(m.Name));
+        if (schSlot != u32.MaxValue) {
+            if (decls.TryGetAt(schSlot, out var sd)) {
+                u32 curS = sd.MemberFirst;
+                u32 sSteps = 0;
+                while (curS != u32.MaxValue && sSteps < 128) {
+                    C23mAddMemberCol(
+                        decls,
+                        members,
+                        attrs,
+                        consts,
+                        aliases,
+                        reachCols,
+                        reachIdx,
+                        subst,
+                        regIsTmr,
+                        regIsPinL2,
+                        regIsTcm,
+                        regIsMpk,
+                        curS,
+                        text,
+                        outCols,
+                        fusedGroups,
+                        AddU32(depth, 1),
+                    );
+
+                    if (members.TryGetAt(curS, out var sm)) {
+                        curS = sm.NextMember;
+                    } else {
+                        break;
+                    }
+                    sSteps = AddU32(sSteps, 1);
+                }
+            }
+        }
+        return;
+    }
+
+    if (C23mRegColsHasName(outCols, m.Name)) {
+        return;
+    }
+    if (outCols.LiveCount >= 128) {
+        return;
+    }
+
+    TextId resolvedTySym = C23mSubstSym(subst, m.TypeName);
+    u32 declOrder = outCols.LiveCount;
+    u32 cFlags = 0;
+    if ((m.MemberFlags & 1) != 0) {
+        cFlags = cFlags | 1024;
+    }
+    if ((m.MemberFlags & 2) != 0) {
+        cFlags = cFlags | 2048;
+    }
+    if (regIsTmr == 1 || C23hHasMemberAttr(attrs, text, mSlot, "Tmr")) {
+        cFlags = cFlags | 1;
+    }
+    if (C23hHasMemberAttr(attrs, text, mSlot, "BitPacked")) {
+        cFlags = cFlags | 2;
+    }
+    u32 packedW = 0;
+    u32 pbAttr = AstFindMemberAttr(attrs, text, mSlot, "PackedBits");
+    if (pbAttr != u32.MaxValue) {
+        cFlags = cFlags | 4;
+        u64 w64 = C23mParseOptionalAttrU64(consts, text, AstAttrRaw(attrs, text, pbAttr));
+        if (w64 >= 1 && w64 <= 64) {
+            packedW = w64.ProvenTo<u32>();
+        }
+    }
+    u32 compAttr = AstFindMemberAttr(attrs, text, mSlot, "Compressed");
+    if (compAttr != u32.MaxValue) {
+        cFlags = cFlags | 8;
+        if (C23mTrimEq(AstAttrRaw(attrs, text, compAttr), "Delta")) {
+            cFlags = cFlags | 16384;
+        }
+    }
+    if (C23hHasMemberAttr(attrs, text, mSlot, "Cold")) {
+        cFlags = cFlags | 16;
+    }
+    if (regIsPinL2 == 1 || C23hHasMemberAttr(attrs, text, mSlot, "PinL2")) {
+        cFlags = cFlags | 32;
+    }
+    if (regIsTcm == 1 || C23hHasMemberAttr(attrs, text, mSlot, "Tcm")) {
+        cFlags = cFlags | 64;
+    }
+    if (regIsMpk == 1 || C23hHasMemberAttr(attrs, text, mSlot, "Mpk")) {
+        cFlags = cFlags | 128;
+    }
+    u32 aosoaW = 0;
+    u32 aosoaAttr = AstFindMemberAttr(attrs, text, mSlot, "AoSoA");
+    if (aosoaAttr != u32.MaxValue) {
+        cFlags = cFlags | 256;
+        u64 tw = C23mParseOptionalAttrU64(consts, text, AstAttrRaw(attrs, text, aosoaAttr));
+        if (tw >= 2 && tw <= 64) {
+            aosoaW = tw.ProvenTo<u32>();
+        } else {
+            aosoaW = 16;
+        }
+    }
+
+    TextId fuseGrpSym = 0;
+    u32 fuseAttr = AstFindMemberAttr(attrs, text, mSlot, "FuseBits");
+    if (fuseAttr != u32.MaxValue) {
+        using var grpBuf = Arena.Scratch(256);
+        C23mTrimToArena(AstAttrRaw(attrs, text, fuseAttr), grpBuf);
+        if (StrLen(grpBuf.AsStr()) > 0) {
+            cFlags = cFlags | 512;
+            fuseGrpSym = text.Intern(grpBuf.AsStr());
+            if (packedW == 0) {
+                using var tyResBuf = Arena.Scratch(256);
+                C23hResolveAliasToArena(aliases, text, text.Get(resolvedTySym), tyResBuf);
+                str ts = tyResBuf.AsStr();
+                if (StrEq(ts, "bool")) {
+                    packedW = 1;
+                } else if (C23mIntBitWidth(ts) > 0) {
+                    packedW = C23mIntBitWidth(ts);
+                } else {
+                    packedW = C23mEnumBitWidth(decls, text, ts);
+                }
+                if (packedW == 0) {
+                    packedW = 8;
+                }
+            }
+        }
+    }
+
+    // B3 dead-column stripping (never strip virtual, Tag, or FuseBits groups)
+    if ((cFlags & 3072) == 0 && (cFlags & 512) == 0) {
+        if (C23mIsColStrippedByReach(reachCols, reachIdx, declOrder)) {
+            cFlags = cFlags | 4096;
+        }
+    }
+
+    // Lattice metadata for CRDT regions
+    u32 latFlags = 0;
+    TextId latKind = 0;
+    TextId latRaw = 0;
+    if ((m.MemberFlags & 4) != 0) {
+        latFlags = 1;
+        latKind = m.ExtraSym;
+        u32 lAttr = AstFindMemberAttr(attrs, text, mSlot, "Lattice");
+        if (lAttr != u32.MaxValue) {
+            latRaw = text.Intern(AstAttrRaw(attrs, text, lAttr));
+        }
+    }
+
+    // Assign physical column slot index
+    u32 physIdx = u32.MaxValue;
+    u32 fuseOff = 0;
+    if ((cFlags & 7168) == 0) {
+        // Count currently allocated distinct physical slots (regular + fused groups)
+        u32 nextPhys = 0;
+        u32 ci = 0;
+        while (ci < outCols.LiveCount) {
+            if (outCols.TryGetAt(ci, out var ec)) {
+                if (ec.PhysIdx != u32.MaxValue && AddU32(ec.PhysIdx, 1) > nextPhys) {
+                    nextPhys = AddU32(ec.PhysIdx, 1);
+                }
+            }
+            ci = AddU32(ci, 1);
+        }
+        if ((cFlags & 512) != 0 && fuseGrpSym != 0) {
+            u32 gIdx = C23mFindOrCreateFusedGroup(fusedGroups, fuseGrpSym, nextPhys);
+            if (gIdx != u32.MaxValue) {
+                if (fusedGroups.TryGetAt(gIdx, out var grp)) {
+                    physIdx = grp.PhysIdx;
+                    fuseOff = grp.NextBitOffset;
+                    grp.NextBitOffset = AddU32(grp.NextBitOffset, packedW);
+                    if ((cFlags & 16) != 0) {
+                        grp.GroupFlags = grp.GroupFlags | 1;
+                    }
+                    if ((cFlags & 32) != 0) {
+                        grp.GroupFlags = grp.GroupFlags | 2;
+                    }
+                    if ((cFlags & 64) != 0) {
+                        grp.GroupFlags = grp.GroupFlags | 4;
+                    }
+                    if ((cFlags & 128) != 0) {
+                        grp.GroupFlags = grp.GroupFlags | 8;
+                    }
+                }
+            }
+        } else {
+            physIdx = nextPhys;
+        }
+    }
+
+    var cid = outCols.Spawn();
+    if (outCols.TryGet(cid, out var nc)) {
+        nc.ColName = m.Name;
+        nc.TypeName = resolvedTySym;
+        nc.TypeSlot = m.TypeSlot;
+        nc.MemberSlot = mSlot;
+        nc.DeclOrder = declOrder;
+        nc.PhysIdx = physIdx;
+        nc.ColFlags = cFlags;
+        nc.PackedWidth = packedW;
+        nc.FuseBitOffset = fuseOff;
+        nc.FuseGroup = fuseGrpSym;
+        nc.AosoaTile = aosoaW;
+        nc.DerivedExpr = m.ExprSlot;
+        nc.LatticeFlags = latFlags;
+        nc.LatticeKind = latKind;
+        nc.LatticeRaw = latRaw;
+    }
+}
+
+u32 C23mCollectRegionCols(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    u32 declSlot,
+    TextId emitNameSym,
+    C23mSubst subst,
+    u32 isVariant,
+    u32 regIsTmr,
+    u32 regIsPinL2,
+    u32 regIsTcm,
+    u32 regIsMpk,
+    Text text,
+    C23mRegCols outCols,
+    C23mFusedGroups fusedGroups,
+) {
+    u32 reachIdx = C23mFindReachEntry(reachCols, declSlot);
+    if (isVariant == 1 && outCols.LiveCount < 128) {
+        using var tagTyBuf = Arena.Scratch(256);
+        C23hPushStr(tagTyBuf, text.Get(emitNameSym));
+        C23hPushStr(tagTyBuf, "Tag");
+        var tid = outCols.Spawn();
+        if (outCols.TryGet(tid, out var tc)) {
+            tc.ColName = text.Intern("Tag");
+            tc.TypeName = text.Intern(tagTyBuf.AsStr());
+            tc.TypeSlot = u32.MaxValue;
+            tc.MemberSlot = u32.MaxValue;
+            tc.DeclOrder = 0;
+            tc.PhysIdx = 0;
+            tc.ColFlags = 8192;
+            if (regIsTmr == 1) {
+                tc.ColFlags = tc.ColFlags | 1;
+            }
+            tc.PackedWidth = 0;
+            tc.FuseBitOffset = 0;
+            tc.FuseGroup = 0;
+            tc.AosoaTile = 0;
+            tc.DerivedExpr = u32.MaxValue;
+            tc.LatticeFlags = 0;
+            tc.LatticeKind = 0;
+            tc.LatticeRaw = 0;
+        }
+    }
+
+    if (declSlot != u32.MaxValue) {
+        if (decls.TryGetAt(declSlot, out var d)) {
+            u32 curM = d.MemberFirst;
+            u32 steps = 0;
+            while (curM != u32.MaxValue && steps < 512) {
+                C23mAddMemberCol(
+                    decls,
+                    members,
+                    attrs,
+                    consts,
+                    aliases,
+                    reachCols,
+                    reachIdx,
+                    subst,
+                    regIsTmr,
+                    regIsPinL2,
+                    regIsTcm,
+                    regIsMpk,
+                    curM,
+                    text,
+                    outCols,
+                    fusedGroups,
+                    0,
+                );
+
+                if (members.TryGetAt(curM, out var m)) {
+                    curM = m.NextMember;
+                } else {
+                    break;
+                }
+                steps = AddU32(steps, 1);
+            }
+        }
+    }
+
+    u32 physCount = 0;
+    u32 ci = 0;
+    while (ci < outCols.LiveCount) {
+        if (outCols.TryGetAt(ci, out var c)) {
+            if (c.PhysIdx != u32.MaxValue && AddU32(c.PhysIdx, 1) > physCount) {
+                physCount = AddU32(c.PhysIdx, 1);
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+    return physCount;
+}
+
+C23mRegMeta C23mBuildRegMeta(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in C23hConsts consts,
+    in C23hOpts opts,
+    u32 declSlot,
+    TextId emitNameSym,
+    u64 capOverride,
+    u32 forceOwnedIsland,
+    C23mSubst subst,
+    in Text text,
+) {
+    u32 isVariant = 0;
+    u32 isTmr = 0;
+    u32 isPub = 0;
+    u32 hasPhase = 0;
+    u64 capVal = capOverride;
+    if (declSlot != u32.MaxValue) {
+        if (decls.TryGetAt(declSlot, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                isVariant = d.IsVariant;
+                isTmr = d.IsTmr;
+                if ((d.DeclFlags & 1) != 0) {
+                    isPub = 1;
+                }
+                if (d.TargetType != 0) {
+                    hasPhase = 1;
+                }
+                if (capVal == 0) {
+                    capVal = C23mEvalCapU64(consts, text, subst, d.CapacityLit);
+                }
+            }
+        }
+    }
+    if (capVal == 0) {
+        capVal = 256;
+    }
+
+    u32 isStrict = 0;
+    u32 isFrame = 0;
+    u32 isExpMono = 0;
+    u32 isResizable = 0;
+    u64 resizMax = 0;
+    u32 isStatic = 0;
+    u32 isStack = 0;
+    u32 isPageFlip = 0;
+    u32 isOwned = forceOwnedIsland;
+    u32 isSnapshot = 0;
+    u32 isInterned = 0;
+    u32 isAppendDelta = 0;
+    u32 deltaCap = 0;
+    u32 isReplicated = 0;
+    u32 isPersistent = 0;
+    u32 isSharedMem = 0;
+    u32 isSharedCap = 0;
     }
 }
 
