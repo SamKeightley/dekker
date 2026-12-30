@@ -3051,6 +3051,386 @@ u32 SsolTseitinIte(
 
     if (e == 4_294_967_295) {
         return SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, c, t);
+    }
+    u32 o = SsolCdclFreshVar(st, vars, heap, wh, trail);
+    if (o == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, c ^ 1, t ^ 1, o)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, c ^ 1, t, o ^ 1)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, c, e ^ 1, o)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, c, e, o ^ 1)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, t ^ 1, e ^ 1, o)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, t, e, o ^ 1)) {
+        return 4_294_967_293;
+    }
+    return o;
+}
+
+// 6-clause prime-implicant Majority-of-3: out = maj(a, b, c) (1 var)
+u32 SsolTseitinMaj3(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    u32 a,
+    u32 b,
+    u32 c,
+) {
+    if (a == 4_294_967_293 || b == 4_294_967_293 || c == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (a == 4_294_967_294) {
+        return SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, b, c);
+    }
+    if (a == 4_294_967_295) {
+        return SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, b, c);
+    }
+    if (b == 4_294_967_294) {
+        return SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, a, c);
+    }
+    if (b == 4_294_967_295) {
+        return SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, a, c);
+    }
+    if (c == 4_294_967_294) {
+        return SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, a, b);
+    }
+    if (c == 4_294_967_295) {
+        return SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, a, b);
+    }
+    if (a == b) {
+        return a;
+    }
+    if (a == c) {
+        return a;
+    }
+    if (b == c) {
+        return b;
+    }
+    if ((a ^ 1) == b) {
+        return c;
+    }
+    if ((a ^ 1) == c) {
+        return b;
+    }
+    if ((b ^ 1) == c) {
+        return a;
+    }
+    u32 o = SsolCdclFreshVar(st, vars, heap, wh, trail);
+    if (o == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, a ^ 1, b ^ 1, o)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, a ^ 1, c ^ 1, o)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, b ^ 1, c ^ 1, o)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, a, b, o ^ 1)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, a, c, o ^ 1)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, b, c, o ^ 1)) {
+        return 4_294_967_293;
+    }
+    return o;
+}
+
+// ============================================================================
+// Section D: Shared Persistent Lexical Scope & Model Writer Utilities
+// ============================================================================
+// Append-only lexical binding chain: u32.MaxValue = empty env, 4_294_967_294 = overflow error.
+u32 SsolScopeBind(SsolScopeLocals locals, u32 prevHead, TextId name, u32 kind, u32 refA, u32 refB) {
+    if (locals.LiveCount >= 8_192) {
+        return 4_294_967_294;
+    }
+    var lid = locals.Spawn();
+    if (locals.TryGet(lid, out var ne)) {
+        ne.Name = name;
+        ne.Kind = kind;
+        ne.RefA = refA;
+        ne.RefB = refB;
+        ne.Prev = prevHead;
+        return lid.Slot;
+    }
+    return 4_294_967_294;
+}
+
+u32 SsolScopeFind(in SsolScopeLocals locals, u32 envHead, TextId name) {
+    u32 cur = envHead;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 8_192) {
+        if (locals.TryGetAt(cur, out var e)) {
+            if (e.Name == name) {
+                return cur;
+            }
+            cur = e.Prev;
+        } else {
+            return u32.MaxValue;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool SsolExpandContains(in SsolExpandSet expSet, u32 expLen, u32 declIdx) {
+    u32 i = 0;
+    while (i < expLen) {
+        if (expSet.TryGetAt(i, out var e)) {
+            if (e.DeclIdx == declIdx) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool SsolExpandPush(SsolExpandSet expSet, u32 pos, u32 declIdx) {
+    if (pos >= 64) {
+        return false;
+    }
+    if (pos < expSet.LiveCount) {
+        if (expSet.TryGetAt(pos, out var e)) {
+            e.DeclIdx = declIdx;
+        }
+        return true;
+    }
+    var eid = expSet.Spawn();
+    if (expSet.TryGet(eid, out var ne)) {
+        ne.DeclIdx = declIdx;
+        return true;
+    }
+    return false;
+}
+
+u32 SsolModelReserveStart(in SmtcModel modelOut, u32 needed) {
+    if (needed <= SubU32(2_048, modelOut.LiveCount)) {
+        return modelOut.LiveCount;
+    }
+    return 0;
+}
+
+void SsolModelWriteAt(
+    SmtcModel modelOut,
+    u32 idx,
+    TextId varName,
+    TextId valText,
+    u32 isBool,
+    i64 intVal,
+    u32 isU64,
+    u64 u64Val,
+) {
+    if (idx >= 2_048) {
+        return;
+    }
+    if (idx < modelOut.LiveCount) {
+        if (modelOut.TryGetAt(idx, out var mv)) {
+            mv.VarName = varName;
+            mv.ValText = valText;
+            mv.IsBool = isBool;
+            mv.IntVal = intVal;
+            mv.IsU64 = isU64;
+            mv.U64Val = u64Val;
+        }
+        return;
+    }
+    var mid = modelOut.Spawn();
+    if (modelOut.TryGet(mid, out var mv2)) {
+        mv2.VarName = varName;
+        mv2.ValText = valText;
+        mv2.IsBool = isBool;
+        mv2.IntVal = intVal;
+        mv2.IsU64 = isU64;
+        mv2.U64Val = u64Val;
+    }
+}
+
+i64 SsolI128ToClampedI64(SmtcI128 v) {
+    SmtcI128 nv = SsolNorm128(v.Neg, v.Hi, v.Lo);
+    u64 maxPosU = 9_223_372_036_854_775_807;
+    i64 maxPosI = 9_223_372_036_854_775_807;
+    if (nv.Neg == 0) {
+        if (nv.Hi != 0 || nv.Lo > maxPosU) {
+            return maxPosI;
+        }
+        return nv.Lo.ClampTo<i64>();
+    }
+    if (nv.Hi != 0 || nv.Lo > maxPosU) {
+        return (0 - maxPosI) - 1;
+    }
+    i64 pos = nv.Lo.ClampTo<i64>();
+    return 0 - pos;
+}
+
+// ============================================================================
+// Section E: QF_BOOL Solver
+// ============================================================================
+u32 SsolBoolElab(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    in Text text,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 sexpIdx,
+    u32 recDepth,
+) {
+    if (recDepth >= 96) {
+        return 4_294_967_293;
+    }
+    TextId aSym = SsolSexpAtom(sexps, sexpIdx);
+    if (aSym != 0) {
+        str aStr = text.Get(aSym);
+        if (StrEq(aStr, "true")) {
+            return 4_294_967_294;
+        }
+        if (StrEq(aStr, "false")) {
+            return 4_294_967_295;
+        }
+        u32 locIdx = SsolScopeFind(locals, localLen, aSym);
+        if (locIdx != u32.MaxValue) {
+            if (locals.TryGetAt(locIdx, out var le)) {
+                return le.RefA;
+            }
+        }
+        u32 dIdx = SsolFindDecl(decls, declStart, aSym);
+        if (dIdx == u32.MaxValue) {
+            return 4_294_967_293;
+        }
+        u32 dKind = 0;
+        u32 dRetKind = 0;
+        u32 dParamCnt = 0;
+        u32 dBody = u32.MaxValue;
+        if (decls.TryGetAt(dIdx, out var dd)) {
+            dKind = dd.Kind;
+            dRetKind = dd.RetSortKind;
+            dParamCnt = dd.ParamCount;
+            dBody = dd.BodySexp;
+        }
+        if (dKind == 0 && dRetKind == 0) {
+            u32 locVar = SsolScopeFind(locals, curDepth, aSym);
+            if (locVar != u32.MaxValue) {
+                if (locals.TryGetAt(locVar, out var lv)) {
+                    return lv.RefA;
+                }
+            }
+            return 4_294_967_293;
+        }
+        if (dKind == 2 && dRetKind == 0 && dParamCnt == 0) {
+            if (SsolExpandContains(expSet, expLen, dIdx)) {
+                return 4_294_967_293;
+            }
+            if (!SsolExpandPush(expSet, expLen, dIdx)) {
+                return 4_294_967_293;
+            }
+            return SsolBoolElab(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                curDepth,
+                AddU32(expLen, 1),
+                curDepth,
+                dBody,
+                AddU32(recDepth, 1),
+            );
+        }
+
+        return 4_294_967_293;
+    }
+
+    u32 listLen = SsolSexpListLen(sexps, sexpIdx);
+    if (listLen == u32.MaxValue || listLen == 0) {
+        return 4_294_967_293;
+    }
+    TextId opSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, sexpIdx, 0));
+    if (opSym == 0) {
+        return 4_294_967_293;
+    }
+    str op = text.Get(opSym);
+
+    if (StrEq(op, "let")) {
+        if (listLen != 3) {
+            return 4_294_967_293;
+        }
+        u32 bindsIdx = SsolSexpChildAt(sexps, sexpIdx, 1);
+        u32 bCnt = SsolSexpListLen(sexps, bindsIdx);
+        if (bCnt == u32.MaxValue || bCnt == 0) {
+            return 4_294_967_293;
+        }
+        u32 newEnv = localLen;
+        u32 bCur = u32.MaxValue;
+        if (sexps.TryGetAt(bindsIdx, out var bn)) {
+            bCur = bn.FirstChild;
+        }
+        while (bCur != u32.MaxValue) {
+            if (SsolSexpListLen(sexps, bCur) != 2) {
+                return 4_294_967_293;
+            }
+            TextId bName = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, bCur, 0));
+            if (bName == 0) {
+                return 4_294_967_293;
+            }
+            u32 rhsLit = SsolBoolElab(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
