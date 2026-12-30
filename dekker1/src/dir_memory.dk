@@ -6850,6 +6850,386 @@ void DmemCheckAssignTarget(
     in TypeNodes typeNodes,
     in DmemRegInfo regInfo,
     in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 targetSlot,
+    TokenKind assignOp,
+    DmemExprVal rhsVal,
+    u32 stmtLine,
+    u32 depth,
+) {
+    if (!exprs.TryGetAt(targetSlot, out var te)) {
+        return;
+    }
+    if (te.Tag == ExprsTag.Ident) {
+        u32 locIdx = DmemFindLocal(locals, te.Sym);
+        if (locIdx == u32.MaxValue) {
+            return;
+        }
+        if (assignOp != TokenKind.Assign) {
+            // Compound assignment reads LHS first
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                targetSlot,
+                AddU32(depth, 1),
+            );
+
+            return;
+        }
+        if (locals.TryGetAt(locIdx, out var lhsLoc)) {
+            // 1. Overwriting a live non-terminal affine/protocol handle leaks it
+            if (lhsLoc.MoveState == 1 && lhsLoc.AutoDrop == 0) {
+                if (lhsLoc.AffineKind == 4) {
+                    if (!DmemIsProtoStateTerminal(
+                        protoStates,
+                        lhsLoc.ProtoName,
+                        lhsLoc.ProtoState,
+                    )) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E317",
+                            "protocol",
+                            stmtLine,
+                            "overwriting `",
+                            lhsLoc.Name,
+                            "` drops live protocol handle in non-terminal state",
+                            "consume or transition the handle before reassigning",
+                            "",
+                        );
+                    }
+                } else if (lhsLoc.AffineKind == 1 || lhsLoc.AffineKind == 2) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E316",
+                        "affine",
+                        stmtLine,
+                        "overwriting `",
+                        lhsLoc.Name,
+                        "` drops unconsumed affine value",
+                        "release, drop, or move the previous value before reassigning",
+                        "",
+                    );
+                }
+            }
+
+            // 2. Span outer-scope escape check (`DK-E311`)
+            if (lhsLoc.VarKind == 3 || rhsVal.VarKind == 3) {
+                if (rhsVal.SpanOwnerDepth > lhsLoc.ScopeDepth) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E311",
+                        "span",
+                        stmtLine,
+                        "cannot assign `Span` derived from inner-scope owner to outer variable `",
+                        lhsLoc.Name,
+                        "`",
+                        "keep spans strictly within the lexical scope of their backing owner",
+                        "",
+                    );
+                }
+
+                lhsLoc.VarKind = 3;
+                lhsLoc.SpanOwnerDepth = rhsVal.SpanOwnerDepth;
+                lhsLoc.SpanOwnerVar = rhsVal.SpanOwnerVar;
+                lhsLoc.SpanInvalidated = rhsVal.SpanInvalidated;
+            }
+
+            // 3. Rebind refreshed affine/protocol/handle state
+            if (rhsVal.AffineKind != 0) {
+                lhsLoc.AffineKind = rhsVal.AffineKind;
+                lhsLoc.MoveState = 1;
+                lhsLoc.ProtoName = rhsVal.ProtoName;
+                lhsLoc.ProtoState = rhsVal.ProtoState;
+            }
+            if (rhsVal.VarKind == 2) {
+                lhsLoc.VarKind = 2;
+                lhsLoc.RegName = rhsVal.RegName;
+                lhsLoc.HandleFlags = rhsVal.HandleFlags;
+            }
+        }
+        return;
+    }
+
+    if (te.Tag == ExprsTag.IndexExpr) {
+        // Writing to sp[idx] = val -> check ReadOnlySpan (DK-E306)
+        var lhsVal = DmemCheckExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            te.LhsExpr,
+            AddU32(depth, 1),
+        );
+
+        DmemCheckExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            te.RhsExpr,
+            AddU32(depth, 1),
+        );
+
+        if (lhsVal.VarKind == 3 && lhsVal.IsReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "span",
+                stmtLine,
+                "cannot write through `ReadOnlySpan` `",
+                lhsVal.SourceVar,
+                "`",
+                "use a mutable `Span<T>` to modify elements",
+                "",
+            );
+        }
+
+        return;
+    }
+
+    if (te.Tag == ExprsTag.Field) {
+        var baseVal = DmemCheckExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            te.BaseExpr,
+            AddU32(depth, 1),
+        );
+
+        if (baseVal.VarKind == 6) {
+            // Writing to region column via r[id].Col or cursor e.Col
+            u32 phaseSt = 0;
+            if (baseVal.SourceVar != 0) {
+                u32 regLocIdx = DmemFindLocal(locals, baseVal.SourceVar);
+                if (regLocIdx != u32.MaxValue) {
+                    if (locals.TryGetAt(regLocIdx, out var rLoc)) {
+                        phaseSt = rLoc.PhaseState;
+                    }
+                }
+            }
+            if (phaseSt == 1) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E321",
+                    "phase",
+                    stmtLine,
+                    "cannot write to column `",
+                    te.FieldName,
+                    "` of frozen region",
+                    "perform column writes before calling `Freeze()`",
+                    "",
+                );
+            } else if (phaseSt == 2) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E321",
+                    "phase",
+                    stmtLine,
+                    "cannot write to column `",
+                    te.FieldName,
+                    "` of reclaimed region",
+                    "do not access a region after `Reclaim()`",
+                    "",
+                );
+            } else if (baseVal.IsReadOnly == 1) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "effects",
+                    stmtLine,
+                    "cannot write to column `",
+                    te.FieldName,
+                    "` through read-only `in` region",
+                    "remove `in` from the region parameter",
+                    "",
+                );
+            } else if ((DmemRegFlags(regInfo, baseVal.RegName) & 64) != 0) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "interned",
+                    stmtLine,
+                    "cannot mutate column `",
+                    te.FieldName,
+                    "` of `[Interned]` region",
+                    "`[Interned]` regions are immutable after insertion",
+                    "",
+                );
+            } else {
+                u32 colSlot = DmemFindRegionColumn(
+                    decls,
+                    members,
+                    regInfo,
+                    baseVal.RegName,
+                    te.FieldName,
+                );
+
+                if (colSlot != u32.MaxValue) {
+                    if (members.TryGetAt(colSlot, out var cm)) {
+                        if ((cm.MemberFlags & 1) != 0) {
+                            DmemEmitSym(
+                                ms,
+                                diags,
+                                text,
+                                "DK-E306",
+                                "derived",
+                                stmtLine,
+                                "cannot assign to virtual `derived` column `",
+                                te.FieldName,
+                                "`",
+                                "update the underlying physical columns instead",
+                                "",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        return;
+    }
+
+    DmemCheckExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        regInfo,
+        regDeps,
+        protoStates,
+        fnCtx,
+        locals,
+        snaps,
+        defers,
+        snapStack,
+        ms,
+        text,
+        diags,
+        targetSlot,
+        AddU32(depth, 1),
+    );
+}
+
+bool DmemCheckStmtChain(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 firstStmt,
+    u32 depth,
+) {
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
