@@ -3466,6 +3466,386 @@ void DeffWalkOneStmtEffects(
 
                 DeffScopeRestore(st, aMark);
                 curArm = arm.NextArm;
+                armG = AddU32(armG, 1);
+            }
+        }
+        case StmtsTag.WithStmt: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                s.InitExpr,
+                walkMode,
+                nextD,
+            );
+
+            u32 wiMark = DeffScopeMark(st);
+            if (s.InitExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(s.InitExpr, out var wie)) {
+                    if (wie.Tag == ExprsTag.Call && wie.CalleeExpr != u32.MaxValue) {
+                        if (exprs.TryGetAt(wie.CalleeExpr, out var wcf)) {
+                            if (
+                                wcf.Tag == ExprsTag.Field
+                                && StrEq(text.Get(wcf.FieldName), "Get")
+                            ) {
+                                TextId wReg = DeffResolveExprRegionVar(
+                                    exprs,
+                                    scope,
+                                    st,
+                                    wcf.BaseExpr,
+                                );
+
+                                if (wReg != 0) {
+                                    DeffScopePush(scope, st, s.LoopVar, wReg, 2, 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DeffWalkStmtChainEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                tryGetScratch,
+                st,
+                text,
+                callerFnIdx,
+                s.BodyFirst,
+                walkMode,
+                nextD,
+            );
+
+            DeffScopeRestore(st, wiMark);
+            u32 weMark = DeffScopeMark(st);
+            DeffWalkStmtChainEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                tryGetScratch,
+                st,
+                text,
+                callerFnIdx,
+                s.ElseFirst,
+                walkMode,
+                nextD,
+            );
+
+            DeffScopeRestore(st, weMark);
+        }
+        case StmtsTag.SnapshotStmt: {
+            TextId snReg = DeffResolveExprRegionVar(exprs, scope, st, s.RegionExpr);
+            if (snReg != 0) {
+                DeffAccAddLayout(st, DeffRegAllMask(regs, snReg));
+            }
+            u32 snMark = DeffScopeMark(st);
+            DeffWalkStmtChainEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                tryGetScratch,
+                st,
+                text,
+                callerFnIdx,
+                s.BodyFirst,
+                walkMode,
+                nextD,
+            );
+
+            DeffScopeRestore(st, snMark);
+        }
+        case StmtsTag.DeferStmt: {
+            u32 dMark = DeffScopeMark(st);
+            DeffWalkStmtChainEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                tryGetScratch,
+                st,
+                text,
+                callerFnIdx,
+                s.BodyFirst,
+                walkMode,
+                nextD,
+            );
+
+            DeffScopeRestore(st, dMark);
+        }
+        case StmtsTag.MustElseStmt: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                s.InitExpr,
+                walkMode,
+                nextD,
+            );
+
+            u32 meMark = DeffScopeMark(st);
+            DeffWalkStmtChainEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                tryGetScratch,
+                st,
+                text,
+                callerFnIdx,
+                s.ElseFirst,
+                walkMode,
+                nextD,
+            );
+
+            DeffScopeRestore(st, meMark);
+        }
+        case StmtsTag.HandleStmt: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                s.ExprSlot,
+                walkMode,
+                nextD,
+            );
+
+            u32 hMark = DeffScopeMark(st);
+            DeffWalkStmtChainEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                tryGetScratch,
+                st,
+                text,
+                callerFnIdx,
+                s.BodyFirst,
+                walkMode,
+                nextD,
+            );
+
+            DeffScopeRestore(st, hMark);
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void DeffWalkStmtChainEffects(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges edges,
+    DeffBindScope scope,
+    DeffBindScope tryGetScratch,
+    DeffState st,
+    Text text,
+    u32 callerFnIdx,
+    u32 firstStmt,
+    u32 walkMode,
+    u32 depth,
+) {
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 16_384) {
+        DeffWalkOneStmtEffects(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            buckets,
+            nextLinks,
+            regs,
+            cols,
+            fnEffects,
+            declToFn,
+            edges,
+            scope,
+            tryGetScratch,
+            st,
+            text,
+            callerFnIdx,
+            cur,
+            walkMode,
+            depth,
+        );
+
+        if (stmts.TryGetAt(cur, out var s)) {
+            cur = s.NextStmt;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+}
+
+void DeffInferAndPropagateEffects(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    DeffFnEffects fnEffects,
+    DeffFnMeta fnMeta,
+    DeffDeclToFn declToFn,
+    DeffCallEdges edges,
+    DeffBindScope scope,
+    DeffBindScope tryGetScratch,
+    DeffState st,
+    Text text,
+) {
+    u32 declCount = decls.LiveCount;
+    u32 dIdx = 0;
+    while (dIdx < declCount) {
+        u32 mappedFn = u32.MaxValue;
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && fnEffects.LiveCount < 4_096) {
+                var feId = fnEffects.Spawn();
+                mappedFn = feId.Slot;
+                if (fnEffects.TryGet(feId, out var fe)) {
+                    fe.DeclSlot = dIdx;
+                    fe.FnName = d.Name;
+                    fe.ReadMask = 0;
+                    fe.WriteMask = 0;
+                    fe.LayoutMask = 0;
+                }
+                var fmId = fnMeta.Spawn();
+                if (fnMeta.TryGet(fmId, out var fm)) {
+                    fm.DeclSlot = dIdx;
+                    fm.FnName = d.Name;
+                    fm.ImplTarget = d.ImplTarget;
+                    fm.ImplInterface = d.ImplInterface;
+                    fm.HasSchema = d.HasSchema;
+                    fm.TypeParam = d.TypeParam;
+                    if ((d.DeclFlags & 2) != 0) {
+                        fm.IsGhost = 1;
+                    } else {
+                        fm.IsGhost = 0;
+                    }
+                }
+            }
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
