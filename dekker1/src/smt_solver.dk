@@ -5711,6 +5711,386 @@ SmtcSolveRes SsolSolveUf(
         dIdx = meta.DeclStart;
         while (dIdx < decls.LiveCount) {
             if (decls.TryGetAt(dIdx, out var dd)) {
+                if (dd.Kind == 0) {
+                    declConsts = AddU32(declConsts, 1);
+                }
+            }
+            dIdx = AddU32(dIdx, 1);
+        }
+        u32 mStart = SsolModelReserveStart(modelOut, declConsts);
+        u32 mCount = 0;
+        TextId trueSym = text.Intern("true");
+        TextId falseSym = text.Intern("false");
+        using var repBuf = Arena.Scratch(1.KB);
+        u32 nextTag = 0;
+        dIdx = meta.DeclStart;
+        while (dIdx < decls.LiveCount) {
+            u32 dk = 99;
+            TextId dn = 0;
+            u32 drk = 0;
+            TextId drs = 0;
+            if (decls.TryGetAt(dIdx, out var dd2)) {
+                dk = dd2.Kind;
+                dn = dd2.Name;
+                drk = dd2.RetSortKind;
+                drs = dd2.RetSortSym;
+            }
+            if (dk == 0) {
+                TextId sid = 0;
+                if (drk == 3) {
+                    sid = drs;
+                }
+                u32 cTerm = SsolUfInternTerm(terms, termArgs, dn, sid, 0, 0);
+                u32 root = SsolUfFind(dsu, cTerm);
+                if (drk == 0) {
+                    TextId bSym = falseSym;
+                    i64 iv = 0;
+                    if (root == trueRoot) {
+                        bSym = trueSym;
+                        iv = 1;
+                    }
+                    SsolModelWriteAt(modelOut, AddU32(mStart, mCount), dn, bSym, 1, iv, 0, 0);
+                } else {
+                    u32 tagVal = 0;
+                    if (dsu.TryGetAt(root, out var dr)) {
+                        if (dr.ClassTag == 0) {
+                            dr.ClassTag = 1;
+                            dr.ClassVal = nextTag;
+                            nextTag = AddU32(nextTag, 1);
+                        }
+                        tagVal = dr.ClassVal;
+                    }
+                    repBuf.Reset();
+                    SmtcPushByte(repBuf, 64);
+                    SmtcPushStr(repBuf, text.Get(drs));
+                    SmtcPushByte(repBuf, 33);
+                    SmtcPushU64(repBuf, tagVal.ClampTo<u64>());
+                    SsolModelWriteAt(
+                        modelOut,
+                        AddU32(mStart, mCount),
+                        dn,
+                        text.Intern(repBuf.AsStr()),
+                        0,
+                        tagVal.ClampTo<i64>(),
+                        0,
+                        0,
+                    );
+                }
+
+                mCount = AddU32(mCount, 1);
+            }
+            dIdx = AddU32(dIdx, 1);
+        }
+        return SmtcSolveRes { Answer = 1, ModelStart = mStart, ModelCount = mCount };
+    }
+    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+}
+
+// ============================================================================
+// Section G: QF_LIA Engine (Elaborator + Octagon DBM + Dual Simplex + B&B)
+// ============================================================================
+u32 SsolLinMakeConst(SsolLinExprs exprs, SmtcI128 c) {
+    if (exprs.LiveCount >= 16_384) {
+        return u32.MaxValue;
+    }
+    SmtcI128 nc = SsolNorm128(c.Neg, c.Hi, c.Lo);
+    var eid = exprs.Spawn();
+    if (exprs.TryGet(eid, out var le)) {
+        le.TermStart = 0;
+        le.TermCount = 0;
+        le.ConstNeg = nc.Neg;
+        le.ConstHi = nc.Hi;
+        le.ConstLo = nc.Lo;
+        return eid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolLinMakeVar(SsolLinExprs exprs, SsolLinTerms terms, u32 varId) {
+    if (exprs.LiveCount >= 16_384 || terms.LiveCount >= 65_536) {
+        return u32.MaxValue;
+    }
+    u32 tStart = terms.LiveCount;
+    var tid = terms.Spawn();
+    if (terms.TryGet(tid, out var tm)) {
+        tm.VarId = varId;
+        tm.CoeffNeg = 0;
+        tm.CoeffHi = 0;
+        tm.CoeffLo = 1;
+    }
+    var eid = exprs.Spawn();
+    if (exprs.TryGet(eid, out var le)) {
+        le.TermStart = tStart;
+        le.TermCount = 1;
+        le.ConstNeg = 0;
+        le.ConstHi = 0;
+        le.ConstLo = 0;
+        return eid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+bool SsolLinIsConst(in SsolLinExprs exprs, u32 linId) {
+    if (exprs.TryGetAt(linId, out var le)) {
+        return le.TermCount == 0;
+    }
+    return false;
+}
+
+SmtcI128 SsolLinConstVal(in SsolLinExprs exprs, u32 linId) {
+    if (exprs.TryGetAt(linId, out var le)) {
+        return SsolNorm128(le.ConstNeg, le.ConstHi, le.ConstLo);
+    }
+    return SmtcI128Zero();
+}
+
+u32 SsolLinScale(SsolLinExprs exprs, SsolLinTerms terms, u32 linId, SmtcI128 factor) {
+    SmtcI128 nf = SsolNorm128(factor.Neg, factor.Hi, factor.Lo);
+    if (SsolIsZero128(nf)) {
+        return SsolLinMakeConst(exprs, SmtcI128Zero());
+    }
+    if (nf.Neg == 0 && nf.Hi == 0 && nf.Lo == 1) {
+        return linId;
+    }
+    u32 tStart = 0;
+    u32 tCnt = 0;
+    SmtcI128 cVal = SmtcI128Zero();
+    if (exprs.TryGetAt(linId, out var src)) {
+        tStart = src.TermStart;
+        tCnt = src.TermCount;
+        cVal = SsolNorm128(src.ConstNeg, src.ConstHi, src.ConstLo);
+    } else {
+        return u32.MaxValue;
+    }
+    SsolI128Res newC = SsolI128MulChk(cVal, nf);
+    if (newC.Valid == 0) {
+        return u32.MaxValue;
+    }
+    if (exprs.LiveCount >= 16_384 || tCnt > SubU32(65_536, terms.LiveCount)) {
+        return u32.MaxValue;
+    }
+    u32 outStart = terms.LiveCount;
+    u32 i = 0;
+    while (i < tCnt) {
+        u32 vid = 0;
+        SmtcI128 cf = SmtcI128Zero();
+        if (terms.TryGetAt(AddU32(tStart, i), out var st)) {
+            vid = st.VarId;
+            cf = SsolNorm128(st.CoeffNeg, st.CoeffHi, st.CoeffLo);
+        }
+        SsolI128Res prod = SsolI128MulChk(cf, nf);
+        if (prod.Valid == 0) {
+            return u32.MaxValue;
+        }
+        var nid = terms.Spawn();
+        if (terms.TryGet(nid, out var nt)) {
+            nt.VarId = vid;
+            nt.CoeffNeg = prod.Val.Neg;
+            nt.CoeffHi = prod.Val.Hi;
+            nt.CoeffLo = prod.Val.Lo;
+        }
+        i = AddU32(i, 1);
+    }
+    var eid = exprs.Spawn();
+    if (exprs.TryGet(eid, out var dst)) {
+        dst.TermStart = outStart;
+        dst.TermCount = tCnt;
+        dst.ConstNeg = newC.Val.Neg;
+        dst.ConstHi = newC.Val.Hi;
+        dst.ConstLo = newC.Val.Lo;
+        return eid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolLinAddSub(SsolLinExprs exprs, SsolLinTerms terms, u32 aId, u32 bId, bool isSub) {
+    u32 aStart = 0;
+    u32 aCnt = 0;
+    SmtcI128 aConst = SmtcI128Zero();
+    if (exprs.TryGetAt(aId, out var ae)) {
+        aStart = ae.TermStart;
+        aCnt = ae.TermCount;
+        aConst = SsolNorm128(ae.ConstNeg, ae.ConstHi, ae.ConstLo);
+    } else {
+        return u32.MaxValue;
+    }
+    u32 bStart = 0;
+    u32 bCnt = 0;
+    SmtcI128 bConst = SmtcI128Zero();
+    if (exprs.TryGetAt(bId, out var be)) {
+        bStart = be.TermStart;
+        bCnt = be.TermCount;
+        bConst = SsolNorm128(be.ConstNeg, be.ConstHi, be.ConstLo);
+    } else {
+        return u32.MaxValue;
+    }
+    SsolI128Res cRes = SsolI128AddChk(aConst, bConst);
+    if (isSub) {
+        cRes = SsolI128SubChk(aConst, bConst);
+    }
+    if (cRes.Valid == 0) {
+        return u32.MaxValue;
+    }
+    if (exprs.LiveCount >= 16_384 || AddU32(aCnt, bCnt) > SubU32(65_536, terms.LiveCount)) {
+        return u32.MaxValue;
+    }
+    u32 outStart = terms.LiveCount;
+    u32 outCnt = 0;
+    u32 ia = 0;
+    u32 ib = 0;
+    while (ia < aCnt || ib < bCnt) {
+        u32 va = u32.MaxValue;
+        SmtcI128 ca = SmtcI128Zero();
+        if (ia < aCnt) {
+            if (terms.TryGetAt(AddU32(aStart, ia), out var ta)) {
+                va = ta.VarId;
+                ca = SsolNorm128(ta.CoeffNeg, ta.CoeffHi, ta.CoeffLo);
+            }
+        }
+        u32 vb = u32.MaxValue;
+        SmtcI128 cb = SmtcI128Zero();
+        if (ib < bCnt) {
+            if (terms.TryGetAt(AddU32(bStart, ib), out var tb)) {
+                vb = tb.VarId;
+                cb = SsolNorm128(tb.CoeffNeg, tb.CoeffHi, tb.CoeffLo);
+            }
+        }
+        if (va < vb) {
+            var tid1 = terms.Spawn();
+            if (terms.TryGet(tid1, out var nt1)) {
+                nt1.VarId = va;
+                nt1.CoeffNeg = ca.Neg;
+                nt1.CoeffHi = ca.Hi;
+                nt1.CoeffLo = ca.Lo;
+            }
+            outCnt = AddU32(outCnt, 1);
+            ia = AddU32(ia, 1);
+        } else if (vb < va) {
+            SmtcI128 effB = cb;
+            if (isSub) {
+                effB = SmtcI128Neg(cb);
+            }
+            var tid2 = terms.Spawn();
+            if (terms.TryGet(tid2, out var nt2)) {
+                nt2.VarId = vb;
+                nt2.CoeffNeg = effB.Neg;
+                nt2.CoeffHi = effB.Hi;
+                nt2.CoeffLo = effB.Lo;
+            }
+            outCnt = AddU32(outCnt, 1);
+            ib = AddU32(ib, 1);
+        } else {
+            SsolI128Res merged = SsolI128AddChk(ca, cb);
+            if (isSub) {
+                merged = SsolI128SubChk(ca, cb);
+            }
+            if (merged.Valid == 0) {
+                return u32.MaxValue;
+            }
+            if (!SsolIsZero128(merged.Val)) {
+                var tid3 = terms.Spawn();
+                if (terms.TryGet(tid3, out var nt3)) {
+                    nt3.VarId = va;
+                    nt3.CoeffNeg = merged.Val.Neg;
+                    nt3.CoeffHi = merged.Val.Hi;
+                    nt3.CoeffLo = merged.Val.Lo;
+                }
+                outCnt = AddU32(outCnt, 1);
+            }
+            ia = AddU32(ia, 1);
+            ib = AddU32(ib, 1);
+        }
+    }
+    var eid = exprs.Spawn();
+    if (exprs.TryGet(eid, out var dst)) {
+        dst.TermStart = outStart;
+        dst.TermCount = outCnt;
+        dst.ConstNeg = cRes.Val.Neg;
+        dst.ConstHi = cRes.Val.Hi;
+        dst.ConstLo = cRes.Val.Lo;
+        return eid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolLinAddConst(SsolLinExprs exprs, SsolLinTerms terms, u32 linId, SmtcI128 delta) {
+    u32 cLin = SsolLinMakeConst(exprs, delta);
+    if (cLin == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return SsolLinAddSub(exprs, terms, linId, cLin, false);
+}
+
+u32 SsolLinMul(SsolLinExprs exprs, SsolLinTerms terms, u32 aId, u32 bId) {
+    if (SsolLinIsConst(exprs, aId)) {
+        return SsolLinScale(exprs, terms, bId, SsolLinConstVal(exprs, aId));
+    }
+    if (SsolLinIsConst(exprs, bId)) {
+        return SsolLinScale(exprs, terms, aId, SsolLinConstVal(exprs, bId));
+    }
+
+    // Nonlinear variable * variable -> fail-closed Unknown
+    return u32.MaxValue;
+}
+
+bool SsolLinEqual(in SsolLinExprs exprs, in SsolLinTerms terms, u32 aId, u32 bId) {
+    if (aId == bId) {
+        return true;
+    }
+    u32 aStart = 0;
+    u32 aCnt = 0;
+    u32 aNeg = 0;
+    u64 aHi = 0;
+    u64 aLo = 0;
+    if (exprs.TryGetAt(aId, out var ae)) {
+        aStart = ae.TermStart;
+        aCnt = ae.TermCount;
+        aNeg = ae.ConstNeg;
+        aHi = ae.ConstHi;
+        aLo = ae.ConstLo;
+    } else {
+        return false;
+    }
+    u32 bStart = 0;
+    u32 bCnt = 0;
+    u32 bNeg = 0;
+    u64 bHi = 0;
+    u64 bLo = 0;
+    if (exprs.TryGetAt(bId, out var be)) {
+        bStart = be.TermStart;
+        bCnt = be.TermCount;
+        bNeg = be.ConstNeg;
+        bHi = be.ConstHi;
+        bLo = be.ConstLo;
+    } else {
+        return false;
+    }
+    if (aCnt != bCnt || aNeg != bNeg || aHi != bHi || aLo != bLo) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < aCnt) {
+        u32 va = 0;
+        u32 na = 0;
+        u64 ha = 0;
+        u64 la = 0;
+        if (terms.TryGetAt(AddU32(aStart, i), out var ta)) {
+            va = ta.VarId;
+            na = ta.CoeffNeg;
+            ha = ta.CoeffHi;
+            la = ta.CoeffLo;
+        }
+        u32 vb = 1;
+        u32 nb = 0;
+        u64 hb = 0;
+        u64 lb = 0;
+        if (terms.TryGetAt(AddU32(bStart, i), out var tb)) {
+            vb = tb.VarId;
+            nb = tb.CoeffNeg;
+            hb = tb.CoeffHi;
+            lb = tb.CoeffLo;
+        }
+        if (va != vb || na != nb || ha != hb || la != lb) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
