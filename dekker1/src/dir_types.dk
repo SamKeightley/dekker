@@ -1910,6 +1910,386 @@ DtypTy DtypResolveBaseScalarOrDecl(
 ) {
     if (nameSym == 0 || depth >= 32) {
         return DtypUnknownTy();
+    }
+    if (DtypIsActiveGenericTypeParam(gparams, nameSym)) {
+        return DtypMakeTy(23, 0, 0, nameSym);
+    }
+    if (DtypIsActiveGenericConstParam(gparams, nameSym)) {
+        return DtypIntLitTy(0);
+    }
+    str s = text.Get(nameSym);
+    if (StrEq(s, "void")) {
+        return DtypVoidTy();
+    }
+    if (StrEq(s, "bool")) {
+        return DtypBoolTy();
+    }
+    if (StrEq(s, "str")) {
+        return DtypStrTy();
+    }
+    if (StrEq(s, "u8") || StrEq(s, "byte")) {
+        return DtypIntTy(0, 8);
+    }
+    if (StrEq(s, "u16")) {
+        return DtypIntTy(0, 16);
+    }
+    if (StrEq(s, "u32") || StrEq(s, "usize")) {
+        return DtypIntTy(0, 32);
+    }
+    if (StrEq(s, "u64")) {
+        return DtypIntTy(0, 64);
+    }
+    if (StrEq(s, "i8")) {
+        return DtypIntTy(1, 8);
+    }
+    if (StrEq(s, "i16")) {
+        return DtypIntTy(1, 16);
+    }
+    if (StrEq(s, "i32") || StrEq(s, "isize")) {
+        return DtypIntTy(1, 32);
+    }
+    if (StrEq(s, "i64")) {
+        return DtypIntTy(1, 64);
+    }
+    if (StrEq(s, "f32")) {
+        return DtypFloatTy(32, u32.MaxValue);
+    }
+    if (StrEq(s, "f64")) {
+        return DtypFloatTy(64, u32.MaxValue);
+    }
+    if (StrEq(s, "Text")) {
+        return DtypMakeTy(7, 0, 0, nameSym);
+    }
+    if (StrEq(s, "Arena")) {
+        return DtypMakeTy(8, 0, 0, nameSym);
+    }
+    if (StrEq(s, "TextId")) {
+        return DtypMakeTy(9, 32, 0, nameSym);
+    }
+    if (StrEq(s, "SliceRange")) {
+        return DtypMakeTy(11, 0, 0, nameSym);
+    }
+    if (StrEq(s, "Id") || StrEq(s, "ProvenId") || StrEq(s, "OwnedId")) {
+        return DtypMakeTy(10, 0, 0, 0);
+    }
+    if (DtypIsBuiltinGenericName(s)) {
+        return DtypMakeTy(24, 0, 0, nameSym);
+    }
+
+    // Check type alias
+    u32 aIdx = DtypFindAliasIdx(aliases, text, nameSym);
+    if (aIdx != u32.MaxValue) {
+        if (aliases.TryGetAt(aIdx, out var a)) {
+            if (a.EvalState == 2) {
+                DtypTy res = DtypResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    a.BaseTypeSlot,
+                    a.BaseName,
+                    line,
+                    AddU32(depth, 1),
+                );
+
+                if (a.IsOpt == 1 && res.Kind != 16) {
+                    return DtypTy {
+                        Kind = 16,
+                        Bits = res.Bits,
+                        Signed = res.Signed,
+                        Name = res.Name,
+                        ErrName = 0,
+                        TypeSlot = a.BaseTypeSlot,
+                        UnitDimSlot = res.UnitDimSlot,
+                        InnerKind = res.Kind,
+                        Flags = 0,
+                    };
+                }
+                return res;
+            }
+            return DtypUnknownTy();
+        }
+    }
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    if (DtypFindEnumDecl(decls, text, baseSym) != u32.MaxValue) {
+        return DtypMakeTy(12, 0, 0, baseSym);
+    }
+    if (DtypFindVariantRegionByTag(decls, text, baseSym) != u32.MaxValue) {
+        return DtypMakeTy(12, 0, 0, baseSym);
+    }
+    if (DtypFindStructDecl(decls, text, baseSym) != u32.MaxValue) {
+        return DtypMakeTy(13, 0, 0, baseSym);
+    }
+    if (DtypFindRegionDecl(decls, text, baseSym) != u32.MaxValue) {
+        return DtypMakeTy(14, 0, 0, baseSym);
+    }
+    return DtypUnknownTy();
+}
+
+DtypTy DtypResolveTypeNode(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 tSlot,
+    TextId fallbackName,
+    u32 line,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return DtypUnknownTy();
+    }
+    if (tSlot == u32.MaxValue) {
+        if (fallbackName == 0) {
+            return DtypUnknownTy();
+        }
+        return DtypResolveBaseScalarOrDecl(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            fallbackName,
+            line,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (!typeNodes.TryGetAt(tSlot, out var tn)) {
+        return DtypUnknownTy();
+    }
+    u32 useLine = tn.Line;
+    if (useLine == 0) {
+        useLine = line;
+    }
+
+    // Kind 6: Refinement (`T where pred`) -> unwrap to base type `InnerSlot`
+    if (tn.Kind == 6) {
+        return DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            tn.InnerSlot,
+            tn.Name,
+            useLine,
+            AddU32(depth, 1),
+        );
+    }
+
+    // Kind 1: Optional (`T?`)
+    if (tn.Kind == 1) {
+        DtypTy inner = DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            tn.InnerSlot,
+            0,
+            useLine,
+            AddU32(depth, 1),
+        );
+
+        return DtypTy {
+            Kind = 16,
+            Bits = inner.Bits,
+            Signed = inner.Signed,
+            Name = inner.Name,
+            ErrName = 0,
+            TypeSlot = tn.InnerSlot,
+            UnitDimSlot = inner.UnitDimSlot,
+            InnerKind = inner.Kind,
+            Flags = 0,
+        };
+    }
+
+    // Kind 2: Result (`T ! E`)
+    if (tn.Kind == 2) {
+        DtypTy inner = DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            tn.InnerSlot,
+            tn.Name,
+            useLine,
+            AddU32(depth, 1),
+        );
+
+        TextId errSym = 0;
+        if (tn.ErrSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.ErrSlot, out var etn)) {
+                errSym = etn.Name;
+            }
+        }
+        return DtypTy {
+            Kind = 17,
+            Bits = inner.Bits,
+            Signed = inner.Signed,
+            Name = inner.Name,
+            ErrName = errSym,
+            TypeSlot = tSlot,
+            UnitDimSlot = inner.UnitDimSlot,
+            InnerKind = inner.Kind,
+            Flags = 0,
+        };
+    }
+
+    // Kind 3: Closure (`fn(...) -> R`)
+    if (tn.Kind == 3) {
+        return DtypTy {
+            Kind = 18,
+            Bits = 0,
+            Signed = 0,
+            Name = tn.Name,
+            ErrName = 0,
+            TypeSlot = tSlot,
+            UnitDimSlot = u32.MaxValue,
+            InnerKind = 0,
+            Flags = 0,
+        };
+    }
+
+    // Kind 5: Unit-annotated numeric (`f32<m>`, `f64<N>`)
+    if (tn.Kind == 5) {
+        DtypTy baseNum = DtypResolveBaseScalarOrDecl(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            tn.Name,
+            useLine,
+            AddU32(depth, 1),
+        );
+
+        baseNum.UnitDimSlot = DtypEvalUnitSym(
+            tn.UnitOrBrand,
+            useLine,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+        );
+
+        return baseNum;
+    }
+
+    // Kind 4, 11, 12, 13, 14: Generic instantiations (`Id<R>`, `Pair<T, U>`, `Ring<T, N>`, `Span<T>`, `Channel<T, N>`)
+    if (tn.Kind == 4 || tn.Kind == 11 || tn.Kind == 12 || tn.Kind == 13 || tn.Kind == 14) {
+        str gName = text.Get(tn.Name);
+        if (StrEq(gName, "Id") || StrEq(gName, "ProvenId") || StrEq(gName, "OwnedId")) {
+            TextId regName = 0;
+            u32 arg0 = AstTypeArgAt(typeNodes, tSlot, 0);
+            if (arg0 != u32.MaxValue) {
+                if (typeNodes.TryGetAt(arg0, out var a0)) {
+                    regName = DtypStripQualSym(text, a0.Name);
+                }
+            }
+            u32 hKind = 0;
+            if (StrEq(gName, "ProvenId")) {
+                hKind = 1;
+            } else if (StrEq(gName, "OwnedId")) {
+                hKind = 2;
+            }
+            return DtypTy {
+                Kind = 10,
+                Bits = 0,
+                Signed = hKind,
+                Name = regName,
+                ErrName = 0,
+                TypeSlot = tSlot,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 0,
+                Flags = 0,
+            };
+        }
+        if (StrEq(gName, "SliceRange")) {
+            TextId regName = 0;
+            u32 arg0 = AstTypeArgAt(typeNodes, tSlot, 0);
+            if (arg0 != u32.MaxValue) {
+                if (typeNodes.TryGetAt(arg0, out var a0)) {
+                    regName = DtypStripQualSym(text, a0.Name);
+                }
+            }
+            return DtypTy {
+                Kind = 11,
+                Bits = 0,
+                Signed = 0,
+                Name = regName,
+                ErrName = 0,
+                TypeSlot = tSlot,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 0,
+                Flags = 0,
+            };
+        }
+        if (
+            tn.Kind == 11
+            || tn.Kind == 12
+            || tn.Kind == 13
+            || tn.Kind == 14
+            || DtypIsBuiltinGenericName(gName)
+        ) {
+            return DtypTy {
+                Kind = 24,
+                Bits = 0,
+                Signed = 0,
+                Name = tn.Name,
+                ErrName = 0,
+                TypeSlot = tSlot,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 0,
+                Flags = 0,
+            };
+        }
+        DtypTy resolved = DtypResolveBaseScalarOrDecl(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            tn.Name,
+            useLine,
+            AddU32(depth, 1),
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
