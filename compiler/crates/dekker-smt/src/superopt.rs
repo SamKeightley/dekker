@@ -1154,3 +1154,372 @@ impl<'a> SuperoptWalkCtx<'a> {
             let Ok(d_u32) = u32::try_from(d_u64) else {
                 return;
             };
+            let Some((magic, add_indicator, post_shift)) = compute_u32_div_magic(d_u32) else {
+                return;
+            };
+            let Some(cert) = build_u32_div_magic_lia_smt2(d_u32, magic, add_indicator, post_shift)
+            else {
+                return;
+            };
+            if !certify_cached(&cert, self.solver, self.cert_cache) {
+                return;
+            }
+            DivStrengthPlan::UnsignedMagicMulU32 {
+                divisor: d_u32,
+                magic,
+                add_indicator,
+                post_shift,
+            }
+        } else {
+            return;
+        };
+
+        self.proven_ops.div_plans.insert(eid, plan.clone());
+        if let Some(sp_pair) = sp_opt {
+            self.proven_ops
+                .span_div_plans
+                .insert((self.subject.to_string(), sp_pair), plan);
+        }
+    }
+
+    fn try_peephole_superopt(&mut self, eid: ExprId, op: BinaryOp, lhs: ExprId, rhs: ExprId) {
+        if !matches!(op, BinaryOp::Add | BinaryOp::AddWrap) {
+            return;
+        }
+        let Some((signed, bits)) = self
+            .infer_expr_int_type(eid)
+            .or_else(|| self.infer_expr_int_type(lhs))
+            .or_else(|| self.infer_expr_int_type(rhs))
+        else {
+            return;
+        };
+        let arena = &self.module.arena;
+        let sp = arena.expr_span(eid);
+        let sp_opt = (sp.end > sp.start).then_some((sp.start, sp.end));
+
+        // Pattern 1: `(a & b) + (a ^ b)` or `(a & b) +% (a ^ b)` -> `a | b`.
+        if let Some((a, b)) =
+            match_commutative_pair_ops(arena, lhs, rhs, BinaryOp::BitAnd, BinaryOp::BitXor)
+        {
+            if is_pure_side_effect_free(arena, a) && is_pure_side_effect_free(arena, b) {
+                let checked = op == BinaryOp::Add;
+                let cert = build_bitor_from_and_plus_xor_cert(bits, signed, checked);
+                if certify_cached(&cert, self.solver, self.cert_cache) {
+                    self.proven_ops
+                        .superopt_rewrites
+                        .insert(eid, SuperoptRewrite::BitOrFromAndPlusXor { lhs: a, rhs: b });
+                    if checked {
+                        self.proven_ops.record_expr_trap(
+                            eid,
+                            Some(self.subject),
+                            sp_opt,
+                            ProvenTrapKind::ArithOverflow,
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Pattern 2: `(a & b) +% (a | b)` -> `a +% b` (wrapping addition only!).
+        if op == BinaryOp::AddWrap {
+            if let Some((a, b)) =
+                match_commutative_pair_ops(arena, lhs, rhs, BinaryOp::BitAnd, BinaryOp::BitOr)
+            {
+                if is_pure_side_effect_free(arena, a) && is_pure_side_effect_free(arena, b) {
+                    let cert = build_wrap_add_from_and_plus_or_cert(bits);
+                    if certify_cached(&cert, self.solver, self.cert_cache) {
+                        self.proven_ops.superopt_rewrites.insert(
+                            eid,
+                            SuperoptRewrite::WrapAddFromAndPlusOr { lhs: a, rhs: b },
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Pattern 3: `((a ^ b) >> 1) + (a & b)` (unsigned) -> overflow-free floor average.
+        if !signed {
+            if let Some((a, b)) = self.match_floor_avg_pair(lhs, rhs) {
+                if is_pure_side_effect_free(arena, a) && is_pure_side_effect_free(arena, b) {
+                    let cert = build_overflow_free_floor_avg_cert(bits);
+                    if certify_cached(&cert, self.solver, self.cert_cache) {
+                        self.proven_ops.superopt_rewrites.insert(
+                            eid,
+                            SuperoptRewrite::OverflowFreeFloorAvg { lhs: a, rhs: b },
+                        );
+                        self.proven_ops.record_expr_trap(
+                            eid,
+                            Some(self.subject),
+                            sp_opt,
+                            ProvenTrapKind::ArithOverflow,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn match_floor_avg_pair(&self, lhs: ExprId, rhs: ExprId) -> Option<(ExprId, ExprId)> {
+        self.match_floor_avg_ordered(lhs, rhs)
+            .or_else(|| self.match_floor_avg_ordered(rhs, lhs))
+    }
+
+    fn match_floor_avg_ordered(
+        &self,
+        shr_side: ExprId,
+        and_side: ExprId,
+    ) -> Option<(ExprId, ExprId)> {
+        let arena = &self.module.arena;
+        let Expr::Binary {
+            op: BinaryOp::Shr,
+            lhs: xor_expr,
+            rhs: shift_amt,
+        } = arena.expr(unwrap_grouped(arena, shr_side))
+        else {
+            return None;
+        };
+        if self.eval_const_int(*shift_amt) != Some(1) {
+            return None;
+        }
+        let Expr::Binary {
+            op: BinaryOp::BitXor,
+            lhs: a1,
+            rhs: b1,
+        } = arena.expr(unwrap_grouped(arena, *xor_expr))
+        else {
+            return None;
+        };
+        let Expr::Binary {
+            op: BinaryOp::BitAnd,
+            lhs: a2,
+            rhs: b2,
+        } = arena.expr(unwrap_grouped(arena, and_side))
+        else {
+            return None;
+        };
+        if same_unordered_pair(arena, *a1, *b1, *a2, *b2) {
+            Some((unwrap_grouped(arena, *a1), unwrap_grouped(arena, *b1)))
+        } else {
+            None
+        }
+    }
+}
+
+fn unwrap_grouped(arena: &AstArena, mut eid: ExprId) -> ExprId {
+    while let Expr::Grouped(inner) = arena.expr(eid) {
+        eid = *inner;
+    }
+    eid
+}
+
+fn match_commutative_pair_ops(
+    arena: &AstArena,
+    lhs: ExprId,
+    rhs: ExprId,
+    op_a: BinaryOp,
+    op_b: BinaryOp,
+) -> Option<(ExprId, ExprId)> {
+    match_ordered_pair_ops(arena, lhs, rhs, op_a, op_b)
+        .or_else(|| match_ordered_pair_ops(arena, rhs, lhs, op_a, op_b))
+}
+
+fn match_ordered_pair_ops(
+    arena: &AstArena,
+    first: ExprId,
+    second: ExprId,
+    op_a: BinaryOp,
+    op_b: BinaryOp,
+) -> Option<(ExprId, ExprId)> {
+    let Expr::Binary {
+        op: f_op,
+        lhs: a1,
+        rhs: b1,
+    } = arena.expr(unwrap_grouped(arena, first))
+    else {
+        return None;
+    };
+    let Expr::Binary {
+        op: s_op,
+        lhs: a2,
+        rhs: b2,
+    } = arena.expr(unwrap_grouped(arena, second))
+    else {
+        return None;
+    };
+    if *f_op == op_a && *s_op == op_b && same_unordered_pair(arena, *a1, *b1, *a2, *b2) {
+        Some((unwrap_grouped(arena, *a1), unwrap_grouped(arena, *b1)))
+    } else {
+        None
+    }
+}
+
+fn same_unordered_pair(arena: &AstArena, a1: ExprId, b1: ExprId, a2: ExprId, b2: ExprId) -> bool {
+    (exprs_structurally_equal(arena, a1, a2) && exprs_structurally_equal(arena, b1, b2))
+        || (exprs_structurally_equal(arena, a1, b2) && exprs_structurally_equal(arena, b1, a2))
+}
+
+fn exprs_structurally_equal(arena: &AstArena, a: ExprId, b: ExprId) -> bool {
+    let a = unwrap_grouped(arena, a);
+    let b = unwrap_grouped(arena, b);
+    if a == b {
+        return true;
+    }
+    match (arena.expr(a), arena.expr(b)) {
+        (Expr::Ident(s1), Expr::Ident(s2)) => arena.text.resolve(*s1) == arena.text.resolve(*s2),
+        (Expr::IntLit(l1), Expr::IntLit(l2)) => {
+            parse_int_lit_i128(l1).is_some() && parse_int_lit_i128(l1) == parse_int_lit_i128(l2)
+        }
+        (Expr::BoolLit(x), Expr::BoolLit(y)) => x == y,
+        (
+            Expr::Field {
+                base: b1,
+                field: f1,
+            },
+            Expr::Field {
+                base: b2,
+                field: f2,
+            },
+        ) => {
+            arena.text.resolve(*f1) == arena.text.resolve(*f2)
+                && exprs_structurally_equal(arena, *b1, *b2)
+        }
+        (Expr::Unary { op: o1, rhs: r1 }, Expr::Unary { op: o2, rhs: r2 }) => {
+            o1 == o2 && exprs_structurally_equal(arena, *r1, *r2)
+        }
+        (
+            Expr::Binary {
+                op: o1,
+                lhs: l1,
+                rhs: r1,
+            },
+            Expr::Binary {
+                op: o2,
+                lhs: l2,
+                rhs: r2,
+            },
+        ) => {
+            o1 == o2
+                && exprs_structurally_equal(arena, *l1, *l2)
+                && exprs_structurally_equal(arena, *r1, *r2)
+        }
+        (Expr::BitIndex { base: b1, bit: k1 }, Expr::BitIndex { base: b2, bit: k2 }) => {
+            exprs_structurally_equal(arena, *b1, *b2) && exprs_structurally_equal(arena, *k1, *k2)
+        }
+        (
+            Expr::BitSlice {
+                base: b1,
+                hi: h1,
+                lo: l1,
+            },
+            Expr::BitSlice {
+                base: b2,
+                hi: h2,
+                lo: l2,
+            },
+        ) => {
+            exprs_structurally_equal(arena, *b1, *b2)
+                && exprs_structurally_equal(arena, *h1, *h2)
+                && exprs_structurally_equal(arena, *l1, *l2)
+        }
+        _ => false,
+    }
+}
+
+fn is_pure_side_effect_free(arena: &AstArena, eid: ExprId) -> bool {
+    match arena.expr(unwrap_grouped(arena, eid)) {
+        Expr::Ident(_) | Expr::IntLit(_) | Expr::BoolLit(_) => true,
+        Expr::Field { base, .. } => is_pure_side_effect_free(arena, *base),
+        Expr::Unary { rhs, .. } => is_pure_side_effect_free(arena, *rhs),
+        Expr::Binary { lhs, rhs, .. } => {
+            is_pure_side_effect_free(arena, *lhs) && is_pure_side_effect_free(arena, *rhs)
+        }
+        Expr::BitIndex { base, bit } => {
+            is_pure_side_effect_free(arena, *base) && is_pure_side_effect_free(arena, *bit)
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            is_pure_side_effect_free(arena, *base)
+                && is_pure_side_effect_free(arena, *hi)
+                && is_pure_side_effect_free(arena, *lo)
+        }
+        _ => false,
+    }
+}
+
+// ============================================================================
+// Part 2: `verify equivalence(RefFn, OptFn)` (`F1`) — `.dk` & `.bck`
+// ============================================================================
+
+/// Verifies `.bck` `verify "..." { check equivalence(ref_fn, opt_fn) }` blocks.
+pub(crate) fn verify_bck_equivalence_blocks(
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let arena = &module.arena;
+    for ver in &module.verifies {
+        for &sid in &ver.body {
+            if !arena.check_stmts.contains(&sid) {
+                continue;
+            }
+            let Stmt::ExprStmt(eid) = arena.stmt(sid) else {
+                continue;
+            };
+            let inner_eid = match arena.expr(*eid) {
+                Expr::Call { callee, args }
+                    if args.len() == 1
+                        && matches!(
+                            arena.expr(*callee),
+                            Expr::Ident(sym) if arena.text.resolve(*sym) == "Assert"
+                        ) =>
+                {
+                    args[0]
+                }
+                _ => *eid,
+            };
+            let Expr::Call { callee, args } = arena.expr(inner_eid) else {
+                continue;
+            };
+            let Expr::Ident(callee_sym) = arena.expr(*callee) else {
+                continue;
+            };
+            if arena.text.resolve(*callee_sym) != "equivalence" {
+                continue;
+            }
+            if args.len() != 2 {
+                push_equiv_failure(
+                    obligations,
+                    ver.name.clone(),
+                    &ver.name,
+                    format!(
+                        "`check equivalence(ref_fn, opt_fn)` requires exactly 2 arguments, found {}",
+                        args.len()
+                    ),
+                );
+                continue;
+            }
+            match (arena.expr(args[0]), arena.expr(args[1])) {
+                (Expr::Ident(a_sym), Expr::Ident(b_sym)) => {
+                    let arg_str = format!(
+                        "{}, {}",
+                        arena.text.resolve(*a_sym),
+                        arena.text.resolve(*b_sym)
+                    );
+                    verify_equivalence_claim(&ver.name, &arg_str, module, dir, solver, obligations);
+                }
+                _ => {
+                    push_equiv_failure(
+                        obligations,
+                        ver.name.clone(),
+                        &ver.name,
+                        "`check equivalence(ref_fn, opt_fn)` arguments must be function identifiers"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+}
+
