@@ -154,9 +154,9 @@ with tempfile.TemporaryDirectory() as tmp:
     j_defer = json.loads(r_defer.stdout)
     assert j_defer["status"] == "FAILED" and len(j_defer["diagnostics"]) >= 1, j_defer
 
-    # High #3: >131,072 tokens in `.dk` and `.bck` must fail closed without aborting or corrupting token 0.
+    # High #3: >262,144 tokens in `.dk` and `.bck` must fail closed without aborting or corrupting token 0.
     huge_dk = td / "huge_tokens.dk"
-    huge_dk.write_text("(" * 132000 + "\n", encoding="utf-8")
+    huge_dk.write_text("(" * 263000 + "\n", encoding="utf-8")
     r_huge_dk = run("check", huge_dk, "--json")
     assert r_huge_dk.returncode != 0, r_huge_dk.stdout
     assert json.loads(r_huge_dk.stdout)["status"] == "FAILED"
@@ -167,7 +167,7 @@ with tempfile.TemporaryDirectory() as tmp:
     )
 
     huge_bck = td / "huge_tokens.bck"
-    huge_bck.write_text("(" * 132000 + "\n", encoding="utf-8")
+    huge_bck.write_text("(" * 263000 + "\n", encoding="utf-8")
     r_huge_bck = run("check", huge_bck, "--json")
     assert r_huge_bck.returncode != 0, r_huge_bck.stdout
     assert json.loads(r_huge_bck.stdout)["status"] == "FAILED"
