@@ -3440,6 +3440,386 @@ void BchkExtractAccessPath(
                 break;
             }
             steps = AddU32(steps, 1);
+        }
+    }
+    if (rootSym == 0) {
+        return;
+    }
+    var bid = borrowBuf.Spawn();
+    if (borrowBuf.TryGet(bid, out var b)) {
+        b.RootSym = rootSym;
+        b.FieldSym = fldSym;
+        b.IsExclusive = isExclusive;
+        b.Line = line;
+    }
+}
+
+void BchkCheckDisjointBorrows(
+    in BchkBorrowBuf borrowBuf,
+    u32 startIdx,
+    u32 endIdx,
+    BchkCtx ctx,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 i = startIdx;
+    while (i < endIdx) {
+        TextId rootI = 0;
+        TextId fldI = 0;
+        u32 exI = 0;
+        if (borrowBuf.TryGetAt(i, out var bi)) {
+            rootI = bi.RootSym;
+            fldI = bi.FieldSym;
+            exI = bi.IsExclusive;
+        }
+        u32 j = AddU32(i, 1);
+        while (j < endIdx) {
+            TextId rootJ = 0;
+            TextId fldJ = 0;
+            u32 exJ = 0;
+            u32 lineJ = 1;
+            if (borrowBuf.TryGetAt(j, out var bj)) {
+                rootJ = bj.RootSym;
+                fldJ = bj.FieldSym;
+                exJ = bj.IsExclusive;
+                lineJ = bj.Line;
+            }
+            if ((exI == 1 || exJ == 1) && StrEq(text.Get(rootI), text.Get(rootJ))) {
+                bool overlap = false;
+                if (fldI == 0 || fldJ == 0) {
+                    overlap = true;
+                } else if (StrEq(text.Get(fldI), text.Get(fldJ))) {
+                    overlap = true;
+                }
+                if (overlap) {
+                    BchkEmitDiagSym(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E502",
+                        "E_MUT_ALIAS",
+                        lineJ,
+                        "overlapping mutable/exclusive borrow of `",
+                        rootJ,
+                        "` in single call",
+                        "pass distinct variables when any parameter is `mut`, `inout`, or `iso`",
+                        "pass distinct bindings to mutable parameters",
+                    );
+
+                    return;
+                }
+            }
+            j = AddU32(j, 1);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void BchkConsumeExprIfAffine(
+    in Exprs exprs,
+    in BchkCtx ctx,
+    BchkLocals locals,
+    in Text text,
+    u32 exprSlot,
+    bool forceIsoMove,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return;
+    }
+    if (ctx.TryGetAt(0, out var c)) {
+        if (c.InContract == 1) {
+            return;
+        }
+    }
+    u32 targetSlot = exprSlot;
+    if (exprs.TryGetAt(exprSlot, out var e0)) {
+        if (e0.Tag == ExprsTag.MoveExpr) {
+            targetSlot = e0.InnerExpr;
+        }
+    }
+    if (!exprs.TryGetAt(targetSlot, out var e)) {
+        return;
+    }
+    if (e.Tag != ExprsTag.Ident) {
+        return;
+    }
+    u32 locIdx = BchkLookupLocal(ctx, locals, text, text.Get(e.Sym));
+    if (locIdx == u32.MaxValue) {
+        return;
+    }
+    if (locals.TryGetAt(locIdx, out var loc)) {
+        if (forceIsoMove) {
+            if (loc.CapQual != 2 && (loc.IsParam == 0 || loc.IsIso == 1)) {
+                loc.IsMoved = 1;
+            }
+        } else if (loc.IsIso == 1 || (loc.IsNonCopy == 1 && loc.CapQual != 2 && loc.IsParam == 0)) {
+            loc.IsMoved = 1;
+        }
+    }
+}
+
+void BchkRecordHole(
+    BchkCtx ctx,
+    in BchkTypePool tyPool,
+    in BchkUnits units,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    u32 expectedTy,
+    u32 line,
+    u32 exprSlot,
+) {
+    TextId fnName = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        fnName = c.CurFnName;
+    }
+    using var tyBuf = Arena.Scratch(512);
+    BchkFormatTypeStr(tyPool, units, text, expectedTy, tyBuf, 0);
+    TextId expSym = text.Intern(tyBuf.AsStr());
+    if (holes.LiveCount < 1024) {
+        var hid = holes.Spawn();
+        if (holes.TryGet(hid, out var h)) {
+            h.FnName = fnName;
+            h.ExpectedType = expSym;
+            h.Line = BchkSafeLine(line);
+            h.ExprSlot = exprSlot;
+        }
+    }
+    BchkEmitDiagSym(
+        ctx,
+        diags,
+        text,
+        "DK-E334",
+        "E_HOLE",
+        line,
+        "typed synthesis hole `??` of expected type `",
+        expSym,
+        "`",
+        "replace the typed synthesis hole `??` with a concrete expression of the expected type",
+        "fill in typed synthesis hole",
+    );
+}
+
+void BchkRecordCallEdge(BchkCallEdges edges, u32 callerIdx, u32 calleeIdx) {
+    if (callerIdx == u32.MaxValue || calleeIdx == u32.MaxValue) {
+        return;
+    }
+    if (edges.LiveCount >= 8192) {
+        return;
+    }
+    var eid = edges.Spawn();
+    if (edges.TryGet(eid, out var ed)) {
+        ed.CallerFnIdx = callerIdx;
+        ed.CalleeFnIdx = calleeIdx;
+    }
+}
+
+// =========================================================================
+// Expression Type, Unit, Secret, Escape, Move, & Capability Checker
+// =========================================================================
+BchkVal BchkCheckBinaryExpr(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    TokenKind opKind,
+    u32 lhsSlot,
+    u32 rhsSlot,
+    u32 expTy,
+    u32 line,
+    u32 depth,
+) {
+    u32 lhsHint = 0;
+    if (opKind == TokenKind.Plus || opKind == TokenKind.Minus) {
+        lhsHint = expTy;
+    }
+    BchkVal lv = BchkCheckExpr(
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        ctx,
+        uCur,
+        units,
+        tyPool,
+        states,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        consts,
+        aliases,
+        fns,
+        fnParams,
+        callEdges,
+        fnCaps,
+        effects,
+        locals,
+        moveSnap,
+        borrowBuf,
+        armCov,
+        bindBuf,
+        holes,
+        text,
+        diags,
+        lhsSlot,
+        lhsHint,
+        AddU32(depth, 1),
+    );
+
+    u32 rhsHint = 0;
+    if (
+        opKind == TokenKind.Plus
+        || opKind == TokenKind.Minus
+        || opKind == TokenKind.EqEq
+        || opKind == TokenKind.NotEq
+    ) {
+        rhsHint = lv.TyIdx;
+    }
+    BchkVal rv = BchkCheckExpr(
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        ctx,
+        uCur,
+        units,
+        tyPool,
+        states,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        consts,
+        aliases,
+        fns,
+        fnParams,
+        callEdges,
+        fnCaps,
+        effects,
+        locals,
+        moveSnap,
+        borrowBuf,
+        armCov,
+        bindBuf,
+        holes,
+        text,
+        diags,
+        rhsSlot,
+        rhsHint,
+        AddU32(depth, 1),
+    );
+
+    u32 isSec = lv.IsSecret | rv.IsSecret;
+    u32 lk = BchkTyKind(tyPool, lv.TyIdx);
+    u32 rk = BchkTyKind(tyPool, rv.TyIdx);
+
+    // Logical ops (`and`, `or`)
+    if (opKind == TokenKind.AndAnd || opKind == TokenKind.OrOr) {
+        u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, isSec);
+        return BchkMakeRval(boolTy, isSec);
+    }
+
+    // Comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`)
+    bool isCmp = opKind == TokenKind.EqEq || opKind == TokenKind.NotEq || opKind == TokenKind.LAngle || opKind == TokenKind.RAngle || opKind == TokenKind.Le || opKind == TokenKind.Ge;
+    if (isCmp) {
+        if (
+            (lk == 11 && BchkTyIsNumeric(tyPool, rv.TyIdx))
+            || (rk == 11 && BchkTyIsNumeric(tyPool, lv.TyIdx))
+        ) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E328",
+                "E_LINK_FORGE",
+                line,
+                "unforgeable `Link[T @G]` cannot be compared with a number",
+                "do not compare `Link[T @G]` with integers",
+                "compare links only with links of the same brand",
+            );
+        } else if (BchkTyIsNumeric(tyPool, lv.TyIdx) && BchkTyIsNumeric(tyPool, rv.TyIdx)) {
+            if (!BchkUnitsEq(
+                units,
+                text,
+                BchkTyUnit(tyPool, lv.TyIdx),
+                BchkTyUnit(tyPool, rv.TyIdx),
+            )) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E312",
+                    "E_UNIT_MISMATCH",
+                    line,
+                    "physical unit mismatch in comparison",
+                    "compare numeric values with identical physical units",
+                    "align units on both sides of comparison",
+                );
+            }
+        }
+
+        u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, isSec);
+        return BchkMakeRval(boolTy, isSec);
+    }
+
+    // Arithmetic (`+`, `-`, `*`, `/`, `%`)
+    if (lk == 11 || rk == 11) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "unforgeable `Link[T @G]` does not support arithmetic",
+            "do not perform arithmetic on `Link[T @G]` handles",
+            "remove arithmetic on `Link`",
+        );
+
+        return BchkMakeUnknownVal();
+    }
+    if (lv.TyIdx == 0 || rv.TyIdx == 0) {
+        return BchkMakeUnknownVal();
+    }
+    if (!BchkTyIsNumeric(tyPool, lv.TyIdx) || !BchkTyIsNumeric(tyPool, rv.TyIdx)) {
+        return BchkMakeRval(lv.TyIdx, isSec);
+    }
+
+    u32 lu = BchkTyUnit(tyPool, lv.TyIdx);
+    u32 ru = BchkTyUnit(tyPool, rv.TyIdx);
+    u32 resUnit = lu;
+    if (opKind == TokenKind.Plus || opKind == TokenKind.Minus) {
+        if (!BchkUnitsEq(units, text, lu, ru)) {
+            BchkEmitDiag(
+                ctx,
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
