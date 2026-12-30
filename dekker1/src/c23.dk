@@ -15577,3 +15577,383 @@ void C23fEmitResultValExpr(
 
                 C23hPushStr(outBuf, ") }");
             }
+            return;
+        }
+        if (e.Tag == ExprsTag.ErrVal) {
+            C23hPushStr(outBuf, "){ .is_ok = false, .err = (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ") }");
+            return;
+        }
+    }
+    C23hPushStr(outBuf, "){ .is_ok = true, .ok = (");
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        exprSlot,
+        text,
+        outBuf,
+    );
+
+    C23hPushStr(outBuf, ") }");
+}
+
+void C23fEmitIntCastPrefix(u32 bits, u32 isSigned, Arena outBuf) {
+    if (isSigned == 1) {
+        if (bits == 8) {
+            C23hPushStr(outBuf, "((int8_t)");
+        } else if (bits == 16) {
+            C23hPushStr(outBuf, "((int16_t)");
+        } else if (bits == 32) {
+            C23hPushStr(outBuf, "((int32_t)");
+        } else {
+            C23hPushStr(outBuf, "((int64_t)");
+        }
+    } else if (bits == 8) {
+        C23hPushStr(outBuf, "((uint8_t)");
+    } else if (bits == 16) {
+        C23hPushStr(outBuf, "((uint16_t)");
+    } else if (bits == 32) {
+        C23hPushStr(outBuf, "((uint32_t)");
+    } else {
+        C23hPushStr(outBuf, "((uint64_t)");
+    }
+}
+
+void C23fEmitArithHelperCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    str helperBase,
+    u32 bits,
+    u32 isSigned,
+    u32 lhsExpr,
+    u32 rhsExpr,
+    Text text,
+    Arena outBuf,
+) {
+    C23fEmitIntCastPrefix(bits, isSigned, outBuf);
+    C23hPushStr(outBuf, helperBase);
+    if (isSigned == 1) {
+        C23hPushStr(outBuf, "_i((int64_t)(");
+    } else {
+        C23hPushStr(outBuf, "_u((uint64_t)(");
+    }
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        lhsExpr,
+        text,
+        outBuf,
+    );
+
+    if (isSigned == 1) {
+        C23hPushStr(outBuf, "), (int64_t)(");
+    } else {
+        C23hPushStr(outBuf, "), (uint64_t)(");
+    }
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        rhsExpr,
+        text,
+        outBuf,
+    );
+
+    C23hPushStr(outBuf, "), ");
+    C23hPushU64(outBuf, bits.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u))");
+}
+
+void C23fEmitBinaryExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 exprSlot,
+    TokenKind opKind,
+    u32 lhsExpr,
+    u32 rhsExpr,
+    Text text,
+    Arena outBuf,
+) {
+    if (opKind == TokenKind.Coalesce) {
+        var lInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            lhsExpr,
+            text,
+        );
+
+        bool convLhs = false;
+        if (exprs.TryGetAt(lhsExpr, out var le0)) {
+            convLhs = (le0.Tag == ExprsTag.NumericConversion && le0.ConversionKind == 2);
+        }
+        if (convLhs) {
+            C23hPushStr(outBuf, "((dk_coalesce_");
+            C23hPushU64(outBuf, exprSlot.ProvenTo<u64>());
+            C23hPushStr(outBuf, " = (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                lhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ")), (dk_coalesce_");
+            C23hPushU64(outBuf, exprSlot.ProvenTo<u64>());
+            C23hPushStr(outBuf, ".is_some ? dk_coalesce_");
+            C23hPushU64(outBuf, exprSlot.ProvenTo<u64>());
+            C23hPushStr(outBuf, ".val : (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ")))");
+            return;
+        }
+        bool isOptId = (lInf.Kind == 7 || (lInf.DkType != 0 && C23fStrIsOptId(aliases, text, text.Get(lInf.DkType))));
+        if (isOptId) {
+            C23hPushStr(outBuf, "(((");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                lhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ") != DK_ID_NONE) ? (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                lhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ") : (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+            return;
+        }
+        C23hPushStr(outBuf, "((((");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            lhsExpr,
+            text,
+            outBuf,
+        );
+
+        C23hPushStr(outBuf, ").is_some) ? ((");
+        C23fEmitExpr(
+            decls,
