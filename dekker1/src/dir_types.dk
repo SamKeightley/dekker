@@ -9510,6 +9510,386 @@ DtypTy DtypCheckExpr(
 
             return DtypTy {
                 Kind = 17,
+                Bits = 0,
+                Signed = 0,
+                Name = 0,
+                ErrName = errInner.Name,
+                TypeSlot = u32.MaxValue,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 0,
+                Flags = 0,
+            };
+        }
+        case ExprsTag.TryOp: {
+            DtypTy inner = DtypCheckExpr(
+                e.InnerExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (inner.Kind == 17) {
+                return DtypUnwrapResultOkTy(
+                    inner,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    e.Line,
+                );
+            }
+
+            if (inner.Kind == 16) {
+                return DtypUnwrapOptionalTy(
+                    inner,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    e.Line,
+                );
+            }
+
+            return DtypUnknownTy();
+        }
+        case ExprsTag.IsPat: {
+            DtypTy scrutTy = DtypCheckExpr(
+                e.ScrutineeExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (e.BindVar != 0) {
+                DtypTy bindTy = DtypUnknownTy();
+                if (e.PatKind == 3 && scrutTy.Kind == 16) {
+                    bindTy = DtypUnwrapOptionalTy(
+                        scrutTy,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        e.Line,
+                    );
+                } else if (e.PatKind == 1 && scrutTy.Kind == 17) {
+                    bindTy = DtypUnwrapResultOkTy(
+                        scrutTy,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        e.Line,
+                    );
+                } else if (e.PatKind == 2 && scrutTy.Kind == 17 && scrutTy.ErrName != 0) {
+                    bindTy = DtypResolveBaseScalarOrDecl(
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        scrutTy.ErrName,
+                        e.Line,
+                        0,
+                    );
+                }
+
+                DtypBindLocal(locals, st, e.BindVar, bindTy, 0);
+            }
+            return DtypBoolTy();
+        }
+        case ExprsTag.Query: {
+            DtypTy srcTy = DtypCheckExpr(
+                e.SourceExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            str aggName = text.Get(e.AggOp);
+            if (StrEq(aggName, "count")) {
+                return DtypIntTy(0, 32);
+            }
+            DtypTy aggRes = DtypUnknownTy();
+            if (e.AggBody != u32.MaxValue) {
+                DtypPushScope(st);
+                if (e.AggParam != 0 && srcTy.Kind == 14) {
+                    DtypBindLocal(locals, st, e.AggParam, DtypMakeTy(15, 0, 0, srcTy.Name), 0);
+                }
+                aggRes = DtypCheckExpr(
+                    e.AggBody,
+                    DtypUnknownTy(),
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPopScope(st, locals, lvals);
+            }
+            if (aggRes.Kind != 0) {
+                return DtypTy {
+                    Kind = 16,
+                    Bits = aggRes.Bits,
+                    Signed = aggRes.Signed,
+                    Name = aggRes.Name,
+                    ErrName = 0,
+                    TypeSlot = aggRes.TypeSlot,
+                    UnitDimSlot = aggRes.UnitDimSlot,
+                    InnerKind = aggRes.Kind,
+                    Flags = 0,
+                };
+            }
+            return DtypUnknownTy();
+        }
+        default: {
+            return DtypUnknownTy();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. Statement & Function Type Checker
+// ---------------------------------------------------------------------------
+bool DtypTargetIsGhostColumn(
+    u32 targetSlot,
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in DtypLocals locals,
+    Text text,
+) {
+    if (!exprs.TryGetAt(targetSlot, out var te)) {
+        return false;
+    }
+    if (te.Tag != ExprsTag.Field) {
+        return false;
+    }
+
+    // Check base expression: either Cursor local or `region[id]` IndexExpr
+    TextId regName = 0;
+    if (exprs.TryGetAt(te.BaseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Ident) {
+            u32 locIdx = DtypFindLocalIdx(locals, be.Sym);
+            if (locIdx != u32.MaxValue) {
+                if (locals.TryGetAt(locIdx, out var loc)) {
+                    if ((loc.Flags & 2) != 0) {
+                        return true;
+                    }
+                    if (loc.Kind == 15) {
+                        regName = loc.TypeName;
+                    }
+                }
+            }
+        } else if (be.Tag == ExprsTag.IndexExpr) {
+            if (exprs.TryGetAt(be.LhsExpr, out var re)) {
+                if (re.Tag == ExprsTag.Ident) {
+                    u32 locIdx = DtypFindLocalIdx(locals, re.Sym);
+                    if (locIdx != u32.MaxValue) {
+                        if (locals.TryGetAt(locIdx, out var loc)) {
+                            if (loc.Kind == 14) {
+                                regName = loc.TypeName;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (regName != 0) {
+        u32 rDecl = DtypFindRegionDecl(decls, text, regName);
+        if (rDecl != u32.MaxValue) {
+            if (decls.TryGetAt(rDecl, out var rd)) {
+                u32 mSlot = DtypFindMemberInChain(
+                    decls,
+                    members,
+                    text,
+                    rd.MemberFirst,
+                    te.FieldName,
+                    0,
+                );
+
+                if (mSlot != u32.MaxValue) {
+                    if (members.TryGetAt(mSlot, out var m)) {
+                        return (m.MemberFlags & 2) != 0;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+DtypTy DtypGetFnRetTy(in DtypFnRetBox retBox) {
+    if (retBox.TryGetAt(0, out var r)) {
+        return DtypTy {
+            Kind = r.Kind,
+            Bits = r.Bits,
+            Signed = r.Signed,
+            Name = r.Name,
+            ErrName = r.ErrName,
+            TypeSlot = r.TypeSlot,
+            UnitDimSlot = r.UnitDimSlot,
+            InnerKind = r.InnerKind,
+            Flags = r.Flags,
+        };
+    }
+    return DtypVoidTy();
+}
+
+void DtypSetFnRetTy(DtypFnRetBox retBox, DtypTy ty) {
+    if (retBox.TryGetAt(0, out var r)) {
+        r.Kind = ty.Kind;
+        r.Bits = ty.Bits;
+        r.Signed = ty.Signed;
+        r.Name = ty.Name;
+        r.ErrName = ty.ErrName;
+        r.TypeSlot = ty.TypeSlot;
+        r.UnitDimSlot = ty.UnitDimSlot;
+        r.InnerKind = ty.InnerKind;
+        r.Flags = ty.Flags;
+    }
+}
+
+void DtypCheckStmt(
+    u32 stmtSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    in DtypFnRetBox retBox,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (stmtSlot == u32.MaxValue || depth >= 64) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            bool isConstLocal = ((s.StmtFlags & 1) != 0);
+            bool isGhostLocal = ((s.StmtFlags & 2) != 0);
+            if (s.TypeSlot != u32.MaxValue) {
+                DtypValidateGenericTypeInst(
+                    decls,
+                    typeNodes,
+                    consts,
+                    gparams,
+                    text,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
