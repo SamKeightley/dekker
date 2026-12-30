@@ -5340,6 +5340,386 @@ BchkVal BchkCheckCallExpr(
             AddU32(depth, 1),
         );
 
+        return BchkCheckMethodCall(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            baseSlot,
+            recvVal,
+            methStr,
+            argFirst,
+            line,
+            depth,
+        );
+    }
+
+    if (ce.Tag != ExprsTag.Ident) {
+        return BchkMakeUnknownVal();
+    }
+
+    str cname = text.Get(ce.Sym);
+
+    // 1. `columnar_new[T]()` — growable allocation forbidden in `@isr` (`DK-E339`)!
+    if (StrEq(cname, "columnar_new")) {
+        u32 isIsr = 0;
+        u32 profKind = 0;
+        u32 sDepth = 1;
+        if (ctx.TryGetAt(0, out var c)) {
+            c.CurFnHasAlloc = 1;
+            isIsr = c.CurFnIsr;
+            profKind = c.ProfileKind;
+            sDepth = c.ScopeDepth;
+        }
+        if (isIsr == 1) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E339",
+                "E_ISR_ALLOC",
+                line,
+                "`@isr` interrupt handler cannot call `columnar_new` (growable allocation forbidden in ISR)",
+                "forbid growable allocation inside `@isr(...)` interrupt handlers; use fixed caller-provided slabs",
+                "replace `columnar_new` with a fixed-capacity caller-provided buffer",
+            );
+        } else if (profKind == 3) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E338",
+                "E_PROFILE",
+                line,
+                "`@profile(freestanding)` forbids growable `columnar_new` allocation",
+                "use fixed-capacity slabs under `@profile(freestanding)`",
+                "use `columnar_fixed` instead",
+            );
+        }
+
+        u32 elemTy = 0;
+        if (ce.TypeSlot != u32.MaxValue) {
+            elemTy = BchkResolveTypeNode(
+                typeNodes,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                variants,
+                aliases,
+                text,
+                ce.TypeSlot,
+                0,
+            );
+        } else if (BchkTyKind(tyPool, expTy) == 9) {
+            elemTy = BchkTyInner(tyPool, expTy);
+        }
+        u32 colTy = BchkAddType(tyPool, 9, 0, text.Intern("Columnar"), 0, 0, 0, elemTy, 0, 0, 0);
+        BchkVal cv = BchkMakeRval(colTy, 0);
+        cv.LocalOwnerDepth = sDepth;
+        cv.OriginKind = 2;
+        cv.OriginDepth = sDepth;
+        return cv;
+    }
+
+    // 2. Fixed local container constructors (`columnar_fixed`, `spsc_new`, `ring_new`, `pool`, `topology_new`)
+    if (
+        StrEq(cname, "columnar_fixed")
+        || StrEq(cname, "spsc_new")
+        || StrEq(cname, "ring_new")
+        || StrEq(cname, "pool")
+        || StrEq(cname, "topology_new")
+        || StrEq(cname, "sealed_pool")
+    ) {
+        u32 sDepth = 1;
+        if (ctx.TryGetAt(0, out var cp)) {
+            sDepth = cp.ScopeDepth;
+        }
+        BchkVal pv = BchkMakeRval(expTy, 0);
+        pv.LocalOwnerDepth = sDepth;
+        pv.OriginKind = 2;
+        pv.OriginDepth = sDepth;
+        return pv;
+    }
+
+    // 3. `Link(...)` direct constructor is ALWAYS a link forge (`DK-E328`)
+    if (StrEq(cname, "Link")) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "unforgeable `Link[T @G]` cannot be constructed directly; mint from a `topology` pool",
+            "mint `Link[T @G]` handles exclusively from a `topology` pool",
+            "replace `Link(...)` with `pool.mint(...)`",
+        );
+
+        return BchkMakeUnknownVal();
+    }
+
+    // 4. `secret_eq(a, b)` -> constant-time comparison returning NON-secret `bool`!
+    if (StrEq(cname, "secret_eq")) {
+        u32 curA = argFirst;
+        u32 guard = 0;
+        while (curA != u32.MaxValue && guard < 8) {
+            if (args.TryGetAt(curA, out var al)) {
+                BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+
+                curA = al.NextArg;
+            } else {
+                break;
+            }
+            guard = AddU32(guard, 1);
+        }
+        u32 bTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, 0);
+        return BchkMakeRval(bTy, 0);
+    }
+
+    // 5. Numeric cast calls (`usize(x)`, `u64(x)`, `f32(x)`, etc.)
+    u32 castInt = BchkIntKindFromName(cname);
+    if (castInt != 0 || StrEq(cname, "f32") || StrEq(cname, "f64")) {
+        u32 isSec = 0;
+        if (argFirst != u32.MaxValue) {
+            if (args.TryGetAt(argFirst, out var al)) {
+                BchkVal av = BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+
+                isSec = av.IsSecret;
+                if (BchkTyKind(tyPool, av.TyIdx) == 11) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E328",
+                        "E_LINK_FORGE",
+                        line,
+                        "unforgeable `Link[T @G]` cannot be cast to a number",
+                        "do not coerce `Link[T @G]` to integers",
+                        "remove integer cast on `Link`",
+                    );
+                }
+            }
+        }
+
+        if (castInt != 0) {
+            u32 iTy = BchkAddType(tyPool, 3, castInt, ce.Sym, 0, 0, 0, 0, 0, 0, isSec);
+            return BchkMakeRval(iTy, isSec);
+        }
+        u32 bits = 32;
+        if (StrEq(cname, "f64")) {
+            bits = 64;
+        }
+        u32 fTy = BchkAddType(tyPool, 4, bits, ce.Sym, 0, 0, 0, 0, 0, 0, isSec);
+        return BchkMakeRval(fTy, isSec);
+    }
+
+    // 6. Declared user function
+    u32 fnIdx = BchkFindFn(fns, text, cname);
+    if (fnIdx != u32.MaxValue) {
+        return BchkCheckUserFnCall(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            fnIdx,
+            argFirst,
+            line,
+            depth,
+        );
+    }
+
+    // 7. Schema constructor (`PacketHeader(@version ..., ...)`)
+    u32 scIdx = BchkFindSchema(schemas, text, cname);
+    if (scIdx != u32.MaxValue) {
+        u32 combO = 0;
+        u32 combD = 0;
+        u32 curA = argFirst;
+        u32 guard = 0;
+        while (curA != u32.MaxValue && guard < 64) {
+            if (args.TryGetAt(curA, out var al)) {
+                u32 fExpTy = 0;
+                str lbl = text.Get(al.FieldName);
+                if (StrLen(lbl) > 0) {
+                    u32 fSlot = BchkFindSchemaField(schemas, sfields, text, scIdx, lbl);
+                    if (fSlot != u32.MaxValue) {
+                        if (sfields.TryGetAt(fSlot, out var sf)) {
+                            fExpTy = sf.TyIdx;
+                        }
+                    }
+                }
+                BchkVal av = BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    fExpTy,
+                    AddU32(depth, 1),
+                );
+
+                if (BchkTyCap(tyPool, fExpTy) == 1) {
+                    BchkConsumeExprIfAffine(exprs, ctx, locals, text, al.ExprSlot, true);
+                } else {
+                    BchkConsumeExprIfAffine(exprs, ctx, locals, text, al.ExprSlot, false);
+                }
+                BchkVerifyAssignable(
+                    units,
+                    tyPool,
+                    schemas,
+                    sfields,
+                    ctx,
+                    text,
+                    diags,
+                    fExpTy,
+                    av,
+                    line,
+                    0,
+                );
+
+                if (av.LocalOwnerDepth > 0) {
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
