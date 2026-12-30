@@ -8,14 +8,18 @@
 namespace Dekker1.App;
 
 using Dekker1.Ast;
+using Dekker1.BckCheck;
 using Dekker1.BckLexer;
 using Dekker1.BckParser;
 using Dekker1.C23;
 using Dekker1.Diag;
 using Dekker1.Dir;
+using Dekker1.DirEffects;
+using Dekker1.Dmeta;
 using Dekker1.Doc;
 using Dekker1.Fmt;
 using Dekker1.Lexer;
+using Dekker1.Manifest;
 using Dekker1.Parser;
 using Dekker1.Smt;
 using Dekker1.Token;
@@ -33,10 +37,48 @@ bool WriteOutputFile(str path, str content) {
     return FsWriteFile(path, content);
 }
 
-// Capability-gated raw binary writer for Tier 1 PE32+/ELF64 native executables
+// Capability-gated raw binary writer for Tier 1 PE32+/ELF64 & DKMETA01 artifacts
 [Capability(Fs)]
 bool WriteBinaryFile(str path, Arena buf) {
     return FsWriteArena(path, buf);
+}
+
+u8 AppToLowerAscii(u8 ch) {
+    if (ch >= 65 && ch <= 90) {
+        return ch + 32;
+    }
+    return ch;
+}
+
+bool AppPathEndsWithCi(str path, str suffix) {
+    u32 pLen = StrLen(path);
+    u32 sLen = StrLen(suffix);
+    if (sLen == 0 || pLen < sLen) {
+        return false;
+    }
+    u32 start = SubU32(pLen, sLen);
+    u32 i = 0;
+    while (i < sLen) {
+        u8 a = AppToLowerAscii(StrByteAt(path, AddU32(start, i)));
+        u8 b = AppToLowerAscii(StrByteAt(suffix, i));
+        if (a != b) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool PathEndsWithBck(str path) {
+    return AppPathEndsWithCi(path, ".bck");
+}
+
+bool AppPathEndsWithDmeta(str path) {
+    return AppPathEndsWithCi(path, ".dmeta");
+}
+
+bool AppPathEndsWithToml(str path) {
+    return AppPathEndsWithCi(path, ".toml");
 }
 
 void ExtractDirPrefix(str filePath, Arena dirBuf) {
@@ -64,27 +106,258 @@ void ExtractDirPrefix(str filePath, Arena dirBuf) {
     }
 }
 
-u32 FindModulesArrayStart(str toml) {
-    u32 len = StrLen(toml);
+void AppJoinPath(str baseDir, str relPath, Arena outBuf) {
+    outBuf.Reset();
+    u32 bLen = StrLen(baseDir);
+    if (bLen > 0) {
+        outBuf.AppendStr(baseDir);
+        u8 last = StrByteAt(baseDir, SubU32(bLen, 1));
+        if (last != 47 && last != 92) {
+            outBuf.AppendByte(47);
+        }
+    }
+    outBuf.AppendStr(relPath);
+}
+
+void AppPushLenPrefixedStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes + 4 < 2_097_152) {
+        dst.AppendByte((n & 255).ClampTo<u8>());
+        dst.AppendByte(((n >> 8) & 255).ClampTo<u8>());
+        dst.AppendByte(((n >> 16) & 255).ClampTo<u8>());
+        dst.AppendByte(((n >> 24) & 255).ClampTo<u8>());
+    }
     u32 i = 0;
-    while (AddU32(i, 7) < len) {
-        if (
-            StrByteAt(toml, i) == 109
-            && StrByteAt(toml, AddU32(i, 1)) == 111
-            && StrByteAt(toml, AddU32(i, 2)) == 100
-            && StrByteAt(toml, AddU32(i, 3)) == 117
-            && StrByteAt(toml, AddU32(i, 4)) == 108
-            && StrByteAt(toml, AddU32(i, 5)) == 101
-            && StrByteAt(toml, AddU32(i, 6)) == 115
-        ) {
-            u32 j = AddU32(i, 7);
-            while (j < len && StrByteAt(toml, j) != 91) {
-                if (j < u32.MaxValue) {
-                    j += 1;
+    while (i < n && dst.UsedBytes + 1 < 2_097_152) {
+        dst.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+void AppPushLenPrefixedArena(Arena dst, in Arena src) {
+    u32 n = src.UsedBytes;
+    if (dst.UsedBytes + 4 < 2_097_152) {
+        dst.AppendByte((n & 255).ClampTo<u8>());
+        dst.AppendByte(((n >> 8) & 255).ClampTo<u8>());
+        dst.AppendByte(((n >> 16) & 255).ClampTo<u8>());
+        dst.AppendByte(((n >> 24) & 255).ClampTo<u8>());
+    }
+    u32 i = 0;
+    while (i < n && dst.UsedBytes + 1 < 2_097_152) {
+        dst.AppendByte(src.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+}
+
+u32 AppComputeDmetaFlags(u32 det, u32 ct, u32 noDyn, in Text text, TextId profSym) {
+    u32 fl = 0;
+    if (det != 0) {
+        fl = fl | 1;
+    }
+    if (ct != 0) {
+        fl = fl | 2;
+    }
+    if (noDyn != 0) {
+        fl = fl | 4;
+    }
+    if (profSym != 0) {
+        str p = text.Get(profSym);
+        if (StrEq(p, "freestanding")) {
+            fl = fl | 16;
+        } else if (StrEq(p, "systems")) {
+            fl = fl | 32;
+        } else if (StrEq(p, "app")) {
+            fl = fl | 48;
+        } else if (StrEq(p, "script")) {
+            fl = fl | 64;
+        }
+    }
+    return fl;
+}
+
+u32 AppCountLiveReachable(in DeffReachable reachable) {
+    u32 count = 0;
+    u32 i = 0;
+    while (i < reachable.LiveCount) {
+        if (reachable.TryGetAt(i, out var r)) {
+            if (r.IsLive != 0) {
+                count = AddU32(count, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return count;
+}
+
+void EmitRenderedDiags(in Diagnostics diags, in Text text, str filePath, str src, u32 diagFormat) {
+    using var diagBuf = Arena.Scratch(512.KB);
+    if (diagFormat == 1) {
+        RenderDiagsJson(diags, text, filePath, diagBuf);
+        PrintStr(diagBuf.AsStr());
+        return;
+    }
+    if (diagFormat == 2) {
+        RenderDiagsAgentJsonl(diags, text, filePath, diagBuf);
+        if (diagBuf.UsedBytes > 0) {
+            PrintStr(diagBuf.AsStr());
+        }
+        return;
+    }
+    if (diags.LiveCount > 0) {
+        RenderDiagsHuman(diags, text, filePath, src, diagBuf);
+        PrintStr(diagBuf.AsStr());
+    }
+}
+
+bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
+    if (unknownCount > 0 || parseErrors > 0) {
+        PrintStr("[ERROR] Lex/parse failed");
+        PrintU64("Unknown tokens", unknownCount);
+        PrintU64("Parse errors", parseErrors);
+        return true;
+    }
+    return false;
+}
+
+void AppRegisterModUsings(
+    in Decls decls,
+    u32 startDecl,
+    u32 modIdx,
+    TextId modNsSym,
+    MfstModNamespaces modNs,
+    MfstUsingEdges edges,
+) {
+    if (modNs.LiveCount < 256) {
+        var nid = modNs.Spawn();
+        if (modNs.TryGet(nid, out var mn)) {
+            mn.ModIdx = modIdx;
+            mn.Namespace = modNsSym;
+        }
+    }
+    u32 di = startDecl;
+    while (di < decls.LiveCount && edges.LiveCount < 1_024) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.UsingDecl) {
+                var eid = edges.Spawn();
+                if (edges.TryGet(eid, out var ue)) {
+                    ue.FromModIdx = modIdx;
+                    ue.TargetNs = d.Target;
+                    if (ue.TargetNs == 0) {
+                        ue.TargetNs = d.Name;
+                    }
+                    ue.Line = d.Line;
                 }
             }
-            if (j < len) {
-                return AddU32(j, 1);
+        }
+        di = AddU32(di, 1);
+    }
+}
+
+[Capability(Fs)]
+u32 AppLoadAndVerifyDep(
+    str callerDir,
+    in MfstPackage callerPkg,
+    in MfstDeps callerDeps,
+    u32 depSlot,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    MfstModNamespaces modNs,
+    MfstUsingEdges edges,
+    Diagnostics pkgDiags,
+) {
+    if (!callerDeps.TryGetAt(depSlot, out var dep)) {
+        return 1;
+    }
+    str depName = text.Get(dep.Name);
+    str depRelPath = text.Get(dep.Path);
+    u32 depLine = dep.Line;
+    if (depLine == 0) {
+        depLine = 1;
+    }
+    if (StrLen(depRelPath) == 0) {
+        if (pkgDiags.LiveCount < 256) {
+            EmitDiag(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                1,
+                0,
+                1,
+                "dependency entry is missing a local `path`",
+                "specify `path = \"...\"` for the local dependency",
+                "add `path = \"...\"` to the dependency entry",
+            );
+        }
+
+        return 1;
+    }
+
+    using var depRootBuf = Arena.Scratch(4.KB);
+    AppJoinPath(callerDir, depRelPath, depRootBuf);
+
+    // 1. Direct `.dmeta` binary dependency
+    if (AppPathEndsWithDmeta(depRootBuf.AsStr())) {
+        using var dmetaBuf = Arena.Scratch(1.MB);
+        if (!ReadSourceFile(depRootBuf.AsStr(), dmetaBuf)) {
+            if (pkgDiags.LiveCount < 256) {
+                EmitDiag(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "dependency",
+                    depLine,
+                    1,
+                    0,
+                    1,
+                    "failed to read dependency `.dmeta` file",
+                    "check the dependency `path` in `dekker.toml`",
+                    "fix the dependency `.dmeta` path",
+                );
+            }
+
+            return 1;
+        }
+        using var d32 = Arena.Scratch(1.KB);
+        using var hexBuf = Arena.Scratch(1.KB);
+        using var bckiBuf = Arena.Scratch(64.KB);
+        DmtaSha256Arena(dmetaBuf, dmetaBuf.UsedBytes, d32);
+        DmtaHexDigest(d32, hexBuf);
+        var summary = DmtaDecodeBinary(dmetaBuf, text, bckiBuf);
+        if (summary.Ok == 0) {
+            if (pkgDiags.LiveCount < 256) {
+                EmitDiag(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "dependency",
+                    depLine,
+                    1,
+                    0,
+                    1,
+                    "failed to decode dependency `.dmeta` artifact (corrupt or invalid format)",
+                    "rebuild the dependency `.dmeta` artifact",
+                    "regenerate the `.dmeta` file",
+                );
+            }
+
+            return 1;
+        }
+        if (modNs.LiveCount < 256 && summary.Namespace != 0) {
+            var nid = modNs.Spawn();
+            if (modNs.TryGet(nid, out var mn)) {
+                mn.ModIdx = nid.Slot;
+                mn.Namespace = summary.Namespace;
             }
         }
         if (i < u32.MaxValue) {
