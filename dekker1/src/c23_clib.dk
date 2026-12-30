@@ -1531,6 +1531,386 @@ void C23lWalkReachExpr(
                 e.JoinTarget,
                 nextD,
             );
+
+            joinReg = C23lResolveExprRegionIdx(exprs, regs, binds, bindCur, text, e.JoinTarget, 0);
+        }
+
+        if (e.WhereBody != u32.MaxValue) {
+            u32 qMark = C23lCurGet(bindCur);
+            C23lPushLocalBind(binds, bindCur, e.WhereParam, srcReg, 1);
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                e.WhereBody,
+                nextD,
+            );
+
+            C23lCurSet(bindCur, qMark);
+        }
+        if (e.JoinPred != u32.MaxValue) {
+            u32 jMark = C23lCurGet(bindCur);
+            C23lPushLocalBind(binds, bindCur, e.JoinParamL, srcReg, 1);
+            C23lPushLocalBind(binds, bindCur, e.JoinParamR, joinReg, 1);
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                e.JoinPred,
+                nextD,
+            );
+
+            C23lCurSet(bindCur, jMark);
+        }
+        if (e.AggBody != u32.MaxValue) {
+            u32 aMark = C23lCurGet(bindCur);
+            C23lPushLocalBind(binds, bindCur, e.AggParam, srcReg, 1);
+            if (e.AggParamR != 0) {
+                C23lPushLocalBind(binds, bindCur, e.AggParamR, joinReg, 1);
+            }
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                e.AggBody,
+                nextD,
+            );
+
+            C23lCurSet(bindCur, aMark);
+        }
+    } else if (e.Tag == ExprsTag.Unary) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.RhsExpr,
+            nextD,
+        );
+    } else if (
+        e.Tag == ExprsTag.Binary
+        || e.Tag == ExprsTag.IndexExpr
+        || e.Tag == ExprsTag.TryFallbackExpr
+    ) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.LhsExpr,
+            nextD,
+        );
+
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.RhsExpr,
+            nextD,
+        );
+    } else if (e.Tag == ExprsTag.BitSliceExpr) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.LhsExpr,
+            nextD,
+        );
+
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.RhsExpr,
+            nextD,
+        );
+
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.InnerExpr,
+            nextD,
+        );
+    } else if (e.Tag == ExprsTag.NumericConversion) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.ConversionSource,
+            nextD,
+        );
+    } else if (
+        e.Tag == ExprsTag.OkVal
+        || e.Tag == ExprsTag.ErrVal
+        || e.Tag == ExprsTag.TryOp
+        || e.Tag == ExprsTag.MoveExpr
+    ) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.InnerExpr,
+            nextD,
+        );
+    } else if (e.Tag == ExprsTag.IsPat) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.ScrutineeExpr,
+            nextD,
+        );
+
+        if (e.PatKind == 4 && e.BindVar != 0) {
+            u32 cReg = C23lResolveExprCursorRegionIdx(
+                exprs,
+                regs,
+                binds,
+                bindCur,
+                text,
+                e.ScrutineeExpr,
+                0,
+            );
+
+            if (cReg != u32.MaxValue) {
+                C23lPushLocalBind(binds, bindCur, e.BindVar, cReg, 1);
+            }
+        }
+    } else if (e.Tag == ExprsTag.StructLit || e.Tag == ExprsTag.AnonStructLit) {
+        u32 curF = e.FieldFirst;
+        u32 fGuard = 0;
+        while (curF != u32.MaxValue && fGuard < 256) {
+            if (!args.TryGetAt(curF, out var fl)) {
+                break;
+            }
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                fl.ExprSlot,
+                nextD,
+            );
+
+            curF = fl.NextArg;
+            fGuard = AddU32(fGuard, 1);
+        }
+    } else if (e.Tag == ExprsTag.InterpStr) {
+        u32 curI = e.ArgFirst;
+        u32 iGuard = 0;
+        while (curI != u32.MaxValue && iGuard < 128) {
+            if (!args.TryGetAt(curI, out var il)) {
+                break;
+            }
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                il.ExprSlot,
+                nextD,
+            );
+
+            curI = il.NextArg;
+            iGuard = AddU32(iGuard, 1);
+        }
+    } else if (e.Tag == ExprsTag.SwitchExpr || e.Tag == ExprsTag.MatchExpr) {
+        C23lWalkReachExpr(
+            decls,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            regs,
+            cols,
+            binds,
+            bindCur,
+            fnHasSchema,
+            text,
+            e.ScrutineeExpr,
+            nextD,
+        );
+
+        u32 curArm = e.ArgFirst;
+        u32 armGuard = 0;
+        while (curArm != u32.MaxValue && armGuard < 256) {
+            if (!arms.TryGetAt(curArm, out var arm)) {
+                break;
+            }
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                arm.PatExpr,
+                nextD,
+            );
+
+            C23lWalkReachExpr(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                arm.BodyFirst,
+                nextD,
+            );
+
+            curArm = arm.NextArm;
+            armGuard = AddU32(armGuard, 1);
+        }
+    } else if (e.Tag == ExprsTag.LambdaExpr) {
+        if ((e.ExprFlags & 1) != 0) {
+            C23lWalkReachStmtList(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
 pub void C23lComputeReachableCols(
     in Decls decls,
     in Params params,
