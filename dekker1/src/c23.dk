@@ -23557,3 +23557,383 @@ void C23fEmitAssignStmt(
             monoSpecs,
             provenElide,
             vars,
+            hoisted,
+            tenv,
+            st,
+            s.TargetExpr,
+            text,
+            lhsBuf,
+        );
+
+        C23fEmitCompoundRhs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            s.AssignOp,
+            lhsBuf.AsStr(),
+            tgtInf.DkType,
+            s.ValueExpr,
+            text,
+            outBuf,
+        );
+    }
+
+    C23hEmitLn(outBuf, ";");
+    C23fEmitEphemArenaCleanup(hoisted, hMark, indent, text, outBuf);
+}
+
+void C23fEmitBlockWithCleanup(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 bodyFirst,
+    u32 innerDepth,
+    u32 innerIndent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    C23fEmitStmtList(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        defers,
+        loops,
+        snaps,
+        hoisted,
+        tenv,
+        st,
+        bodyFirst,
+        innerDepth,
+        innerIndent,
+        text,
+        trampBuf,
+        outBuf,
+    );
+
+    if (!C23fStmtListEndsWithTerm(stmts, bodyFirst)) {
+        C23fEmitCleanupAll(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            defers,
+            loops,
+            snaps,
+            hoisted,
+            tenv,
+            st,
+            innerDepth,
+            innerIndent,
+            false,
+            text,
+            trampBuf,
+            outBuf,
+        );
+    }
+
+    C23fDeactivateVarsFrom(vars, innerDepth);
+    C23fDeactivateDefersFrom(defers, innerDepth);
+    C23fDeactivateSnapshotsFrom(snaps, innerDepth);
+}
+
+void C23fEmitIfStmt(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 stmtSlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+
+    // 1. `comptime if (cond)` -> evaluate at compile time & prune dead branch
+    if ((s.StmtFlags & 4) != 0) {
+        if (C23hEvalComptimeCond(exprs, consts, text, s.CondExpr) != 0) {
+            C23fEmitStmtList(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                s.ThenFirst,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        } else if (s.ElseFirst != u32.MaxValue) {
+            C23fEmitStmtList(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                s.ElseFirst,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+
+        return;
+    }
+
+    // 2. `if ([!]r.TryGet(id, out var e))` / `TryGetAt`
+    bool negTryGet = false;
+    u32 tgExpr = s.CondExpr;
+    if (exprs.TryGetAt(tgExpr, out var c0)) {
+        if (c0.Tag == ExprsTag.Unary) {
+            if (c0.OpKind == TokenKind.Bang) {
+                negTryGet = true;
+                tgExpr = c0.RhsExpr;
+            }
+        }
+    }
+    if (exprs.TryGetAt(tgExpr, out var tgCall)) {
+        if (tgCall.Tag == ExprsTag.Call) {
+            if (tgCall.ArgCount == 2) {
+                if (exprs.TryGetAt(tgCall.CalleeExpr, out var tgCal)) {
+                    if (tgCal.Tag == ExprsTag.Field) {
+                        str mName = text.Get(tgCal.FieldName);
+                        if ((StrEq(mName, "TryGet") || StrEq(mName, "TryGetAt"))) {
+                            if (exprs.TryGetAt(tgCal.BaseExpr, out var rb)) {
+                                if (rb.Tag == ExprsTag.Ident) {
+                                    u32 rvSlot = C23fFindActiveVar(vars, rb.Sym);
+                                    if (rvSlot != u32.MaxValue) {
+                                        if (vars.TryGetAt(rvSlot, out var rv)) {
+                                            if (rv.Kind == 2 || rv.Kind == 3 || rv.Kind == 20) {
+                                                u32 idArg = GetArgExprAt(args, tgCall.ArgFirst, 0);
+                                                u32 outArg = GetArgExprAt(args, tgCall.ArgFirst, 1);
+                                                if (exprs.TryGetAt(outArg, out var ov)) {
+                                                    if ((ov.Tag == ExprsTag.OutVar || ov.Tag == ExprsTag.Ident)) {
+                                                        u32 hMarkTg = hoisted.LiveCount;
+                                                        C23fHoistExpr(
+                                                            decls,
+                                                            params,
+                                                            members,
+                                                            args,
+                                                            arms,
+                                                            stmts,
+                                                            exprs,
+                                                            attrs,
+                                                            typeNodes,
+                                                            consts,
+                                                            aliases,
+                                                            reachCols,
+                                                            monoSpecs,
+                                                            provenElide,
+                                                            vars,
+                                                            defers,
+                                                            loops,
+                                                            snaps,
+                                                            hoisted,
+                                                            tenv,
+                                                            st,
+                                                            idArg,
+                                                            0,
+                                                            u32.MaxValue,
+                                                            depth,
+                                                            indent,
+                                                            text,
+                                                            trampBuf,
+                                                            outBuf,
+                                                        );
+
+                                                        TextId slVar = C23fMakeTmpSym(
+                                                            st,
+                                                            text,
+                                                            "dk_sl_",
+                                                        );
+
+                                                        C23hEmitIndent(outBuf, indent);
+                                                        C23hPushStr(outBuf, "uint32_t ");
+                                                        C23hPushStr(outBuf, text.Get(slVar));
+                                                        C23hEmitLn(outBuf, " = 0u;");
+                                                        C23hEmitIndent(outBuf, indent);
+                                                        C23hPushStr(outBuf, "if (");
+                                                        if (negTryGet) {
+                                                            C23hPushByte(outBuf, 33);
+                                                        }
+                                                        if (StrEq(mName, "TryGetAt")) {
+                                                            C23hPushStr(
+                                                                outBuf,
+                                                                "dk_region_try_get_slot(",
+                                                            );
+                                                        } else {
+                                                            C23hPushStr(
+                                                                outBuf,
+                                                                "dk_region_try_get(",
+                                                            );
+                                                        }
+
+                                                        C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+                                                        C23hPushStr(outBuf, ", ");
+                                                        if (StrEq(mName, "TryGetAt")) {
+                                                            C23hPushStr(outBuf, "(uint32_t)(");
+                                                            C23fEmitExpr(
+                                                                decls,
+                                                                params,
+                                                                members,
+                                                                args,
+                                                                arms,
+                                                                exprs,
+                                                                attrs,
+                                                                typeNodes,
+                                                                consts,
+                                                                aliases,
+                                                                reachCols,
+                                                                monoSpecs,
+                                                                provenElide,
+                                                                vars,
+                                                                hoisted,
+                                                                tenv,
+                                                                st,
+                                                                idArg,
+                                                                text,
+                                                                outBuf,
+                                                            );
+
+                                                            C23hPushByte(outBuf, 41);
+                                                        } else {
+                                                            C23fEmitExpr(
+                                                                decls,
+                                                                params,
+                                                                members,
+                                                                args,
+                                                                arms,
+                                                                exprs,
+                                                                attrs,
+                                                                typeNodes,
+                                                                consts,
+                                                                aliases,
+                                                                reachCols,
+                                                                monoSpecs,
+                                                                provenElide,
+                                                                vars,
+                                                                hoisted,
+                                                                tenv,
+                                                                st,
+                                                                idArg,
+                                                                text,
+                                                                outBuf,
+                                                            );
+                                                        }
+
+                                                        C23hPushStr(outBuf, ", &");
+                                                        C23hPushStr(outBuf, text.Get(slVar));
+                                                        C23hEmitLn(outBuf, ")) {");
+                                                        u32 rIsPtr = 0;
