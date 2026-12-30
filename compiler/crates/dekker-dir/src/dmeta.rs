@@ -363,3 +363,336 @@ fn collect_expr_callees(
         | Expr::OkVal(None) => {}
     }
 }
+
+fn compute_transitive_caps(
+    module: &Module,
+    dir: &DirModule,
+) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
+    let fn_names: BTreeSet<String> = module.functions.iter().map(|f| f.name.clone()).collect();
+    let mut fn_caps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut call_edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for f in &module.functions {
+        let mut caps = BTreeSet::new();
+        collect_attr_caps(&f.attrs, &mut caps);
+        if let Some(&idx) = dir.fn_index.get(&f.name) {
+            for c in &dir.functions[idx].capabilities {
+                let clean = strip_cap_prefix(c);
+                if !clean.is_empty() {
+                    caps.insert(clean.to_string());
+                }
+            }
+        }
+        if let Some(fmeta) = module.arena.bck_fn_meta.get(&f.name) {
+            for c in &fmeta.using_caps {
+                let clean = strip_cap_prefix(c);
+                if !clean.is_empty() {
+                    caps.insert(clean.to_string());
+                }
+            }
+        }
+        let mut callees = BTreeSet::new();
+        if let FnBody::Block(stmts) = &f.body {
+            crate::collect_stmt_builtin_capabilities(stmts, &module.arena, &mut caps);
+            collect_stmts_callees(&module.arena, stmts, &fn_names, &mut callees);
+        }
+        fn_caps.insert(f.name.clone(), caps);
+        call_edges.insert(f.name.clone(), callees);
+    }
+
+    loop {
+        let mut changed = false;
+        let snapshot = fn_caps.clone();
+        for (fname, callees) in &call_edges {
+            let entry = fn_caps.entry(fname.clone()).or_default();
+            for callee in callees {
+                if let Some(callee_caps) = snapshot.get(callee) {
+                    for c in callee_caps {
+                        if entry.insert(c.clone()) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut module_caps = BTreeSet::new();
+    for caps in fn_caps.values() {
+        module_caps.extend(caps.iter().cloned());
+    }
+    for lat in &module.lattices {
+        collect_attr_caps(&lat.attrs, &mut module_caps);
+        if let FnBody::Block(stmts) = &lat.body {
+            crate::collect_stmt_builtin_capabilities(stmts, &module.arena, &mut module_caps);
+        }
+    }
+    for imp in &module.implements {
+        collect_attr_caps(&imp.attrs, &mut module_caps);
+        for m in &imp.methods {
+            collect_attr_caps(&m.attrs, &mut module_caps);
+            if let FnBody::Block(stmts) = &m.body {
+                crate::collect_stmt_builtin_capabilities(stmts, &module.arena, &mut module_caps);
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        collect_attr_caps(&pipe.attrs, &mut module_caps);
+        crate::collect_stmt_builtin_capabilities(&pipe.steps, &module.arena, &mut module_caps);
+    }
+
+    (fn_caps, module_caps)
+}
+
+fn collect_fn_effects(f: &FnDecl, dir: &DirModule) -> BTreeSet<ColumnEffect> {
+    if let Some(&idx) = dir.fn_index.get(&f.name) {
+        let effs = &dir.functions[idx].inferred_effects;
+        if !effs.is_empty() {
+            return effs.clone();
+        }
+    }
+    let mut fallback = BTreeSet::new();
+    for clause in &f.effects {
+        for raw_target in &clause.targets {
+            let target = raw_target.trim();
+            if target.is_empty() {
+                continue;
+            }
+            let (region, column) = match target.split_once('.') {
+                Some((r, c)) => (r.trim().to_string(), c.trim().to_string()),
+                None => (target.to_string(), "*".to_string()),
+            };
+            match clause.kind {
+                EffectKind::Reads => {
+                    fallback.insert(ColumnEffect {
+                        region,
+                        column,
+                        access: ColumnAccess::Read,
+                    });
+                }
+                EffectKind::Writes => {
+                    fallback.insert(ColumnEffect {
+                        region,
+                        column,
+                        access: ColumnAccess::Write,
+                    });
+                }
+                EffectKind::MutatesLayout => {
+                    fallback.insert(ColumnEffect {
+                        region: region.clone(),
+                        column: "*".to_string(),
+                        access: ColumnAccess::Spawn,
+                    });
+                    fallback.insert(ColumnEffect {
+                        region,
+                        column: "*".to_string(),
+                        access: ColumnAccess::Destroy,
+                    });
+                }
+            }
+        }
+    }
+    fallback
+}
+
+fn effects_to_clauses(effects: &[ColumnEffect]) -> Vec<EffectClause> {
+    let mut reads = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    let mut layout = BTreeSet::new();
+    for eff in effects {
+        match eff.access {
+            ColumnAccess::Read => {
+                if eff.column == "*" {
+                    reads.insert(eff.region.clone());
+                } else {
+                    reads.insert(format!("{}.{}", eff.region, eff.column));
+                }
+            }
+            ColumnAccess::Write => {
+                if eff.column == "*" {
+                    writes.insert(eff.region.clone());
+                } else {
+                    writes.insert(format!("{}.{}", eff.region, eff.column));
+                }
+            }
+            ColumnAccess::Spawn | ColumnAccess::Destroy => {
+                layout.insert(eff.region.clone());
+            }
+        }
+    }
+    let mut clauses = Vec::new();
+    if !reads.is_empty() {
+        clauses.push(EffectClause {
+            kind: EffectKind::Reads,
+            targets: reads.into_iter().collect(),
+            span: Span::default(),
+        });
+    }
+    if !writes.is_empty() {
+        clauses.push(EffectClause {
+            kind: EffectKind::Writes,
+            targets: writes.into_iter().collect(),
+            span: Span::default(),
+        });
+    }
+    if !layout.is_empty() {
+        clauses.push(EffectClause {
+            kind: EffectKind::MutatesLayout,
+            targets: layout.into_iter().collect(),
+            span: Span::default(),
+        });
+    }
+    clauses
+}
+
+// ============================================================================
+// Binary Serialization Helpers (Little-Endian, Deterministic)
+// ============================================================================
+
+fn write_u8(buf: &mut Vec<u8>, v: u8) {
+    buf.push(v);
+}
+
+fn write_bool(buf: &mut Vec<u8>, v: bool) {
+    buf.push(u8::from(v));
+}
+
+fn write_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_u64(buf: &mut Vec<u8>, v: u64) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_i64(buf: &mut Vec<u8>, v: i64) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_i128(buf: &mut Vec<u8>, v: i128) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_str(buf: &mut Vec<u8>, s: &str) {
+    write_u32(buf, s.len() as u32);
+    buf.extend_from_slice(s.as_bytes());
+}
+
+fn write_opt_str(buf: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        Some(v) => {
+            write_u8(buf, 1);
+            write_str(buf, v);
+        }
+        None => write_u8(buf, 0),
+    }
+}
+
+fn write_opt_u32(buf: &mut Vec<u8>, v: Option<u32>) {
+    match v {
+        Some(n) => {
+            write_u8(buf, 1);
+            write_u32(buf, n);
+        }
+        None => write_u8(buf, 0),
+    }
+}
+
+fn write_opt_u64(buf: &mut Vec<u8>, v: Option<u64>) {
+    match v {
+        Some(n) => {
+            write_u8(buf, 1);
+            write_u64(buf, n);
+        }
+        None => write_u8(buf, 0),
+    }
+}
+
+fn write_opt_i64(buf: &mut Vec<u8>, v: Option<i64>) {
+    match v {
+        Some(n) => {
+            write_u8(buf, 1);
+            write_i64(buf, n);
+        }
+        None => write_u8(buf, 0),
+    }
+}
+
+fn write_str_list(buf: &mut Vec<u8>, items: &[String]) {
+    write_u32(buf, items.len() as u32);
+    for s in items {
+        write_str(buf, s);
+    }
+}
+
+fn write_type_ref(buf: &mut Vec<u8>, ty: &TypeRef) {
+    write_str(buf, &ty.name);
+    write_opt_str(buf, ty.unit.as_deref());
+    write_bool(buf, ty.optional);
+    write_opt_str(buf, ty.refinement.as_deref());
+    match &ty.error_ty {
+        Some(err) => {
+            write_u8(buf, 1);
+            write_type_ref(buf, err);
+        }
+        None => write_u8(buf, 0),
+    }
+}
+
+fn write_param_mode(buf: &mut Vec<u8>, mode: ParamMode) {
+    let code = match mode {
+        ParamMode::Default => 0,
+        ParamMode::In => 1,
+        ParamMode::Ref => 2,
+        ParamMode::Out => 3,
+        ParamMode::Move => 4,
+    };
+    write_u8(buf, code);
+}
+
+fn write_contract_kind(buf: &mut Vec<u8>, kind: ContractKind) {
+    let code = match kind {
+        ContractKind::Requires => 0,
+        ContractKind::Ensures => 1,
+        ContractKind::Invariant => 2,
+        ContractKind::Decreases => 3,
+    };
+    write_u8(buf, code);
+}
+
+fn write_effect_kind(buf: &mut Vec<u8>, kind: EffectKind) {
+    let code = match kind {
+        EffectKind::Reads => 0,
+        EffectKind::Writes => 1,
+        EffectKind::MutatesLayout => 2,
+    };
+    write_u8(buf, code);
+}
+
+fn write_column_access(buf: &mut Vec<u8>, access: ColumnAccess) {
+    let code = match access {
+        ColumnAccess::Read => 0,
+        ColumnAccess::Write => 1,
+        ColumnAccess::Spawn => 2,
+        ColumnAccess::Destroy => 3,
+    };
+    write_u8(buf, code);
+}
+
+fn push_section(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
+    out.push(tag);
+    write_u32(out, payload.len() as u32);
+    out.extend_from_slice(payload);
+}
+
+// ============================================================================
+// Binary Deserialization Helpers (Fail-Closed)
+// ============================================================================
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
