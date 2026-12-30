@@ -862,6 +862,13 @@ fn solve_qf_bv_with_model(
     }
     let raw_formula = BvBool::And(asserts);
     let folded_formula = fold_bv_bool(&raw_formula);
+    if max_decisions >= 2 {
+        if let Some(fast_unsat) = try_fast_qf_bv_unsat(&folded_formula, max_decisions, deadline) {
+            if fast_unsat {
+                return (SmtAnswer::Unsat, None);
+            }
+        }
+    }
     blast_solve_bv_with_model(
         &folded_formula,
         &raw_formula,
