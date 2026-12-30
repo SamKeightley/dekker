@@ -8,10 +8,13 @@
 namespace Dekker1.App;
 
 using Dekker1.Ast;
+using Dekker1.Bcast;
+using Dekker1.BcastIr;
 using Dekker1.BckCheck;
 using Dekker1.BckLexer;
 using Dekker1.BckParser;
 using Dekker1.C23;
+using Dekker1.C23Clib;
 using Dekker1.C23Helpers;
 using Dekker1.CanonAst;
 using Dekker1.Diag;
@@ -21,6 +24,9 @@ using Dekker1.Dmeta;
 using Dekker1.Doc;
 using Dekker1.Fmt;
 using Dekker1.Lexer;
+using Dekker1.Lir;
+using Dekker1.LirIr;
+using Dekker1.LirVerify;
 using Dekker1.Manifest;
 using Dekker1.Parser;
 using Dekker1.Smt;
@@ -1787,6 +1793,44 @@ i32 AppProcessPackageEx(
         return 0;
     }
 
+    if (mode == 5 || mode == 6 || mode == 7 || mode == 8) {
+        u32 pkgBcastEmit = SubU32(mode, 4);
+        u32 pkgSyntax = 0;
+        if (pkgModSeen > 0 && mods.LiveCount > 0) {
+            if (mods.TryGetAt(0, out var m0)) {
+                if (PathEndsWithBck(text.Get(m0.Path))) {
+                    pkgSyntax = 1;
+                }
+            }
+        }
+        return AppRunBcastLirEmit(
+            manifestPath,
+            outPath,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            reachable,
+            pkg,
+            pkgSyntax,
+            libraryMode,
+            proveElide,
+            pkgBcastEmit,
+            proveJson,
+            lastNs,
+            text,
+            pkgDiags,
+        );
+    }
+
     if (mode == 2) {
         str pkgNameStr = "pkg";
         str pkgVerStr = "0.0.0";
@@ -2323,8 +2367,9 @@ void PrintCliUsage() {
     PrintStr("  dekker1 explain <code>");
     PrintStr("  dekker1 context <file.dk>");
     PrintStr("  dekker1 prove <file.dk|file.bck|dekker.toml> [--mode=dev|--mode=release] [--solver=builtin|--solver=auto] [--max-solver-ms <N>] [--out <dekker.proofs.json>] [--json]");
-    PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
-    PrintStr("  dekker1 build-pkg <dekker.toml> <out.c>");
+    PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta|--emit=bcast|--emit=bcast-bin|--emit=lir] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
+    PrintStr("  dekker1 build-pkg <dekker.toml> [--emit=c23|--emit=c-lib|--emit=bcast|--emit=bcast-bin|--emit=lir] <out>");
+    PrintStr("  dekker1 inspect <file.dk|file.bck|dekker.toml> [--bcast] [--lir] [--dyn] [--json] [--prove-elide|--release] [--emit=c-lib]");
     PrintStr("  dekker1 build-pe <file.dk> <out.exe>");
     PrintStr("  dekker1 build-elf <file.dk> <out>");
     PrintStr("  dekker1 fmt [--check] [--stdout] [--heal] [--convert=classic|clean] [--write] <file.dk|file.bck|dekker.toml|pkg_dir>...");
