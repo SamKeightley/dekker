@@ -9,6 +9,386 @@ namespace Dekker1.SmtSpec;
 
 using Dekker1.Ast;
 using Dekker1.DirEffects;
+using Dekker1.Dmeta;
+using Dekker1.SmtCore;
+using Dekker1.SmtSolver;
+using Dekker1.Token;
+
+// ============================================================================
+// Data Structures & Private Static Regions (globally unique `Sspc*` prefix)
+// ============================================================================
+struct SspcU64Opt {
+    u32 Valid;
+    u64 Val;
+}
+
+struct SspcMul128 {
+    u64 Hi;
+    u64 Lo;
+}
+
+// Normalized 53-bit software dyadic float: (-1)^Neg * Sig * 2^Exp
+// Zero has Neg = 0, Sig = 0, Exp = 0; nonzero has Sig in [2^52, 2^53 - 1].
+struct SspcDyadic {
+    u32 Valid;
+    u32 Neg;
+    u64 Sig;
+    i32 Exp;
+}
+
+// Outward-rounded real interval + rigorous upper-bounded rounding error
+// Prec: 0=f32, 1=f64, 2=f64x2
+struct SspcErrInterval {
+    u32 Valid;
+    u32 Prec;
+    SspcDyadic Lo;
+    SspcDyadic Hi;
+    SspcDyadic AbsErr;
+}
+
+struct SspcMaxUlpSpec {
+    u32 Present;
+    u32 Valid;
+    u32 Limit;
+    u32 AutoF64x2;
+    TextId ErrMsg;
+}
+
+struct SspcUlpRatio {
+    SmtcI128 Num;
+    SmtcI128 Den;
+}
+
+struct SspcUlpBlockRes {
+    u32 Valid;
+    u32 AlwaysReturns;
+    TextId ErrMsg;
+}
+
+struct SspcCallCount {
+    u32 TotalSites;
+    u32 Escaped;
+    u32 ConstSatisfied;
+    u32 HasWellFoundedConstCaller;
+}
+
+// Symbolic value for QF_BV equivalence & .bck verify checking
+// Kind: 0=bv, 1=bool, 2=unit, 3=region, 4=id, 5=intlit
+struct SspcEqVal {
+    u32 Valid;
+    u32 IsUnsupported;
+    u32 Kind;
+    TextId SmtExpr;
+    u32 Bits;
+    u32 IsSigned;
+    u32 HasConst;
+    i64 ConstVal;
+    u32 RegIdx;
+    TextId ErrMsg;
+}
+
+struct SspcEqBool {
+    u32 Valid;
+    u32 IsUnsupported;
+    TextId SmtExpr;
+    u32 HasConst;
+    u32 ConstVal;
+    TextId ErrMsg;
+}
+
+struct SspcEqFnOut {
+    u32 Valid;
+    u32 IsUnsupported;
+    TextId ErrMsg;
+    u32 HasRet;
+    SspcEqVal RetVal;
+    SspcEqBool Trapped;
+}
+
+struct SspcEqExecState {
+    u32 Valid;
+    u32 IsUnsupported;
+    TextId ErrMsg;
+    SspcEqBool Returned;
+    SspcEqBool Broken;
+    SspcEqBool Continued;
+    SspcEqBool Trapped;
+    u32 HasRetVal;
+    SspcEqVal RetVal;
+}
+
+struct SspcEqExprRes {
+    SspcEqVal Val;
+    SspcEqExecState St;
+}
+
+// Budget analysis SoA tables
+[Static]
+region SspcFnNode[8_192] {
+    u32 DeclSlot;
+    TextId Name;
+    TextId ImplTarget;
+    u64 FrameBytes;
+    u32 EdgeFirst;
+    u32 Color;
+    u32 InCycle;
+    u64 BestChainBytes;
+    u32 BestNextFn;
+    u64 OwnScratchBytes;
+    u64 BestScratchBytes;
+    u32 HasDynamicScratch;
+}
+
+[Static]
+region SspcCallEdge[32_768] {
+    u32 CalleeFnIdx;
+    u32 NextEdge;
+}
+
+[Static]
+region SspcDeclToFn[16_384] {
+    u32 FnIdx;
+}
+
+[Static]
+region SspcFnBucket[4_096] {
+    u32 HeadFn;
+}
+
+[Static]
+region SspcFnNextHash[8_192] {
+    u32 NextFn;
+}
+
+[Static]
+region SspcDfsStack[8_192] {
+    u32 FnIdx;
+    u32 CurEdge;
+}
+
+// WalkKind: 0=stmt chain, 1=expr, 2=restore live scratch
+[Static]
+region SspcWalkStack[4_096] {
+    u32 Kind;
+    u32 NodeIdx;
+    u64 SavedLive;
+}
+
+// MaxUlp interval analysis SoA tables
+[Static]
+region SspcUlpVars[256] {
+    TextId Name;
+    u32 HasLo;
+    u32 HasHi;
+    u32 Prec;
+    SspcDyadic Lo;
+    SspcDyadic Hi;
+    SspcDyadic AbsErr;
+}
+
+[Static]
+region SspcUlpCols[256] {
+    TextId RegName;
+    TextId ColName;
+    TextId SlotTag;
+    u32 HasLo;
+    u32 HasHi;
+    u32 Prec;
+    SspcDyadic Lo;
+    SspcDyadic Hi;
+    SspcDyadic AbsErr;
+}
+
+[Static]
+region SspcUlpRegs[64] {
+    TextId ParamName;
+    TextId RegTypeName;
+}
+
+[Static]
+region SspcUlpRetSites[64] {
+    SspcDyadic Lo;
+    SspcDyadic Hi;
+    SspcDyadic AbsErr;
+}
+
+// Compositional requires reconciliation tables
+[Static]
+region SspcReqFnInfo[8_192] {
+    u32 DeclSlot;
+    TextId Subject;
+    u32 TotalAstSites;
+    u32 Escaped;
+    u32 HasUnprovenReq;
+    u32 HasFailedVc;
+    u32 Counted;
+    u32 ReqCount;
+}
+
+[Static]
+region SspcReqWork[4_096] {
+    u32 Kind;
+    u32 NodeIdx;
+}
+
+[Static]
+region SspcReqLocalTys[256] {
+    TextId VarName;
+    TextId TyName;
+}
+
+// QF_BV Equivalence & .bck verify encoder tables
+[Static]
+region SspcEqMeta[64] {
+    u32 NextTmp;
+    u32 LocalLen;
+    u32 ColLen;
+    u32 CursorLen;
+    u32 RetLocalLen;
+    u32 HandleLen;
+    u32 SnapLocalLen;
+    u32 SnapColLen;
+    u32 SnapRetLen;
+    u32 AllowFreeVars;
+}
+
+[Static]
+region SspcEqLocals[512] {
+    TextId Name;
+    u32 Kind;
+    TextId SmtExpr;
+    u32 Bits;
+    u32 IsSigned;
+    u32 HasConst;
+    i64 ConstVal;
+    u32 RegIdx;
+    u32 IsOutParam;
+    u32 ParamIdx;
+}
+
+[Static]
+region SspcEqRetLocals[64] {
+    u32 ParamIdx;
+    TextId Name;
+    u32 Kind;
+    TextId SmtExpr;
+    u32 Bits;
+    u32 IsSigned;
+    u32 HasConst;
+    i64 ConstVal;
+}
+
+[Static]
+region SspcEqCols[128] {
+    u32 RegIdx;
+    TextId RegTypeName;
+    TextId ColName;
+    u32 Kind;
+    u32 Bits;
+    u32 IsSigned;
+    TextId InitSmt;
+    TextId CurSmt;
+    TextId RetSmt;
+    u32 Dirty;
+}
+
+[Static]
+region SspcEqCursors[64] {
+    TextId CursorName;
+    u32 RegIdx;
+}
+
+[Static]
+region SspcEqHandles[32] {
+    u32 RegIdx;
+    TextId RegTypeName;
+    TextId HandleSmt;
+    TextId TryGetOkSmt;
+}
+
+[Static]
+region SspcEqSnapLocals[2_048] {
+    TextId Name;
+    u32 Kind;
+    TextId SmtExpr;
+    u32 Bits;
+    u32 IsSigned;
+    u32 HasConst;
+    i64 ConstVal;
+    u32 RegIdx;
+    u32 IsOutParam;
+    u32 ParamIdx;
+}
+
+[Static]
+region SspcEqSnapCols[512] {
+    u32 RegIdx;
+    TextId ColName;
+    TextId CurSmt;
+    TextId RetSmt;
+    u32 Dirty;
+}
+
+[Static]
+region SspcEqSnapRets[256] {
+    u32 ParamIdx;
+    TextId SmtExpr;
+    u32 HasConst;
+    i64 ConstVal;
+}
+
+[Static]
+region SspcEqRefCols[128] {
+    u32 RegIdx;
+    TextId RegTypeName;
+    TextId ColName;
+    u32 Kind;
+    u32 Bits;
+    u32 IsSigned;
+    TextId FinalSmt;
+}
+
+[Static]
+region SspcEqRefOutParams[64] {
+    u32 ParamIdx;
+    TextId Name;
+    u32 Kind;
+    u32 Bits;
+    u32 IsSigned;
+    TextId FinalSmt;
+}
+
+// ============================================================================
+// Section 1: Pure Helpers, Safe Arithmetic & String Utilities
+// ============================================================================
+u64 SspcSatAddU64(u64 a, u64 b) {
+    if (a > u64.MaxValue - b) {
+        return u64.MaxValue;
+    }
+    return a + b;
+}
+
+u64 SspcSatMulU64(u64 a, u64 b) {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    if (a > u64.MaxValue / b) {
+        return u64.MaxValue;
+    }
+    return a * b;
+}
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.SmtSpec;
+
+using Dekker1.Ast;
+using Dekker1.DirEffects;
 using Dekker1.SmtCore;
 using Dekker1.SmtSolver;
 using Dekker1.Token;
