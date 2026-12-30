@@ -8751,6 +8751,386 @@ u32 SsolLiaEvalConcrete(
             liaBools,
             a,
             AddU32(depth, 1),
+        );
+
+        if (r == 2) {
+            return 2;
+        }
+        if (r == 1) {
+            return 0;
+        }
+        return 1;
+    }
+    if (k == 6) {
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            u32 r = SsolLiaEvalConcrete(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaVars,
+                liaBools,
+                ch,
+                AddU32(depth, 1),
+            );
+
+            if (r == 2) {
+                return 2;
+            }
+            if (r == 0) {
+                return 0;
+            }
+            i = AddU32(i, 1);
+        }
+        return 1;
+    }
+    if (k == 7) {
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            u32 r = SsolLiaEvalConcrete(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaVars,
+                liaBools,
+                ch,
+                AddU32(depth, 1),
+            );
+
+            if (r == 2) {
+                return 2;
+            }
+            if (r == 1) {
+                return 1;
+            }
+            i = AddU32(i, 1);
+        }
+        return 0;
+    }
+    return 2;
+}
+
+// ============================================================================
+// QF_LIA Theory Engine 1: Interval & Octagon DBM Fast-Path (up to 64 vars)
+// ============================================================================
+u64 SsolCidMask0(u32 cid) {
+    if (cid < 64) {
+        u64 one = 1;
+        return one << (cid.ClampTo<u64>() & 63);
+    }
+    return 0;
+}
+
+u64 SsolCidMask1(u32 cid) {
+    if (cid >= 64 && cid < 128) {
+        u64 one = 1;
+        u64 sh = (cid -% 64).ClampTo<u64>() & 63;
+        return one << sh;
+    }
+    return 0;
+}
+
+u32 SsolCidMany(u32 cid) {
+    if (cid >= 128) {
+        return 1;
+    }
+    return 0;
+}
+
+SmtcI128 SsolClampTowardZero(u32 hasLo, SmtcI128 lo, u32 hasHi, SmtcI128 hi) {
+    SmtcI128 z = SmtcI128Zero();
+    if (hasLo != 0 && hasHi != 0) {
+        if (SmtcI128Cmp(z, lo) < 0) {
+            return lo;
+        }
+        if (SmtcI128Cmp(z, hi) > 0) {
+            return hi;
+        }
+        return z;
+    }
+    if (hasLo != 0) {
+        if (SmtcI128Cmp(z, lo) < 0) {
+            return lo;
+        }
+        return z;
+    }
+    if (hasHi != 0) {
+        if (SmtcI128Cmp(z, hi) > 0) {
+            return hi;
+        }
+        return z;
+    }
+    return z;
+}
+
+bool SsolVerifyLiaCons(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaCons cons,
+    u32 conCount,
+    in SsolLiaVars liaVars,
+) {
+    u32 i = 0;
+    while (i < conCount) {
+        u32 linId = u32.MaxValue;
+        if (cons.TryGetAt(i, out var cn)) {
+            linId = cn.LinId;
+        }
+        SsolI128Res ev = SsolLinEval(linExprs, linTerms, liaVars, linId);
+        if (ev.Valid == 0 || SsolIsPos128(ev.Val)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u32 SsolOctFindOrAddVar(SsolOctMap vMap, u32 globalVar) {
+    u32 i = 0;
+    while (i < vMap.LiveCount) {
+        if (vMap.TryGetAt(i, out var e)) {
+            if (e.GlobalVar == globalVar) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (vMap.LiveCount >= 512) {
+        return u32.MaxValue;
+    }
+    u32 localIdx = vMap.LiveCount;
+    var mid = vMap.Spawn();
+    if (vMap.TryGet(mid, out var ne)) {
+        ne.GlobalVar = globalVar;
+        ne.LocalIdx = localIdx;
+        ne.HasLo = 0;
+        ne.LoNeg = 0;
+        ne.LoHi = 0;
+        ne.LoLo = 0;
+        ne.LoP0 = 0;
+        ne.LoP1 = 0;
+        ne.LoPMany = 0;
+        ne.HasHi = 0;
+        ne.HiNeg = 0;
+        ne.HiHi = 0;
+        ne.HiLo = 0;
+        ne.HiP0 = 0;
+        ne.HiP1 = 0;
+        ne.HiPMany = 0;
+        ne.ValNeg = 0;
+        ne.ValHi = 0;
+        ne.ValLo = 0;
+        return localIdx;
+    }
+    return u32.MaxValue;
+}
+
+void SsolOctAddEdge(SsolOctDbm dbm, u32 nNodes, u32 u, u32 v, SmtcI128 w, u32 cid) {
+    u32 cell = AddU32(u *% nNodes, v);
+    if (dbm.TryGetAt(cell, out var e)) {
+        bool take = e.Valid == 0;
+        if (!take) {
+            SmtcI128 cur = SsolNorm128(e.WNeg, e.WHi, e.WLo);
+            if (SmtcI128Cmp(w, cur) < 0) {
+                take = true;
+            }
+        }
+        if (take) {
+            SmtcI128 nw = SsolNorm128(w.Neg, w.Hi, w.Lo);
+            e.Valid = 1;
+            e.WNeg = nw.Neg;
+            e.WHi = nw.Hi;
+            e.WLo = nw.Lo;
+            e.Prov0 = SsolCidMask0(cid);
+            e.Prov1 = SsolCidMask1(cid);
+            e.ProvMany = SsolCidMany(cid);
+        }
+    }
+}
+
+void SsolOctRelaxCell(
+    SsolOctDbm dbm,
+    u32 nNodes,
+    u32 u,
+    u32 v,
+    SmtcI128 w,
+    u64 p0,
+    u64 p1,
+    u32 pMany,
+) {
+    u32 cell = AddU32(u *% nNodes, v);
+    if (dbm.TryGetAt(cell, out var e)) {
+        bool take = e.Valid == 0;
+        if (!take) {
+            SmtcI128 cur = SsolNorm128(e.WNeg, e.WHi, e.WLo);
+            if (SmtcI128Cmp(w, cur) < 0) {
+                take = true;
+            }
+        }
+        if (take) {
+            SmtcI128 nw = SsolNorm128(w.Neg, w.Hi, w.Lo);
+            e.Valid = 1;
+            e.WNeg = nw.Neg;
+            e.WHi = nw.Hi;
+            e.WLo = nw.Lo;
+            e.Prov0 = p0;
+            e.Prov1 = p1;
+            e.ProvMany = pMany;
+        }
+    }
+}
+
+SsolOctRes SsolOctCheckNegDiag(in SsolOctDbm dbm, u32 nNodes) {
+    u32 u = 0;
+    while (u < nNodes) {
+        u32 cell = AddU32(u *% nNodes, u);
+        if (dbm.TryGetAt(cell, out var e)) {
+            if (e.Valid != 0 && SsolIsNeg128(SsolNorm128(e.WNeg, e.WHi, e.WLo))) {
+                return SsolOctRes {
+                    Status = 0,
+                    Mask0 = e.Prov0,
+                    Mask1 = e.Prov1,
+                    Many = e.ProvMany,
+                };
+            }
+        }
+        u = AddU32(u, 1);
+    }
+    return SsolOctRes { Status = 2, Mask0 = 0, Mask1 = 0, Many = 0 };
+}
+
+bool SsolOctTightenStep(SsolOctDbm dbm, SsolOctHalf halfArr, u32 nNodes) {
+    // 1. Unary even rounding: 2*v(u) <= w => 2*v(u) <= 2 * floor(w/2)
+    u32 u = 0;
+    while (u < nNodes) {
+        u32 ub = u ^ 1;
+        u32 cell = AddU32(u *% nNodes, ub);
+        u32 vld = 0;
+        SmtcI128 w = SmtcI128Zero();
+        u64 p0 = 0;
+        u64 p1 = 0;
+        u32 pm = 0;
+        if (dbm.TryGetAt(cell, out var e)) {
+            vld = e.Valid;
+            w = SsolNorm128(e.WNeg, e.WHi, e.WLo);
+            p0 = e.Prov0;
+            p1 = e.Prov1;
+            pm = e.ProvMany;
+        }
+        if (vld != 0) {
+            SsolI128Res hf = SsolI128DivFloorPos(w, 0, 2);
+            if (hf.Valid == 0) {
+                return false;
+            }
+            SsolI128Res ev = SsolI128MulChk(hf.Val, SmtcI128FromU64(2));
+            if (ev.Valid == 0) {
+                return false;
+            }
+            if (dbm.TryGetAt(cell, out var e2)) {
+                e2.WNeg = ev.Val.Neg;
+                e2.WHi = ev.Val.Hi;
+                e2.WLo = ev.Val.Lo;
+            }
+            if (halfArr.TryGetAt(u, out var h)) {
+                h.Valid = 1;
+                h.WNeg = hf.Val.Neg;
+                h.WHi = hf.Val.Hi;
+                h.WLo = hf.Val.Lo;
+                h.Prov0 = p0;
+                h.Prov1 = p1;
+                h.ProvMany = pm;
+            }
+        } else if (halfArr.TryGetAt(u, out var h0)) {
+            h0.Valid = 0;
+        }
+        u = AddU32(u, 1);
+    }
+
+    // 2. Tight strengthening: d[u][v] <= half[u] + half[v^1]
+    u = 0;
+    while (u < nNodes) {
+        u32 uVld = 0;
+        SmtcI128 hu = SmtcI128Zero();
+        u64 up0 = 0;
+        u64 up1 = 0;
+        u32 upm = 0;
+        if (halfArr.TryGetAt(u, out var h1)) {
+            uVld = h1.Valid;
+            hu = SsolNorm128(h1.WNeg, h1.WHi, h1.WLo);
+            up0 = h1.Prov0;
+            up1 = h1.Prov1;
+            upm = h1.ProvMany;
+        }
+        if (uVld != 0) {
+            u32 v = 0;
+            while (v < nNodes) {
+                u32 vVld = 0;
+                SmtcI128 hv = SmtcI128Zero();
+                u64 vp0 = 0;
+                u64 vp1 = 0;
+                u32 vpm = 0;
+                if (halfArr.TryGetAt(v ^ 1, out var h2)) {
+                    vVld = h2.Valid;
+                    hv = SsolNorm128(h2.WNeg, h2.WHi, h2.WLo);
+                    vp0 = h2.Prov0;
+                    vp1 = h2.Prov1;
+                    vpm = h2.ProvMany;
+                }
+                if (vVld != 0) {
+                    SsolI128Res cand = SsolI128AddChk(hu, hv);
+                    if (cand.Valid == 0) {
+                        return false;
+                    }
+                    SsolOctRelaxCell(dbm, nNodes, u, v, cand.Val, up0 | vp0, up1 | vp1, upm | vpm);
+                }
+                v = AddU32(v, 1);
+            }
+        }
+        u = AddU32(u, 1);
+    }
+    return true;
+}
+
+bool SsolOctFloydPivot(SsolOctDbm dbm, u32 nNodes, u32 k) {
+    u32 u = 0;
+    while (u < nNodes) {
+        u32 ukCell = AddU32(u *% nNodes, k);
+        u32 ukVld = 0;
+        SmtcI128 wUk = SmtcI128Zero();
+        u64 ukP0 = 0;
+        u64 ukP1 = 0;
+        u32 ukPm = 0;
+        if (dbm.TryGetAt(ukCell, out var eUk)) {
+            ukVld = eUk.Valid;
+            wUk = SsolNorm128(eUk.WNeg, eUk.WHi, eUk.WLo);
+            ukP0 = eUk.Prov0;
+            ukP1 = eUk.Prov1;
+            ukPm = eUk.ProvMany;
+        }
+        if (ukVld != 0) {
+            u32 v = 0;
+            while (v < nNodes) {
+                u32 kvCell = AddU32(k *% nNodes, v);
+                u32 kvVld = 0;
+                SmtcI128 wKv = SmtcI128Zero();
+                u64 kvP0 = 0;
+                u64 kvP1 = 0;
+                u32 kvPm = 0;
+                if (dbm.TryGetAt(kvCell, out var eKv)) {
+                    kvVld = eKv.Valid;
+                    wKv = SsolNorm128(eKv.WNeg, eKv.WHi, eKv.WLo);
+                    kvP0 = eKv.Prov0;
+                    kvP1 = eKv.Prov1;
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
