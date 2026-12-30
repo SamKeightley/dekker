@@ -434,7 +434,66 @@ bool IsForeignIdiom(str word) {
     if (first < 97 || first > 122) {
         return false;
     }
-    return false;
+    u32 wlen = StrLen(word);
+    switch (wlen) {
+        case 3: {
+            if (first == 100) {
+                return StrEq(word, "dyn");
+            }
+            if (first == 110) {
+                return StrEq(word, "new");
+            }
+            if (first == 116) {
+                return StrEq(word, "try");
+            }
+            return false;
+        }
+        case 4: {
+            if (first == 102) {
+                return StrEq(word, "free");
+            }
+            if (first == 105) {
+                return StrEq(word, "impl");
+            }
+            if (first == 110) {
+                return StrEq(word, "null");
+            }
+            return false;
+        }
+        case 5: {
+            if (first == 99) {
+                return StrEq(word, "catch") || StrEq(word, "class");
+            }
+            if (first == 116) {
+                return StrEq(word, "throw") || StrEq(word, "trait");
+            }
+            return false;
+        }
+        case 6: {
+            if (first == 99) {
+                return StrEq(word, "calloc");
+            }
+            if (first == 109) {
+                return StrEq(word, "malloc");
+            }
+            if (first == 117) {
+                return StrEq(word, "unsafe");
+            }
+            return false;
+        }
+        case 7: {
+            if (first == 110) {
+                return StrEq(word, "nullptr");
+            }
+            if (first == 114) {
+                return StrEq(word, "realloc");
+            }
+            return false;
+        }
+        default: {
+            return false;
+        }
+    }
 }
 
 void LexEmitDiag(
@@ -483,7 +542,7 @@ void EmitToken(
 }
 
 LexInterpRes LexScanInterp(
-    str src,
+    in Arena srcBuf,
     u32 srcLen,
     u32 startPos,
     u32 startLine,
@@ -498,7 +557,7 @@ LexInterpRes LexScanInterp(
     u32 errs = 0;
     bool closed = false;
     while (pos < srcLen) {
-        u8 c = PeekByte(src, srcLen, pos);
+        u8 c = srcBuf.ByteAt(pos);
         if (c == 34) {
             pos = AddU32(pos, 1);
             col = AddU32(col, 1);
@@ -506,7 +565,7 @@ LexInterpRes LexScanInterp(
             break;
         }
         if (c == 92 && AddU32(pos, 1) < srcLen) {
-            u8 esc = PeekByte(src, srcLen, AddU32(pos, 1));
+            u8 esc = srcBuf.ByteAt(AddU32(pos, 1));
             if (esc == 10) {
                 break;
             }
@@ -515,7 +574,7 @@ LexInterpRes LexScanInterp(
             continue;
         }
         if (c == 123) {
-            if (PeekByte(src, srcLen, AddU32(pos, 1)) == 123) {
+            if (srcBuf.ByteAt(AddU32(pos, 1)) == 123) {
                 pos = AddU32(pos, 2);
                 col = AddU32(col, 2);
                 continue;
@@ -527,7 +586,7 @@ LexInterpRes LexScanInterp(
             col = AddU32(col, 1);
             u32 braceDepth = 1;
             while (pos < srcLen && braceDepth > 0) {
-                u8 ec = PeekByte(src, srcLen, pos);
+                u8 ec = srcBuf.ByteAt(pos);
                 if (ec == 123) {
                     braceDepth = AddU32(braceDepth, 1);
                     pos = AddU32(pos, 1);
@@ -536,9 +595,9 @@ LexInterpRes LexScanInterp(
                     braceDepth = SubU32(braceDepth, 1);
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
-                } else if (ec == 36 && PeekByte(src, srcLen, AddU32(pos, 1)) == 34 && depth < 16) {
+                } else if (ec == 36 && srcBuf.ByteAt(AddU32(pos, 1)) == 34 && depth < 16) {
                     var nested = LexScanInterp(
-                        src,
+                        srcBuf,
                         srcLen,
                         pos,
                         line,
@@ -556,14 +615,14 @@ LexInterpRes LexScanInterp(
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
                     while (pos < srcLen) {
-                        u8 sc = PeekByte(src, srcLen, pos);
+                        u8 sc = srcBuf.ByteAt(pos);
                         if (sc == 34) {
                             pos = AddU32(pos, 1);
                             col = AddU32(col, 1);
                             break;
                         }
                         if (sc == 92 && AddU32(pos, 1) < srcLen) {
-                            if (PeekByte(src, srcLen, AddU32(pos, 1)) == 10) {
+                            if (srcBuf.ByteAt(AddU32(pos, 1)) == 10) {
                                 break;
                             }
                             pos = AddU32(pos, 2);
@@ -580,14 +639,14 @@ LexInterpRes LexScanInterp(
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
                     while (pos < srcLen) {
-                        u8 cc = PeekByte(src, srcLen, pos);
+                        u8 cc = srcBuf.ByteAt(pos);
                         if (cc == 39) {
                             pos = AddU32(pos, 1);
                             col = AddU32(col, 1);
                             break;
                         }
                         if (cc == 92 && AddU32(pos, 1) < srcLen) {
-                            if (PeekByte(src, srcLen, AddU32(pos, 1)) == 10) {
+                            if (srcBuf.ByteAt(AddU32(pos, 1)) == 10) {
                                 break;
                             }
                             pos = AddU32(pos, 2);
@@ -630,7 +689,7 @@ LexInterpRes LexScanInterp(
             continue;
         }
         if (c == 125) {
-            if (PeekByte(src, srcLen, AddU32(pos, 1)) == 125) {
+            if (srcBuf.ByteAt(AddU32(pos, 1)) == 125) {
                 pos = AddU32(pos, 2);
                 col = AddU32(col, 2);
                 continue;
@@ -688,7 +747,21 @@ pub LexStats LexSource(str src, Text text, Tokens tokens) {
 }
 
 pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnostics diags) {
+    using var tmpBuf = Arena.Scratch(4.MB);
     u32 srcLen = StrLen(src);
+    if (srcLen < 4_194_304) {
+        tmpBuf.AppendStr(src);
+    }
+    return LexArena(tmpBuf, text, tokens, diags);
+}
+
+// O(N) C1 fast-compile arena lexer: O(1) Arena.ByteAt, 8-byte GetU64 space skip,
+// 4-byte unrolled comment/identifier scans, pre-interned punctuation cache, zero prefix memchr.
+pub LexStats LexArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics diags) {
+    using var tokBuf = Arena.Scratch(64.KB);
+    LexPunctCache pcache = LexInitPunctCache(text);
+    u32 srcLen = srcBuf.UsedBytes;
+    u64 spaceWord = 2_314_885_530_818_453_536;
     u32 pos = 0;
     u32 line = 1;
     u32 col = 1;
@@ -699,10 +772,27 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
     u32 foreignCount = 0;
     u32 unknownCount = 0;
     while (pos < srcLen) {
-        u8 ch = PeekByte(src, srcLen, pos);
+        u8 ch = srcBuf.ByteAt(pos);
 
-        // Skip ASCII whitespace
-        if (ch == 32 || ch == 9 || ch == 13) {
+        // Skip ASCII spaces with 8-byte aligned GetU64 fast path
+        if (ch == 32) {
+            while (pos < srcLen && srcBuf.ByteAt(pos) == 32) {
+                if (srcLen >= 8 && (pos & 7) == 0 && pos <= SubU32(srcLen, 8)) {
+                    u32 lim8 = SubU32(srcLen, 8);
+                    while (pos <= lim8 && srcBuf.GetU64(pos / 8) == spaceWord) {
+                        pos = AddU32(pos, 8);
+                        col = AddU32(col, 8);
+                    }
+                    if (pos >= srcLen || srcBuf.ByteAt(pos) != 32) {
+                        break;
+                    }
+                }
+                pos = AddU32(pos, 1);
+                col = AddU32(col, 1);
+            }
+            continue;
+        }
+        if (ch == 9 || ch == 13) {
             pos = AddU32(pos, 1);
             col = AddU32(col, 1);
             continue;
@@ -714,11 +804,25 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             continue;
         }
 
-        // Line comments: // ...
-        if (ch == 47 && PeekByte(src, srcLen, AddU32(pos, 1)) == 47) {
+        // Line comments: // ... (4-byte unrolled fast scan)
+        if (ch == 47 && srcBuf.ByteAt(AddU32(pos, 1)) == 47) {
             pos = AddU32(pos, 2);
             col = AddU32(col, 2);
-            while (pos < srcLen && PeekByte(src, srcLen, pos) != 10) {
+            if (srcLen >= 4) {
+                u32 cmtLim = SubU32(srcLen, 4);
+                while (pos <= cmtLim) {
+                    u8 c0 = srcBuf.ByteAt(pos);
+                    u8 c1 = srcBuf.ByteAt(AddU32(pos, 1));
+                    u8 c2 = srcBuf.ByteAt(AddU32(pos, 2));
+                    u8 c3 = srcBuf.ByteAt(AddU32(pos, 3));
+                    if (c0 == 10 || c1 == 10 || c2 == 10 || c3 == 10) {
+                        break;
+                    }
+                    pos = AddU32(pos, 4);
+                    col = AddU32(col, 4);
+                }
+            }
+            while (pos < srcLen && srcBuf.ByteAt(pos) != 10) {
                 pos = AddU32(pos, 1);
                 col = AddU32(col, 1);
             }
@@ -726,7 +830,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
         }
 
         // Nestable block comments: /* ... */
-        if (ch == 47 && PeekByte(src, srcLen, AddU32(pos, 1)) == 42) {
+        if (ch == 47 && srcBuf.ByteAt(AddU32(pos, 1)) == 42) {
             u32 cmtStart = pos;
             u32 cmtLine = line;
             u32 cmtCol = col;
@@ -734,8 +838,8 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             col = AddU32(col, 2);
             u32 depth = 1;
             while (pos < srcLen && depth > 0) {
-                u8 c0 = PeekByte(src, srcLen, pos);
-                u8 c1 = PeekByte(src, srcLen, AddU32(pos, 1));
+                u8 c0 = srcBuf.ByteAt(pos);
+                u8 c1 = srcBuf.ByteAt(AddU32(pos, 1));
                 if (c0 == 47 && c1 == 42) {
                     depth = AddU32(depth, 1);
                     pos = AddU32(pos, 2);
@@ -798,16 +902,16 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
         if (ch == 35) {
             pos = AddU32(pos, 1);
             col = AddU32(col, 1);
-            while (pos < srcLen && IsIdentCont(PeekByte(src, srcLen, pos))) {
+            while (pos < srcLen && IsIdentCont(srcBuf.ByteAt(pos))) {
                 pos = AddU32(pos, 1);
                 col = AddU32(col, 1);
             }
             u32 dirLen = SubU32(pos, start);
-            var dirSym = text.InternSlice(src, start, dirLen);
+            var dirSym = LexInternRange(srcBuf, start, dirLen, tokBuf, text);
             EmitToken(tokens, TokenKind.ForeignIdiom, dirSym, start, dirLen, startLine, startCol);
             tokCount = AddU32(tokCount, 1);
             foreignCount = AddU32(foreignCount, 1);
-            while (pos < srcLen && PeekByte(src, srcLen, pos) != 10) {
+            while (pos < srcLen && srcBuf.ByteAt(pos) != 10) {
                 pos = AddU32(pos, 1);
                 col = AddU32(col, 1);
             }
@@ -815,14 +919,14 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
         }
 
         // Interpolated string literals: $"..."
-        if (ch == 36 && PeekByte(src, srcLen, AddU32(pos, 1)) == 34) {
-            var ir = LexScanInterp(src, srcLen, start, startLine, startCol, 0, text, diags);
+        if (ch == 36 && srcBuf.ByteAt(AddU32(pos, 1)) == 34) {
+            var ir = LexScanInterp(srcBuf, srcLen, start, startLine, startCol, 0, text, diags);
             pos = ir.Pos;
             line = ir.Line;
             col = ir.Col;
             unknownCount = AddU32(unknownCount, ir.Errors);
             u32 interpLen = SubU32(pos, start);
-            var interpSym = text.InternSlice(src, start, interpLen);
+            var interpSym = LexInternRange(srcBuf, start, interpLen, tokBuf, text);
             EmitToken(
                 tokens,
                 TokenKind.InterpStr,
@@ -844,7 +948,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             col = AddU32(col, 1);
             bool strClosed = false;
             while (pos < srcLen) {
-                u8 sc = PeekByte(src, srcLen, pos);
+                u8 sc = srcBuf.ByteAt(pos);
                 if (sc == 34) {
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
@@ -852,7 +956,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                     break;
                 }
                 if (sc == 92 && AddU32(pos, 1) < srcLen) {
-                    if (PeekByte(src, srcLen, AddU32(pos, 1)) == 10) {
+                    if (srcBuf.ByteAt(AddU32(pos, 1)) == 10) {
                         break;
                     }
                     pos = AddU32(pos, 2);
@@ -883,7 +987,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                 unknownCount = AddU32(unknownCount, 1);
             }
             u32 strLen = SubU32(pos, start);
-            var strSym = text.InternSlice(src, start, strLen);
+            var strSym = LexInternRange(srcBuf, start, strLen, tokBuf, text);
             EmitToken(tokens, TokenKind.StrLit, strSym, start, strLen, startLine, startCol);
             tokCount = AddU32(tokCount, 1);
             litCount = AddU32(litCount, 1);
@@ -898,7 +1002,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             bool charValid = true;
             bool charClosed = false;
             while (pos < srcLen) {
-                u8 cc = PeekByte(src, srcLen, pos);
+                u8 cc = srcBuf.ByteAt(pos);
                 if (cc == 39) {
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
@@ -911,7 +1015,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                 if (cc == 92 && AddU32(pos, 1) < srcLen) {
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
-                    u8 esc = PeekByte(src, srcLen, pos);
+                    u8 esc = srcBuf.ByteAt(pos);
                     if (
                         esc == 110
                         || esc == 114
@@ -928,8 +1032,8 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                         col = AddU32(col, 1);
                         if (
                             AddU32(pos, 1) < srcLen
-                            && IsHexDigit(PeekByte(src, srcLen, pos))
-                            && IsHexDigit(PeekByte(src, srcLen, AddU32(pos, 1)))
+                            && IsHexDigit(srcBuf.ByteAt(pos))
+                            && IsHexDigit(srcBuf.ByteAt(AddU32(pos, 1)))
                         ) {
                             pos = AddU32(pos, 2);
                             col = AddU32(col, 2);
@@ -954,7 +1058,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                     } else {
                         pos = AddU32(pos, 1);
                         if (esc >= 128) {
-                            pos = LexSkipUtf8Cont(src, srcLen, pos);
+                            pos = LexSkipUtf8Cont(srcBuf, srcLen, pos);
                         }
                         col = AddU32(col, 1);
                         charValid = false;
@@ -976,7 +1080,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                     }
                 } else if (cc >= 128) {
                     pos = AddU32(pos, 1);
-                    pos = LexSkipUtf8Cont(src, srcLen, pos);
+                    pos = LexSkipUtf8Cont(srcBuf, srcLen, pos);
                     col = AddU32(col, 1);
                     charValid = false;
                     LexEmitDiag(
@@ -1034,7 +1138,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                 unknownCount = AddU32(unknownCount, 1);
             }
             u32 charLen = SubU32(pos, start);
-            var charSym = text.InternSlice(src, start, charLen);
+            var charSym = LexInternRange(srcBuf, start, charLen, tokBuf, text);
             EmitToken(tokens, TokenKind.CharLit, charSym, start, charLen, startLine, startCol);
             tokCount = AddU32(tokCount, 1);
             litCount = AddU32(litCount, 1);
@@ -1044,13 +1148,13 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
         // Numeric literals (decimal, hex 0x, binary 0b, floats with optional exponent & suffix)
         if (IsDigit(ch)) {
             bool isFloat = false;
-            u8 nextCh = PeekByte(src, srcLen, AddU32(pos, 1));
+            u8 nextCh = srcBuf.ByteAt(AddU32(pos, 1));
             if (ch == 48 && (nextCh == 120 || nextCh == 88)) {
                 pos = AddU32(pos, 2);
                 col = AddU32(col, 2);
                 while (
                     pos < srcLen
-                    && (IsHexDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                    && (IsHexDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)
                 ) {
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
@@ -1060,56 +1164,50 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                 col = AddU32(col, 2);
                 while (
                     pos < srcLen
-                    && (LexIsBinDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                    && (LexIsBinDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)
                 ) {
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
                 }
             } else {
-                while (
-                    pos < srcLen
-                    && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
-                ) {
+                while (pos < srcLen && (IsDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)) {
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
                 }
-                if (
-                    PeekByte(src, srcLen, pos) == 46
-                    && IsDigit(PeekByte(src, srcLen, AddU32(pos, 1)))
-                ) {
+                if (srcBuf.ByteAt(pos) == 46 && IsDigit(srcBuf.ByteAt(AddU32(pos, 1)))) {
                     isFloat = true;
                     pos = AddU32(pos, 1);
                     col = AddU32(col, 1);
                     while (
                         pos < srcLen
-                        && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                        && (IsDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)
                     ) {
                         pos = AddU32(pos, 1);
                         col = AddU32(col, 1);
                     }
                 }
-                u8 expCh = PeekByte(src, srcLen, pos);
+                u8 expCh = srcBuf.ByteAt(pos);
                 if (expCh == 101 || expCh == 69) {
-                    u8 expNext = PeekByte(src, srcLen, AddU32(pos, 1));
+                    u8 expNext = srcBuf.ByteAt(AddU32(pos, 1));
                     u32 expDigPos = AddU32(pos, 1);
                     if (expNext == 43 || expNext == 45) {
                         expDigPos = AddU32(pos, 2);
                     }
-                    if (IsDigit(PeekByte(src, srcLen, expDigPos))) {
+                    if (IsDigit(srcBuf.ByteAt(expDigPos))) {
                         isFloat = true;
                         u32 adv = SubU32(expDigPos, pos);
                         pos = AddU32(pos, adv);
                         col = AddU32(col, adv);
                         while (
                             pos < srcLen
-                            && (IsDigit(PeekByte(src, srcLen, pos)) || PeekByte(src, srcLen, pos) == 95)
+                            && (IsDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)
                         ) {
                             pos = AddU32(pos, 1);
                             col = AddU32(col, 1);
                         }
                     }
                 }
-                u8 suf = PeekByte(src, srcLen, pos);
+                u8 suf = srcBuf.ByteAt(pos);
                 if (suf == 102 || suf == 70 || suf == 109) {
                     isFloat = true;
                     pos = AddU32(pos, 1);
@@ -1117,7 +1215,7 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
                 }
             }
             u32 numLen = SubU32(pos, start);
-            var numSym = text.InternSlice(src, start, numLen);
+            var numSym = LexInternRange(srcBuf, start, numLen, tokBuf, text);
             if (isFloat) {
                 EmitToken(tokens, TokenKind.FloatLit, numSym, start, numLen, startLine, startCol);
             } else {
@@ -1128,14 +1226,32 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
             continue;
         }
 
-        // Identifiers, Dekker keywords, and Foreign-Idiom interceptors
+        // Identifiers, Dekker keywords, and Foreign-Idiom interceptors (4-byte unrolled tail scan)
         if (IsIdentStart(ch)) {
-            while (pos < srcLen && IsIdentCont(PeekByte(src, srcLen, pos))) {
+            pos = AddU32(pos, 1);
+            col = AddU32(col, 1);
+            if (srcLen >= 4) {
+                u32 idLim = SubU32(srcLen, 4);
+                while (pos <= idLim) {
+                    if (
+                        IsIdentCont(srcBuf.ByteAt(pos))
+                        && IsIdentCont(srcBuf.ByteAt(AddU32(pos, 1)))
+                        && IsIdentCont(srcBuf.ByteAt(AddU32(pos, 2)))
+                        && IsIdentCont(srcBuf.ByteAt(AddU32(pos, 3)))
+                    ) {
+                        pos = AddU32(pos, 4);
+                        col = AddU32(col, 4);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            while (pos < srcLen && IsIdentCont(srcBuf.ByteAt(pos))) {
                 pos = AddU32(pos, 1);
                 col = AddU32(col, 1);
             }
             u32 idLen = SubU32(pos, start);
-            var idSym = text.InternSlice(src, start, idLen);
+            var idSym = LexInternRange(srcBuf, start, idLen, tokBuf, text);
             var idStr = text.Get(idSym);
             if (IsDekkerKeyword(idStr)) {
                 EmitToken(tokens, TokenKind.Keyword, idSym, start, idLen, startLine, startCol);
@@ -1152,9 +1268,8 @@ pub LexStats LexSourceWithDiagnostics(str src, Text text, Tokens tokens, Diagnos
         }
 
         // Three-character, two-character, and single-character operators and punctuation
-        u8 nextB = PeekByte(src, srcLen, AddU32(pos, 1));
-        u8 thirdB = PeekByte(src, srcLen, AddU32(pos, 2));
         TokenKind kind = TokenKind.Unknown;
+        TextId opSym = 0;
         u32 step = 1;
         if (ch == 46 && nextB == 46 && thirdB == 61) {
             kind = TokenKind.DotDotEq;
