@@ -32735,365 +32735,21 @@ bool C23fStmtsMutateSelf(
             )) {
                 return true;
             }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.ThenFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.ElseFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.WhileStmt) {
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.CondExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.ForStmt) {
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.InitStmt,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.CondExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.StepStmt,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.ForeachStmt) {
-            if (
-                s.LoopVar != 0
-                && C23fIsSelfOrRowSym(text, rowVars, C23fExprRootIdent(exprs, s.RegionExpr))
-            ) {
-                str lv = text.Get(s.LoopVar);
-                if (!C23fArenaContainsLine(rowVars, lv)) {
-                    C23fArenaAddLine(rowVars, lv);
-                }
-            }
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.RegionExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.RangeForStmt) {
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.CondExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.ValueExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.WithStmt) {
-            if (s.LoopVar != 0 && s.InitExpr != u32.MaxValue) {
-                TextId wRoot = C23fExprRootIdent(exprs, s.InitExpr);
-                if (wRoot != 0 && StrEq(text.Get(wRoot), "self")) {
-                    str wv = text.Get(s.LoopVar);
-                    if (!C23fArenaContainsLine(rowVars, wv)) {
-                        C23fArenaAddLine(rowVars, wv);
-                    }
-                }
-            }
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.InitExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.ElseFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.MustElseStmt) {
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.InitExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.ElseFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.SwitchStmt) {
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.ScrutineeExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            u32 curArm = s.ArmFirst;
-            while (curArm != u32.MaxValue) {
-                if (arms.TryGetAt(curArm, out var arm)) {
-                    if (C23fExprMutatesSelf(
-                        args,
-                        arms,
-                        stmts,
-                        exprs,
-                        text,
-                        rowVars,
-                        arm.PatExpr,
-                        AddU32(depth, 1),
-                    )) {
-                        return true;
-                    }
-                    if (C23fStmtsMutateSelf(
-                        args,
-                        arms,
-                        stmts,
-                        exprs,
-                        text,
-                        rowVars,
-                        arm.BodyFirst,
-                        AddU32(depth, 1),
-                    )) {
-                        return true;
-                    }
-                    curArm = arm.NextArm;
-                } else {
-                    break;
-                }
-            }
-        } else if (s.Tag == StmtsTag.ParallelStmt || s.Tag == StmtsTag.DeferStmt) {
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.HandleStmt) {
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.ExprSlot,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-        } else if (s.Tag == StmtsTag.SnapshotStmt) {
-            if (C23fIsSelfOrRowSym(text, rowVars, C23fExprRootIdent(exprs, s.RegionExpr))) {
-                return true;
-            }
-            if (C23fExprMutatesSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.RegionExpr,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
-            if (C23fStmtsMutateSelf(
-                args,
-                arms,
-                stmts,
-                exprs,
-                text,
-                rowVars,
-                s.BodyFirst,
-                AddU32(depth, 1),
-            )) {
-                return true;
-            }
+            curArm = arm.NextArm;
+            aSteps = AddU32(aSteps, 1);
+        }
+        if (curArm != u32.MaxValue) {
+            return true;
         }
         cur = s.NextStmt;
+        steps = AddU32(steps, 1);
     }
-    return false;
+    return cur != u32.MaxValue;
 }
 
 bool C23fImplFnMutatesSelf(
     in Decls decls,
+    in Params params,
     in ArgLinks args,
     in SwitchArms arms,
     in Stmts stmts,
@@ -33110,12 +32766,25 @@ bool C23fImplFnMutatesSelf(
     if (d.Tag != DeclsTag.FnDecl) {
         return true;
     }
-    using var rowVars = Arena.Scratch(2.KB);
-    return C23fStmtsMutateSelf(args, arms, stmts, exprs, text, rowVars, d.BodyFirst, 0);
+    if (d.ParamFirst != u32.MaxValue) {
+        if (params.TryGetAt(d.ParamFirst, out var p0)) {
+            if (StrEq(text.Get(p0.Name), "self") && p0.ParamMode == 2) {
+                return true;
+            }
+        }
+    }
+    C23fSelfTrack tr = C23fEmptySelfTrack();
+    tr = C23fCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+    tr = C23fCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+    if (tr.Overflowed != 0) {
+        return true;
+    }
+    return C23fStmtsMutateSelf(decls, params, args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
 }
 
 bool C23fDynMethodMutatesSelf(
     in Decls decls,
+    in Params params,
     in ArgLinks args,
     in SwitchArms arms,
     in Stmts stmts,
@@ -33131,6 +32800,7 @@ bool C23fDynMethodMutatesSelf(
             if (imp.TableId == tableId && StrEq(text.Get(imp.MethodName), methodName)) {
                 if (C23fImplFnMutatesSelf(
                     decls,
+                    params,
                     args,
                     arms,
                     stmts,
@@ -34499,6 +34169,7 @@ pub void EmitC23HeaderFull(
     );
 
     if (dynTables.LiveCount > 0) {
+        C23hEmitLn(outBuf, "#ifndef DK_DYN_HANDLE_DEFINED");
         C23hEmitLn(outBuf, "#ifndef _CRT_SECURE_NO_WARNINGS");
         C23hEmitLn(outBuf, "#define _CRT_SECURE_NO_WARNINGS");
         C23hEmitLn(outBuf, "#endif");
@@ -34511,6 +34182,7 @@ pub void EmitC23HeaderFull(
         C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED __attribute__((unused))");
         C23hEmitLn(outBuf, "#else");
         C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED");
+        C23hEmitLn(outBuf, "#endif");
         C23hEmitLn(outBuf, "#endif");
         C23hEmitLn(outBuf, "#endif");
         C23fEmitDynRuntimePreamble(outBuf);
