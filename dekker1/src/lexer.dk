@@ -202,138 +202,237 @@ bool IsDekkerKeyword(str word) {
     if (first < 97 || first > 122) {
         return false;
     }
-    if (
-        StrEq(word, "enum")
-        || StrEq(word, "struct")
-        || StrEq(word, "wire")
-        || StrEq(word, "mmio")
-        || StrEq(word, "at")
-        || StrEq(word, "columns")
-        || StrEq(word, "include")
-        || StrEq(word, "interface")
-        || StrEq(word, "implement")
-    ) {
-        return true;
+    u32 wlen = StrLen(word);
+    switch (wlen) {
+        case 2: {
+            if (first == 97) {
+                return StrEq(word, "as") || StrEq(word, "at");
+            }
+            if (first == 105) {
+                return StrEq(word, "if") || StrEq(word, "in") || StrEq(word, "is");
+            }
+            if (first == 111) {
+                return StrEq(word, "ok") || StrEq(word, "on");
+            }
+            if (first == 116) {
+                return StrEq(word, "to");
+            }
+            return false;
+        }
+        case 3: {
+            switch (first) {
+                case 101: {
+                    return StrEq(word, "err");
+                }
+                case 102: {
+                    return StrEq(word, "for");
+                }
+                case 104: {
+                    return StrEq(word, "has");
+                }
+                case 111: {
+                    return StrEq(word, "old") || StrEq(word, "out");
+                }
+                case 112: {
+                    return StrEq(word, "pub");
+                }
+                case 114: {
+                    return StrEq(word, "ref");
+                }
+                case 118: {
+                    return StrEq(word, "var");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 4: {
+            switch (first) {
+                case 99: {
+                    return StrEq(word, "case");
+                }
+                case 101: {
+                    return StrEq(word, "else") || StrEq(word, "enum");
+                }
+                case 102: {
+                    return StrEq(word, "from");
+                }
+                case 109: {
+                    return StrEq(word, "mmio") || StrEq(word, "move");
+                }
+                case 110: {
+                    return StrEq(word, "none");
+                }
+                case 115: {
+                    return StrEq(word, "slot") || StrEq(word, "some");
+                }
+                case 116: {
+                    return StrEq(word, "todo") || StrEq(word, "true") || StrEq(word, "type");
+                }
+                case 117: {
+                    return StrEq(word, "unit");
+                }
+                case 119: {
+                    return StrEq(word, "wire") || StrEq(word, "with");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 5: {
+            switch (first) {
+                case 97: {
+                    return StrEq(word, "async");
+                }
+                case 98: {
+                    return StrEq(word, "break");
+                }
+                case 99: {
+                    return StrEq(word, "claim") || StrEq(word, "const");
+                }
+                case 100: {
+                    return StrEq(word, "defer");
+                }
+                case 102: {
+                    return StrEq(word, "false");
+                }
+                case 103: {
+                    return StrEq(word, "ghost");
+                }
+                case 112: {
+                    return StrEq(word, "phase");
+                }
+                case 113: {
+                    return StrEq(word, "query");
+                }
+                case 114: {
+                    return StrEq(word, "reads");
+                }
+                case 115: {
+                    return StrEq(word, "space") || StrEq(word, "state");
+                }
+                case 117: {
+                    return StrEq(word, "using");
+                }
+                case 119: {
+                    return StrEq(word, "where") || StrEq(word, "while");
+                }
+                case 121: {
+                    return StrEq(word, "yield");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 6: {
+            switch (first) {
+                case 101: {
+                    return StrEq(word, "exists") || StrEq(word, "extern");
+                }
+                case 102: {
+                    return StrEq(word, "forall");
+                }
+                case 114: {
+                    return StrEq(word, "reduce") || StrEq(word, "region") || StrEq(word, "return");
+                }
+                case 115: {
+                    return StrEq(word, "struct") || StrEq(word, "switch");
+                }
+                case 118: {
+                    return StrEq(word, "verify");
+                }
+                case 119: {
+                    return StrEq(word, "writes");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 7: {
+            switch (first) {
+                case 99: {
+                    return StrEq(word, "columns");
+                }
+                case 100: {
+                    return StrEq(word, "default") || StrEq(word, "derived");
+                }
+                case 101: {
+                    return StrEq(word, "ensures");
+                }
+                case 102: {
+                    return StrEq(word, "foreach");
+                }
+                case 105: {
+                    return StrEq(word, "implies") || StrEq(word, "include");
+                }
+                case 108: {
+                    return StrEq(word, "lattice");
+                }
+                case 109: {
+                    return StrEq(word, "migrate");
+                }
+                case 118: {
+                    return StrEq(word, "variant");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 8: {
+            switch (first) {
+                case 99: {
+                    return StrEq(word, "comptime") || StrEq(word, "continue");
+                }
+                case 112: {
+                    return StrEq(word, "parallel") || StrEq(word, "pipeline") || StrEq(word, "protocol");
+                }
+                case 114: {
+                    return StrEq(word, "requires");
+                }
+                case 115: {
+                    return StrEq(word, "schedule") || StrEq(word, "snapshot");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 9: {
+            if (first == 100) {
+                return StrEq(word, "decreases");
+            }
+            if (first == 105) {
+                return StrEq(word, "implement") || StrEq(word, "interface") || StrEq(word, "invariant");
+            }
+            if (first == 110) {
+                return StrEq(word, "namespace");
+            }
+            return false;
+        }
+        case 11: {
+            return first == 101 && StrEq(word, "environment");
+        }
+        case 14: {
+            return first == 109 && StrEq(word, "mutates_layout");
+        }
+        default: {
+            return false;
+        }
     }
-    if (
-        StrEq(word, "region")
-        || StrEq(word, "variant")
-        || StrEq(word, "case")
-        || StrEq(word, "protocol")
-        || StrEq(word, "state")
-        || StrEq(word, "on")
-        || StrEq(word, "phase")
-        || StrEq(word, "migrate")
-        || StrEq(word, "pipeline")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "schedule")
-        || StrEq(word, "slot")
-        || StrEq(word, "parallel")
-        || StrEq(word, "foreach")
-        || StrEq(word, "switch")
-        || StrEq(word, "default")
-        || StrEq(word, "if")
-        || StrEq(word, "else")
-        || StrEq(word, "while")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "for")
-        || StrEq(word, "defer")
-        || StrEq(word, "with")
-        || StrEq(word, "snapshot")
-        || StrEq(word, "return")
-        || StrEq(word, "break")
-        || StrEq(word, "continue")
-        || StrEq(word, "yield")
-        || StrEq(word, "var")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "const")
-        || StrEq(word, "comptime")
-        || StrEq(word, "ghost")
-        || StrEq(word, "derived")
-        || StrEq(word, "async")
-        || StrEq(word, "extern")
-        || StrEq(word, "in")
-        || StrEq(word, "out")
-        || StrEq(word, "ref")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "move")
-        || StrEq(word, "ok")
-        || StrEq(word, "err")
-        || StrEq(word, "is")
-        || StrEq(word, "some")
-        || StrEq(word, "none")
-        || StrEq(word, "true")
-        || StrEq(word, "false")
-        || StrEq(word, "todo")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "query")
-        || StrEq(word, "where")
-        || StrEq(word, "has")
-        || StrEq(word, "claim")
-        || StrEq(word, "verify")
-        || StrEq(word, "requires")
-        || StrEq(word, "ensures")
-        || StrEq(word, "invariant")
-        || StrEq(word, "decreases")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "reads")
-        || StrEq(word, "writes")
-        || StrEq(word, "mutates_layout")
-        || StrEq(word, "reduce")
-        || StrEq(word, "old")
-        || StrEq(word, "forall")
-        || StrEq(word, "exists")
-        || StrEq(word, "implies")
-        || StrEq(word, "from")
-        || StrEq(word, "to")
-    ) {
-        return true;
-    }
-    return false;
 }
 
 bool IsForeignIdiom(str word) {
-    if (
-        StrEq(word, "malloc")
-        || StrEq(word, "calloc")
-        || StrEq(word, "realloc")
-        || StrEq(word, "new")
-        || StrEq(word, "free")
-        || StrEq(word, "class")
-        || StrEq(word, "null")
-        || StrEq(word, "NULL")
-        || StrEq(word, "nullptr")
-    ) {
-        return true;
+    u8 first = StrByteAt(word, 0);
+    if (first == 78) {
+        return StrEq(word, "NULL");
     }
-    if (
-        StrEq(word, "try")
-        || StrEq(word, "catch")
-        || StrEq(word, "throw")
-        || StrEq(word, "unsafe")
-        || StrEq(word, "dyn")
-        || StrEq(word, "trait")
-        || StrEq(word, "impl")
-    ) {
-        return true;
+    if (first < 97 || first > 122) {
+        return false;
     }
     return false;
 }
