@@ -3798,6 +3798,386 @@ SspcErrInterval SspcLookupUlpVar(in SspcUlpVars vars, TextId nameSym) {
                     };
                 }
                 break;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return SspcErrInterval {
+        Valid = 0,
+        Prec = 1,
+        Lo = SspcDyInvalid(),
+        Hi = SspcDyInvalid(),
+        AbsErr = SspcDyInvalid(),
+    };
+}
+
+void SspcSetUlpVar(SspcUlpVars vars, TextId nameSym, SspcErrInterval iv) {
+    u32 i = 0;
+    while (i < vars.LiveCount) {
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.Name == nameSym) {
+                v.HasLo = 1;
+                v.HasHi = 1;
+                v.Prec = iv.Prec;
+                v.Lo = iv.Lo;
+                v.Hi = iv.Hi;
+                v.AbsErr = iv.AbsErr;
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (vars.LiveCount < 256) {
+        var vid = vars.Spawn();
+        if (vars.TryGet(vid, out var nv)) {
+            nv.Name = nameSym;
+            nv.HasLo = 1;
+            nv.HasHi = 1;
+            nv.Prec = iv.Prec;
+            nv.Lo = iv.Lo;
+            nv.Hi = iv.Hi;
+            nv.AbsErr = iv.AbsErr;
+        }
+    }
+}
+
+SspcErrInterval SspcEvalUlpExpr(
+    in Exprs exprs,
+    in Text text,
+    in SspcUlpVars vars,
+    u32 exprIdx,
+    u32 ambientPrec,
+    u32 depth,
+) {
+    SspcErrInterval failRes = SspcErrInterval {
+        Valid = 0,
+        Prec = ambientPrec,
+        Lo = SspcDyInvalid(),
+        Hi = SspcDyInvalid(),
+        AbsErr = SspcDyInvalid(),
+    };
+
+    if (exprIdx == u32.MaxValue || depth >= 64) {
+        return failRes;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return failRes;
+    }
+    if (e.Tag == ExprsTag.FloatLit) {
+        return SspcParseFloatLitInterval(text.Get(e.Raw), ambientPrec);
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        u64 v = AstParseU64Lit(text.Get(e.Raw));
+        SspcDyadic lo = SspcDyFromU64(v, 0);
+        SspcDyadic hi = SspcDyFromU64(v, 1);
+        SspcDyadic absErr = SspcDyZero();
+        if (ambientPrec == 0 && v > 16_777_216) {
+            absErr = SspcDyMul(SspcDyPow2(-1), SspcUlpUpper(hi, 1), 1);
+        } else if (ambientPrec != 0 && v > 9_007_199_254_740_992) {
+            absErr = SspcDyMul(SspcDyPow2(-1), SspcUlpUpper(hi, 0), 1);
+        }
+        return SspcErrInterval { Valid = 1, Prec = ambientPrec, Lo = lo, Hi = hi, AbsErr = absErr };
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        return SspcLookupUlpVar(vars, e.Sym);
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        SspcErrInterval r = SspcEvalUlpExpr(
+            exprs,
+            text,
+            vars,
+            e.RhsExpr,
+            ambientPrec,
+            AddU32(depth, 1),
+        );
+
+        if (r.Valid == 0) {
+            return failRes;
+        }
+        return SspcErrInterval {
+            Valid = 1,
+            Prec = r.Prec,
+            Lo = SspcDyNeg(r.Hi),
+            Hi = SspcDyNeg(r.Lo),
+            AbsErr = r.AbsErr,
+        };
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        SspcErrInterval l = SspcEvalUlpExpr(
+            exprs,
+            text,
+            vars,
+            e.LhsExpr,
+            ambientPrec,
+            AddU32(depth, 1),
+        );
+
+        SspcErrInterval r = SspcEvalUlpExpr(
+            exprs,
+            text,
+            vars,
+            e.RhsExpr,
+            ambientPrec,
+            AddU32(depth, 1),
+        );
+
+        if (l.Valid == 0 || r.Valid == 0) {
+            return failRes;
+        }
+        u32 opPrec = SspcJoinOpPrec(l.Prec, r.Prec, ambientPrec);
+        return SspcCombineUlpBin(e.OpKind, l, r, opPrec);
+    }
+    return failRes;
+}
+
+SspcUlpBlockRes SspcEvalUlpBlock(
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    Text text,
+    SspcUlpVars vars,
+    SspcUlpRetSites retSites,
+    u32 stmtFirst,
+    u32 bodyPrec,
+    u32 retPrec,
+    u32 depth,
+) {
+    if (depth >= 16) {
+        return SspcUlpBlockRes {
+            Valid = 0,
+            AlwaysReturns = 0,
+            ErrMsg = text.Intern("nesting too deep in [MaxUlp] analysis"),
+        };
+    }
+    u32 cur = stmtFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1_024) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            guard = AddU32(guard, 1);
+            continue;
+        }
+        if (s.Tag == StmtsTag.ReturnStmt) {
+            if (s.ValueExpr == u32.MaxValue) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp] across void return"),
+                };
+            }
+            SspcErrInterval raw = SspcEvalUlpExpr(exprs, text, vars, s.ValueExpr, bodyPrec, 0);
+            if (raw.Valid == 0) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: unbounded or unsupported float return expression"),
+                };
+            }
+            SspcErrInterval col = SspcCollapsePrec(raw, retPrec);
+            if (col.Valid == 0) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: non-finite rounding collapse"),
+                };
+            }
+            if (retSites.LiveCount < 64) {
+                var rid = retSites.Spawn();
+                if (retSites.TryGet(rid, out var rs)) {
+                    rs.Lo = col.Lo;
+                    rs.Hi = col.Hi;
+                    rs.AbsErr = col.AbsErr;
+                }
+            }
+            return SspcUlpBlockRes { Valid = 1, AlwaysReturns = 1, ErrMsg = 0 };
+        }
+        if (s.Tag == StmtsTag.VarDecl) {
+            u32 targetPrec = bodyPrec;
+            if (s.VarType != 0) {
+                SmtcAliasUnwrap uw = SmtcUnwrapAliasType(
+                    decls,
+                    typeNodes,
+                    text,
+                    s.VarType,
+                    s.TypeSlot,
+                );
+
+                str ts = text.Get(uw.BaseTypeName);
+                if (StrEq(ts, "f32")) {
+                    targetPrec = 0;
+                } else if (StrEq(ts, "f64")) {
+                    if (bodyPrec == 2) {
+                        targetPrec = 2;
+                    } else {
+                        targetPrec = 1;
+                    }
+                }
+            }
+            SspcErrInterval initIv = SspcEvalUlpExpr(exprs, text, vars, s.InitExpr, targetPrec, 0);
+            if (initIv.Valid == 0) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: unbounded local variable initializer"),
+                };
+            }
+            SspcErrInterval stored = SspcCollapsePrec(initIv, targetPrec);
+            if (stored.Valid == 0) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: non-finite local variable"),
+                };
+            }
+            SspcSetUlpVar(vars, s.VarName, stored);
+        } else if (s.Tag == StmtsTag.Assign) {
+            if (!exprs.TryGetAt(s.TargetExpr, out var te)) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: unsupported assignment target"),
+                };
+            }
+            if (te.Tag != ExprsTag.Ident) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: non-local assignment"),
+                };
+            }
+            SspcErrInterval curIv = SspcLookupUlpVar(vars, te.Sym);
+            u32 targetPrec = bodyPrec;
+            if (curIv.Valid == 1) {
+                targetPrec = curIv.Prec;
+            }
+            SspcErrInterval rhsIv = SspcEvalUlpExpr(exprs, text, vars, s.ValueExpr, targetPrec, 0);
+            if (rhsIv.Valid == 0) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: unbounded assignment value"),
+                };
+            }
+            SspcErrInterval rhsCol = SspcCollapsePrec(rhsIv, targetPrec);
+            SspcErrInterval nextIv = rhsCol;
+            if (s.AssignOp != TokenKind.Assign) {
+                TokenKind binOp = TokenKind.Plus;
+                if (s.AssignOp == TokenKind.MinusEq) {
+                    binOp = TokenKind.Minus;
+                } else if (s.AssignOp == TokenKind.StarEq) {
+                    binOp = TokenKind.Star;
+                } else if (s.AssignOp == TokenKind.SlashEq) {
+                    binOp = TokenKind.Slash;
+                }
+                nextIv = SspcCombineUlpBin(binOp, curIv, rhsCol, targetPrec);
+            }
+            if (nextIv.Valid == 0) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: assignment arithmetic failed"),
+                };
+            }
+            SspcSetUlpVar(vars, te.Sym, nextIv);
+        } else if (s.Tag == StmtsTag.IfStmt) {
+            SspcUlpBlockRes tRes = SspcEvalUlpBlock(
+                decls,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                vars,
+                retSites,
+                s.ThenFirst,
+                bodyPrec,
+                retPrec,
+                AddU32(depth, 1),
+            );
+
+            if (tRes.Valid == 0) {
+                return tRes;
+            }
+            if (s.ElseFirst != u32.MaxValue) {
+                SspcUlpBlockRes eRes = SspcEvalUlpBlock(
+                    decls,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    vars,
+                    retSites,
+                    s.ElseFirst,
+                    bodyPrec,
+                    retPrec,
+                    AddU32(depth, 1),
+                );
+
+                if (eRes.Valid == 0) {
+                    return eRes;
+                }
+                if (tRes.AlwaysReturns == 1 && eRes.AlwaysReturns == 1) {
+                    return SspcUlpBlockRes { Valid = 1, AlwaysReturns = 1, ErrMsg = 0 };
+                }
+            }
+        } else if (s.Tag == StmtsTag.ExprStmt) {
+            SspcErrInterval disc = SspcEvalUlpExpr(exprs, text, vars, s.ExprSlot, bodyPrec, 0);
+            if (disc.Valid == 0) {
+                return SspcUlpBlockRes {
+                    Valid = 0,
+                    AlwaysReturns = 0,
+                    ErrMsg = text.Intern("cannot certify [MaxUlp]: unsupported expression statement"),
+                };
+            }
+        } else {
+            return SspcUlpBlockRes {
+                Valid = 0,
+                AlwaysReturns = 0,
+                ErrMsg = text.Intern("cannot certify [MaxUlp]: unsupported statement"),
+            };
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return SspcUlpBlockRes { Valid = 1, AlwaysReturns = 0, ErrMsg = 0 };
+}
+
+void SspcEmitMaxUlpFailure(
+    u32 fnDeclIdx,
+    TextId subjSym,
+    u32 limitVal,
+    str reasonStr,
+    Text text,
+    SmtcObligations obs,
+) {
+    using var smtBuf = Arena.Scratch(1.KB);
+    using var descBuf = Arena.Scratch(512);
+    SmtcPushStr(smtBuf, "; Dekker MaxUlp VC in `");
+    SspcPushSanitizedComment(smtBuf, text.Get(subjSym));
+    SmtcPushStr(smtBuf, "`: ");
+    SspcPushSanitizedComment(smtBuf, reasonStr);
+    SmtcPushStr(
+        smtBuf,
+        "\n(set-logic QF_LIA)\n(declare-const max_ulp_certified Bool)\n(assert (not max_ulp_certified))\n(check-sat)\n",
+    );
+
+    SmtcPushStr(descBuf, "`");
+    SmtcPushStr(descBuf, text.Get(subjSym));
+    SmtcPushStr(descBuf, "` satisfies `[MaxUlp(");
+    SmtcPushU64(descBuf, limitVal.ClampTo<u64>());
+    SmtcPushStr(descBuf, ")]`");
+    SspcAddDirectObligation(
+        smtBuf,
+        subjSym,
+        "max_ulp",
+        descBuf.AsStr(),
+        2,
+        reasonStr,
+        u32.MaxValue,
+        u32.MaxValue,
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
