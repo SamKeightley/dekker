@@ -5503,6 +5503,386 @@ void C23pCollectPipeCascades(
                                             }
                                         }
                                         break;
+                                    }
+                                    curPP = pp.NextParam;
+                                    ppGuard = AddU32(ppGuard, 1);
+                                }
+                            }
+                            if (isPhys) {
+                                physIdx = AddU32(physIdx, 1);
+                            }
+                        }
+                        curM = m.NextMember;
+                        mGuard = AddU32(mGuard, 1);
+                    }
+                }
+            }
+        }
+        curP = cp.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+}
+
+u32 C23pPlanPipeScratchOverlays(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in C23pPipeSteps pipeSteps,
+    u32 pipeParamFirst,
+    C23pScratchCols scratchCols,
+    in Text text,
+) {
+    // 1. Collect all [Scratch] physical columns on uniquely-typed mutable region params
+    u32 curP = pipeParamFirst;
+    u32 pGuard = 0;
+    while (curP != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (p.IsIn == 0 && C23pCountPipeParamKind(decls, params, pipeParamFirst, p.TypeName) == 1) {
+            u32 rDecl = C23pFindRegionDeclBySym(decls, p.TypeName);
+            if (rDecl != u32.MaxValue) {
+                if (decls.TryGetAt(rDecl, out var rd)) {
+                    if (rd.IsTmr == 0) {
+                        u32 physIdx = 0;
+                        if (rd.IsVariant == 1) {
+                            physIdx = 1;
+                        }
+                        u32 curM = rd.MemberFirst;
+                        u32 mGuard = 0;
+                        while (curM != u32.MaxValue && mGuard < 256) {
+                            if (!members.TryGetAt(curM, out var m)) {
+                                break;
+                            }
+                            if (m.IsCase == 0 && m.IsInclude == 0) {
+                                bool isPhys = (m.MemberFlags & 3) == 0;
+                                if (
+                                    isPhys
+                                    && C23hHasMemberAttr(attrs, text, curM, "Scratch")
+                                    && !C23hHasMemberAttr(attrs, text, curM, "Tmr")
+                                ) {
+                                    u32 firstW = u32.MaxValue;
+                                    u32 lastW = 0;
+                                    u32 si = 0;
+                                    while (si < pipeSteps.LiveCount) {
+                                        if (pipeSteps.TryGetAt(si, out var ps)) {
+                                            if (C23pFnRefsColSym(
+                                                decls,
+                                                args,
+                                                stmts,
+                                                exprs,
+                                                ps.CalleeDeclSlot,
+                                                m.Name,
+                                            )) {
+                                                if (firstW == u32.MaxValue || ps.WaveIdx < firstW) {
+                                                    firstW = ps.WaveIdx;
+                                                }
+                                                if (ps.WaveIdx > lastW) {
+                                                    lastW = ps.WaveIdx;
+                                                }
+                                            }
+                                        }
+                                        si = AddU32(si, 1);
+                                    }
+                                    if (firstW != u32.MaxValue && scratchCols.LiveCount < 64) {
+                                        var sid = scratchCols.Spawn();
+                                        if (scratchCols.TryGet(sid, out var sc)) {
+                                            sc.ParamName = p.Name;
+                                            sc.RegDeclSlot = rDecl;
+                                            sc.ColName = m.Name;
+                                            sc.PhysColIdx = physIdx;
+                                            sc.FirstWave = firstW;
+                                            sc.LastWave = lastW;
+                                            sc.GroupId = u32.MaxValue;
+                                            sc.MemberIdx = 0;
+                                        }
+                                    }
+                                }
+                                if (isPhys) {
+                                    physIdx = AddU32(physIdx, 1);
+                                }
+                            }
+                            curM = m.NextMember;
+                            mGuard = AddU32(mGuard, 1);
+                        }
+                    }
+                }
+            }
+        }
+        curP = p.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
+    // 2. Greedily group non-overlapping [Scratch] intervals on the same region param
+    u32 nextGroup = 0;
+    u32 i = 0;
+    while (i < scratchCols.LiveCount) {
+        u32 curGrp = u32.MaxValue;
+        u32 regI = u32.MaxValue;
+        u32 firstI = 0;
+        u32 lastI = 0;
+        if (scratchCols.TryGetAt(i, out var si0)) {
+            curGrp = si0.GroupId;
+            regI = si0.RegDeclSlot;
+            firstI = si0.FirstWave;
+            lastI = si0.LastWave;
+        }
+        if (curGrp == u32.MaxValue) {
+            u32 memCount = 1;
+            u32 j = AddU32(i, 1);
+            while (j < scratchCols.LiveCount) {
+                bool canJoin = false;
+                if (scratchCols.TryGetAt(j, out var sj0)) {
+                    if (sj0.GroupId == u32.MaxValue && sj0.RegDeclSlot == regI) {
+                        if (lastI < sj0.FirstWave || sj0.LastWave < firstI) {
+                            canJoin = true;
+                        }
+                    }
+                }
+                if (canJoin) {
+                    // Check disjoint against all members already placed in nextGroup
+                    bool conflict = false;
+                    u32 fJ = 0;
+                    u32 lJ = 0;
+                    if (scratchCols.TryGetAt(j, out var sj1)) {
+                        fJ = sj1.FirstWave;
+                        lJ = sj1.LastWave;
+                    }
+                    u32 mIdx = 0;
+                    while (mIdx < scratchCols.LiveCount) {
+                        if (scratchCols.TryGetAt(mIdx, out var sm)) {
+                            if (sm.GroupId == nextGroup) {
+                                if (!(sm.LastWave < fJ || lJ < sm.FirstWave)) {
+                                    conflict = true;
+                                    break;
+                                }
+                            }
+                        }
+                        mIdx = AddU32(mIdx, 1);
+                    }
+                    if (!conflict) {
+                        if (memCount == 1) {
+                            if (scratchCols.TryGetAt(i, out var siAssign)) {
+                                siAssign.GroupId = nextGroup;
+                                siAssign.MemberIdx = 0;
+                            }
+                        }
+                        if (scratchCols.TryGetAt(j, out var sjAssign)) {
+                            sjAssign.GroupId = nextGroup;
+                            sjAssign.MemberIdx = memCount;
+                        }
+                        memCount = AddU32(memCount, 1);
+                    }
+                }
+                j = AddU32(j, 1);
+            }
+            if (memCount >= 2) {
+                nextGroup = AddU32(nextGroup, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return nextGroup;
+}
+
+void C23pEmitPipeOverlayPrelude(
+    in C23pScratchCols scratchCols,
+    u32 groupCount,
+    in Text text,
+    Arena outBuf,
+) {
+    if (groupCount == 0) {
+        return;
+    }
+    C23hEmitLn(outBuf, "#ifdef DEKKER_SILICON_H");
+    u32 g = 0;
+    while (g < groupCount) {
+        C23hPushStr(outBuf, "    size_t dk_ov_need_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hEmitLn(outBuf, " = 64u;");
+        u32 i = 0;
+        while (i < scratchCols.LiveCount) {
+            if (scratchCols.TryGetAt(i, out var sc)) {
+                if (sc.GroupId == g) {
+                    str pName = text.Get(sc.ParamName);
+                    C23hPushStr(outBuf, "    { const DkRegion *dk_or = DK_REG_CPTR(");
+                    C23hPushStr(outBuf, pName);
+                    C23hPushStr(outBuf, "); const DkColMapping *dk_oc = &dk_or->cols[");
+                    C23hPushU64(outBuf, sc.PhysColIdx.ProvenTo<u64>());
+                    C23hPushStr(
+                        outBuf,
+                        "u]; size_t dk_req = dk_oc->bank_committed_bytes ? dk_oc->bank_committed_bytes : (size_t)dk_or->capacity * dk_oc->elem_size; if (dk_req > dk_ov_need_",
+                    );
+
+                    C23hPushU64(outBuf, g.ProvenTo<u64>());
+                    C23hPushStr(outBuf, ") { dk_ov_need_");
+                    C23hPushU64(outBuf, g.ProvenTo<u64>());
+                    C23hEmitLn(outBuf, " = dk_req; } }");
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        C23hPushStr(outBuf, "    size_t dk_ov_bytes_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hPushStr(outBuf, " = dk_align_up(dk_ov_need_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hEmitLn(outBuf, ", dk_os_page_granularity());");
+        C23hPushStr(outBuf, "    uint8_t *dk_ov_buf_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hPushStr(outBuf, " = (uint8_t *)dk_vm_reserve(dk_ov_bytes_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hEmitLn(outBuf, ");");
+        C23hPushStr(outBuf, "    dk_assert(dk_ov_buf_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hPushStr(outBuf, " != NULL && dk_vm_commit(dk_ov_buf_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hPushStr(outBuf, ", dk_ov_bytes_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hEmitLn(outBuf, "), \"pipeline scratch overlay commit\");");
+        i = 0;
+        while (i < scratchCols.LiveCount) {
+            if (scratchCols.TryGetAt(i, out var sc2)) {
+                if (sc2.GroupId == g) {
+                    C23hPushStr(outBuf, "    DkOverlayBackup dk_ov_bk_");
+                    C23hPushU64(outBuf, g.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "_");
+                    C23hPushU64(outBuf, sc2.MemberIdx.ProvenTo<u64>());
+                    C23hEmitLn(outBuf, " = {0};");
+                    C23hPushStr(outBuf, "    bool dk_ov_bound_");
+                    C23hPushU64(outBuf, g.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "_");
+                    C23hPushU64(outBuf, sc2.MemberIdx.ProvenTo<u64>());
+                    C23hEmitLn(outBuf, " = false;");
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        g = AddU32(g, 1);
+    }
+    C23hEmitLn(outBuf, "#endif");
+}
+
+void C23pEmitPipeOverlayWaveEdge(
+    in C23pScratchCols scratchCols,
+    u32 groupCount,
+    u32 waveIdx,
+    bool isPreWave,
+    in Text text,
+    Arena outBuf,
+) {
+    if (groupCount == 0) {
+        return;
+    }
+    bool anyMatch = false;
+    u32 checkI = 0;
+    while (checkI < scratchCols.LiveCount) {
+        if (scratchCols.TryGetAt(checkI, out var scCheck)) {
+            if (scCheck.GroupId != u32.MaxValue) {
+                if (
+                    (isPreWave && scCheck.FirstWave == waveIdx)
+                    || (!isPreWave && scCheck.LastWave == waveIdx)
+                ) {
+                    anyMatch = true;
+                    break;
+                }
+            }
+        }
+        checkI = AddU32(checkI, 1);
+    }
+    if (!anyMatch) {
+        return;
+    }
+    C23hEmitLn(outBuf, "#ifdef DEKKER_SILICON_H");
+    u32 i = 0;
+    while (i < scratchCols.LiveCount) {
+        if (scratchCols.TryGetAt(i, out var sc)) {
+            if (sc.GroupId != u32.MaxValue) {
+                if (isPreWave && sc.FirstWave == waveIdx) {
+                    C23hPushStr(outBuf, "    dk_assert(dk_region_overlay_bind(DK_REG_PTR(");
+                    C23hPushStr(outBuf, text.Get(sc.ParamName));
+                    C23hPushStr(outBuf, "), ");
+                    C23hPushU64(outBuf, sc.PhysColIdx.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "u, dk_ov_buf_");
+                    C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                    C23hPushStr(outBuf, ", dk_ov_bytes_");
+                    C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                    C23hPushStr(outBuf, ", &dk_ov_bk_");
+                    C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "_");
+                    C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                    C23hEmitLn(outBuf, "), \"overlay bind\");");
+                    C23hPushStr(outBuf, "    dk_ov_bound_");
+                    C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "_");
+                    C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                    C23hEmitLn(outBuf, " = true;");
+                } else if (!isPreWave && sc.LastWave == waveIdx) {
+                    C23hPushStr(outBuf, "    if (dk_ov_bound_");
+                    C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "_");
+                    C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                    C23hPushStr(outBuf, ") { dk_region_overlay_unbind(DK_REG_PTR(");
+                    C23hPushStr(outBuf, text.Get(sc.ParamName));
+                    C23hPushStr(outBuf, "), &dk_ov_bk_");
+                    C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "_");
+                    C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "); dk_ov_bound_");
+                    C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                    C23hPushStr(outBuf, "_");
+                    C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                    C23hEmitLn(outBuf, " = false; }");
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, "#endif");
+}
+
+void C23pEmitPipeOverlayEpilogue(
+    in C23pScratchCols scratchCols,
+    u32 groupCount,
+    in Text text,
+    Arena outBuf,
+) {
+    if (groupCount == 0) {
+        return;
+    }
+    C23hEmitLn(outBuf, "#ifdef DEKKER_SILICON_H");
+    u32 i = 0;
+    while (i < scratchCols.LiveCount) {
+        if (scratchCols.TryGetAt(i, out var sc)) {
+            if (sc.GroupId != u32.MaxValue) {
+                C23hPushStr(outBuf, "    if (dk_ov_bound_");
+                C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                C23hPushStr(outBuf, "_");
+                C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                C23hPushStr(outBuf, ") { dk_region_overlay_unbind(DK_REG_PTR(");
+                C23hPushStr(outBuf, text.Get(sc.ParamName));
+                C23hPushStr(outBuf, "), &dk_ov_bk_");
+                C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                C23hPushStr(outBuf, "_");
+                C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                C23hPushStr(outBuf, "); dk_ov_bound_");
+                C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
+                C23hPushStr(outBuf, "_");
+                C23hPushU64(outBuf, sc.MemberIdx.ProvenTo<u64>());
+                C23hEmitLn(outBuf, " = false; }");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 g = 0;
+    while (g < groupCount) {
+        C23hPushStr(outBuf, "    dk_vm_release(dk_ov_buf_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hPushStr(outBuf, ", dk_ov_bytes_");
+        C23hPushU64(outBuf, g.ProvenTo<u64>());
 }
 
 pub void C23pEmitPipelineBody(
