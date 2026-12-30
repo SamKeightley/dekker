@@ -341,3 +341,345 @@ void DriveBad(S s) {
     assert!(ok_sites[0].description.contains("self.Tag"));
 }
 
+#[test]
+fn method_contracts_substitute_nested_receiver_paths() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.MethodRecvNested;
+
+interface Worker {
+    void Method();
+}
+
+struct Inner {
+    u64 Tag;
+}
+
+struct S {
+    Inner inner;
+}
+
+implement Worker for S {
+    void Method()
+        requires(self.inner.Tag > 0)
+    {
+        return;
+    }
+}
+
+void DriveOk(S s) {
+    if (s.inner.Tag == 0) {
+        return;
+    }
+    s.Method();
+}
+
+void DriveBad(S s) {
+    s.Method();
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("nested.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    let ok_sites: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "DriveOk" && o.kind == "call_requires")
+        .collect();
+    let bad_sites: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "DriveBad" && o.kind == "call_requires")
+        .collect();
+    assert_eq!(
+        ok_sites.len(),
+        1,
+        "DriveOk should emit self.inner.Tag requires"
+    );
+    assert_eq!(
+        bad_sites.len(),
+        1,
+        "DriveBad should emit self.inner.Tag requires"
+    );
+    assert_eq!(ok_sites[0].status, ProofStatus::Proven);
+    assert_eq!(bad_sites[0].status, ProofStatus::Failed);
+    assert!(ok_sites[0].description.contains("self.inner.Tag"));
+}
+
+#[test]
+fn method_contracts_substitute_old_receiver_fields() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.MethodRecvOld;
+
+interface Worker {
+    void Method();
+}
+
+struct S {
+    u64 Tag;
+}
+
+implement Worker for S {
+    void Method()
+        ensures(self.Tag == old(self.Tag))
+    {
+        return;
+    }
+}
+
+void DriveOk(S s) {
+    if (s.Tag == 0) {
+        return;
+    }
+    s.Method();
+    if (s.Tag == 0) {
+        u64 x = 1;
+        x -= 1;
+        x -= 1;
+    }
+}
+
+void DriveBad(S s) {
+    s.Method();
+    if (s.Tag == 0) {
+        u64 x = 1;
+        x -= 1;
+        x -= 1;
+    }
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("old.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    let ok_under: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "DriveOk" && o.kind == "underflow_guard")
+        .collect();
+    let bad_under: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "DriveBad" && o.kind == "underflow_guard")
+        .collect();
+    assert!(!ok_under.is_empty(), "DriveOk should emit underflow VCs");
+    assert!(!bad_under.is_empty(), "DriveBad should emit underflow VCs");
+    assert!(
+        ok_under.iter().all(|o| o.status == ProofStatus::Proven),
+        "old(self.Tag) should preserve the pre-call Tag guard: {:?}",
+        ok_under
+            .iter()
+            .map(|o| (&o.description, o.status))
+            .collect::<Vec<_>>()
+    );
+    assert!(bad_under.iter().any(|o| o.status == ProofStatus::Failed));
+}
+
+#[test]
+fn call_frame_havocs_written_columns_and_keeps_reads() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.CallFrame;
+
+region Accounts[8] {
+    u64 Balance;
+}
+
+void Bump(Accounts a, Id<Accounts> id) {
+    if (!a.TryGet(id, out var cur)) {
+        return;
+    }
+    cur.Balance = 0;
+}
+
+void Peek(Accounts a, Id<Accounts> id) {
+    if (!a.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Balance < 1) {
+        return;
+    }
+}
+
+void AfterWrite(Accounts a, Id<Accounts> id, u64 amt) {
+    if (!a.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Balance < amt) {
+        return;
+    }
+    Bump(a, id);
+    cur.Balance -= amt;
+}
+
+void AfterRead(Accounts a, Id<Accounts> id, u64 amt) {
+    if (!a.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Balance < amt) {
+        return;
+    }
+    Peek(a, id);
+    cur.Balance -= amt;
+}
+
+void AfterOtherRegion(Accounts a, Accounts b, Id<Accounts> id, u64 amt) {
+    if (!b.TryGet(id, out var cur)) {
+        return;
+    }
+    if (cur.Balance < amt) {
+        return;
+    }
+    Bump(a, id);
+    cur.Balance -= amt;
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("frame.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    let write_obs: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "AfterWrite" && o.kind == "underflow_guard")
+        .collect();
+    let read_obs: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "AfterRead" && o.kind == "underflow_guard")
+        .collect();
+    let other_obs: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.subject == "AfterOtherRegion" && o.kind == "underflow_guard")
+        .collect();
+    assert!(!write_obs.is_empty());
+    assert!(!read_obs.is_empty());
+    assert!(!other_obs.is_empty());
+    assert!(write_obs.iter().any(|o| o.status == ProofStatus::Failed));
+    assert!(read_obs.iter().all(|o| o.status == ProofStatus::Proven));
+    assert!(other_obs.iter().all(|o| o.status == ProofStatus::Proven));
+}
+
+#[test]
+fn cyclic_loop_back_edge_uses_phi_and_keeps_invariants() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::ssa_cfg::lower_fn_to_ssa_cfg;
+    use dekker_smt::tier0_bounds::analyze_tier0_bounds;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let cyclic = r#"
+namespace Proof.CyclicLoop;
+void Scan(u64 n)
+    requires(n <= 8)
+{
+    for (u64 i = 0; i < n; i += 1) {
+        u64 gap = n - i;
+        if (gap == 0) {
+            return;
+        }
+    }
+}
+"#;
+    let needs_inv = r#"
+namespace Proof.LoopNeedsInv;
+u64 Count(u64 n)
+    requires(n <= 1000)
+{
+    u64 acc = 0;
+    for (u64 i = 0; i < n; i += 1)
+        invariant(i <= n && acc <= i)
+        decreases(n - i)
+    {
+        acc = acc + 1;
+    }
+    return acc;
+}
+"#;
+    let missing_inv = r#"
+namespace Proof.LoopMissingInv;
+u64 Count(u64 n) {
+    u64 acc = 0;
+    for (u64 i = 0; i < n; i += 1) {
+        acc = acc + 1;
+    }
+    return acc;
+}
+"#;
+    for (src, subject, expect_fail) in [
+        (cyclic, "Scan", false),
+        (needs_inv, "Count", false),
+        (missing_inv, "Count", true),
+    ] {
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("loop.dk"));
+        let dir = lower_to_dir(&module, &mut diags);
+        let f = module.functions.iter().find(|f| f.name == subject).unwrap();
+        let cfg = lower_fn_to_ssa_cfg(f, subject, None, &module, &dir).unwrap();
+        let vcs = generate_ssa_wp_vcs(&cfg, &analyze_tier0_bounds(&cfg));
+        assert!(
+            vcs.iter().any(|vc| vc.smt2.contains("reach_b")),
+            "{subject} should emit WP VCs"
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        let sites: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.subject == subject
+                    && matches!(
+                        o.kind.as_str(),
+                        "underflow_guard"
+                            | "overflow_guard"
+                            | "loop_invariant_entry"
+                            | "loop_invariant_step"
+                    )
+            })
+            .collect();
+        assert!(!sites.is_empty(), "expected loop VCs for {subject}");
+        if expect_fail {
+            assert!(
+                sites.iter().any(|o| o.status == ProofStatus::Failed),
+                "{subject} should fail without a sufficient invariant: {:?}",
+                sites
+                    .iter()
+                    .map(|o| (&o.kind, o.status))
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            assert!(
+                sites.iter().all(|o| o.status == ProofStatus::Proven),
+                "{subject} loop VCs: {:?}",
+                sites
+                    .iter()
+                    .map(|o| (&o.kind, &o.description, o.status))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
