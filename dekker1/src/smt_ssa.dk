@@ -7613,6 +7613,386 @@ bool SssaBodyHasBreak(in SwitchArms arms, in Stmts stmts, u32 firstStmt, u32 dep
             }
             if (SssaBodyHasBreak(arms, stmts, s.ElseFirst, AddU32(depth, 1))) {
                 return true;
+            }
+        } else if (s.Tag == StmtsTag.SwitchStmt) {
+            u32 aCur = s.ArmFirst;
+            u32 aG = 0;
+            while (aCur != u32.MaxValue && aG < 128) {
+                if (arms.TryGetAt(aCur, out var arm)) {
+                    if (SssaBodyHasBreak(arms, stmts, arm.BodyFirst, AddU32(depth, 1))) {
+                        return true;
+                    }
+                    aCur = arm.NextArm;
+                } else {
+                    break;
+                }
+                aG = AddU32(aG, 1);
+            }
+        } else if (s.Tag == StmtsTag.GhostBlock || s.Tag == StmtsTag.WithStmt) {
+            if (SssaBodyHasBreak(arms, stmts, s.BodyFirst, AddU32(depth, 1))) {
+                return true;
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+void SssaCheckConservNow(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    in SssaSumDelta deltas,
+    u32 stmtSlot,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    bool forceEmit,
+) {
+    TextId colSym = 0;
+    u32 isOkGuard = 0;
+    u32 cSlot = u32.MaxValue;
+    if (st.TryGetAt(0, out var s0)) {
+        colSym = s0.ConservColSym;
+        isOkGuard = s0.ConservIsOkGuard;
+        cSlot = s0.ConservContractSlot;
+    }
+    if (colSym == 0) {
+        return;
+    }
+    u32 deltaTerm = SssaMkIntU64(terms, 0);
+    u32 tainted = 0;
+    u32 dCount = SssaGetDeltaCount(st);
+    u32 i = 0;
+    while (i < dCount) {
+        if (deltas.TryGetAt(i, out var dl)) {
+            if (dl.ColSym == colSym) {
+                deltaTerm = dl.DeltaTerm;
+                tainted = dl.Tainted;
+                break;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // If syntactically untouched zero delta and not forced at function exit, defer to emit 1 obligation at exit
+    bool isSyntacticZero = tainted == 0 && SssaTermIsIntConst(terms, deltaTerm) && SssaI128IsZero(SssaTermConstVal(terms, deltaTerm));
+    if (isSyntacticZero && !forceEmit) {
+        if (st.TryGetAt(0, out var sMark)) {
+            if (sMark.ConservChecked == 0) {
+                sMark.ConservChecked = 1;
+            }
+        }
+        return;
+    }
+
+    using var descBuf = Arena.Scratch(1.KB);
+    SmtcPushByte(descBuf, 96);
+    if (isOkGuard == 1) {
+        SmtcPushStr(descBuf, "ok => ");
+    }
+    SmtcPushStr(descBuf, "Sum(");
+    SmtcPushStr(descBuf, text.Get(colSym));
+    SmtcPushStr(descBuf, ") == old(Sum(");
+    SmtcPushStr(descBuf, text.Get(colSym));
+    SmtcPushStr(descBuf, "))`");
+
+    u32 negGoal = SssaMkBool(terms, true);
+    bool fastOk = false;
+    if (tainted == 0) {
+        negGoal = SssaMkBin(terms, 7, deltaTerm, SssaMkIntU64(terms, 0));
+        fastOk = isSyntacticZero || SssaIsZeroCancelDelta(terms, deltaTerm);
+    }
+    u32 obSlot = SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        negGoal,
+        fastOk,
+        u32.MaxValue,
+        "ensures_conservation",
+        descBuf.AsStr(),
+        u32.MaxValue,
+        stmtSlot,
+        cSlot,
+        0,
+        0,
+        "column-sum conservation `Sum(Col) == old(Sum(Col))` violated",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    if (st.TryGetAt(0, out var sDone)) {
+        sDone.ConservChecked = 2;
+        if (obSlot != u32.MaxValue) {
+            if (obs.TryGetAt(obSlot, out var ob)) {
+                if (ob.Status != 0) {
+                    sDone.ConservFailed = 1;
+                }
+            }
+        }
+    }
+}
+
+void SssaCheckFnEnsuresAtReturn(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaFacts facts,
+    SssaSumDelta deltas,
+    SssaPureCalls pureCalls,
+    SssaSubst subst,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 retTerm,
+    bool isErrRet,
+    u32 stmtSlot,
+) {
+    u32 fnSlot = u32.MaxValue;
+    TextId conservCol = 0;
+    u32 conservIsOk = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        fnSlot = s0.FnDeclSlot;
+        conservCol = s0.ConservColSym;
+        conservIsOk = s0.ConservIsOkGuard;
+    }
+
+    if (conservCol != 0) {
+        if (!isErrRet || conservIsOk == 0) {
+            SssaCheckConservNow(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                deltas,
+                stmtSlot,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                false,
+            );
+        }
+    }
+
+    if (isErrRet) {
+        return;
+    }
+
+    u32 savedSubst = 0;
+    if (st.TryGetAt(0, out var ss0)) {
+        savedSubst = ss0.SubstCount;
+    }
+    if (retTerm != u32.MaxValue) {
+        SssaPushSubst(st, subst, text.Intern("result"), retTerm, 0, 0);
+    }
+    SssaPushSubst(st, subst, text.Intern("ok"), SssaMkBool(terms, true), 0, 0);
+
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (ct.OwnerKind == 0 && ct.OwnerSlot == fnSlot && ct.Kind == 1) {
+                str rawE = text.Get(ct.RawText);
+                if (SssaExtractConservCol(rawE, text) == 0 && ct.ExprSlot != u32.MaxValue) {
+                    u32 prevInC = 0;
+                    if (st.TryGetAt(0, out var sc1)) {
+                        prevInC = sc1.InContract;
+                        sc1.InContract = 1;
+                    }
+                    SssaIncGhostDepth(st);
+                    u32 ensPred = SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        ct.ExprSlot,
+                        SssaBoolType(text),
+                        0,
+                    );
+
+                    SssaDecGhostDepth(st);
+                    if (st.TryGetAt(0, out var sc2)) {
+                        sc2.InContract = prevInC;
+                    }
+
+                    using var ensDesc = Arena.Scratch(1.KB);
+                    SmtcPushStr(ensDesc, "`ensures(");
+                    SmtcPushStr(ensDesc, rawE);
+                    SmtcPushStr(ensDesc, ")`");
+
+                    u32 fCount = SssaGetFactCount(st);
+                    bool fastOk = SssaFactsEntailExactBool(terms, facts, fCount, ensPred);
+                    u32 negGoal = SssaMkNot(terms, ensPred);
+                    SssaEmitLiaVc(
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        st,
+                        terms,
+                        ssaDecls,
+                        facts,
+                        negGoal,
+                        fastOk,
+                        u32.MaxValue,
+                        "ensures",
+                        ensDesc.AsStr(),
+                        ct.ExprSlot,
+                        stmtSlot,
+                        ci,
+                        0,
+                        0,
+                        "function postcondition `ensures(...)` violated",
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+
+                    if (st.TryGetAt(0, out var sEc)) {
+                        sEc.EnsuresChecked = 1;
+                    }
+                }
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    if (st.TryGetAt(0, out var ss1)) {
+        ss1.SubstCount = savedSubst;
+    }
+}
+
+void SssaWalkAssign(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaFacts facts,
+    SssaSumDelta deltas,
+    SssaPureCalls pureCalls,
+    SssaSubst subst,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 stmtSlot,
+    u32 targetExpr,
+    TokenKind assignOp,
+    u32 valueExpr,
+    u32 depth,
+) {
+    // Identify target variable (plain Ident or base.Field)
+    u32 targetVarIdx = u32.MaxValue;
+    TextId colFieldSym = 0;
+    bool isRegionColWrite = false;
+    SssaTypeInfo targetTy = SssaInferExprType(
+        decls,
+        members,
+        exprs,
+        typeNodes,
+        st,
+        vars,
+        text,
+        targetExpr,
+        0,
+    );
+
+    if (exprs.TryGetAt(targetExpr, out var te)) {
+        if (te.Tag == ExprsTag.Ident) {
+            targetVarIdx = SssaFindVar(st, vars, te.Sym, 0);
+        } else if (te.Tag == ExprsTag.Field) {
+            if (exprs.TryGetAt(te.BaseExpr, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    targetVarIdx = SssaMaterializeFieldVar(
+                        decls,
+                        members,
+                        typeNodes,
+                        st,
+                        vars,
+                        ssaDecls,
+                        text,
+                        be.Sym,
+                        te.FieldName,
+                    );
+
+                    u32 bIdx = SssaFindVar(st, vars, be.Sym, 0);
+                    if (bIdx != u32.MaxValue) {
+                        if (vars.TryGetAt(bIdx, out var bv)) {
+                            if (bv.CursorRegionType != 0 || bv.IsRegion == 1) {
+                                isRegionColWrite = true;
+                                colFieldSym = te.FieldName;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    u32 oldTerm = u32.MaxValue;
+    if (targetVarIdx != u32.MaxValue) {
+        if (vars.TryGetAt(targetVarIdx, out var tv)) {
+            oldTerm = SssaMkVar(terms, ssaDecls, tv.CurSsaId);
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
