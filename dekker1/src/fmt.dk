@@ -57,6 +57,386 @@ region FmtState[4] {
     u32 LastWasUsing;
 }
 
+// Mutable comment & logical-part cursor for FmtFormatClassic
+[Static]
+region FmtCursor[4] {
+    u32 CommentIdx;
+    u32 CommentCount;
+    u32 LogCount;
+}
+
+// Grouped & sortable `using` import entries (Group: 0=Std, 1=External, 2=Local)
+[Static]
+region FmtUsingList[2_048] {
+    u32 Group;
+    TextId Path;
+    TextId Alias;
+    u32 HasAlias;
+}
+
+// Sortable top-level item descriptors for Classic formatting and Classic->Clean projection
+[Static]
+region FmtTopItems[16_384] {
+    u32 StartOff;
+    u32 Kind;
+    u32 DeclIdx;
+    u32 Seq;
+}
+
+// Reusable buffer for flattened `&&` / `||` condition chains
+[Static]
+region FmtLogicalParts[256] {
+    u32 ExprSlot;
+}
+
+// Per-line code/literal segment table for FmtHealBck
+[Static]
+region FmtHealSegs[512] {
+    u32 Start;
+    u32 Len;
+    u32 IsLit;
+}
+
+// Tracked mutated local variable names for Classic -> Clean (`var` vs `let`)
+[Static]
+region FmtMutLocals[2_048] {
+    TextId Name;
+}
+
+// Deduplicated exported symbol names for Classic <-> Clean conversion
+[Static]
+region FmtExportNames[2_048] {
+    TextId Name;
+}
+
+// Deduplicated capability names for module/function `using [...]`
+[Static]
+region FmtCapList[256] {
+    TextId Name;
+}
+
+// ============================================================================
+// Part 1: Shared O(1) Arena, String, Integer, and Line-Canonicalization Helpers
+// ============================================================================
+pub bool FmtArenasEqual(in Arena a, in Arena b) {
+    u32 la = a.UsedBytes;
+    u32 lb = b.UsedBytes;
+    if (la != lb) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < la) {
+        if (i >= a.UsedBytes || i >= b.UsedBytes) {
+            return false;
+        }
+        if (a.ByteAt(i) != b.ByteAt(i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool FmtIsAsciiAlpha(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    return b >= 97 && b <= 122;
+}
+
+bool FmtIsAsciiAlphaOrUs(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+bool FmtIsAsciiDigit(u8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool FmtIsAsciiAlnumOrUs(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    return b == 95;
+}
+
+bool FmtIsAsciiUpper(u8 b) {
+    return b >= 65 && b <= 90;
+}
+
+bool FmtIsAsciiLower(u8 b) {
+    return b >= 97 && b <= 122;
+}
+
+bool FmtIsAsciiWs(u8 b) {
+    return b == 32 || b == 9 || b == 13 || b == 10;
+}
+
+u8 FmtToLowerByte(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return b + 32;
+    }
+    return b;
+}
+
+void FmtPushSpaces(Arena outBuf, u32 count) {
+    u32 cap = count;
+    if (cap > 256) {
+        cap = 256;
+    }
+    u32 i = 0;
+    while (i < cap) {
+        outBuf.AppendByte(32);
+        i = AddU32(i, 1);
+    }
+}
+
+void FmtCopyRange(in Arena src, u32 start, u32 end, Arena dst) {
+    u32 lim = end;
+    if (lim > src.UsedBytes) {
+        lim = src.UsedBytes;
+    }
+    u32 i = start;
+    while (i < lim) {
+        if (i >= src.UsedBytes) {
+            break;
+        }
+        dst.AppendByte(src.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+}
+
+bool FmtEndsWithDoubleNewline(in Arena buf) {
+    u32 n = buf.UsedBytes;
+    if (n < 2) {
+        return false;
+    }
+    u32 last = SubU32(n, 1);
+    u32 prev = SubU32(n, 2);
+    if (last >= buf.UsedBytes || prev >= buf.UsedBytes) {
+        return false;
+    }
+    return buf.ByteAt(last) == 10 && buf.ByteAt(prev) == 10;
+}
+
+void FmtAppendI64(Arena outBuf, i64 val) {
+    if (val >= 0) {
+        outBuf.AppendU64(val.ClampTo<u64>());
+        return;
+    }
+    outBuf.AppendByte(45);
+    if (val == -9_223_372_036_854_775_807) {
+        outBuf.AppendStr("9223372036854775807");
+        return;
+    }
+    if (val < -9_223_372_036_854_775_807) {
+        outBuf.AppendStr("9223372036854775808");
+        return;
+    }
+    i64 pos = -val;
+    outBuf.AppendU64(pos.ClampTo<u64>());
+}
+
+void FmtAppendLowerStr(str s, Arena outBuf, Arena scratch) {
+    u32 mark = scratch.Mark();
+    scratch.AppendStr(s);
+    u32 end = scratch.UsedBytes;
+    u32 i = mark;
+    while (i < end) {
+        if (i >= scratch.UsedBytes) {
+            break;
+        }
+        outBuf.AppendByte(FmtToLowerByte(scratch.ByteAt(i)));
+        i = AddU32(i, 1);
+    }
+    scratch.Restore(mark);
+}
+
+bool FmtStrEqAsciiIgnoreCase(str a, str b, Arena scratch) {
+    u32 mark = scratch.Mark();
+    scratch.AppendStr(a);
+    u32 aEnd = scratch.UsedBytes;
+    u32 bStart = aEnd;
+    scratch.AppendStr(b);
+    u32 bEnd = scratch.UsedBytes;
+    u32 aLen = SubU32(aEnd, mark);
+    u32 bLen = SubU32(bEnd, bStart);
+    if (aLen != bLen) {
+        scratch.Restore(mark);
+        return false;
+    }
+    u32 i = 0;
+    while (i < aLen) {
+        u32 pa = AddU32(mark, i);
+        u32 pb = AddU32(bStart, i);
+        if (pa >= scratch.UsedBytes || pb >= scratch.UsedBytes) {
+            scratch.Restore(mark);
+            return false;
+        }
+        if (FmtToLowerByte(scratch.ByteAt(pa)) != FmtToLowerByte(scratch.ByteAt(pb))) {
+            scratch.Restore(mark);
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    scratch.Restore(mark);
+    return true;
+}
+
+bool FmtStrStartsWithPrefix(str s, str pfx, Arena scratch) {
+    u32 mark = scratch.Mark();
+    scratch.AppendStr(s);
+    u32 sEnd = scratch.UsedBytes;
+    u32 pStart = sEnd;
+    scratch.AppendStr(pfx);
+    u32 pEnd = scratch.UsedBytes;
+    u32 sLen = SubU32(sEnd, mark);
+    u32 pLen = SubU32(pEnd, pStart);
+    if (sLen < pLen) {
+        scratch.Restore(mark);
+        return false;
+    }
+    u32 i = 0;
+    while (i < pLen) {
+        u32 ps = AddU32(mark, i);
+        u32 pp = AddU32(pStart, i);
+        if (ps >= scratch.UsedBytes || pp >= scratch.UsedBytes) {
+            scratch.Restore(mark);
+            return false;
+        }
+        if (scratch.ByteAt(ps) != scratch.ByteAt(pp)) {
+            scratch.Restore(mark);
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    scratch.Restore(mark);
+    return true;
+}
+
+// Lexicographical unsigned-byte comparison (-1 if a < b, 0 if a == b, 1 if a > b)
+i32 FmtStrCmp(str a, str b, Arena scratch) {
+    u32 mark = scratch.Mark();
+    scratch.AppendStr(a);
+    u32 aEnd = scratch.UsedBytes;
+    u32 bStart = aEnd;
+    scratch.AppendStr(b);
+    u32 bEnd = scratch.UsedBytes;
+    u32 aLen = SubU32(aEnd, mark);
+    u32 bLen = SubU32(bEnd, bStart);
+    u32 minLen = aLen;
+    if (bLen < minLen) {
+        minLen = bLen;
+    }
+    u32 i = 0;
+    while (i < minLen) {
+        u32 pa = AddU32(mark, i);
+        u32 pb = AddU32(bStart, i);
+        if (pa >= scratch.UsedBytes || pb >= scratch.UsedBytes) {
+            break;
+        }
+        u8 ca = scratch.ByteAt(pa);
+        u8 cb = scratch.ByteAt(pb);
+        if (ca < cb) {
+            scratch.Restore(mark);
+            return -1;
+        }
+        if (ca > cb) {
+            scratch.Restore(mark);
+            return 1;
+        }
+        i = AddU32(i, 1);
+    }
+    scratch.Restore(mark);
+    if (aLen < bLen) {
+        return -1;
+    }
+    if (aLen > bLen) {
+        return 1;
+    }
+    return 0;
+}
+
+// Compares the first dot-separated segment of `a` with the first dot-separated segment of `b`
+bool FmtFirstDotSegEq(str a, str b, Arena scratch) {
+    u32 mark = scratch.Mark();
+    scratch.AppendStr(a);
+    u32 aEnd = scratch.UsedBytes;
+    u32 bStart = aEnd;
+    scratch.AppendStr(b);
+    u32 bEnd = scratch.UsedBytes;
+    u32 aStop = mark;
+    while (aStop < aEnd) {
+        if (aStop >= scratch.UsedBytes) {
+            break;
+        }
+        if (scratch.ByteAt(aStop) == 46) {
+            break;
+        }
+        aStop = AddU32(aStop, 1);
+    }
+    u32 bStop = bStart;
+    while (bStop < bEnd) {
+        if (bStop >= scratch.UsedBytes) {
+            break;
+        }
+        if (scratch.ByteAt(bStop) == 46) {
+            break;
+        }
+        bStop = AddU32(bStop, 1);
+    }
+    u32 aSegLen = SubU32(aStop, mark);
+    u32 bSegLen = SubU32(bStop, bStart);
+    if (aSegLen != bSegLen) {
+        scratch.Restore(mark);
+        return false;
+    }
+    u32 i = 0;
+    while (i < aSegLen) {
+        u32 pa = AddU32(mark, i);
+        u32 pb = AddU32(bStart, i);
+        if (pa >= scratch.UsedBytes || pb >= scratch.UsedBytes) {
+            scratch.Restore(mark);
+            return false;
+        }
+        if (scratch.ByteAt(pa) != scratch.ByteAt(pb)) {
+            scratch.Restore(mark);
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    scratch.Restore(mark);
+    return true;
+}
+
+// Exact match to fmt.rs::canonicalize_formatted_output AND view.rs::canonicalize_lines
+// O(N) via Arena.ByteAt: LF endings, tabs -> 4 spaces, trim trailing whitespace,
+// strip leading blank lines, max 1 consecutive blank line, exactly 1 trailing `\n`.
+void FmtCanonicalizeLines(in Arena rawBuf, Arena outBuf) {
+    outBuf.Reset();
+    u32 n = rawBuf.UsedBytes;
+    u32 pos = 0;
+    bool pendingBlank = false;
+    while (pos < n) {
+        u32 lineStart = pos;
+        while (pos < n) {
+            if (pos >= rawBuf.UsedBytes) {
+                break;
+            }
+            u8 b = rawBuf.ByteAt(pos);
+            if (b == 10) {
+                break;
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
