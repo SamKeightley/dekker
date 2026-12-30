@@ -3468,7 +3468,254 @@ bool AppProcessBckFmt(in Arena rawSrc, str filePath, bool heal, u32 convertStyle
         diags,
     );
 
-    if (FrontEndFailed(lexStats.UnknownCount, ast.ErrorCount)) {
+    if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+        EmitRenderedDiags(diags, text, filePath, workSrc.AsStr(), 0);
+        return false;
+    }
+    if (convertStyle == 1) {
+        return FmtConvertCleanToClassic(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            ast.Namespace,
+            ast.ProfileName,
+            text,
+            outBuf,
+        );
+    }
+
+    return FmtFormatCleanBck(
+        workSrc,
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        ast.Namespace,
+        ast.ProfileName,
+        text,
+        outBuf,
+    );
+}
+
+// Formats or converts one file into `outBuf` (targetStyle: 0=native format, 1=classic, 2=clean)
+[Capability(Fs)]
+bool AppFormatOrConvertFile(str filePath, bool heal, u32 targetStyle, Arena rawSrc, Arena outBuf) {
+    rawSrc.Reset();
+    outBuf.Reset();
+    if (!ReadSourceFile(filePath, rawSrc)) {
+        PrintStr("[ERROR] Failed to read source file");
+        PrintStr(filePath);
+        return false;
+    }
+    if (AppBufTruncated(rawSrc)) {
+        PrintStr("[ERROR] Source file exceeds 4 MB formatter buffer");
+        PrintStr(filePath);
+        return false;
+    }
+    bool isBck = PathEndsWithBck(filePath);
+    if (isBck) {
+        u32 convMode = 0;
+        if (targetStyle == 1) {
+            convMode = 1;
+        }
+        if (!AppProcessBckFmt(rawSrc, filePath, heal, convMode, outBuf)) {
+            return false;
+        }
+    } else {
+        using var cleanSrc = Arena.Scratch(4.MB);
+        AppCopyWithoutBom(rawSrc, cleanSrc);
+        if (!AppValidateClassicSource(cleanSrc, filePath, false)) {
+            return false;
+        }
+        if (targetStyle == 2) {
+            if (!AppConvertClassicToCleanChecked(cleanSrc, outBuf)) {
+                PrintStr("[ERROR] Classic-to-clean conversion failed");
+                return false;
+            }
+        } else if (!AppFormatClassicChecked(cleanSrc, outBuf)) {
+            PrintStr("[ERROR] Formatter failed");
+            return false;
+        }
+    }
+
+    if (AppBufTruncated(outBuf)) {
+        PrintStr("[ERROR] Formatted output exceeds 4 MB buffer");
+        return false;
+    }
+    return true;
+}
+
+[Capability(Fs)]
+i32 AppRunFmt(u32 argc) {
+    bool checkOnly = false;
+    bool toStdout = false;
+    bool heal = false;
+    bool writeInPlace = false;
+    u32 convertStyle = 0;
+    using var flagVal = Arena.Scratch(4.KB);
+    using var text = Text.Init(262_144);
+    using var rawTargets = AppTargetList.Init();
+
+    u32 i = 2;
+    while (i < argc) {
+        var a = CliArgAt(i);
+        if (StrEq(a, "--check")) {
+            checkOnly = true;
+        } else if (StrEq(a, "--stdout")) {
+            toStdout = true;
+        } else if (StrEq(a, "--heal")) {
+            heal = true;
+        } else if (StrEq(a, "--write")) {
+            writeInPlace = true;
+        } else if (StrEq(a, "--convert")) {
+            if (AddU32(i, 1) >= argc) {
+                PrintStr("error: `--convert` requires `classic` or `clean`");
+                return 2;
+            }
+            u32 parsedStyle = AppParseStyleVal(CliArgAt(AddU32(i, 1)));
+            if (parsedStyle == 0) {
+                PrintStr("error: invalid `--convert` style (expected `classic` or `clean`)");
+                return 2;
+            }
+            convertStyle = parsedStyle;
+            i = AddU32(i, 2);
+            continue;
+        } else if (StrEq(a, "--convert=")) {
+            PrintStr("error: `--convert` requires `classic` or `clean`");
+            return 2;
+        } else if (AppExtractFlagValue(a, "--convert=", flagVal)) {
+            u32 parsedStyle2 = AppParseStyleVal(flagVal.AsStr());
+            if (parsedStyle2 == 0) {
+                PrintStr("error: invalid `--convert` style (expected `classic` or `clean`)");
+                return 2;
+            }
+            convertStyle = parsedStyle2;
+        } else if (StrLen(a) > 0 && StrByteAt(a, 0) == 45) {
+            PrintStr("error: unknown fmt flag");
+            return 2;
+        } else if (!AppTargetListPush(rawTargets, text, a, "")) {
+            PrintStr("[ERROR] Too many fmt targets (limit 256)");
+            return 1;
+        }
+
+        i = AddU32(i, 1);
+    }
+
+    if (rawTargets.LiveCount == 0) {
+        PrintStr("error: `dekker1 fmt` requires at least one `<file.dk|file.bck|dekker.toml>` target");
+        return 2;
+    }
+    if (convertStyle != 0 && checkOnly) {
+        PrintStr("error: `--convert` cannot be combined with `--check`");
+        return 2;
+    }
+    if (convertStyle != 0 && rawTargets.LiveCount != 1) {
+        PrintStr("error: `--convert` requires a single `.dk` or `.bck` file");
+        return 2;
+    }
+
+    using var files = AppTargetList.Init();
+    using var mfstPath = Arena.Scratch(4.KB);
+    using var tmpTitle = Arena.Scratch(1.KB);
+    using var tmpStem = Arena.Scratch(1.KB);
+    u32 ri = 0;
+    while (ri < rawTargets.LiveCount) {
+        if (rawTargets.TryGetAt(ri, out var rt)) {
+            var targetStr = text.Get(rt.Path);
+            if (AppResolveManifestArg(targetStr, mfstPath)) {
+                if (!AppExpandManifestTargets(mfstPath.AsStr(), files, text, tmpTitle, tmpStem)) {
+                    return 1;
+                }
+            } else if (!AppTargetListPush(files, text, targetStr, "")) {
+                PrintStr("[ERROR] Too many expanded fmt targets (limit 256)");
+                return 1;
+            }
+        }
+
+        ri = AddU32(ri, 1);
+    }
+
+    if (convertStyle != 0) {
+        if (files.LiveCount != 1) {
+            PrintStr("error: `--convert` requires a single `.dk` or `.bck` file");
+            return 2;
+        }
+        str cPath = "";
+        if (files.TryGetAt(0, out var cf)) {
+            cPath = text.Get(cf.Path);
+        }
+        using var rawSrcC = Arena.Scratch(4.MB);
+        using var convOut = Arena.Scratch(4.MB);
+        if (!AppFormatOrConvertFile(cPath, heal, convertStyle, rawSrcC, convOut)) {
+            return 1;
+        }
+        if (writeInPlace && !toStdout) {
+            if (!FmtArenasEqual(rawSrcC, convOut)) {
+                if (!WriteBinaryFile(cPath, convOut)) {
+                    PrintStr("[ERROR] Failed to write converted file");
+                    return 1;
+                }
+                PrintStr("Converted");
+                PrintStr(cPath);
+            } else {
+                PrintStr("Unchanged");
+                PrintStr(cPath);
+            }
+        } else {
+            AppPrintExactArena(convOut);
+        }
+        return 0;
+    }
+
+    using var rawSrc = Arena.Scratch(4.MB);
+    using var fmtOut = Arena.Scratch(4.MB);
+    bool needsFmt = false;
+    u32 fi = 0;
+    while (fi < files.LiveCount) {
+        if (files.TryGetAt(fi, out var ff)) {
+            var fPath = text.Get(ff.Path);
+            if (!AppFormatOrConvertFile(fPath, heal, 0, rawSrc, fmtOut)) {
+                return 1;
+            }
+            if (toStdout) {
+                AppPrintExactArena(fmtOut);
+            } else if (checkOnly) {
+                if (!FmtArenasEqual(rawSrc, fmtOut)) {
+                    PrintStr("Needs formatting:");
+                    PrintStr(fPath);
+                    needsFmt = true;
+                } else {
+                    PrintStr("OK (formatted):");
+                    PrintStr(fPath);
+                }
+            } else if (!FmtArenasEqual(rawSrc, fmtOut)) {
+                if (!WriteBinaryFile(fPath, fmtOut)) {
+                    PrintStr("[ERROR] Failed to write formatted file");
+                    return 1;
+                }
+                PrintStr("Formatted");
+                PrintStr(fPath);
+            } else {
+                PrintStr("Unchanged");
+                PrintStr(fPath);
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    if (checkOnly && needsFmt) {
         return 1;
     }
     bool asHtml = WantsHtml(outPath);
