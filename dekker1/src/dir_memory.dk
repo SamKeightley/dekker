@@ -4950,6 +4950,386 @@ DmemExprVal DmemCheckCallExpr(
     in Stmts stmts,
     in Exprs exprs,
     in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 calleeSlot,
+    u32 argFirst,
+    u32 callLine,
+    u32 depth,
+) {
+    if (!exprs.TryGetAt(calleeSlot, out var ce)) {
+        return DmemEmptyExprVal();
+    }
+    if (ce.Tag == ExprsTag.Field) {
+        var method = text.Get(ce.FieldName);
+
+        // Check static/constructor call first (Ident not in locals OR generic TypeSlot set)
+        if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.StrLit && StrEq(method, "AsBytes")) {
+                var litSp = DmemEmptyExprVal();
+                litSp.VarKind = 3;
+                litSp.IsReadOnly = 1;
+                litSp.SpanOwnerDepth = 0;
+                return litSp;
+            }
+            if (be.Tag == ExprsTag.Ident) {
+                u32 locIdx = DmemFindLocal(locals, be.Sym);
+                if (locIdx == u32.MaxValue) {
+                    var baseStr = text.Get(be.Sym);
+                    DmemCheckCallArgs(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        argFirst,
+                        u32.MaxValue,
+                        callLine,
+                        AddU32(depth, 1),
+                    );
+
+                    if (StrEq(baseStr, "OwnedRegion") && StrEq(method, "Init")) {
+                        var orRes = DmemEmptyExprVal();
+                        orRes.VarKind = 1;
+                        orRes.RegName = text.Intern("OwnedRegion");
+                        orRes.AffineKind = 2;
+                        return orRes;
+                    }
+                    if (StrEq(baseStr, "Channel") && StrEq(method, "Init")) {
+                        var chRes = DmemEmptyExprVal();
+                        chRes.VarKind = 5;
+                        if (be.TypeSlot != u32.MaxValue) {
+                            var chTi = DmemUnpackType(
+                                decls,
+                                typeNodes,
+                                regInfo,
+                                text,
+                                be.TypeSlot,
+                                0,
+                                0,
+                            );
+
+                            chRes.RegName = chTi.RegName;
+                        }
+                        return chRes;
+                    }
+                    if (
+                        (StrEq(baseStr, "ChunkPool") || StrEq(baseStr, "SliceBuilder"))
+                        && StrEq(method, "Init")
+                    ) {
+                        var pRes = DmemEmptyExprVal();
+                        pRes.VarKind = 7;
+                        if (be.TypeSlot != u32.MaxValue) {
+                            u32 pa0 = AstTypeArgAt(typeNodes, be.TypeSlot, 0);
+                            if (pa0 != u32.MaxValue) {
+                                if (typeNodes.TryGetAt(pa0, out var pan)) {
+                                    pRes.RegName = pan.Name;
+                                }
+                            }
+                        }
+                        return pRes;
+                    }
+                    if (StrEq(baseStr, "Arena") && StrEq(method, "Scratch")) {
+                        var aRes = DmemEmptyExprVal();
+                        aRes.VarKind = 4;
+                        return aRes;
+                    }
+                    u32 rIdx = DmemFindRegInfo(regInfo, be.Sym);
+                    if (rIdx != u32.MaxValue) {
+                        u32 rFlags = 0;
+                        if (regInfo.TryGetAt(rIdx, out var rRow)) {
+                            rFlags = rRow.Flags;
+                        }
+                        if (StrEq(method, "OpenShared") || StrEq(method, "OpenPersistent")) {
+                            u32 hasFs = 0;
+                            if (fnCtx.TryGetAt(0, out var fc)) {
+                                hasFs = fc.HasCapFs;
+                            }
+                            if (hasFs == 0) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E706",
+                                    "capability",
+                                    callLine,
+                                    "ambient authority violation: `",
+                                    ce.FieldName,
+                                    "` requires `[Capability(Fs)]`",
+                                    "add `[Capability(Fs)]` to the enclosing function",
+                                    "",
+                                );
+                            }
+
+                            if (StrEq(method, "OpenShared") && (rFlags & (512 | 1024)) == 0) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E324",
+                                    "storage",
+                                    callLine,
+                                    "`OpenShared` requires `[SharedMem]` or `[SharedCap]` on region `",
+                                    be.Sym,
+                                    "`",
+                                    "annotate the region with `[SharedMem]`",
+                                    "",
+                                );
+                            }
+
+                            if (StrEq(method, "OpenPersistent") && (rFlags & 256) == 0) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E324",
+                                    "storage",
+                                    callLine,
+                                    "`OpenPersistent` requires `[Persistent]` on region `",
+                                    be.Sym,
+                                    "`",
+                                    "annotate the region with `[Persistent]`",
+                                    "",
+                                );
+                            }
+                        }
+
+                        if (
+                            StrEq(method, "Init")
+                            || StrEq(method, "OpenShared")
+                            || StrEq(method, "OpenPersistent")
+                        ) {
+                            var rRes = DmemEmptyExprVal();
+                            rRes.VarKind = 1;
+                            rRes.RegName = be.Sym;
+                            if ((rFlags & 32) != 0) {
+                                rRes.AffineKind = 3;
+                            } else if ((rFlags & 1048576) != 0) {
+                                rRes.AffineKind = 2;
+                            }
+                            return rRes;
+                        }
+                    }
+                    return DmemEmptyExprVal();
+                }
+            }
+        }
+
+        // Instance method call
+        var recvVal = DmemCheckExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            ce.BaseExpr,
+            AddU32(depth, 1),
+        );
+
+        if (recvVal.VarKind == 1) {
+            return DmemCheckRegionMethodCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                recvVal,
+                ce.FieldName,
+                argFirst,
+                callLine,
+                AddU32(depth, 1),
+            );
+        }
+
+        if (recvVal.VarKind == 4) {
+            u32 aDepth = 0;
+            if (recvVal.LocalIdx != u32.MaxValue) {
+                if (locals.TryGetAt(recvVal.LocalIdx, out var aLoc)) {
+                    aDepth = aLoc.ScopeDepth;
+                }
+            }
+            DmemCheckCallArgs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                argFirst,
+                u32.MaxValue,
+                callLine,
+                AddU32(depth, 1),
+            );
+
+            if (StrEq(method, "AsBytes")) {
+                var sp = DmemEmptyExprVal();
+                sp.VarKind = 3;
+                sp.IsReadOnly = 0;
+                sp.SpanOwnerDepth = aDepth;
+                sp.SpanOwnerVar = recvVal.SourceVar;
+                return sp;
+            }
+            if (StrEq(method, "AsStr")) {
+                var stv = DmemEmptyExprVal();
+                stv.SpanOwnerDepth = aDepth;
+                stv.SpanOwnerVar = recvVal.SourceVar;
+                return stv;
+            }
+            if (StrEq(method, "Reset")) {
+                DmemInvalidateSpansForOwner(locals, recvVal.SourceVar);
+            }
+            return DmemEmptyExprVal();
+        }
+
+        if (recvVal.VarKind == 3) {
+            DmemCheckCallArgs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                argFirst,
+                u32.MaxValue,
+                callLine,
+                AddU32(depth, 1),
+            );
+
+            if (StrEq(method, "Slice")) {
+                var sub = DmemEmptyExprVal();
+                sub.VarKind = 3;
+                sub.IsReadOnly = recvVal.IsReadOnly;
+                sub.SpanOwnerDepth = recvVal.SpanOwnerDepth;
+                sub.SpanOwnerVar = recvVal.SpanOwnerVar;
+                sub.SpanInvalidated = recvVal.SpanInvalidated;
+                return sub;
+            }
+            return DmemEmptyExprVal();
+        }
+
+        if (recvVal.VarKind == 5) {
+            if (StrEq(method, "Send") && argFirst != u32.MaxValue) {
+                if (args.TryGetAt(argFirst, out var sal)) {
+                    var sVal = DmemCheckExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        sal.ExprSlot,
+                        AddU32(depth, 1),
+                    );
+
+                    if (sVal.WasMovedExpr == 0 && sVal.LocalIdx != u32.MaxValue) {
+                        if (locals.TryGetAt(sVal.LocalIdx, out var sLoc)) {
+                            if (sLoc.AffineKind != 0) {
+                                sLoc.MoveState = 2;
+                            }
+                        }
+                    }
+                }
+                return DmemEmptyExprVal();
+            }
+            DmemCheckCallArgs(
+                decls,
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
