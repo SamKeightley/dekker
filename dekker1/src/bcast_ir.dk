@@ -1123,3 +1123,171 @@ pub bool BcastFormatText(
 pub bool BcastFormatSummaryJson(
     BcastSummary sum,
     in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in Text text,
+    Arena outBuf,
+) {
+    if (!BcirPushStr(outBuf, "{\"ok\":")) {
+        return false;
+    }
+    if (sum.Ok) {
+        if (!BcirPushStr(outBuf, "true")) {
+            return false;
+        }
+    } else if (!BcirPushStr(outBuf, "false")) {
+        return false;
+    }
+
+    if (!BcirPushStr(outBuf, ",\"node_size_bytes\":16,\"nodes\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.NodeCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"fns\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.FnCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"live_fns\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.LiveFnCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"stripped_fns\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StrippedFnCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"live_cols\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.LiveColCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"stripped_cols\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StrippedColCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"regions\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.RegionCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"strata\":{\"S0\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS0Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"S1\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS1Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"S2\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS2Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"S3\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS3Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, "},\"dps_nodes\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.DpsCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"omega_simd_nodes\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.OmegaSimdCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"dyn_tables\":[")) {
+        return false;
+    }
+    u32 ti = 0;
+    while (ti < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            if (ti > 0) {
+                if (!BcirPushByte(outBuf, 44)) {
+                    return false;
+                }
+            }
+            if (!BcirPushStr(outBuf, "{\"proto\":\"")) {
+                return false;
+            }
+            if (!BcirPushJsonEsc(outBuf, text.Get(dt.ProtoName))) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, "\",\"brand\":\"")) {
+                return false;
+            }
+            if (!BcirPushJsonEsc(outBuf, text.Get(dt.BrandSym))) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, "\",\"impl_count\":")) {
+                return false;
+            }
+            if (!BcirPushU32(outBuf, dt.ImplCount)) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, ",\"method_count\":")) {
+                return false;
+            }
+            if (!BcirPushU32(outBuf, dt.MethodCount)) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, ",\"impl_slots\":")) {
+                return false;
+            }
+            u32 cnt = 0;
+            u32 ii = 0;
+            while (ii < dynImpls.LiveCount) {
+                if (dynImpls.TryGetAt(ii, out var imp)) {
+                    if (imp.TableId == ti) {
+                        cnt = AddU32(cnt, 1);
+                    }
+                }
+                ii = AddU32(ii, 1);
+            }
+            if (!BcirPushU32(outBuf, cnt)) {
+                return false;
+            }
+            if (!BcirPushByte(outBuf, 125)) {
+                return false;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    if (!BcirPushStr(outBuf, "],\"dyn_calls\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.DynCallCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"errors\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.ErrorCount)) {
+        return false;
+    }
+    return BcirPushByte(outBuf, 125);
+}
+
+claim "DEKKER1-BCAST-01: Stage 1 16-byte BCAST RVSDG IR is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.BcastIr, Deterministic && NoDynamicGrowth);
+}
