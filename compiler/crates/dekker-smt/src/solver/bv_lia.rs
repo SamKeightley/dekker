@@ -1256,6 +1256,386 @@ fn subst_bool_units_bool(form: &BvBool, units: &BTreeMap<String, bool>) -> BvBoo
         BvBool::EqBv(a, b) => BvBool::EqBv(
             Box::new(subst_bool_units_term(a, units)),
             Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Ult(a, b) => BvBool::Ult(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Ule(a, b) => BvBool::Ule(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Ugt(a, b) => BvBool::Ugt(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Uge(a, b) => BvBool::Uge(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Slt(a, b) => BvBool::Slt(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Sle(a, b) => BvBool::Sle(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Sgt(a, b) => BvBool::Sgt(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvBool::Sge(a, b) => BvBool::Sge(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+    }
+}
+
+fn propagate_top_level_bool_units(form: &BvBool) -> BoolUnitProp {
+    let mut units: BTreeMap<String, bool> = BTreeMap::new();
+    for _ in 0..256 {
+        let before = units.len();
+        if !assert_bv_bool_polarity(form, true, &mut units) {
+            return BoolUnitProp::Unsat;
+        }
+        if units.len() == before {
+            break;
+        }
+    }
+    if units.is_empty() {
+        return BoolUnitProp::Simplified(form.clone());
+    }
+    let simplified = fold_bv_bool(&subst_bool_units_bool(form, &units));
+    if simplified == BvBool::False {
+        BoolUnitProp::Unsat
+    } else {
+        BoolUnitProp::Simplified(simplified)
+    }
+}
+
+fn collect_bv_bool_vars_term(term: &BvTerm, out: &mut BTreeSet<String>) {
+    match term {
+        BvTerm::Const { .. } | BvTerm::Var { .. } => {}
+        BvTerm::Not(a)
+        | BvTerm::Neg(a)
+        | BvTerm::ZeroExtend { arg: a, .. }
+        | BvTerm::SignExtend { arg: a, .. }
+        | BvTerm::Extract { arg: a, .. }
+        | BvTerm::Repeat { arg: a, .. }
+        | BvTerm::RotateLeft { arg: a, .. }
+        | BvTerm::RotateRight { arg: a, .. } => collect_bv_bool_vars_term(a, out),
+        BvTerm::And(a, b)
+        | BvTerm::Or(a, b)
+        | BvTerm::Xor(a, b)
+        | BvTerm::Add(a, b)
+        | BvTerm::Sub(a, b)
+        | BvTerm::Mul(a, b)
+        | BvTerm::Concat(a, b)
+        | BvTerm::Shl(a, b)
+        | BvTerm::Lshr(a, b)
+        | BvTerm::Ashr(a, b)
+        | BvTerm::Udiv(a, b)
+        | BvTerm::Urem(a, b)
+        | BvTerm::Sdiv(a, b)
+        | BvTerm::Srem(a, b)
+        | BvTerm::Smod(a, b) => {
+            collect_bv_bool_vars_term(a, out);
+            collect_bv_bool_vars_term(b, out);
+        }
+        BvTerm::Ite(c, t, e) => {
+            collect_bv_bool_vars(c, out);
+            collect_bv_bool_vars_term(t, out);
+            collect_bv_bool_vars_term(e, out);
+        }
+    }
+}
+
+fn collect_bv_bool_vars(form: &BvBool, out: &mut BTreeSet<String>) {
+    match form {
+        BvBool::True | BvBool::False => {}
+        BvBool::Var(name) => {
+            out.insert(name.clone());
+        }
+        BvBool::Not(x) => collect_bv_bool_vars(x, out),
+        BvBool::And(xs) | BvBool::Or(xs) => {
+            for x in xs {
+                collect_bv_bool_vars(x, out);
+            }
+        }
+        BvBool::Imp(a, b) | BvBool::EqBool(a, b) => {
+            collect_bv_bool_vars(a, out);
+            collect_bv_bool_vars(b, out);
+        }
+        BvBool::Ite(c, t, e) => {
+            collect_bv_bool_vars(c, out);
+            collect_bv_bool_vars(t, out);
+            collect_bv_bool_vars(e, out);
+        }
+        BvBool::EqBv(a, b)
+        | BvBool::Ult(a, b)
+        | BvBool::Ule(a, b)
+        | BvBool::Ugt(a, b)
+        | BvBool::Uge(a, b)
+        | BvBool::Slt(a, b)
+        | BvBool::Sle(a, b)
+        | BvBool::Sgt(a, b)
+        | BvBool::Sge(a, b) => {
+            collect_bv_bool_vars_term(a, out);
+            collect_bv_bool_vars_term(b, out);
+        }
+    }
+}
+
+/// Extracts the subset of top-level conjuncts whose `Bool` variables are all
+/// grounded by top-level bit-vector predicate definitions (`(= b <bv-pred>)`),
+/// discarding ungrounded symbolic control-flow guards (such as loop back-edge
+/// copies) for a sound `UNSAT`-only over-approximation.
+fn slice_grounded_conjuncts(form: &BvBool) -> Option<BvBool> {
+    let BvBool::And(conjuncts) = form else {
+        return None;
+    };
+    let mut grounded_bools: BTreeSet<String> = BTreeSet::new();
+    for _ in 0..8 {
+        let before = grounded_bools.len();
+        for c in conjuncts {
+            if let BvBool::EqBool(a, b) = c {
+                let (var_name, def_expr) = match (a.as_ref(), b.as_ref()) {
+                    (BvBool::Var(name), rhs) => (name, rhs),
+                    (lhs, BvBool::Var(name)) => (name, lhs),
+                    _ => continue,
+                };
+                let mut rhs_vars = BTreeSet::new();
+                collect_bv_bool_vars(def_expr, &mut rhs_vars);
+                if rhs_vars.iter().all(|v| grounded_bools.contains(v)) {
+                    grounded_bools.insert(var_name.clone());
+                }
+            }
+        }
+        if grounded_bools.len() == before {
+            break;
+        }
+    }
+    let mut kept = Vec::new();
+    for c in conjuncts {
+        let mut vars = BTreeSet::new();
+        collect_bv_bool_vars(c, &mut vars);
+        if vars.iter().all(|v| grounded_bools.contains(v)) {
+            kept.push(c.clone());
+        }
+    }
+    if kept.is_empty() || kept.len() == conjuncts.len() {
+        return None;
+    }
+    Some(BvBool::And(kept))
+}
+
+fn bv_term_has_wide_linear_arith(term: &BvTerm) -> bool {
+    match term {
+        BvTerm::Add(a, b) | BvTerm::Sub(a, b) => {
+            a.width() > 16 || bv_term_has_wide_linear_arith(a) || bv_term_has_wide_linear_arith(b)
+        }
+        BvTerm::Neg(a) => a.width() > 16 || bv_term_has_wide_linear_arith(a),
+        BvTerm::Const { .. } | BvTerm::Var { .. } => false,
+        BvTerm::Not(a)
+        | BvTerm::ZeroExtend { arg: a, .. }
+        | BvTerm::SignExtend { arg: a, .. }
+        | BvTerm::Extract { arg: a, .. }
+        | BvTerm::Repeat { arg: a, .. }
+        | BvTerm::RotateLeft { arg: a, .. }
+        | BvTerm::RotateRight { arg: a, .. } => bv_term_has_wide_linear_arith(a),
+        BvTerm::And(a, b)
+        | BvTerm::Or(a, b)
+        | BvTerm::Xor(a, b)
+        | BvTerm::Mul(a, b)
+        | BvTerm::Concat(a, b)
+        | BvTerm::Shl(a, b)
+        | BvTerm::Lshr(a, b)
+        | BvTerm::Ashr(a, b)
+        | BvTerm::Udiv(a, b)
+        | BvTerm::Urem(a, b)
+        | BvTerm::Sdiv(a, b)
+        | BvTerm::Srem(a, b)
+        | BvTerm::Smod(a, b) => {
+            bv_term_has_wide_linear_arith(a) || bv_term_has_wide_linear_arith(b)
+        }
+        BvTerm::Ite(c, t, e) => {
+            bv_bool_has_wide_linear_arith(c)
+                || bv_term_has_wide_linear_arith(t)
+                || bv_term_has_wide_linear_arith(e)
+        }
+    }
+}
+
+fn bv_bool_has_wide_linear_arith(form: &BvBool) -> bool {
+    match form {
+        BvBool::True | BvBool::False | BvBool::Var(_) => false,
+        BvBool::Not(x) => bv_bool_has_wide_linear_arith(x),
+        BvBool::And(xs) | BvBool::Or(xs) => xs.iter().any(bv_bool_has_wide_linear_arith),
+        BvBool::Imp(a, b) | BvBool::EqBool(a, b) => {
+            bv_bool_has_wide_linear_arith(a) || bv_bool_has_wide_linear_arith(b)
+        }
+        BvBool::Ite(c, t, e) => {
+            bv_bool_has_wide_linear_arith(c)
+                || bv_bool_has_wide_linear_arith(t)
+                || bv_bool_has_wide_linear_arith(e)
+        }
+        BvBool::EqBv(a, b)
+        | BvBool::Ult(a, b)
+        | BvBool::Ule(a, b)
+        | BvBool::Ugt(a, b)
+        | BvBool::Uge(a, b)
+        | BvBool::Slt(a, b)
+        | BvBool::Sle(a, b)
+        | BvBool::Sgt(a, b)
+        | BvBool::Sge(a, b) => bv_term_has_wide_linear_arith(a) || bv_term_has_wide_linear_arith(b),
+    }
+}
+
+const MAX_BV_TO_LIA_AUX: usize = 512;
+
+struct BvToLia {
+    var_widths: BTreeMap<String, u32>,
+    term_memo: BTreeMap<BvTerm, Lin>,
+    signed_memo: BTreeMap<BvTerm, Lin>,
+    side_constraints: Vec<LiaForm>,
+    aux_vars: Vec<String>,
+    next_aux: usize,
+}
+
+impl BvToLia {
+    fn new() -> Self {
+        Self {
+            var_widths: BTreeMap::new(),
+            term_memo: BTreeMap::new(),
+            signed_memo: BTreeMap::new(),
+            side_constraints: Vec::new(),
+            aux_vars: Vec::new(),
+            next_aux: 0,
+        }
+    }
+
+    fn alloc_aux(&mut self, width: u32, signed: bool) -> Option<Lin> {
+        if width == 0 || width > 64 || self.aux_vars.len() >= MAX_BV_TO_LIA_AUX {
+            return None;
+        }
+        let name = format!("__bvlia_{}", self.next_aux);
+        self.next_aux += 1;
+        self.aux_vars.push(name.clone());
+        let v = Lin::var(&name);
+        let (lo, hi) = if signed {
+            let half = 1i128 << (width - 1);
+            (-half, half - 1)
+        } else {
+            (0, (1i128 << width) - 1)
+        };
+        self.side_constraints
+            .push(lia_cmp("<=", Lin::constant(lo), v.clone())?);
+        self.side_constraints
+            .push(lia_cmp("<=", v.clone(), Lin::constant(hi))?);
+        Some(v)
+    }
+
+    fn ensure_var(&mut self, name: &str, width: u32) -> Option<Lin> {
+        if width == 0 || width > 64 {
+            return None;
+        }
+        if let Some(&prev_w) = self.var_widths.get(name) {
+            if prev_w != width {
+                return None;
+            }
+            return Some(Lin::var(name));
+        }
+        self.var_widths.insert(name.to_string(), width);
+        let v = Lin::var(name);
+        let hi = (1i128 << width) - 1;
+        self.side_constraints
+            .push(lia_cmp("<=", Lin::constant(0), v.clone())?);
+        self.side_constraints
+            .push(lia_cmp("<=", v.clone(), Lin::constant(hi))?);
+        Some(v)
+    }
+
+    fn translate_term(&mut self, term: &BvTerm) -> Option<Lin> {
+        let width = term.width();
+        if width == 0 || width > 64 {
+            return None;
+        }
+        if let Some(cached) = self.term_memo.get(term) {
+            return Some(cached.clone());
+        }
+        let out = match term {
+            BvTerm::Const { bits, .. } => {
+                let mut v = 0i128;
+                for (i, &b) in bits.iter().enumerate() {
+                    if b {
+                        v |= 1i128 << i;
+                    }
+                }
+                Lin::constant(v)
+            }
+            BvTerm::Var { width, name } => self.ensure_var(name, *width)?,
+            BvTerm::Not(a) => {
+                let la = self.translate_term(a)?;
+                let max_u = (1i128 << width) - 1;
+                Lin::constant(max_u).checked_sub(&la)?
+            }
+            BvTerm::Neg(a) => {
+                let la = self.translate_term(a)?;
+                let aux = self.alloc_aux(width, false)?;
+                let modulus = 1i128 << width;
+                let is_zero = LiaForm::AtomEq(la.clone());
+                let eq_zero = LiaForm::AtomEq(aux.clone());
+                let wrapped = Lin::constant(modulus).checked_sub(&la)?;
+                let eq_wrap = LiaForm::AtomEq(aux.checked_sub(&wrapped)?);
+                self.side_constraints.push(LiaForm::Or(vec![
+                    LiaForm::Not(Box::new(is_zero.clone())),
+                    eq_zero,
+                ]));
+                self.side_constraints
+                    .push(LiaForm::Or(vec![is_zero, eq_wrap]));
+                aux
+            }
+            BvTerm::Add(a, b) => {
+                let la = self.translate_term(a)?;
+                let lb = self.translate_term(b)?;
+                let sum = la.checked_add(&lb)?;
+                let aux = self.alloc_aux(width, false)?;
+                let modulus = 1i128 << width;
+                let no_wrap = lia_cmp("<", sum.clone(), Lin::constant(modulus))?;
+                let eq_plain = LiaForm::AtomEq(aux.checked_sub(&sum)?);
+                let wrapped = sum.checked_sub(&Lin::constant(modulus))?;
+                let eq_wrap = LiaForm::AtomEq(aux.checked_sub(&wrapped)?);
+                self.side_constraints.push(LiaForm::Or(vec![
+                    LiaForm::Not(Box::new(no_wrap.clone())),
+                    eq_plain,
+                ]));
+                self.side_constraints
+                    .push(LiaForm::Or(vec![no_wrap, eq_wrap]));
+                aux
+            }
+            BvTerm::Sub(a, b) => {
+                let la = self.translate_term(a)?;
+                let lb = self.translate_term(b)?;
+                let diff = la.checked_sub(&lb)?;
+                let aux = self.alloc_aux(width, false)?;
+                let modulus = 1i128 << width;
+                let no_borrow = lia_cmp(">=", diff.clone(), Lin::constant(0))?;
+                let eq_plain = LiaForm::AtomEq(aux.checked_sub(&diff)?);
+                let wrapped = diff.checked_add(&Lin::constant(modulus))?;
+                let eq_wrap = LiaForm::AtomEq(aux.checked_sub(&wrapped)?);
+                self.side_constraints.push(LiaForm::Or(vec![
+                    LiaForm::Not(Box::new(no_borrow.clone())),
+                    eq_plain,
+                ]));
+                self.side_constraints
+                    .push(LiaForm::Or(vec![no_borrow, eq_wrap]));
+                aux
+            }
+            BvTerm::ZeroExtend { arg, .. } => self.translate_term(arg)?,
+            BvTerm::SignExtend { extra, arg } => {
+                let la = self.translate_term(arg)?;
+                if *extra == 0 {
 }
 
 impl BvEnv<'_> {
