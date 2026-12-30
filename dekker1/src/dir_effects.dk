@@ -4226,6 +4226,386 @@ void DeffCheckParallelInStmtChain(
 
                     DeffScopeRestore(st, mT);
                     if (tgKind == 2) {
+                        DeffScopePush(scope, st, tgVar, tgReg, 2, 0);
+                    }
+                    u32 mE = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.ElseFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mE);
+                }
+                case StmtsTag.ForeachStmt: {
+                    u32 feM = DeffScopeMark(st);
+                    TextId feR = DeffResolveExprRegionVar(exprs, scope, st, s.RegionExpr);
+                    if (feR != 0) {
+                        DeffScopePush(scope, st, s.LoopVar, feR, 2, 0);
+                    }
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, feM);
+                }
+                case StmtsTag.WhileStmt: {
+                    u32 wM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, wM);
+                }
+                case StmtsTag.ForStmt: {
+                    u32 fM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, fM);
+                }
+                case StmtsTag.RangeForStmt: {
+                    u32 rfM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, rfM);
+                }
+                case StmtsTag.SwitchStmt: {
+                    u32 curA = s.ArmFirst;
+                    u32 aG = 0;
+                    while (curA != u32.MaxValue && aG < 256) {
+                        if (!arms.TryGetAt(curA, out var arm)) {
+                            break;
+                        }
+                        u32 aM = DeffScopeMark(st);
+                        DeffCheckParallelInStmtChain(
+                            decls,
+                            params,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            buckets,
+                            nextLinks,
+                            regs,
+                            cols,
+                            fnEffects,
+                            declToFn,
+                            dummyEdges,
+                            scope,
+                            tryGetScratch,
+                            branches,
+                            st,
+                            text,
+                            diags,
+                            arm.BodyFirst,
+                            nextD,
+                        );
+
+                        DeffScopeRestore(st, aM);
+                        curA = arm.NextArm;
+                        aG = AddU32(aG, 1);
+                    }
+                }
+                case StmtsTag.WithStmt: {
+                    u32 wiM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, wiM);
+                    u32 weM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.ElseFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, weM);
+                }
+                case StmtsTag.DeferStmt: {
+                    u32 dM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, dM);
+                }
+                case StmtsTag.SnapshotStmt: {
+                    u32 snM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, snM);
+                }
+                case StmtsTag.WhenStmt: {
+                    u32 wtM = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.ThenFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, wtM);
+                    u32 weM2 = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.ElseFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, weM2);
+                }
+                default: {
+                    u32 noop = 0;
+                    Assert(noop == 0);
+                }
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void DeffCheckAllParallelBlocks(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges dummyEdges,
+    DeffBindScope scope,
+    DeffBindScope tryGetScratch,
+    DeffState st,
+    Text text,
+    Diagnostics diags,
+) {
+    using var branches = DeffBranchEffs.Init();
+    u32 declCount = decls.LiveCount;
+    u32 i = 0;
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
