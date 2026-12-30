@@ -2016,6 +2016,386 @@ fn subst_and_abstract_bv_term(
             bv_var_eq,
             bv_const_eq,
             nl_map,
+            nl_next,
+        ))),
+        BvTerm::And(a, b) => BvTerm::And(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Or(a, b) => BvTerm::Or(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Xor(a, b) => BvTerm::Xor(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Add(a, b) => BvTerm::Add(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Sub(a, b) => BvTerm::Sub(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Mul(a, b) => BvTerm::Mul(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::ZeroExtend { extra, arg } => BvTerm::ZeroExtend {
+            extra: *extra,
+            arg: Box::new(subst_and_abstract_bv_term(
+                arg,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        },
+        BvTerm::SignExtend { extra, arg } => BvTerm::SignExtend {
+            extra: *extra,
+            arg: Box::new(subst_and_abstract_bv_term(
+                arg,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        },
+        BvTerm::Extract { hi, lo, arg } => BvTerm::Extract {
+            hi: *hi,
+            lo: *lo,
+            arg: Box::new(subst_and_abstract_bv_term(
+                arg,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        },
+        BvTerm::Repeat { count, arg } => BvTerm::Repeat {
+            count: *count,
+            arg: Box::new(subst_and_abstract_bv_term(
+                arg,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        },
+        BvTerm::RotateLeft { amount, arg } => BvTerm::RotateLeft {
+            amount: *amount,
+            arg: Box::new(subst_and_abstract_bv_term(
+                arg,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        },
+        BvTerm::RotateRight { amount, arg } => BvTerm::RotateRight {
+            amount: *amount,
+            arg: Box::new(subst_and_abstract_bv_term(
+                arg,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        },
+        BvTerm::Concat(a, b) => BvTerm::Concat(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Ite(c, t, e) => BvTerm::Ite(
+            Box::new(subst_and_abstract_bv_bool(
+                c,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                t,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                e,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Shl(a, b) => BvTerm::Shl(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Lshr(a, b) => BvTerm::Lshr(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Ashr(a, b) => BvTerm::Ashr(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Udiv(a, b) => BvTerm::Udiv(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Urem(a, b) => BvTerm::Urem(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Sdiv(a, b) => BvTerm::Sdiv(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Srem(a, b) => BvTerm::Srem(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvTerm::Smod(a, b) => BvTerm::Smod(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+    };
+    if is_wide_nonlinear_op(&rebuilt) {
+        let width = rebuilt.width();
+        let name = nl_map
+            .entry(rebuilt)
+            .or_insert_with(|| {
+                let id = *nl_next;
+                *nl_next += 1;
+                format!("__nl_abs_{id}")
+            })
+            .clone();
+        BvTerm::Var { width, name }
+    } else {
+        rebuilt
+    }
+}
+
+fn subst_and_abstract_bv_bool(
+    form: &BvBool,
+    bv_var_eq: &BTreeMap<String, String>,
+    bv_const_eq: &BTreeMap<String, Vec<bool>>,
+    nl_map: &mut BTreeMap<BvTerm, String>,
+    nl_next: &mut usize,
+) -> BvBool {
+    match form {
+        BvBool::True | BvBool::False | BvBool::Var(_) => form.clone(),
+        BvBool::Not(x) => BvBool::Not(Box::new(subst_and_abstract_bv_bool(
+            x,
+            bv_var_eq,
+            bv_const_eq,
+            nl_map,
+            nl_next,
+        ))),
+        BvBool::And(xs) => BvBool::And(
+            xs.iter()
+                .map(|x| subst_and_abstract_bv_bool(x, bv_var_eq, bv_const_eq, nl_map, nl_next))
+                .collect(),
+        ),
+        BvBool::Or(xs) => BvBool::Or(
+            xs.iter()
+                .map(|x| subst_and_abstract_bv_bool(x, bv_var_eq, bv_const_eq, nl_map, nl_next))
+                .collect(),
+        ),
+        BvBool::Imp(a, b) => BvBool::Imp(
+            Box::new(subst_and_abstract_bv_bool(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_bool(
+                b,
+                bv_var_eq,
 }
 
 impl BvEnv<'_> {
