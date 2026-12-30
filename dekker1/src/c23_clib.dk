@@ -3424,6 +3424,386 @@ C23lLayout C23lComputeTypeLayout(
     // Monomorphized struct in monoSpecs (Kind == 1)
     u32 msIdx = C23lFindMonoSpecBySpecName(monoSpecs, text, tail, 1);
     if (msIdx != u32.MaxValue) {
+        if (monoSpecs.TryGetAt(msIdx, out var ms)) {
+            if (decls.TryGetAt(ms.DeclSlot, out var sd)) {
+                bool isPacked = C23hHasRegionAttr(attrs, text, ms.DeclSlot, "Packed");
+                u32 off = 0;
+                u32 maxA = 1;
+                u32 curF = sd.MemberFirst;
+                u32 fGuard = 0;
+                while (curF != u32.MaxValue && fGuard < 256) {
+                    if (!members.TryGetAt(curF, out var f)) {
+                        break;
+                    }
+                    str fTyStr = text.Get(f.TypeName);
+
+                    // Substitute generic parameter name with concrete TypeArg0..3
+                    u32 pCount = C23lGenericParamCount(decls, typeNodes, ms.DeclSlot);
+                    u32 pk = 0;
+                    while (pk < pCount && pk < 4) {
+                        u32 gpSlot = C23lGenericParamAt(decls, typeNodes, ms.DeclSlot, pk);
+                        if (gpSlot != u32.MaxValue) {
+                            if (typeNodes.TryGetAt(gpSlot, out var gp)) {
+                                if (StrEq(fTyStr, text.Get(gp.Name))) {
+                                    if (pk == 0 && ms.TypeArg0 != 0) {
+                                        fTyStr = text.Get(ms.TypeArg0);
+                                    } else if (pk == 1 && ms.TypeArg1 != 0) {
+                                        fTyStr = text.Get(ms.TypeArg1);
+                                    } else if (pk == 2 && ms.TypeArg2 != 0) {
+                                        fTyStr = text.Get(ms.TypeArg2);
+                                    } else if (pk == 3 && ms.TypeArg3 != 0) {
+                                        fTyStr = text.Get(ms.TypeArg3);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        pk = AddU32(pk, 1);
+                    }
+                    var fl = C23lComputeTypeLayout(
+                        decls,
+                        members,
+                        attrs,
+                        typeNodes,
+                        aliases,
+                        monoSpecs,
+                        text,
+                        fTyStr,
+                        AddU32(depth, 1),
+                    );
+
+                    if (fl.Valid == 0) {
+                        return C23lLayout { Size = 0, Align = 1, Valid = 0 };
+                    }
+                    u32 effA = fl.Align;
+                    if (isPacked) {
+                        effA = 1;
+                    }
+                    off = C23lAlignUp(off, effA);
+                    off = AddU32(off, fl.Size);
+                    maxA = C23lMaxU32(maxA, effA);
+                    curF = f.NextMember;
+                    fGuard = AddU32(fGuard, 1);
+                }
+                if (off == 0) {
+                    return C23lLayout { Size = 1, Align = 1, Valid = 1 };
+                }
+                return C23lLayout { Size = C23lAlignUp(off, maxA), Align = maxA, Valid = 1 };
+            }
+        }
+    }
+
+    // Monomorphized region in monoSpecs (Kind == 2) -> passed as DkRegion*
+    if (C23lFindMonoSpecBySpecName(monoSpecs, text, tail, 2) != u32.MaxValue) {
+        return C23lLayout { Size = 8, Align = 8, Valid = 1 };
+    }
+
+    // Declared concrete StructDecl
+    u32 stSlot = C23lFindDeclByTag(decls, text, DeclsTag.StructDecl, tail);
+    if (stSlot != u32.MaxValue && !C23lIsGenericDecl(decls, typeNodes, stSlot)) {
+        if (decls.TryGetAt(stSlot, out var sd)) {
+            bool isPacked = C23hHasRegionAttr(attrs, text, stSlot, "Packed");
+            u32 off = 0;
+            u32 maxA = 1;
+            u32 curF = sd.MemberFirst;
+            u32 fGuard = 0;
+            while (curF != u32.MaxValue && fGuard < 256) {
+                if (!members.TryGetAt(curF, out var f)) {
+                    break;
+                }
+                var fl = C23lComputeTypeLayout(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    aliases,
+                    monoSpecs,
+                    text,
+                    text.Get(f.TypeName),
+                    AddU32(depth, 1),
+                );
+
+                if (fl.Valid == 0) {
+                    return C23lLayout { Size = 0, Align = 1, Valid = 0 };
+                }
+                u32 effA = fl.Align;
+                if (isPacked) {
+                    effA = 1;
+                }
+                off = C23lAlignUp(off, effA);
+                off = AddU32(off, fl.Size);
+                maxA = C23lMaxU32(maxA, effA);
+                curF = f.NextMember;
+                fGuard = AddU32(fGuard, 1);
+            }
+            if (off == 0) {
+                return C23lLayout { Size = 1, Align = 1, Valid = 1 };
+            }
+            return C23lLayout { Size = C23lAlignUp(off, maxA), Align = maxA, Valid = 1 };
+        }
+    }
+
+    // Declared EnumDecl or Variant Region Tag
+    if (C23lFindDeclByTag(decls, text, DeclsTag.EnumDecl, tail) != u32.MaxValue) {
+        return C23lLayout { Size = 4, Align = 4, Valid = 1 };
+    }
+    u32 rIdx = 0;
+    while (rIdx < decls.LiveCount) {
+        if (decls.TryGetAt(rIdx, out var rd)) {
+            if (rd.Tag == DeclsTag.RegionDecl) {
+                str rName = text.Get(rd.Name);
+                if (C23lStrEqOrTail(rName, tail)) {
+                    return C23lLayout { Size = 8, Align = 8, Valid = 1 };
+                }
+                if (rd.IsVariant == 1 && C23lStrEqTagSuffix(tail, rName)) {
+                    return C23lLayout { Size = 4, Align = 4, Valid = 1 };
+                }
+            }
+        }
+        rIdx = AddU32(rIdx, 1);
+    }
+    return C23lLayout { Size = 0, Align = 1, Valid = 0 };
+}
+
+// Structurality checker: verifies whether a generic FnDecl performs ONLY structural
+// value-passing/field-moving on its generic type parameters (eligible for B4 size-class sharing).
+bool C23lTypeNodeMentionsGenericParam(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 fnSlot,
+    u32 typeSlot,
+    str fallbackName,
+    u32 depth,
+) {
+    if (depth >= 12) {
+        return true;
+    }
+    if (typeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(typeSlot, out var tn)) {
+            if (C23lIsGenericParamOfDecl(decls, typeNodes, text, fnSlot, text.Get(tn.Name))) {
+                return true;
+            }
+            if (tn.InnerSlot != u32.MaxValue) {
+                if (C23lTypeNodeMentionsGenericParam(
+                    decls,
+                    typeNodes,
+                    text,
+                    fnSlot,
+                    tn.InnerSlot,
+                    "",
+                    AddU32(depth, 1),
+                )) {
+                    return true;
+                }
+            }
+            if (tn.ErrSlot != u32.MaxValue) {
+                if (C23lTypeNodeMentionsGenericParam(
+                    decls,
+                    typeNodes,
+                    text,
+                    fnSlot,
+                    tn.ErrSlot,
+                    "",
+                    AddU32(depth, 1),
+                )) {
+                    return true;
+                }
+            }
+            u32 curA = tn.ArgFirst;
+            u32 guard = 0;
+            while (curA != u32.MaxValue && guard < 16) {
+                if (C23lTypeNodeMentionsGenericParam(
+                    decls,
+                    typeNodes,
+                    text,
+                    fnSlot,
+                    curA,
+                    "",
+                    AddU32(depth, 1),
+                )) {
+                    return true;
+                }
+                if (typeNodes.TryGetAt(curA, out var atn)) {
+                    curA = atn.NextType;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+        }
+    }
+    if (StrLen(fallbackName) > 0) {
+        return C23lIsGenericParamOfDecl(decls, typeNodes, text, fnSlot, fallbackName);
+    }
+    return false;
+}
+
+bool C23lIsPrintLikeName(str fnName) {
+    if (StrEq(fnName, "Print") || StrEq(fnName, "PrintStr") || StrEq(fnName, "PrintU64")) {
+        return true;
+    }
+    return StrEq(fnName, "PrintI64") || StrEq(fnName, "PrintF32");
+}
+
+// Returns: 0=clean/non-T, 1=clean/T-typed, 2=NON-STRUCTURAL (disqualifies size-class sharing!)
+u32 C23lCheckStrucExpr(
+    in Decls decls,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23lStrucLocal sLocals,
+    in C23lCursor sCur,
+    in Text text,
+    u32 fnSlot,
+    u32 exprSlot,
+    u32 allowEqOnInt,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 32) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return 0;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (e.Tag == ExprsTag.Ident) {
+        if (C23lIsGenericParamOfDecl(decls, typeNodes, text, fnSlot, text.Get(e.Sym))) {
+            return 2;
+        }
+        return C23lLookupStrucLocal(sLocals, sCur, e.Sym);
+    } else if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+        return C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.BaseExpr,
+            allowEqOnInt,
+            nextD,
+        );
+    } else if (e.Tag == ExprsTag.Unary) {
+        u32 r = C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.RhsExpr,
+            allowEqOnInt,
+            nextD,
+        );
+
+        if (r >= 1) {
+            return 2;
+        }
+        return 0;
+    } else if (e.Tag == ExprsTag.Binary) {
+        u32 l = C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.LhsExpr,
+            allowEqOnInt,
+            nextD,
+        );
+
+        u32 r = C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.RhsExpr,
+            allowEqOnInt,
+            nextD,
+        );
+
+        if (l == 2 || r == 2) {
+            return 2;
+        }
+        if (l == 1 || r == 1) {
+            if (allowEqOnInt == 1 && (e.OpKind == TokenKind.EqEq || e.OpKind == TokenKind.NotEq)) {
+                return 0;
+            }
+            return 2;
+        }
+        return 0;
+    } else if (e.Tag == ExprsTag.NumericConversion) {
+        u32 s = C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.ConversionSource,
+            allowEqOnInt,
+            nextD,
+        );
+
+        if (s >= 1) {
+            return 2;
+        }
+        return 0;
+    } else if (e.Tag == ExprsTag.IndexExpr || e.Tag == ExprsTag.BitSliceExpr) {
+        u32 l = C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.LhsExpr,
+            allowEqOnInt,
+            nextD,
+        );
+
+        u32 r = C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.RhsExpr,
     }
 }
 
