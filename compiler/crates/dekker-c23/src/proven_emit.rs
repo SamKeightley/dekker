@@ -355,3 +355,184 @@ DK_MAYBE_UNUSED static inline int64_t dk_superopt_floor_avg_i(int64_t a, int64_t
     );
 }
 
+/// Formats an SMT-proven unchecked integer binary operation.
+pub(crate) fn format_unchecked_int_binop(
+    op: BinaryOp,
+    is_unsigned: bool,
+    c_ty: &str,
+    lhs: &str,
+    rhs: &str,
+    bits_expr: &str,
+) -> Option<String> {
+    if is_unsigned {
+        let helper = match op {
+            BinaryOp::Add => "dk_unchecked_add_u",
+            BinaryOp::Sub => "dk_unchecked_sub_u",
+            BinaryOp::Mul => "dk_unchecked_mul_u",
+            BinaryOp::Div => "dk_unchecked_div_u",
+            BinaryOp::Rem => "dk_unchecked_rem_u",
+            BinaryOp::Shl => "dk_unchecked_shl_u",
+            BinaryOp::Shr => "dk_unchecked_shr_u",
+            _ => return None,
+        };
+        Some(format!(
+            "(({c_ty}){helper}((uint64_t)({lhs}), (uint64_t)({rhs}), {bits_expr}))"
+        ))
+    } else {
+        let helper = match op {
+            BinaryOp::Add => "dk_unchecked_add_i",
+            BinaryOp::Sub => "dk_unchecked_sub_i",
+            BinaryOp::Mul => "dk_unchecked_mul_i",
+            BinaryOp::Div => "dk_unchecked_div_i",
+            BinaryOp::Rem => "dk_unchecked_rem_i",
+            BinaryOp::Shl => "dk_unchecked_shl_i",
+            BinaryOp::Shr => "dk_unchecked_shr_i",
+            _ => return None,
+        };
+        Some(format!(
+            "(({c_ty}){helper}((int64_t)({lhs}), (int64_t)({rhs}), {bits_expr}))"
+        ))
+    }
+}
+
+/// Formats an SMT-certified division/remainder strength-reduction plan (`U5`).
+///
+/// Caller MUST have already verified the required trap VC(s) via
+/// [`can_elide_binop_trap`] before invoking this formatter.
+pub(crate) fn format_div_strength_plan(
+    plan: &DivStrengthPlan,
+    op: BinaryOp,
+    is_unsigned: bool,
+    c_ty: &str,
+    lhs: &str,
+    bits_expr: &str,
+    fixed_bits: Option<u32>,
+) -> Option<String> {
+    let is_rem = match op {
+        BinaryOp::Div => false,
+        BinaryOp::Rem => true,
+        _ => return None,
+    };
+    match *plan {
+        DivStrengthPlan::UnsignedShift { k } => {
+            if !is_unsigned || k >= 64 {
+                return None;
+            }
+            if is_rem {
+                if k == 0 {
+                    Some(format!("(({c_ty})((uint64_t)({lhs}) & 0ULL))"))
+                } else {
+                    let rem_mask = (1u64 << k) - 1;
+                    if fixed_bits.is_some_and(|b| u32::from(k) < b) {
+                        Some(format!("(({c_ty})((uint64_t)({lhs}) & {rem_mask}ULL))"))
+                    } else {
+                        Some(format!(
+                            "(({c_ty})(((uint64_t)({lhs}) & dk_width_mask_u({bits_expr})) & {rem_mask}ULL))"
+                        ))
+                    }
+                }
+            } else if k == 0 {
+                Some(format!(
+                    "(({c_ty})((uint64_t)({lhs}) & dk_width_mask_u({bits_expr})))"
+                ))
+            } else {
+                Some(format!(
+                    "(({c_ty})(((uint64_t)({lhs}) & dk_width_mask_u({bits_expr})) >> {k}u))"
+                ))
+            }
+        }
+        DivStrengthPlan::SignedNonNegShift { k } => {
+            if is_unsigned || k >= 64 {
+                return None;
+            }
+            if is_rem {
+                if k == 0 {
+                    Some(format!("(({c_ty})((uint64_t)(int64_t)({lhs}) & 0ULL))"))
+                } else {
+                    let rem_mask = (1u64 << k) - 1;
+                    Some(format!(
+                        "(({c_ty})((uint64_t)(int64_t)({lhs}) & {rem_mask}ULL))"
+                    ))
+                }
+            } else if k == 0 {
+                Some(format!(
+                    "(({c_ty})dk_sign_extend_i((uint64_t)(int64_t)({lhs}), {bits_expr}))"
+                ))
+            } else {
+                Some(format!("(({c_ty})((uint64_t)(int64_t)({lhs}) >> {k}u))"))
+            }
+        }
+        DivStrengthPlan::SignedPow2Branchless { k, bits: _ } => {
+            if is_unsigned || k >= 64 {
+                return None;
+            }
+            let helper = if is_rem {
+                "dk_rem_pow2_branchless_i"
+            } else {
+                "dk_div_pow2_branchless_i"
+            };
+            Some(format!(
+                "(({c_ty}){helper}((int64_t)({lhs}), {k}u, {bits_expr}))"
+            ))
+        }
+        DivStrengthPlan::UnsignedMagicMulU32 {
+            divisor,
+            magic,
+            add_indicator,
+            post_shift,
+        } => {
+            if !is_unsigned || divisor == 0 || !fixed_bits.is_some_and(|b| b <= 32) {
+                return None;
+            }
+            let n_expr = if fixed_bits == Some(32) {
+                format!("(uint32_t)({lhs})")
+            } else {
+                format!("(uint32_t)((uint64_t)({lhs}) & dk_width_mask_u({bits_expr}))")
+            };
+            let call = match (is_rem, add_indicator) {
+                (false, false) => {
+                    format!("dk_div_magic_u32({n_expr}, {magic}ULL, {post_shift}u)")
+                }
+                (false, true) => {
+                    format!("dk_div_magic_add_u32({n_expr}, {magic}ULL, {post_shift}u)")
+                }
+                (true, false) => {
+                    format!("dk_rem_magic_u32({n_expr}, {divisor}u, {magic}ULL, {post_shift}u)")
+                }
+                (true, true) => {
+                    format!("dk_rem_magic_add_u32({n_expr}, {divisor}u, {magic}ULL, {post_shift}u)")
+                }
+            };
+            Some(format!("(({c_ty}){call})"))
+        }
+    }
+}
+
+/// Formats an SMT-certified superoptimization peephole rewrite (`U4`).
+///
+/// Always invokes a `static inline` helper so `lhs` and `rhs` are evaluated
+/// **exactly once**, even when impure or referenced twice in the rewrite formula.
+pub(crate) fn format_superopt_rewrite(
+    rewrite: &SuperoptRewrite,
+    is_unsigned: bool,
+    c_ty: &str,
+    lhs: &str,
+    rhs: &str,
+    bits_expr: &str,
+) -> String {
+    if is_unsigned {
+        let helper = match rewrite {
+            SuperoptRewrite::BitOrFromAndPlusXor { .. } => "dk_superopt_bitor_u",
+            SuperoptRewrite::WrapAddFromAndPlusOr { .. } => "dk_superopt_wrap_add_u",
+            SuperoptRewrite::OverflowFreeFloorAvg { .. } => "dk_superopt_floor_avg_u",
+        };
+        format!("(({c_ty}){helper}((uint64_t)({lhs}), (uint64_t)({rhs}), {bits_expr}))")
+    } else {
+        let helper = match rewrite {
+            SuperoptRewrite::BitOrFromAndPlusXor { .. } => "dk_superopt_bitor_i",
+            SuperoptRewrite::WrapAddFromAndPlusOr { .. } => "dk_superopt_wrap_add_i",
+            SuperoptRewrite::OverflowFreeFloorAvg { .. } => "dk_superopt_floor_avg_i",
+        };
+        format!("(({c_ty}){helper}((int64_t)({lhs}), (int64_t)({rhs}), {bits_expr}))")
+    }
+}
