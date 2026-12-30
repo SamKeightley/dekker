@@ -11457,6 +11457,386 @@ void FmtRenderClassicAstStmt(
             rawBuf.AppendStr(";\n");
         }
         case StmtsTag.Assign: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            FmtRenderClassicAstExpr(
+                s.TargetExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            if (s.AssignOp == TokenKind.PlusEq) {
+                rawBuf.AppendStr(" += ");
+            } else if (s.AssignOp == TokenKind.MinusEq) {
+                rawBuf.AppendStr(" -= ");
+            } else if (s.AssignOp == TokenKind.StarEq) {
+                rawBuf.AppendStr(" *= ");
+            } else if (s.AssignOp == TokenKind.SlashEq) {
+                rawBuf.AppendStr(" /= ");
+            } else {
+                rawBuf.AppendStr(" = ");
+            }
+            FmtRenderClassicAstExpr(
+                s.ValueExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(";\n");
+        }
+        case StmtsTag.ExprStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            FmtRenderClassicAstExpr(
+                s.ExprSlot,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(";\n");
+        }
+        case StmtsTag.ReturnStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            if (s.ValueExpr == u32.MaxValue) {
+                rawBuf.AppendStr("return;\n");
+            } else {
+                rawBuf.AppendStr("return ");
+                FmtRenderClassicAstExpr(
+                    s.ValueExpr,
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    text,
+                    scratch,
+                    rawBuf,
+                    0,
+                );
+
+                rawBuf.AppendStr(";\n");
+            }
+        }
+        case StmtsTag.FailStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("return err ");
+            FmtRenderClassicAstExpr(
+                s.ValueExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(";\n");
+        }
+        case StmtsTag.CheckStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("Assert(");
+            FmtRenderClassicAstExpr(
+                s.ExprSlot,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(");\n");
+        }
+        case StmtsTag.MustElseStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("if (!(");
+            FmtRenderClassicAstExpr(
+                s.InitExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(")) {\n");
+            FmtRenderClassicAstStmtList(
+                s.ElseFirst,
+                inner,
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case StmtsTag.WhenStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("if (");
+            FmtRenderClassicAstExpr(
+                s.CondExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(") {\n");
+            FmtRenderClassicAstStmtList(
+                s.ThenFirst,
+                inner,
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case StmtsTag.IfStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("if (");
+            FmtRenderClassicAstExpr(
+                s.CondExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(") {\n");
+            FmtRenderClassicAstStmtList(
+                s.ThenFirst,
+                inner,
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            if (s.ElseFirst == u32.MaxValue) {
+                FmtPushSpaces(rawBuf, indentSpaces);
+                rawBuf.AppendStr("}\n");
+            } else {
+                FmtPushSpaces(rawBuf, indentSpaces);
+                rawBuf.AppendStr("} else {\n");
+                FmtRenderClassicAstStmtList(
+                    s.ElseFirst,
+                    inner,
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    text,
+                    scratch,
+                    rawBuf,
+                    nd,
+                );
+
+                FmtPushSpaces(rawBuf, indentSpaces);
+                rawBuf.AppendStr("}\n");
+            }
+        }
+        case StmtsTag.SwitchStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("switch (");
+            FmtRenderClassicAstExpr(
+                s.ScrutineeExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(") {\n");
+            u32 bodyInd = AddU32(indentSpaces, 8);
+            u32 curA = s.ArmFirst;
+            while (curA != u32.MaxValue) {
+                if (!arms.TryGetAt(curA, out var arm)) {
+                    break;
+                }
+                FmtPushSpaces(rawBuf, inner);
+                if (arm.PatKind == 0) {
+                    rawBuf.AppendStr("default");
+                } else if (arm.PatKind == 5) {
+                    rawBuf.AppendStr("case none");
+                } else if (arm.PatKind == 4) {
+                    rawBuf.AppendStr("case some");
+                    if (arm.BindVar != 0 && StrLen(text.Get(arm.BindVar)) > 0) {
+                        rawBuf.AppendStr(" var ");
+                        rawBuf.AppendStr(text.Get(arm.BindVar));
+                    }
+                } else if (arm.PatKind == 2) {
+                    rawBuf.AppendStr("case ok");
+                    if (arm.BindVar != 0 && StrLen(text.Get(arm.BindVar)) > 0) {
+                        rawBuf.AppendStr(" var ");
+                        rawBuf.AppendStr(text.Get(arm.BindVar));
+                    }
+                } else if (arm.PatKind == 3) {
+                    rawBuf.AppendStr("case err");
+                    if (arm.BindVar != 0 && StrLen(text.Get(arm.BindVar)) > 0) {
+                        rawBuf.AppendStr(" var ");
+                        rawBuf.AppendStr(text.Get(arm.BindVar));
+                    }
+                } else {
+                    rawBuf.AppendStr("case ");
+                    FmtRenderClassicAstExpr(
+                        arm.PatExpr,
+                        decls,
+                        args,
+                        exprs,
+                        typeNodes,
+                        text,
+                        scratch,
+                        rawBuf,
+                        0,
+                    );
+
+                    if (arm.BindVar != 0 && StrLen(text.Get(arm.BindVar)) > 0) {
+                        rawBuf.AppendByte(40);
+                        rawBuf.AppendStr(text.Get(arm.BindVar));
+                        rawBuf.AppendByte(41);
+                    }
+                }
+                rawBuf.AppendStr(": {\n");
+                FmtRenderClassicAstStmtList(
+                    arm.BodyFirst,
+                    bodyInd,
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    text,
+                    scratch,
+                    rawBuf,
+                    nd,
+                );
+
+                FmtPushSpaces(rawBuf, inner);
+                rawBuf.AppendStr("}\n");
+                curA = arm.NextArm;
+            }
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case StmtsTag.WhileStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("while (");
+            FmtRenderClassicAstExpr(
+                s.CondExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendByte(41);
+            FmtRenderClassicAstLoopContractsAndBrace(
+                stmtSlot,
+                indentSpaces,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+            );
+
+            FmtRenderClassicAstStmtList(
+                s.BodyFirst,
+                inner,
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case StmtsTag.RangeForStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("for (var ");
+            rawBuf.AppendStr(text.Get(s.LoopVar));
+            rawBuf.AppendStr(" in ");
+            FmtRenderClassicAstExpr(
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
