@@ -199,3 +199,383 @@ u8 SmtcHexDigit(u32 v) {
     }
     return AddU32(87, d).ClampTo<u8>();
 }
+
+pub bool SmtcPushJsonEsc(Arena buf, str s) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b == 34) {
+            if (!SmtcPushStr(buf, "\\\"")) {
+                return false;
+            }
+        } else if (b == 92) {
+            if (!SmtcPushStr(buf, "\\\\")) {
+                return false;
+            }
+        } else if (b == 10) {
+            if (!SmtcPushStr(buf, "\\n")) {
+                return false;
+            }
+        } else if (b == 13) {
+            if (!SmtcPushStr(buf, "\\r")) {
+                return false;
+            }
+        } else if (b == 9) {
+            if (!SmtcPushStr(buf, "\\t")) {
+                return false;
+            }
+        } else if (b < 32) {
+            if (!SmtcPushStr(buf, "\\u00")) {
+                return false;
+            }
+            u32 bv = b.ProvenTo<u32>();
+            if (!SmtcPushByte(buf, SmtcHexDigit(bv >> 4))) {
+                return false;
+            }
+            if (!SmtcPushByte(buf, SmtcHexDigit(bv & 15))) {
+                return false;
+            }
+        } else if (!SmtcPushByte(buf, b)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool SmtcIsAsciiAlphaNum(u8 b) {
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+pub bool SmtcPushSanitizedIdent(Arena buf, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return SmtcPushStr(buf, "_empty");
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (SmtcIsAsciiAlphaNum(b)) {
+            if (!SmtcPushByte(buf, b)) {
+                return false;
+            }
+        } else if (!SmtcPushByte(buf, 95)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+// Lexicographic byte comparison: 0 if a < b, 1 if a == b, 2 if a > b
+pub u32 SmtcStrCmp(str a, str b) {
+    u32 la = StrLen(a);
+    u32 lb = StrLen(b);
+    u32 n = la;
+    if (lb < n) {
+        n = lb;
+    }
+    u32 i = 0;
+    while (i < n) {
+        u8 ca = StrByteAt(a, i);
+        u8 cb = StrByteAt(b, i);
+        if (ca < cb) {
+            return 0;
+        }
+        if (ca > cb) {
+            return 2;
+        }
+        i = AddU32(i, 1);
+    }
+    if (la < lb) {
+        return 0;
+    }
+    if (la > lb) {
+        return 2;
+    }
+    return 1;
+}
+
+pub bool SmtcStrStartsWith(str s, str p) {
+    u32 ls = StrLen(s);
+    u32 lp = StrLen(p);
+    if (ls < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        if (StrByteAt(s, i) != StrByteAt(p, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub bool SmtcStrContains(str hay, str needle) {
+    u32 lh = StrLen(hay);
+    u32 ln = StrLen(needle);
+    if (ln == 0) {
+        return true;
+    }
+    if (lh < ln) {
+        return false;
+    }
+    u32 limit = SubU32(lh, ln);
+    u32 i = 0;
+    while (i <= limit) {
+        u32 j = 0;
+        bool matched = true;
+        while (j < ln) {
+            if (StrByteAt(hay, AddU32(i, j)) != StrByteAt(needle, j)) {
+                matched = false;
+                break;
+            }
+            j = AddU32(j, 1);
+        }
+        if (matched) {
+            return true;
+        }
+        if (i == limit) {
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+// ============================================================================
+// Exact Sign-Magnitude 128-Bit Integer Arithmetic (`SmtcI128`)
+// ============================================================================
+SmtcI128 SmtcNormI128(u32 neg, u64 hi, u64 lo) {
+    if (hi == 0 && lo == 0) {
+        return SmtcI128 { Neg = 0, Hi = 0, Lo = 0 };
+    }
+    return SmtcI128 { Neg = neg, Hi = hi, Lo = lo };
+}
+
+pub SmtcI128 SmtcI128Zero() {
+    return SmtcI128 { Neg = 0, Hi = 0, Lo = 0 };
+}
+
+pub SmtcI128 SmtcI128FromU64(u64 v) {
+    return SmtcI128 { Neg = 0, Hi = 0, Lo = v };
+}
+
+pub SmtcI128 SmtcI128FromI64(i64 v) {
+    if (v >= 0) {
+        return SmtcI128 { Neg = 0, Hi = 0, Lo = v.ProvenTo<u64>() };
+    }
+    if (v == i64.MinValue) {
+        return SmtcI128 { Neg = 1, Hi = 0, Lo = 9_223_372_036_854_775_808 };
+    }
+    i64 pos = 0 - v;
+    return SmtcI128 { Neg = 1, Hi = 0, Lo = pos.ProvenTo<u64>() };
+}
+
+pub SmtcI128 SmtcI128Neg(SmtcI128 a) {
+    if (a.Hi == 0 && a.Lo == 0) {
+        return SmtcI128Zero();
+    }
+    u32 nNeg = 1;
+    if (a.Neg != 0) {
+        nNeg = 0;
+    }
+    return SmtcI128 { Neg = nNeg, Hi = a.Hi, Lo = a.Lo };
+}
+
+i32 SmtcMagCmp(u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
+    if (aHi < bHi) {
+        return -1;
+    }
+    if (aHi > bHi) {
+        return 1;
+    }
+    if (aLo < bLo) {
+        return -1;
+    }
+    if (aLo > bLo) {
+        return 1;
+    }
+    return 0;
+}
+
+pub i32 SmtcI128Cmp(SmtcI128 a, SmtcI128 b) {
+    SmtcI128 na = SmtcNormI128(a.Neg, a.Hi, a.Lo);
+    SmtcI128 nb = SmtcNormI128(b.Neg, b.Hi, b.Lo);
+    if (na.Neg != 0 && nb.Neg == 0) {
+        return -1;
+    }
+    if (na.Neg == 0 && nb.Neg != 0) {
+        return 1;
+    }
+    i32 mc = SmtcMagCmp(na.Hi, na.Lo, nb.Hi, nb.Lo);
+    if (na.Neg != 0) {
+        if (mc < 0) {
+            return 1;
+        }
+        if (mc > 0) {
+            return -1;
+        }
+        return 0;
+    }
+    return mc;
+}
+
+SmtcI128 SmtcMagAdd(u32 neg, u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
+    u64 carry = 0;
+    u64 lo = 0;
+    if (aLo > u64.MaxValue - bLo) {
+        carry = 1;
+        u64 diff = u64.MaxValue - aLo;
+        lo = (bLo - diff) - 1;
+    } else {
+        lo = aLo + bLo;
+    }
+    u64 hi = aHi;
+    if (hi <= u64.MaxValue - bHi) {
+        hi = hi + bHi;
+    } else {
+        hi = u64.MaxValue;
+    }
+    if (carry != 0) {
+        if (hi < u64.MaxValue) {
+            hi = hi + 1;
+        } else {
+            hi = u64.MaxValue;
+        }
+    }
+    return SmtcNormI128(neg, hi, lo);
+}
+
+// Requires (aHi, aLo) >= (bHi, bLo)
+SmtcI128 SmtcMagSubGe(u32 neg, u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
+    u64 borrow = 0;
+    u64 lo = 0;
+    if (aLo < bLo) {
+        borrow = 1;
+        u64 rem = bLo - aLo;
+        lo = (u64.MaxValue - rem) + 1;
+    } else {
+        lo = aLo - bLo;
+    }
+    u64 hi = 0;
+    if (aHi >= bHi) {
+        hi = aHi - bHi;
+    }
+    if (borrow != 0 && hi > 0) {
+        hi = hi - 1;
+    }
+    return SmtcNormI128(neg, hi, lo);
+}
+
+pub SmtcI128 SmtcI128Add(SmtcI128 a, SmtcI128 b) {
+    SmtcI128 na = SmtcNormI128(a.Neg, a.Hi, a.Lo);
+    SmtcI128 nb = SmtcNormI128(b.Neg, b.Hi, b.Lo);
+    if (na.Neg == nb.Neg) {
+        return SmtcMagAdd(na.Neg, na.Hi, na.Lo, nb.Hi, nb.Lo);
+    }
+    i32 mc = SmtcMagCmp(na.Hi, na.Lo, nb.Hi, nb.Lo);
+    if (mc == 0) {
+        return SmtcI128Zero();
+    }
+    if (mc > 0) {
+        return SmtcMagSubGe(na.Neg, na.Hi, na.Lo, nb.Hi, nb.Lo);
+    }
+    return SmtcMagSubGe(nb.Neg, nb.Hi, nb.Lo, na.Hi, na.Lo);
+}
+
+pub SmtcI128 SmtcI128Sub(SmtcI128 a, SmtcI128 b) {
+    return SmtcI128Add(a, SmtcI128Neg(b));
+}
+
+SmtcI128 SmtcMagMul10Add(u64 hi, u64 lo, u64 digit) {
+    SmtcI128 x = SmtcI128 { Neg = 0, Hi = hi, Lo = lo };
+    SmtcI128 x2 = SmtcMagAdd(0, x.Hi, x.Lo, x.Hi, x.Lo);
+    SmtcI128 x4 = SmtcMagAdd(0, x2.Hi, x2.Lo, x2.Hi, x2.Lo);
+    SmtcI128 x8 = SmtcMagAdd(0, x4.Hi, x4.Lo, x4.Hi, x4.Lo);
+    SmtcI128 x10 = SmtcMagAdd(0, x8.Hi, x8.Lo, x2.Hi, x2.Lo);
+    return SmtcMagAdd(0, x10.Hi, x10.Lo, 0, digit);
+}
+
+pub SmtcI128Parse SmtcParseI128Dec(str s) {
+    u32 len = StrLen(s);
+    u32 pos = 0;
+    while (pos < len && (StrByteAt(s, pos) == 32 || StrByteAt(s, pos) == 9)) {
+        pos = AddU32(pos, 1);
+    }
+    u32 neg = 0;
+    if (pos < len && StrByteAt(s, pos) == 45) {
+        neg = 1;
+        pos = AddU32(pos, 1);
+    } else if (pos < len && StrByteAt(s, pos) == 43) {
+        pos = AddU32(pos, 1);
+    }
+    bool sawDigit = false;
+    SmtcI128 acc = SmtcI128Zero();
+    while (pos < len) {
+        u8 ch = StrByteAt(s, pos);
+        if (ch == 95) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        sawDigit = true;
+        u64 d = (ch - 48).ProvenTo<u64>();
+        acc = SmtcMagMul10Add(acc.Hi, acc.Lo, d);
+        pos = AddU32(pos, 1);
+    }
+    if (!sawDigit) {
+        return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    return SmtcI128Parse { Valid = 1, Val = SmtcNormI128(neg, acc.Hi, acc.Lo) };
+}
+
+void SmtcPushMagU128Dec(u64 magHi, u64 magLo, Arena outBuf) {
+    if (magHi == 0) {
+        SmtcPushU64(outBuf, magLo);
+        return;
+    }
+    u32 d3 = ((magHi >> 32) & 4_294_967_295).ClampTo<u32>();
+    u32 d2 = (magHi & 4_294_967_295).ClampTo<u32>();
+    u32 d1 = ((magLo >> 32) & 4_294_967_295).ClampTo<u32>();
+    u32 d0 = (magLo & 4_294_967_295).ClampTo<u32>();
+    using var revDigits = Arena.Scratch(1.KB);
+    u32 guard = 0;
+    while ((d3 != 0 || d2 != 0 || d1 != 0 || d0 != 0) && guard < 48) {
+        u64 v3 = d3.ProvenTo<u64>();
+        d3 = (v3 / 10).ClampTo<u32>();
+        u64 rem = v3 % 10;
+
+        u64 v2 = (rem << 32) | d2.ProvenTo<u64>();
+        d2 = (v2 / 10).ClampTo<u32>();
+        rem = v2 % 10;
+
+        u64 v1 = (rem << 32) | d1.ProvenTo<u64>();
+        d1 = (v1 / 10).ClampTo<u32>();
+        rem = v1 % 10;
+
+        u64 v0 = (rem << 32) | d0.ProvenTo<u64>();
+        d0 = (v0 / 10).ClampTo<u32>();
+        rem = v0 % 10;
+
+        u8 ch = (48 + rem).ClampTo<u8>();
+        SmtcPushByte(revDigits, ch);
+        guard = AddU32(guard, 1);
+    }
+    u32 k = revDigits.UsedBytes;
+    while (k > 0) {
+        k = SubU32(k, 1);
+        SmtcPushByte(outBuf, revDigits.ByteAt(k));
