@@ -8370,6 +8370,386 @@ DtypTy DtypCheckExpr(
                 stmts,
                 exprs,
                 attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (rhsTy.Kind == 10) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "handle",
+                    e.Line,
+                    "unary operator cannot be applied to an unforgeable handle",
+                    "handles do not support arithmetic or bitwise negation",
+                    "remove the unary operator",
+                );
+
+                return DtypUnknownTy();
+            }
+            if (e.OpKind == TokenKind.Bang) {
+                return DtypBoolTy();
+            }
+            if (e.OpKind == TokenKind.Minus) {
+                if (rhsTy.Kind == 3 && rhsTy.Signed == 0) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        e.Line,
+                        "cannot apply unary `-` to an unsigned integer type",
+                        "use a signed integer type (`i8`/`i16`/`i32`/`i64`) for negation",
+                        "convert to a signed integer type before negating",
+                    );
+                }
+
+                if (rhsTy.Kind == 19) {
+                    return DtypIntLitTy(4);
+                }
+                return rhsTy;
+            }
+            return rhsTy;
+        }
+        case ExprsTag.Binary: {
+            return DtypCheckBinaryOp(
+                e.OpKind,
+                e.LhsExpr,
+                e.RhsExpr,
+                e.Line,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                depth,
+            );
+        }
+        case ExprsTag.Call: {
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    return DtypCheckMethodCall(
+                        ce.BaseExpr,
+                        ce.FieldName,
+                        e.ArgFirst,
+                        e.Line,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        consts,
+                        aliases,
+                        locals,
+                        lvals,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        depth,
+                    );
+                }
+
+                if (ce.Tag == ExprsTag.Ident) {
+                    if (ce.TypeSlot != u32.MaxValue) {
+                        DtypValidateGenericTypeInst(
+                            decls,
+                            typeNodes,
+                            consts,
+                            gparams,
+                            text,
+                            st,
+                            diags,
+                            ce.TypeSlot,
+                            ce.Line,
+                            0,
+                        );
+                    }
+
+                    str cname = text.Get(ce.Sym);
+                    if (StrEq(cname, "Print") || StrEq(cname, "PrintLn")) {
+                        if (e.ArgFirst != u32.MaxValue) {
+                            if (args.TryGetAt(e.ArgFirst, out var al)) {
+                                u32 prevAllow = u32.MaxValue;
+                                if (st.TryGetAt(0, out var curSt)) {
+                                    prevAllow = curSt.AllowInterpSlot;
+                                    curSt.AllowInterpSlot = al.ExprSlot;
+                                }
+                                DtypTy argTy = DtypCheckExpr(
+                                    al.ExprSlot,
+                                    DtypUnknownTy(),
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    contracts,
+                                    consts,
+                                    aliases,
+                                    locals,
+                                    lvals,
+                                    gparams,
+                                    udecls,
+                                    dims,
+                                    text,
+                                    st,
+                                    diags,
+                                    AddU32(depth, 1),
+                                );
+
+                                if (st.TryGetAt(0, out var restSt)) {
+                                    restSt.AllowInterpSlot = prevAllow;
+                                }
+                                if (!DtypIsPrintableTy(argTy)) {
+                                    DtypEmitErr(
+                                        st,
+                                        diags,
+                                        text,
+                                        "DK-E303",
+                                        "type",
+                                        e.Line,
+                                        "`Print` expects a printable scalar, `bool`, `str`, or interpolated string",
+                                        "format struct fields explicitly or pass a scalar/string to `Print`",
+                                        "pass a printable scalar or string argument to `Print`",
+                                    );
+                                }
+                            }
+                        }
+
+                        return DtypVoidTy();
+                    }
+                    if (StrEq(cname, "einsum")) {
+                        return DtypCheckEinsumCall(
+                            e.ArgFirst,
+                            e.Line,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            depth,
+                        );
+                    }
+
+                    if (StrEq(cname, "old")) {
+                        if (e.ArgFirst != u32.MaxValue) {
+                            if (args.TryGetAt(e.ArgFirst, out var al)) {
+                                return DtypCheckExpr(
+                                    al.ExprSlot,
+                                    DtypUnknownTy(),
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    contracts,
+                                    consts,
+                                    aliases,
+                                    locals,
+                                    lvals,
+                                    gparams,
+                                    udecls,
+                                    dims,
+                                    text,
+                                    st,
+                                    diags,
+                                    AddU32(depth, 1),
+                                );
+                            }
+                        }
+
+                        return DtypUnknownTy();
+                    }
+                    if (StrEq(cname, "StrLen") || StrEq(cname, "CliArgCount")) {
+                        DtypCheckArgsList(
+                            e.ArgFirst,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            AddU32(depth, 1),
+                        );
+
+                        return DtypIntTy(0, 32);
+                    }
+                    if (StrEq(cname, "StrByteAt")) {
+                        DtypCheckArgsList(
+                            e.ArgFirst,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            AddU32(depth, 1),
+                        );
+
+                        return DtypIntTy(0, 8);
+                    }
+                    if (
+                        StrEq(cname, "StrEq")
+                        || StrEq(cname, "FsReadFile")
+                        || StrEq(cname, "FsWriteFile")
+                        || StrEq(cname, "FsWriteArena")
+                    ) {
+                        DtypCheckArgsList(
+                            e.ArgFirst,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            AddU32(depth, 1),
+                        );
+
+                        return DtypBoolTy();
+                    }
+                    if (StrEq(cname, "CliArgAt")) {
+                        DtypCheckArgsList(
+                            e.ArgFirst,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            AddU32(depth, 1),
+                        );
+
+                        return DtypStrTy();
+                    }
+                    if (
+                        StrEq(cname, "Assert")
+                        || StrEq(cname, "PrintStr")
+                        || StrEq(cname, "PrintU64")
+                        || StrEq(cname, "PrintI64")
+                        || StrEq(cname, "PrintF32")
+                    ) {
+                        DtypCheckArgsList(
+                            e.ArgFirst,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
