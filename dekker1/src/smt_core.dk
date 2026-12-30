@@ -376,8 +376,10 @@ pub SmtcI128 SmtcI128FromI64(i64 v) {
     if (v >= 0) {
         return SmtcI128 { Neg = 0, Hi = 0, Lo = v.ProvenTo<u64>() };
     }
-    if (v == i64.MinValue) {
-        return SmtcI128 { Neg = 1, Hi = 0, Lo = 9_223_372_036_854_775_808 };
+    if (v < -9_223_372_036_854_775_807) {
+        u64 minMag = 9_223_372_036_854_775_807;
+        minMag = minMag + 1;
+        return SmtcI128 { Neg = 1, Hi = 0, Lo = minMag };
     }
     i64 pos = 0 - v;
     return SmtcI128 { Neg = 1, Hi = 0, Lo = pos.ProvenTo<u64>() };
@@ -666,11 +668,13 @@ pub SmtcIntRange SmtcIntTypeRange(str tyName) {
         };
     }
     if (StrEq(tyName, "i64") || StrEq(tyName, "isize")) {
+        u64 minI64Mag = 9_223_372_036_854_775_807;
+        minI64Mag = minI64Mag + 1;
         return SmtcIntRange {
             Valid = 1,
             Bits = 64,
             IsSigned = 1,
-            Min = SmtcI128 { Neg = 1, Hi = 0, Lo = 9_223_372_036_854_775_808 },
+            Min = SmtcI128 { Neg = 1, Hi = 0, Lo = minI64Mag },
             Max = SmtcI128FromU64(9_223_372_036_854_775_807),
         };
     }
@@ -944,9 +948,8 @@ pub SmtcOptions SmtcExtractModulePolicy(
     }
 
     // Keep decls parameter live for policy checks on Policy Decls if needed
-    u32 dKeep = decls.LiveCount;
-    if (dKeep == u32.MaxValue) {
-        res.Mode = res.Mode;
+    if (decls.LiveCount == u32.MaxValue) {
+        return res;
     }
     return res;
 }
@@ -1014,9 +1017,8 @@ pub SmtcAliasUnwrap SmtcUnwrapAliasType(
             break;
         }
     }
-    u32 keepLen = StrLen(text.Get(curName));
-    if (keepLen == u32.MaxValue) {
-        depth = depth;
+    if (StrLen(text.Get(curName)) == u32.MaxValue) {
+        return SmtcAliasUnwrap { BaseTypeName = curName, BaseTypeSlot = curSlot, Depth = depth };
     }
     return SmtcAliasUnwrap { BaseTypeName = curName, BaseTypeSlot = curSlot, Depth = depth };
 }
