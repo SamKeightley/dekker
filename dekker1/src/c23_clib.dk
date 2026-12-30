@@ -4944,6 +4944,386 @@ TextId C23lResolveTypeNodeConcrete(
             args,
             arms,
             stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            sLocals,
+            sCur,
+            text,
+            tn.InnerSlot,
+            "",
+            AddU32(depth, 1),
+        );
+
+        if (inRes == 0) {
+            return 0;
+        }
+        using var oBuf = Arena.Scratch(256);
+        C23hPushStr(oBuf, text.Get(inRes));
+        C23hPushByte(oBuf, 63);
+        return text.Intern(oBuf.AsStr());
+    }
+    if (tn.Kind == 2 && tn.InnerSlot != u32.MaxValue && tn.ErrSlot != u32.MaxValue) {
+        TextId okR = C23lResolveTypeNodeConcrete(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            sLocals,
+            sCur,
+            text,
+            tn.InnerSlot,
+            "",
+            AddU32(depth, 1),
+        );
+
+        TextId errR = C23lResolveTypeNodeConcrete(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            sLocals,
+            sCur,
+            text,
+            tn.ErrSlot,
+            "",
+            AddU32(depth, 1),
+        );
+
+        if (okR == 0 || errR == 0) {
+            return 0;
+        }
+        using var rBuf = Arena.Scratch(256);
+        C23hPushStr(rBuf, text.Get(okR));
+        C23hPushStr(rBuf, " ! ");
+        C23hPushStr(rBuf, text.Get(errR));
+        return text.Intern(rBuf.AsStr());
+    }
+    if (tn.Kind == 11 || tn.Kind == 12) {
+        if (tn.ArgFirst != u32.MaxValue) {
+            C23lResolveTypeNodeConcrete(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                sLocals,
+                sCur,
+                text,
+                tn.ArgFirst,
+                "",
+                AddU32(depth, 1),
+            );
+        }
+
+        return tn.Name;
+    }
+    if (tn.Kind == 5) {
+        return C23lResolveAtomArg(
+            decls,
+            consts,
+            aliases,
+            env,
+            envCur,
+            text,
+            text.Get(tn.Name),
+            false,
+        );
+    }
+
+    str nStr = text.Get(tn.Name);
+    if (StrLen(nStr) == 0) {
+        nStr = fallbackName;
+    }
+    return C23lResolveTypeStrConcrete(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        opts,
+        monoSpecs,
+        sizeClasses,
+        work,
+        env,
+        envCur,
+        sLocals,
+        sCur,
+        text,
+        nStr,
+        AddU32(depth, 1),
+    );
+}
+
+// Structural unification of a generic parameter TypeNode against a concrete argument type string
+C23lArgQuad C23lUnifyGenericParam(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hMonoSpecs monoSpecs,
+    in Text text,
+    u32 fnSlot,
+    u32 patTypeSlot,
+    str patFallback,
+    str actualTy,
+    C23lArgQuad inferred,
+    u32 depth,
+) {
+    if (depth >= 8 || StrLen(actualTy) == 0) {
+        return inferred;
+    }
+    u32 pCount = C23lGenericParamCount(decls, typeNodes, fnSlot);
+    u32 slotIdx = C23lUnwrapRefined(typeNodes, patTypeSlot);
+    str patName = patFallback;
+    u32 patKind = 0;
+    u32 patArgFirst = u32.MaxValue;
+    u32 patInner = u32.MaxValue;
+    if (slotIdx != u32.MaxValue) {
+        if (typeNodes.TryGetAt(slotIdx, out var ptn)) {
+            patName = text.Get(ptn.Name);
+            patKind = ptn.Kind;
+            patArgFirst = ptn.ArgFirst;
+            patInner = ptn.InnerSlot;
+        }
+    }
+
+    // 1. Direct match: parameter type IS a generic type parameter `T`
+    u32 gpIdx = 0;
+    while (gpIdx < pCount && gpIdx < 4) {
+        u32 gpSlot = C23lGenericParamAt(decls, typeNodes, fnSlot, gpIdx);
+        if (gpSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(gpSlot, out var gp)) {
+                if (StrEq(patName, text.Get(gp.Name))) {
+                    if (C23lArgQuadGet(inferred, gpIdx) == 0) {
+                        // Store matching concrete arg (only if actualTy is non-empty)
+                        u32 msId = C23lFindMonoSpecAnyKind(monoSpecs, text, actualTy);
+                        if (msId != u32.MaxValue) {
+                            if (monoSpecs.TryGetAt(msId, out var ms)) {
+                                return C23lArgQuadSet(inferred, gpIdx, ms.SpecName);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        gpIdx = AddU32(gpIdx, 1);
+    }
+
+    // 2. Generic container pattern: e.g. `Pair<T, U>` or `Ring<T, N>` vs `Pair_u32_i32` / `Ring_u32_8`
+    if (patKind == 4 && patArgFirst != u32.MaxValue) {
+        u32 msIdx = C23lFindMonoSpecAnyKind(monoSpecs, text, actualTy);
+        if (msIdx != u32.MaxValue) {
+            if (monoSpecs.TryGetAt(msIdx, out var ms)) {
+                if (decls.TryGetAt(ms.DeclSlot, out var md)) {
+                    if (C23lStrEqOrTail(text.Get(md.Name), patName)) {
+                        var curInf = inferred;
+                        u32 curPatA = patArgFirst;
+                        u32 k = 0;
+                        while (curPatA != u32.MaxValue && k < 4) {
+                            TextId actualArgSym = 0;
+                            if (k == 0) {
+                                actualArgSym = ms.TypeArg0;
+                            } else if (k == 1) {
+                                actualArgSym = ms.TypeArg1;
+                            } else if (k == 2) {
+                                actualArgSym = ms.TypeArg2;
+                            } else if (k == 3) {
+                                actualArgSym = ms.TypeArg3;
+                            }
+                            if (actualArgSym != 0) {
+                                if (typeNodes.TryGetAt(curPatA, out var patArgTn)) {
+                                    str patArgName = text.Get(patArgTn.Name);
+                                    u32 j = 0;
+                                    while (j < pCount && j < 4) {
+                                        u32 gpS = C23lGenericParamAt(decls, typeNodes, fnSlot, j);
+                                        if (gpS != u32.MaxValue) {
+                                            if (typeNodes.TryGetAt(gpS, out var gp)) {
+                                                if (
+                                                    StrEq(patArgName, text.Get(gp.Name))
+                                                    && C23lArgQuadGet(curInf, j) == 0
+                                                ) {
+                                                    curInf = C23lArgQuadSet(
+                                                        curInf,
+                                                        j,
+                                                        actualArgSym,
+                                                    );
+                                                }
+                                            }
+                                        }
+
+                                        j = AddU32(j, 1);
+                                    }
+                                    curInf = C23lUnifyGenericParam(
+                                        decls,
+                                        typeNodes,
+                                        monoSpecs,
+                                        text,
+                                        fnSlot,
+                                        curPatA,
+                                        patArgName,
+                                        text.Get(actualArgSym),
+                                        curInf,
+                                        AddU32(depth, 1),
+                                    );
+                                }
+                            }
+
+                            if (typeNodes.TryGetAt(curPatA, out var pNext)) {
+                                curPatA = pNext.NextType;
+                            } else {
+                                break;
+                            }
+                            k = AddU32(k, 1);
+                        }
+                        return curInf;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Optional pattern `T?` vs `u32?`
+    if (patKind == 1 && patInner != u32.MaxValue && C23lStrEndsWithByte(actualTy, 63)) {
+        using var inBuf = Arena.Scratch(256);
+        C23hPushSlice(inBuf, actualTy, 0, SubU32(StrLen(actualTy), 1));
+        return C23lUnifyGenericParam(
+            decls,
+            typeNodes,
+            monoSpecs,
+            text,
+            fnSlot,
+            patInner,
+            "",
+            inBuf.AsStr(),
+            inferred,
+            AddU32(depth, 1),
+        );
+    }
+
+    return inferred;
+}
+
+// Helper for direct unification when actualTy is any concrete scalar/named type (interned via Text)
+C23lArgQuad C23lUnifyWithDirect(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hMonoSpecs monoSpecs,
+    Text text,
+    u32 fnSlot,
+    u32 patTypeSlot,
+    str patFallback,
+    TextId actualSym,
+    C23lArgQuad inferred,
+) {
+    if (actualSym == 0) {
+        return inferred;
+    }
+    str actualStr = text.Get(actualSym);
+    u32 pCount = C23lGenericParamCount(decls, typeNodes, fnSlot);
+    u32 slotIdx = C23lUnwrapRefined(typeNodes, patTypeSlot);
+    str patName = patFallback;
+    if (slotIdx != u32.MaxValue) {
+        if (typeNodes.TryGetAt(slotIdx, out var ptn)) {
+            if (ptn.Kind == 0) {
+                patName = text.Get(ptn.Name);
+            }
+        }
+    }
+    u32 gpIdx = 0;
+    while (gpIdx < pCount && gpIdx < 4) {
+        u32 gpSlot = C23lGenericParamAt(decls, typeNodes, fnSlot, gpIdx);
+        if (gpSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(gpSlot, out var gp)) {
+                if ((gp.Flags & 32) == 0 && StrEq(patName, text.Get(gp.Name))) {
+                    if (C23lArgQuadGet(inferred, gpIdx) == 0) {
+                        return C23lArgQuadSet(inferred, gpIdx, actualSym);
+                    }
+                    return inferred;
+                }
+            }
+        }
+        gpIdx = AddU32(gpIdx, 1);
+    }
+    return C23lUnifyGenericParam(
+        decls,
+        typeNodes,
+        monoSpecs,
+        text,
+        fnSlot,
+        patTypeSlot,
+        patFallback,
+        actualStr,
+        inferred,
+        0,
+    );
+}
+
+TextId C23lLookupFieldTypeOfConcrete(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    C23hMonoSpecs monoSpecs,
+    C23hSizeClass sizeClasses,
     }
 }
 
