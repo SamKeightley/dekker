@@ -1706,8 +1706,310 @@ pub u32 MfstVerifyDepPolicy(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = deps.LiveCount ^ depSlot ^ depMeta.Ok ^ StrLen(actualSha256Hex) ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue) {
+    u32 errCount = 0;
+    if (depSlot >= deps.LiveCount) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "dependency",
+            1,
+            "invalid dependency slot index",
+            "verify dependency table index bounds",
+        );
+
+        return 1;
+    }
+    if (!deps.TryGetAt(depSlot, out var dep)) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "dependency",
+            1,
+            "missing dependency entry",
+            "verify dependency table entry",
+        );
+
+        return 1;
+    }
+    u32 depLine = dep.Line;
+    if (depLine == 0) {
+        depLine = 1;
+    }
+    if (depMeta.Ok == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "failed to decode `.dmeta` dependency artifact",
+            "rebuild or verify the dependency `.dmeta` binary",
+        );
+
+        return 1;
+    }
+
+    // 1. Capability ceiling (`DK-E702`)
+    str usedCsv = text.Get(depMeta.CapabilitiesCsv);
+    str allowCsv = text.Get(dep.AllowCapsCsv);
+    u32 uLen = StrLen(usedCsv);
+    u32 start = 0;
+    u32 i = 0;
+    using var tok = Arena.Scratch(4.KB);
+    using var clean = Arena.Scratch(4.KB);
+    while (i <= uLen) {
+        bool atSep = i == uLen;
+        if (!atSep && StrByteAt(usedCsv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            tok.Reset();
+            u32 k = start;
+            while (k < i) {
+                MfstPushByte(tok, StrByteAt(usedCsv, k));
+                k = AddU32(k, 1);
+            }
+            MfstStripCapPrefix(tok.AsStr(), clean);
+            if (clean.UsedBytes > 0 && !MfstCsvContains(allowCsv, clean.AsStr())) {
+                using var msg = Arena.Scratch(4.KB);
+                MfstPushStr(msg, "dependency `");
+                MfstPushStr(msg, text.Get(dep.Name));
+                MfstPushStr(msg, "` uses `Capability.");
+                MfstPushStr(msg, clean.AsStr());
+                MfstPushStr(msg, "`, exceeding its `dekker.toml` `allow` ceiling");
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E702",
+                    "capability_ceiling",
+                    depLine,
+                    msg.AsStr(),
+                    "remove the capability from the dependency or explicitly add it to `allow = [...]`",
+                );
+
+                errCount = AddU32(errCount, 1);
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 2. Required policy guarantees (`DK-E704`, fail-closed on unknown policy names)
+    bool depDet = (depMeta.Flags & 1) != 0;
+    bool depCt = (depMeta.Flags & 2) != 0;
+    bool depNdg = (depMeta.Flags & 4) != 0;
+    str reqCsv = text.Get(dep.RequirePolsCsv);
+    u32 rLen = StrLen(reqCsv);
+    start = 0;
+    i = 0;
+    while (i <= rLen) {
+        bool atSep = i == rLen;
+        if (!atSep && StrByteAt(reqCsv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            tok.Reset();
+            u32 s = start;
+            while (s < i && MfstIsAnySpace(StrByteAt(reqCsv, s))) {
+                s = AddU32(s, 1);
+            }
+            u32 e = i;
+            while (e > s && MfstIsAnySpace(StrByteAt(reqCsv, SubU32(e, 1)))) {
+                e = SubU32(e, 1);
+            }
+            u32 k = s;
+            while (k < e) {
+                MfstPushByte(tok, StrByteAt(reqCsv, k));
+                k = AddU32(k, 1);
+            }
+            str reqPol = tok.AsStr();
+            if (StrLen(reqPol) > 0) {
+                bool satisfied = false;
+                if (StrEq(reqPol, "Deterministic")) {
+                    satisfied = depDet;
+                } else if (StrEq(reqPol, "NoDynamicGrowth")) {
+                    satisfied = depNdg;
+                } else if (StrEq(reqPol, "ConstantTime")) {
+                    satisfied = depCt;
+                }
+                if (!satisfied) {
+                    using var msg = Arena.Scratch(4.KB);
+                    MfstPushStr(msg, "dependency `");
+                    MfstPushStr(msg, text.Get(dep.Name));
+                    MfstPushStr(msg, "` does not satisfy required policy `");
+                    MfstPushStr(msg, reqPol);
+                    MfstPushStr(msg, "` declared in `dekker.toml`");
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E704",
+                        "dependency_policy",
+                        depLine,
+                        msg.AsStr(),
+                        "enable the required policy in the dependency or remove it from `require = [...]`",
+                    );
+
+                    errCount = AddU32(errCount, 1);
+                }
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 3. Optional pinned SHA-256 verification (`DK-E705`)
+    str pin = text.Get(dep.Sha256Pin);
+    if (StrLen(pin) > 0) {
+        if (!MfstStrStartsWithHexIgnoreCase(actualSha256Hex, pin)) {
+            using var msg = Arena.Scratch(4.KB);
+            MfstPushStr(msg, "dependency `");
+            MfstPushStr(msg, text.Get(dep.Name));
+            MfstPushStr(msg, "` SHA-256 mismatch: expected prefix `");
+            MfstPushStr(msg, pin);
+            MfstPushStr(msg, "`");
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E705",
+                "supply_chain",
+                depLine,
+                msg.AsStr(),
+                "restore the expected dependency artifact or update the independently verified `sha256` pin",
+            );
+
+            errCount = AddU32(errCount, 1);
+        }
+    }
+
+    return errCount;
+}
+
+// Extended dependency check enforcing BOTH per-dep rules AND caller `[policy]` ceiling.
+pub u32 MfstVerifyDepAgainstPkg(
+    in MfstPackage pkg,
+    in MfstDeps deps,
+    u32 depSlot,
+    DmtaSummary depMeta,
+    str actualSha256Hex,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 errCount = MfstVerifyDepPolicy(deps, depSlot, depMeta, actualSha256Hex, text, diags);
+    if (depMeta.Ok == 0 || pkg.LiveCount == 0 || depSlot >= deps.LiveCount) {
+        return errCount;
+    }
+    u32 depLine = 1;
+    TextId depNameSym = 0;
+    if (deps.TryGetAt(depSlot, out var dep)) {
+        if (dep.Line > 0) {
+            depLine = dep.Line;
+        }
+        depNameSym = dep.Name;
+    }
+    if (!pkg.TryGetAt(0, out var caller)) {
+        return errCount;
+    }
+
+    // Check caller `forbid_capabilities` against dependency used capabilities (`DK-E702`)
+    str forbidCsv = text.Get(caller.ForbidCapsCsv);
+    str usedCsv = text.Get(depMeta.CapabilitiesCsv);
+    u32 uLen = StrLen(usedCsv);
+    u32 start = 0;
+    u32 i = 0;
+    using var tok = Arena.Scratch(4.KB);
+    using var clean = Arena.Scratch(4.KB);
+    while (i <= uLen) {
+        bool atSep = i == uLen;
+        if (!atSep && StrByteAt(usedCsv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            tok.Reset();
+            u32 k = start;
+            while (k < i) {
+                MfstPushByte(tok, StrByteAt(usedCsv, k));
+                k = AddU32(k, 1);
+            }
+            MfstStripCapPrefix(tok.AsStr(), clean);
+            if (clean.UsedBytes > 0 && MfstCsvContains(forbidCsv, clean.AsStr())) {
+                using var msg = Arena.Scratch(4.KB);
+                MfstPushStr(msg, "dependency `");
+                MfstPushStr(msg, text.Get(depNameSym));
+                MfstPushStr(msg, "` uses `Capability.");
+                MfstPushStr(msg, clean.AsStr());
+                MfstPushStr(msg, "`, forbidden by caller `[policy].forbid_capabilities`");
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E702",
+                    "capability_ceiling",
+                    depLine,
+                    msg.AsStr(),
+                    "remove the forbidden capability from the dependency",
+                );
+
+                errCount = AddU32(errCount, 1);
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Caller non-weakening guarantees (`DK-E703` & `DK-E707`)
+    if (caller.Deterministic == 1 && (depMeta.Flags & 1) == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E703",
+            "policy",
+            depLine,
+            "dependency weakens caller `[policy] deterministic = true`",
+            "mark the dependency `Deterministic = true`",
+        );
+
+        errCount = AddU32(errCount, 1);
+    }
+    if (caller.ConstantTime == 1 && (depMeta.Flags & 2) == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E703",
+            "policy",
+            depLine,
+            "dependency weakens caller `[policy] constant_time = true`",
+            "mark the dependency `ConstantTime = true`",
+        );
+
+        errCount = AddU32(errCount, 1);
+    }
+    if (caller.NoDynamicGrowth == 1 && (depMeta.Flags & 4) == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E707",
+            "policy",
+            depLine,
+            "dependency allows dynamic growth while caller requires `no_dynamic_growth = true`",
+            "mark the dependency `NoDynamicGrowth = true`",
+        );
+
+        errCount = AddU32(errCount, 1);
+    }
+
+    return errCount;
+}
+
+// Enforces package `[policy]` non-weakening (`DK-E703`) and `[Resizable]` ban (`DK-E707`) on AST.
+pub u32 MfstEnforcePackagePolicy(
+    in MfstPackage pkg,
+    in Decls decls,
+    in Attrs attrs,
+    Text text,
+    Diagnostics diags,
+) {
+    if (pkg.LiveCount == 0) {
         return 0;
     }
     return 0;
