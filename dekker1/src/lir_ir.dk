@@ -373,3 +373,365 @@ pub region LirDynTables[256] {
     u32 MethodCount;
     u8 IsBckLink;
 }
+
+[Static]
+pub region LirDynImpls[2_048] {
+    u32 TableId;
+    u16 ImplTag;
+    u32 ImplRegSlot;
+    TextId ImplRegName;
+    u32 MethodIdx;
+    TextId MethodName;
+    u32 TargetLirFn;
+}
+
+[Static]
+pub region LirPreds[65_536] {
+    u32 BlockId;
+}
+
+[Static]
+pub region LirSuccs[65_536] {
+    u32 BlockId;
+}
+
+[Static]
+pub region LirConsts[32_768] {
+    u8 Kind;
+    u64 IntVal;
+    TextId Sym;
+    u8 Ty;
+}
+
+// ============================================================================
+// Pure Type, Opcode & Safe Formatter Helpers
+// ============================================================================
+pub str LirTypeName(u8 ty) {
+    switch (ty) {
+        case 0: {
+            return "void";
+        }
+        case 1: {
+            return "i8";
+        }
+        case 2: {
+            return "i16";
+        }
+        case 3: {
+            return "i32";
+        }
+        case 4: {
+            return "i64";
+        }
+        case 5: {
+            return "f32";
+        }
+        case 6: {
+            return "f64";
+        }
+        case 7: {
+            return "ptr";
+        }
+        case 8: {
+            return "dyn";
+        }
+        default: {
+            return "unknown";
+        }
+    }
+}
+
+pub u8 LirTypeFromBcastKind(u8 bcastKind, u8 elemBits) {
+    if (bcastKind == 0) {
+        return 0;
+    }
+    if (bcastKind == 1) {
+        return 1;
+    }
+    if (bcastKind == 2 || bcastKind == 3) {
+        if (elemBits <= 8) {
+            return 1;
+        }
+        if (elemBits <= 16) {
+            return 2;
+        }
+        if (elemBits <= 32) {
+            return 3;
+        }
+        return 4;
+    }
+    if (bcastKind == 4) {
+        if (elemBits <= 32) {
+            return 5;
+        }
+        return 6;
+    }
+    if (bcastKind == 8) {
+        return 3;
+    }
+    if (bcastKind == 12) {
+        return 8;
+    }
+    return 7;
+}
+
+pub bool LirOpIsTerminator(u8 op) {
+    return op == 62 || op == 63 || op == 64 || op == 68 || op == 69;
+}
+
+pub bool LirOpHasResult(u8 op) {
+    if (LirOpIsTerminator(op)) {
+        return false;
+    }
+    if (op == 54 || op == 55 || op == 57 || op == 58 || op == 59 || op == 61) {
+        return false;
+    }
+    return true;
+}
+
+pub str LirOpName(u8 op) {
+    switch (op) {
+        case 1: {
+            return "const.i";
+        }
+        case 2: {
+            return "const.f32";
+        }
+        case 3: {
+            return "const.f64";
+        }
+        case 4: {
+            return "const.str";
+        }
+        case 5: {
+            return "copy";
+        }
+        case 6: {
+            return "param";
+        }
+        case 7: {
+            return "add";
+        }
+        case 8: {
+            return "sub";
+        }
+        case 9: {
+            return "mul";
+        }
+        case 10: {
+            return "sdiv";
+        }
+        case 11: {
+            return "udiv";
+        }
+        case 12: {
+            return "srem";
+        }
+        case 13: {
+            return "urem";
+        }
+        case 14: {
+            return "add.trap";
+        }
+        case 15: {
+            return "sub.trap";
+        }
+        case 16: {
+            return "mul.trap";
+        }
+        case 17: {
+            return "sdiv.trap";
+        }
+        case 18: {
+            return "udiv.trap";
+        }
+        case 19: {
+            return "srem.trap";
+        }
+        case 20: {
+            return "urem.trap";
+        }
+        case 21: {
+            return "shl.trap";
+        }
+        case 22: {
+            return "and";
+        }
+        case 23: {
+            return "or";
+        }
+        case 24: {
+            return "xor";
+        }
+        case 25: {
+            return "not";
+        }
+        case 26: {
+            return "shl";
+        }
+        case 27: {
+            return "lshr";
+        }
+        case 28: {
+            return "ashr";
+        }
+        case 29: {
+            return "neg";
+        }
+        case 30: {
+            return "bextr";
+        }
+        case 31: {
+            return "fadd";
+        }
+        case 32: {
+            return "fsub";
+        }
+        case 33: {
+            return "fmul";
+        }
+        case 34: {
+            return "fdiv";
+        }
+        case 35: {
+            return "fneg";
+        }
+        case 36: {
+            return "zext";
+        }
+        case 37: {
+            return "sext";
+        }
+        case 38: {
+            return "trunc";
+        }
+        case 39: {
+            return "itof";
+        }
+        case 40: {
+            return "ftoi";
+        }
+        case 41: {
+            return "icmp.eq";
+        }
+        case 42: {
+            return "icmp.ne";
+        }
+        case 43: {
+            return "icmp.slt";
+        }
+        case 44: {
+            return "icmp.sle";
+        }
+        case 45: {
+            return "icmp.ult";
+        }
+        case 46: {
+            return "icmp.ule";
+        }
+        case 47: {
+            return "fcmp.eq";
+        }
+        case 48: {
+            return "fcmp.ne";
+        }
+        case 49: {
+            return "fcmp.lt";
+        }
+        case 50: {
+            return "fcmp.le";
+        }
+        case 51: {
+            return "select";
+        }
+        case 52: {
+            return "stack.alloc";
+        }
+        case 53: {
+            return "load";
+        }
+        case 54: {
+            return "store";
+        }
+        case 55: {
+            return "store.nt";
+        }
+        case 56: {
+            return "load.col";
+        }
+        case 57: {
+            return "store.col";
+        }
+        case 58: {
+            return "store.col.nt";
+        }
+        case 59: {
+            return "dps.write";
+        }
+        case 60: {
+            return "scratch.mark";
+        }
+        case 61: {
+            return "scratch.rewind";
+        }
+        case 62: {
+            return "br";
+        }
+        case 63: {
+            return "condbr";
+        }
+        case 64: {
+            return "switch";
+        }
+        case 65: {
+            return "call";
+        }
+        case 66: {
+            return "call.reg";
+        }
+        case 67: {
+            return "dyn.dispatch";
+        }
+        case 68: {
+            return "ret";
+        }
+        case 69: {
+            return "trap";
+        }
+        default: {
+            return "unknown";
+        }
+    }
+}
+
+bool LiriPushByte(Arena dst, u8 b) {
+    if (AddU32(dst.UsedBytes, 1) >= dst.CapacityBytes) {
+        return false;
+    }
+    dst.AppendByte(b);
+    return true;
+}
+
+bool LiriPushStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (n == 0) {
+        return true;
+    }
+    if (n >= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool LiriPushU64(Arena dst, u64 v) {
+    if (SubU32(dst.CapacityBytes, dst.UsedBytes) <= 24) {
+        return false;
+    }
+    dst.AppendU64(v);
+    return true;
+}
+
+bool LiriPushU32(Arena dst, u32 v) {
+    return LiriPushU64(dst, v.ProvenTo<u64>());
+}
