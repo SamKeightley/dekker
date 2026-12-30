@@ -10496,6 +10496,386 @@ C23bVal C23bEmitUserFnCall(
     return C23bMakeVal(text.Intern(callBuf.AsStr()), sp.RetTy, sp.RetIsSecret, 0);
 }
 
+C23bVal C23bEmitDynPackExpr(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bLocals locals,
+    C23bSecrets secrets,
+    C23bDefers defers,
+    C23bLoopBase loopBase,
+    C23bCapSub capSub,
+    Text text,
+    u32 dynTypeSlot,
+    u32 argFirst,
+    u32 expectedTy,
+    u32 indent,
+    Arena preBuf,
+    u32 depth,
+) {
+    u32 dynTy = 0;
+    if (dynTypeSlot != u32.MaxValue) {
+        dynTy = C23bResolveTypeNode(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            dynTypeSlot,
+            0,
+        );
+    } else if (expectedTy != u32.MaxValue && C23bTypeKind(types, expectedTy) == 18) {
+        dynTy = expectedTy;
+    } else {
+        dynTy = C23bMkDyn(types, 0, 0);
+    }
+
+    u32 a0Expr = C23bFindLabeledOrPosArgExpr(args, text, argFirst, "", 0);
+    u32 a1Expr = C23bFindLabeledOrPosArgExpr(args, text, argFirst, "", 1);
+
+    // Determine concrete element schema name from arg0 (topology[Elem] @G) without copying the pool
+    TextId poolElemSym = 0;
+    if (a0Expr != u32.MaxValue) {
+        if (exprs.TryGetAt(a0Expr, out var a0e)) {
+            if (a0e.Tag == ExprsTag.Ident) {
+                u32 lIdx = C23bLookupLocal(locals, text, text.Get(a0e.Sym));
+                if (lIdx != u32.MaxValue) {
+                    if (locals.TryGetAt(lIdx, out var lv)) {
+                        if (C23bTypeKind(types, lv.TyId) == 16) {
+                            poolElemSym = C23bTypeName(types, lv.TyId);
+                        }
+                    }
+                }
+            }
+        }
+        if (poolElemSym == 0) {
+            u32 pInf = C23bInferExprTyDepth(
+                decls,
+                exprs,
+                typeNodes,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                fnSpecs,
+                locals,
+                capSub,
+                types,
+                text,
+                a0Expr,
+                0,
+            );
+
+            if (pInf != u32.MaxValue && C23bTypeKind(types, pInf) == 16) {
+                poolElemSym = C23bTypeName(types, pInf);
+            }
+        }
+    }
+
+    // Evaluate arg1 (Link[Elem @G]) once into a temporary DkLink
+    TextId lnkTmp = C23bFreshTmp(ctx, text, "dp_l");
+    if (a1Expr != u32.MaxValue) {
+        var lv1 = C23bEmitExprDepth(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            a1Expr,
+            u32.MaxValue,
+            indent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        if (poolElemSym == 0 && C23bTypeKind(types, lv1.TyId) == 3) {
+            poolElemSym = C23bTypeName(types, lv1.TyId);
+        }
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "DkLink ");
+        C23hPushStr(preBuf, text.Get(lnkTmp));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, text.Get(lv1.ExprSym));
+        C23hEmitLn(preBuf, ";");
+    } else {
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "DkLink ");
+        C23hPushStr(preBuf, text.Get(lnkTmp));
+        C23hEmitLn(preBuf, " = dk_bck_link_make(0u, 0u);");
+    }
+
+    str protoStr = text.Get(C23bTypeName(types, dynTy));
+    str brandStr = text.Get(C23bTypeBrand(types, dynTy));
+    u32 tabIdx = C23bFindDynTableIdx(ctx, text, protoStr, brandStr);
+    u16 brandId = C23bDynTableBrandId(ctx, tabIdx);
+    u16 implTag = C23bFindDynImplTag(ctx, text, tabIdx, text.Get(poolElemSym));
+
+    using var litBuf = Arena.Scratch(256);
+    C23hPushStr(litBuf, "((DkDynLink){ .slot = (");
+    C23hPushStr(litBuf, text.Get(lnkTmp));
+    C23hPushStr(litBuf, ").slot, .gen = (");
+    C23hPushStr(litBuf, text.Get(lnkTmp));
+    C23hPushStr(litBuf, ").gen, .tag = ");
+    C23hPushU64(litBuf, implTag.ProvenTo<u64>());
+    C23hPushStr(litBuf, "u, .brand_id = ");
+    C23hPushU64(litBuf, brandId.ProvenTo<u64>());
+    C23hPushStr(litBuf, "u, .pad = 0u })");
+    return C23bMakeVal(text.Intern(litBuf.AsStr()), dynTy, 0, 0);
+}
+
+void C23bEmitDynDispatchCaseCall(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    in C23bLocals locals,
+    in C23bArgSlots dynArgs,
+    C23bCapSub capSub,
+    C23bTypes types,
+    C23bComposites comps,
+    Text text,
+    TextId hTmp,
+    TextId resTmp,
+    u32 retTy,
+    u32 targetDecl,
+    str implRegStr,
+    str brandStr,
+    u32 indent,
+    Arena preBuf,
+) {
+    u32 specIdx = C23bFindAnyFnSpecByDecl(fnSpecs, targetDecl);
+    if (specIdx == u32.MaxValue) {
+        C23hEmitIndent(preBuf, AddU32(indent, 2));
+        C23hEmitLn(preBuf, "dk_trap(\"DK-E307: missing Dyn impl function\");");
+        return;
+    }
+    TextId cFnSym = 0;
+    u32 spRetTy = retTy;
+    if (fnSpecs.TryGetAt(specIdx, out var sp)) {
+        cFnSym = sp.CName;
+        spRetTy = sp.RetTy;
+    }
+    if (!decls.TryGetAt(targetDecl, out var fd)) {
+        C23hEmitIndent(preBuf, AddU32(indent, 2));
+        C23hEmitLn(preBuf, "dk_trap(\"DK-E307: missing Dyn impl decl\");");
+        return;
+    }
+
+    bool needImpSelf = C23bImplMethodNeedsImplicitSelf(decls, params, typeNodes, text, targetDecl);
+    u32 pCur = fd.ParamFirst;
+    u32 p0Mode = 0;
+
+    // p0Mode: 0=implicit self, 1=explicit self (schema val), 2=explicit self (const ptr),
+    //         3=explicit self (mut ptr), 4=(pool, link), 5=(link)
+    bool needMutPool = false;
+    u32 skipParams = 0;
+    if (needImpSelf) {
+        p0Mode = 0;
+        needMutPool = false;
+        skipParams = 0;
+    } else if (pCur != u32.MaxValue) {
+        if (params.TryGetAt(pCur, out var p0)) {
+            u32 p0Ty = 0;
+            if (
+                StrEq(text.Get(p0.Name), "self")
+                && p0.TypeSlot == u32.MaxValue
+                && StrLen(text.Get(p0.TypeName)) == 0
+            ) {
+                p0Ty = C23bResolveNamedAtom(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    implRegStr,
+                    0,
+                );
+            } else {
+                p0Ty = C23bResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    p0.TypeSlot,
+                    p0.TypeName,
+                );
+            }
+
+            u32 p0Kind = C23bTypeKind(types, p0Ty);
+            bool p0Mut = C23bParamIsMut(params, typeNodes, pCur);
+            bool p0Ptr = C23bParamIsByPtr(params, typeNodes, types, pCur, p0Ty);
+            if (p0Kind == 16) {
+                p0Mode = 4;
+                needMutPool = p0Mut;
+                skipParams = 2;
+            } else if (p0Kind == 3) {
+                p0Mode = 5;
+                needMutPool = false;
+                skipParams = 1;
+            } else {
+                skipParams = 1;
+                if (p0Ptr && p0Mut) {
+                    p0Mode = 3;
+                    needMutPool = true;
+                } else if (p0Ptr) {
+                    p0Mode = 2;
+                    needMutPool = false;
+                } else {
+                    p0Mode = 1;
+                    needMutPool = false;
+                }
+            }
+        }
+    }
+
+    var hit = C23bFindDynBackingTopology(types, locals, text, implRegStr, brandStr, needMutPool);
+    if (hit.Found == 0 && p0Mode != 5) {
+        C23hEmitIndent(preBuf, AddU32(indent, 2));
+        C23hEmitLn(preBuf, "dk_trap(\"DK-E307: missing backing topology for Dyn tag\");");
+        return;
+    }
+
+    using var topoPrefix = Arena.Scratch(128);
+    if (hit.Found == 1) {
+        C23hPushStr(topoPrefix, "DkTopology_");
+        C23bSanitizeIdentPart(text.Get(hit.ElemName), topoPrefix);
+        C23hPushByte(topoPrefix, 95);
+        C23hPushU64(topoPrefix, hit.Cap.ProvenTo<u64>());
+    }
+    str tPfx = topoPrefix.AsStr();
+
+    if (p0Mode == 5 && hit.Found == 1) {
+        // Validate live generational slot against backing topology before passing link
+        C23hEmitIndent(preBuf, AddU32(indent, 2));
+        C23hPushStr(preBuf, "(void)");
+        C23hPushStr(preBuf, tPfx);
+        C23hPushStr(preBuf, "_deref_const(");
+        C23hPushStr(preBuf, text.Get(hit.PtrSym));
+        C23hPushStr(preBuf, ", dk_bck_link_make((");
+        C23hPushStr(preBuf, text.Get(hTmp));
+        C23hPushStr(preBuf, ").slot, (");
+        C23hPushStr(preBuf, text.Get(hTmp));
+        C23hEmitLn(preBuf, ").gen));");
+    }
+
+    using var callBuf = Arena.Scratch(1.KB);
+    C23hPushStr(callBuf, text.Get(cFnSym));
+    C23hPushByte(callBuf, 40);
+    u32 emittedArgCount = 0;
+
+    if (p0Mode == 0 || p0Mode == 2) {
+        C23hPushStr(callBuf, tPfx);
+        C23hPushStr(callBuf, "_deref_const(");
+        C23hPushStr(callBuf, text.Get(hit.PtrSym));
+        C23hPushStr(callBuf, ", dk_bck_link_make((");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").slot, (");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").gen))");
+        emittedArgCount = 1;
+    } else if (p0Mode == 3) {
+        C23hPushStr(callBuf, tPfx);
+        C23hPushStr(callBuf, "_deref_ptr(");
+        C23hPushStr(callBuf, text.Get(hit.PtrSym));
+        C23hPushStr(callBuf, ", dk_bck_link_make((");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").slot, (");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").gen))");
+        emittedArgCount = 1;
+    } else if (p0Mode == 1) {
+        C23hPushStr(callBuf, "(*");
+        C23hPushStr(callBuf, tPfx);
+        C23hPushStr(callBuf, "_deref_const(");
+        C23hPushStr(callBuf, text.Get(hit.PtrSym));
+        C23hPushStr(callBuf, ", dk_bck_link_make((");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").slot, (");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").gen)))");
+        emittedArgCount = 1;
+    } else if (p0Mode == 4) {
+        C23hPushStr(callBuf, text.Get(hit.PtrSym));
+        C23hPushStr(callBuf, ", dk_bck_link_make((");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").slot, (");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").gen)");
+        emittedArgCount = 2;
+    } else {
+        C23hPushStr(callBuf, "dk_bck_link_make((");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").slot, (");
+        C23hPushStr(callBuf, text.Get(hTmp));
+        C23hPushStr(callBuf, ").gen)");
+        emittedArgCount = 1;
+    }
+
+    // Advance param cursor past skipped receiver param(s)
+    u32 sk = 0;
+    while (sk < skipParams && pCur != u32.MaxValue) {
+        if (params.TryGetAt(pCur, out var spP)) {
+            pCur = spP.NextParam;
+        } else {
+            break;
+        }
+        sk = AddU32(sk, 1);
+    }
+
+    // Append user arguments evaluated prior to switch
+    u32 ai = 0;
+    while (ai < dynArgs.LiveCount) {
+        if (dynArgs.TryGetAt(ai, out var da)) {
+            if (emittedArgCount > 0) {
+                C23hPushStr(callBuf, ", ");
 C23bVal C23bEmitReceiverMethodCall(
     in Decls decls,
     in Params params,
