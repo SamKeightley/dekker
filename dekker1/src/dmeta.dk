@@ -2285,6 +2285,386 @@ pub DmtaSummary DmtaDecodeBinary(in Arena binBuf, Text text, Arena bckiOut) {
     using var explicitExports = DmtaStrSet.Init();
     u32 expCount = DmtaReadU32(binBuf, cur);
     idx = 0;
+    while (idx < expCount && DmtaCurErr(cur) == 0) {
+        DmtaReadStrToArena(binBuf, cur, tmpItem);
+        if (DmtaCurErr(cur) == 0) {
+            DmtaStrSetAddSorted(explicitExports, text, tmpItem.AsStr());
+        }
+        idx = AddU32(idx, 1);
+    }
+    DmtaExpectSecEof(cur);
+    if (DmtaCurErr(cur) != 0) {
+        return DmtaFailSummary(text, DmtaCurErr(cur));
+    }
+
+    // 4. Decode SEC_PROOF_CHAIN (0x05)
+    if (cur.TryGetAt(0, out var cS5)) {
+        cS5.Pos = cS5.Sec5Start;
+        cS5.Limit = cS5.Sec5End;
+    }
+    using var ownRoot32 = Arena.Scratch(4.KB);
+    DmtaReadBytes32(binBuf, cur, ownRoot32);
+    u32 obligationCount = DmtaReadU32(binBuf, cur);
+    u32 linkCount = DmtaReadU32(binBuf, cur);
+    idx = 0;
+    while (idx < linkCount && DmtaCurErr(cur) == 0) {
+        DmtaReadStrToArena(binBuf, cur, tmpItem);
+        DmtaReadStrToArena(binBuf, cur, tmpItem);
+        DmtaReadStrToArena(binBuf, cur, tmpItem);
+        DmtaReadStrToArena(binBuf, cur, tmpItem);
+        u32 lCapCount = DmtaReadU32(binBuf, cur);
+        u32 lc = 0;
+        while (lc < lCapCount && DmtaCurErr(cur) == 0) {
+            DmtaReadStrToArena(binBuf, cur, tmpItem);
+            if (DmtaCurErr(cur) == 0) {
+                DmtaStrSetAddStrippedCap(allCaps, text, tmpItem.AsStr());
+            }
+            lc = AddU32(lc, 1);
+        }
+        idx = AddU32(idx, 1);
+    }
+    DmtaExpectSecEof(cur);
+    if (DmtaCurErr(cur) != 0) {
+        return DmtaFailSummary(text, DmtaCurErr(cur));
+    }
+
+    // 5. Decode SEC_TYPES_LAYOUTS (0x02), SEC_REGIONS (0x03), SEC_FUNCTIONS (0x04) into bodyBuf
+    using var autoExports = DmtaStrSet.Init();
+    using var bodyBuf = Arena.Scratch(256.KB);
+    DmtaDecodeSec2(binBuf, cur, autoExports, text, bodyBuf);
+    if (DmtaCurErr(cur) != 0) {
+        return DmtaFailSummary(text, DmtaCurErr(cur));
+    }
+    DmtaDecodeSec3(binBuf, cur, autoExports, text, bodyBuf);
+    if (DmtaCurErr(cur) != 0) {
+        return DmtaFailSummary(text, DmtaCurErr(cur));
+    }
+    DmtaDecodeSec4(binBuf, cur, autoExports, allCaps, text, bodyBuf);
+    if (DmtaCurErr(cur) != 0) {
+        return DmtaFailSummary(text, DmtaCurErr(cur));
+    }
+
+    // 6. Render complete `.bcki` outline header + body into `bckiOut`
+    using var astHex = Arena.Scratch(4.KB);
+    using var ifaceHex = Arena.Scratch(4.KB);
+    using var ownHex = Arena.Scratch(4.KB);
+    using var merkleHex = Arena.Scratch(4.KB);
+    DmtaHexDigestSlice(binBuf, 12, astHex);
+    DmtaHexDigestSlice(binBuf, 44, ifaceHex);
+    DmtaHexDigest(ownRoot32, ownHex);
+    DmtaHexDigestSlice(binBuf, 76, merkleHex);
+
+    DmtaPushStrRaw(bckiOut, "// .bcki outline from DKMETA01 (");
+    DmtaPushStrRaw(bckiOut, pkgBuf.AsStr());
+    DmtaPushStrRaw(bckiOut, " v");
+    DmtaPushStrRaw(bckiOut, verBuf.AsStr());
+    DmtaPushStrRaw(bckiOut, ")\n// ast_sha256: ");
+    DmtaPushStrRaw(bckiOut, astHex.AsStr());
+    DmtaPushStrRaw(bckiOut, "\n// interface_sha256: ");
+    DmtaPushStrRaw(bckiOut, ifaceHex.AsStr());
+    DmtaPushStrRaw(bckiOut, "\n// own_obligations_merkle_root: ");
+    DmtaPushStrRaw(bckiOut, ownHex.AsStr());
+    DmtaPushStrRaw(bckiOut, "\n// proof_merkle_root: ");
+    DmtaPushStrRaw(bckiOut, merkleHex.AsStr());
+    DmtaPushStrRaw(bckiOut, "\n// obligations: ");
+    DmtaPushU64Dec(bckiOut, obligationCount.ProvenTo<u64>());
+    DmtaPushStrRaw(bckiOut, " | proof_verified: ");
+    if ((flags & 128) != 0) {
+        DmtaPushStrRaw(bckiOut, "true\n");
+    } else {
+        DmtaPushStrRaw(bckiOut, "false\n");
+    }
+
+    DmtaPushStrRaw(bckiOut, "// policy: Environment = ");
+    if (envBuf.UsedBytes > 0) {
+        DmtaPushStrRaw(bckiOut, envBuf.AsStr());
+    } else {
+        DmtaPushStrRaw(bckiOut, "Std.Env.Sys");
+    }
+    DmtaPushStrRaw(bckiOut, ", Deterministic = ");
+    if ((flags & 1) != 0) {
+        DmtaPushStrRaw(bckiOut, "true");
+    } else {
+        DmtaPushStrRaw(bckiOut, "false");
+    }
+    DmtaPushStrRaw(bckiOut, ", ConstantTime = ");
+    if ((flags & 2) != 0) {
+        DmtaPushStrRaw(bckiOut, "true");
+    } else {
+        DmtaPushStrRaw(bckiOut, "false");
+    }
+    DmtaPushStrRaw(bckiOut, ", NoDynamicGrowth = ");
+    if ((flags & 4) != 0) {
+        DmtaPushStrRaw(bckiOut, "true");
+    } else {
+        DmtaPushStrRaw(bckiOut, "false");
+    }
+    if (hasMaxStack) {
+        DmtaPushStrRaw(bckiOut, ", MaxStackBytes = ");
+        DmtaPushStrRaw(bckiOut, maxStackBuf.AsStr());
+    }
+    if (hasMaxMem) {
+        DmtaPushStrRaw(bckiOut, ", MaxMemoryBytes = ");
+        DmtaPushStrRaw(bckiOut, maxMemBuf.AsStr());
+    }
+    if (hasMaxSolver) {
+        DmtaPushStrRaw(bckiOut, ", MaxSolverMs = ");
+        DmtaPushStrRaw(bckiOut, maxSolverBuf.AsStr());
+    }
+    if (forbidSet.LiveCount > 0) {
+        DmtaPushStrRaw(bckiOut, ", ForbidCapabilities = [");
+        DmtaStrSetToCommaSpaced(forbidSet, text, bckiOut);
+        DmtaPushByte(bckiOut, 93);
+    }
+    DmtaPushByte(bckiOut, 10);
+
+    if (profBits >= 1 && profBits <= 4) {
+        DmtaPushStrRaw(bckiOut, "@profile(");
+        DmtaPushStrRaw(bckiOut, DmtaProfileName(profBits));
+        DmtaPushStrRaw(bckiOut, ")\n");
+    }
+
+    DmtaPushStrRaw(bckiOut, "module ");
+    DmtaPushStrRaw(bckiOut, nsBuf.AsStr());
+    DmtaPushStrRaw(bckiOut, " exports [");
+    if (explicitExports.LiveCount > 0) {
+        DmtaStrSetToCommaSpaced(explicitExports, text, bckiOut);
+    } else {
+        DmtaStrSetToCommaSpaced(autoExports, text, bckiOut);
+    }
+    DmtaPushByte(bckiOut, 93);
+    if (sec1Caps.LiveCount > 0) {
+        DmtaPushStrRaw(bckiOut, " using [");
+        DmtaStrSetToCommaSpaced(sec1Caps, text, bckiOut);
+        DmtaPushByte(bckiOut, 93);
+    }
+    DmtaPushByte(bckiOut, 10);
+    DmtaPushArenaRange(bckiOut, bodyBuf, 0, bodyBuf.UsedBytes);
+
+    using var capsCsvBuf = Arena.Scratch(4.KB);
+    DmtaStrSetToCsv(allCaps, text, capsCsvBuf);
+
+    return DmtaSummary {
+        Ok = 1,
+        PackageName = text.Intern(pkgBuf.AsStr()),
+        Version = text.Intern(verBuf.AsStr()),
+        Namespace = text.Intern(nsBuf.AsStr()),
+        Flags = flags,
+        ObligationCount = obligationCount,
+        ProofMerkleHex = text.Intern(merkleHex.AsStr()),
+        CapabilitiesCsv = text.Intern(capsCsvBuf.AsStr()),
+        ErrorCode = 0,
+    };
+}
+
+// ============================================================================
+// AST Extraction & Policy Helpers (Shared by Encoder and `.bcki` Emitter)
+// ============================================================================
+bool DmtaExtractPolicyValue(str rawArgs, str key, Arena outVal) {
+    outVal.Reset();
+    u32 len = StrLen(rawArgs);
+    u32 kLen = StrLen(key);
+    u32 i = 0;
+    while (AddU32(i, kLen) <= len) {
+        bool atWordStart = i == 0;
+        if (!atWordStart) {
+            u8 prev = StrByteAt(rawArgs, SubU32(i, 1));
+            if (prev == 32 || prev == 44 || prev == 9 || prev == 10 || prev == 13 || prev == 40) {
+                atWordStart = true;
+            }
+        }
+        bool matched = atWordStart;
+        u32 j = 0;
+        while (matched && j < kLen) {
+            if (StrByteAt(rawArgs, AddU32(i, j)) != StrByteAt(key, j)) {
+                matched = false;
+            }
+            j = AddU32(j, 1);
+        }
+        if (matched) {
+            u32 p = AddU32(i, kLen);
+            while (p < len && DmtaIsSpace(StrByteAt(rawArgs, p))) {
+                p = AddU32(p, 1);
+            }
+            if (p < len && StrByteAt(rawArgs, p) == 61) {
+                p = AddU32(p, 1);
+                while (p < len && DmtaIsSpace(StrByteAt(rawArgs, p))) {
+                    p = AddU32(p, 1);
+                }
+                u32 vStart = p;
+                u32 bDepth = 0;
+                while (p < len) {
+                    u8 ch = StrByteAt(rawArgs, p);
+                    if (ch == 91) {
+                        bDepth = AddU32(bDepth, 1);
+                    } else if (ch == 93 && bDepth > 0) {
+                        bDepth = SubU32(bDepth, 1);
+                    } else if (ch == 44 && bDepth == 0) {
+                        break;
+                    }
+                    p = AddU32(p, 1);
+                }
+                u32 vEnd = p;
+                while (vEnd > vStart && DmtaIsSpace(StrByteAt(rawArgs, SubU32(vEnd, 1)))) {
+                    vEnd = SubU32(vEnd, 1);
+                }
+                u32 k = vStart;
+                while (k < vEnd) {
+                    DmtaPushByte(outVal, StrByteAt(rawArgs, k));
+                    k = AddU32(k, 1);
+                }
+                return outVal.UsedBytes > 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void DmtaBuildRegIndex(in Decls decls, DmtaRegIndex regIdx) {
+    u32 i = 0;
+    while (i < decls.LiveCount && regIdx.LiveCount < 64) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                var id = regIdx.Spawn();
+                if (regIdx.TryGet(id, out var r)) {
+                    r.DeclSlot = i;
+                    r.Name = d.Name;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmtaCollectDeclCaps(
+    in Decls decls,
+    in Attrs attrs,
+    u32 declSlot,
+    DmtaStrSet outCaps,
+    in Text astText,
+    Text outText,
+) {
+    if (decls.TryGetAt(declSlot, out var d)) {
+        if (d.HasCapFs == 1) {
+            DmtaStrSetAddSorted(outCaps, outText, "Fs");
+        }
+    }
+    u32 i = 0;
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (a.OwnerKind == 1 && a.OwnerSlot == declSlot) {
+                str aName = astText.Get(a.Name);
+                if (StrEq(aName, "Capability") || StrEq(aName, "using")) {
+                    DmtaStrSetAddCsvCaps(outCaps, outText, astText.Get(a.ArgsRaw));
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmtaCollectEffectTargetCsv(DmtaEffSet effs, Text text, str rawTargets, u32 kind) {
+    u32 len = StrLen(rawTargets);
+    u32 start = 0;
+    u32 i = 0;
+    using var item = Arena.Scratch(4.KB);
+    using var regBuf = Arena.Scratch(4.KB);
+    using var colBuf = Arena.Scratch(4.KB);
+    while (i <= len) {
+        bool atSep = i == len;
+        if (!atSep && StrByteAt(rawTargets, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            item.Reset();
+            u32 s = start;
+            while (s < i && DmtaIsSpace(StrByteAt(rawTargets, s))) {
+                s = AddU32(s, 1);
+            }
+            u32 e = i;
+            while (e > s && DmtaIsSpace(StrByteAt(rawTargets, SubU32(e, 1)))) {
+                e = SubU32(e, 1);
+            }
+            if (e > s) {
+                u32 dotPos = u32.MaxValue;
+                u32 k = s;
+                while (k < e) {
+                    u8 ch = StrByteAt(rawTargets, k);
+                    if (ch == 46 && dotPos == u32.MaxValue) {
+                        dotPos = k;
+                    }
+                    DmtaPushByte(item, ch);
+                    k = AddU32(k, 1);
+                }
+                regBuf.Reset();
+                colBuf.Reset();
+                if (dotPos == u32.MaxValue) {
+                    DmtaPushStrRaw(regBuf, item.AsStr());
+                    DmtaPushStrRaw(colBuf, "*");
+                } else {
+                    k = s;
+                    while (k < dotPos) {
+                        DmtaPushByte(regBuf, StrByteAt(rawTargets, k));
+                        k = AddU32(k, 1);
+                    }
+                    k = AddU32(dotPos, 1);
+                    while (k < e) {
+                        DmtaPushByte(colBuf, StrByteAt(rawTargets, k));
+                        k = AddU32(k, 1);
+                    }
+                    if (colBuf.UsedBytes == 0) {
+                        DmtaPushStrRaw(colBuf, "*");
+                    }
+                }
+                if (kind == 4) {
+                    DmtaEffSetAddSorted(effs, text, regBuf.AsStr(), colBuf.AsStr(), 0);
+                } else if (kind == 5) {
+                    DmtaEffSetAddSorted(effs, text, regBuf.AsStr(), colBuf.AsStr(), 1);
+                } else if (kind == 6) {
+                    DmtaEffSetAddSorted(effs, text, regBuf.AsStr(), "*", 2);
+                    DmtaEffSetAddSorted(effs, text, regBuf.AsStr(), "*", 3);
+                }
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmtaCollectFnEffects(
+    in Decls decls,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DmtaRegIndex regIdx,
+    u32 fnSlot,
+    DmtaEffSet outEffs,
+    in Text astText,
+    Text outText,
+) {
+    TextId fnNameSym = 0;
+    if (decls.TryGetAt(fnSlot, out var fd)) {
+        fnNameSym = fd.Name;
+    }
+
+    // 1. Inferred bitmasks from DeffFnEffects
+    u32 i = 0;
+    while (i < fnEffects.LiveCount) {
+        if (fnEffects.TryGetAt(i, out var fe)) {
+            if (fe.DeclSlot == fnSlot || (fnNameSym != 0 && fe.FnName == fnNameSym)) {
+                u32 bit = 0;
+                while (bit < regIdx.LiveCount && bit < 64) {
+                    u64 mask = 1;
+                    mask = mask << bit.ProvenTo<u64>();
+                    if (regIdx.TryGetAt(bit, out var ri)) {
+                        str rName = astText.Get(ri.Name);
+                        if ((fe.ReadMask & mask) != 0) {
+                            DmtaEffSetAddSorted(outEffs, outText, rName, "*", 0);
+                        }
+                        if ((fe.WriteMask & mask) != 0) {
+                            DmtaEffSetAddSorted(outEffs, outText, rName, "*", 1);
+                        }
+                        if ((fe.LayoutMask & mask) != 0) {
 pub bool DmtaEncodeBinary(
     in Decls decls,
     in Params params,
