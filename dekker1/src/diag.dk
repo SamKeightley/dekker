@@ -800,262 +800,7 @@ pub bool ExplainDiagCode(str code, Arena outBuf) {
         }
         return DiagExplainNormalized(upperBuf.AsStr(), outBuf);
     }
-    if (StrEq(code, "DK-E003")) {
-        outBuf.AppendStr("DK-E003 — Lexical: remove or replace the unexpected character with valid Dekker syntax.");
-        return true;
-    }
-    if (StrEq(code, "DK-E010")) {
-        outBuf.AppendStr("DK-E010 — Anatomy: order top-level items as `[ModulePolicy]`, `namespace`, `using`, types, functions/pipelines, then `claim`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E012")) {
-        outBuf.AppendStr("DK-E012 — Naming: parameters, locals, loop variables, `out var` bindings, pattern bindings, and query lambda parameters must use camelCase.");
-        return true;
-    }
-    if (
-        StrEq(code, "DK-E100")
-        || StrEq(code, "DK-E101")
-        || StrEq(code, "DK-E102")
-        || StrEq(code, "DK-E103")
-        || StrEq(code, "DK-E108")
-        || StrEq(code, "DK-E140")
-    ) {
-        outBuf.AppendStr("fix the syntax at the caret so the construct matches the Dekker grammar");
-        return true;
-    }
-    if (StrEq(code, "DK-E104")) {
-        outBuf.AppendStr("DK-E104 — Syntax: remove the unexpected top-level token or replace it with a valid declaration.");
-        return true;
-    }
-    if (StrEq(code, "DK-E105")) {
-        outBuf.AppendStr("DK-E105 — Syntax: follow `variant` with `region` in a variant region declaration.");
-        return true;
-    }
-    if (StrEq(code, "DK-E110")) {
-        outBuf.AppendStr("DK-E110 — Region: use a positive integer capacity that fits in `u32`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E112")) {
-        outBuf.AppendStr("DK-E112 — Region: use `case` blocks only inside a `variant region`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E120")) {
-        outBuf.AppendStr("DK-E120 — Claim: follow `claim` with a string description.");
-        return true;
-    }
-    if (StrEq(code, "DK-E121")) {
-        outBuf.AppendStr("DK-E121 — Claim: use `verify` statements inside a claim block.");
-        return true;
-    }
-    if (StrEq(code, "DK-E130")) {
-        outBuf.AppendStr("DK-E130 — Parallel: follow `parallel` with `foreach` or a braced block.");
-        return true;
-    }
-    if (StrEq(code, "DK-E131")) {
-        outBuf.AppendStr("DK-E131 — Control flow: wrap the body in explicit `{ ... }` braces.");
-        return true;
-    }
-    if (StrEq(code, "DK-E132")) {
-        outBuf.AppendStr("DK-E132 — Switch: use `case` or `default` to introduce each switch arm.");
-        return true;
-    }
-    if (StrEq(code, "DK-E141")) {
-        outBuf.AppendStr("DK-E141 — Query: provide a query stage name after `|>`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E142")) {
-        outBuf.AppendStr("DK-E142 — Pattern: follow `is` with `ok`, `err`, or `some`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E145")) {
-        outBuf.AppendStr("DK-E145 — Precedence: add parentheses around mixed operators.");
-        return true;
-    }
-    if (StrEq(code, "DK-E211")) {
-        outBuf.AppendStr("DK-E211 — Schema: rename or remove the duplicate declaration.");
-        return true;
-    }
-    if (StrEq(code, "DK-E212")) {
-        outBuf.AppendStr("DK-E212 — Schema: use a unique name for each `columns` schema.");
-        return true;
-    }
-    if (StrEq(code, "DK-E213")) {
-        outBuf.AppendStr("DK-E213 — Schema: declare the `columns` schema or import the module that defines it.");
-        return true;
-    }
-    if (StrEq(code, "DK-E214")) {
-        outBuf.AppendStr("DK-E214 — Schema: rename the duplicate column or remove the conflicting `include`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E215")) {
-        outBuf.AppendStr("DK-E215 — Schema: use identical types for a shared column name across `variant region` cases.");
-        return true;
-    }
-    if (StrEq(code, "DK-E216") || StrEq(code, "DK-E217")) {
-        outBuf.AppendStr("DK-E216/DK-E217 — Variant region: declare at least one case and use a unique case name.");
-        return true;
-    }
-    if (StrEq(code, "DK-E220")) {
-        outBuf.AppendStr("DK-E220 — Interface: declare or import the interface referenced by `implement`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E230")) {
-        outBuf.AppendStr("DK-E230 — Package: resolve the `using` target before checking the module.");
-        return true;
-    }
-    if (StrEq(code, "DK-E231")) {
-        outBuf.AppendStr("DK-E231 — Package: the imported module is missing or does not export the requested declaration.");
-        return true;
-    }
-    if (StrEq(code, "DK-E301")) {
-        outBuf.AppendStr("DK-E301 — Type: use a declared type or import the module that defines it.");
-        return true;
-    }
-    if (StrEq(code, "DK-E302")) {
-        outBuf.AppendStr("DK-E302 — Name: declare the name before use or check its spelling.");
-        return true;
-    }
-    if (StrEq(code, "DK-E303")) {
-        outBuf.AppendStr("DK-E303 — Type mismatch: make the value type match the declared type, and unwrap `T?` or `T ! E` first.");
-        return true;
-    }
-    if (StrEq(code, "DK-E304")) {
-        outBuf.AppendStr("DK-E304 — Arity: pass every declared argument in the declared order.");
-        return true;
-    }
-    if (StrEq(code, "DK-E305")) {
-        outBuf.AppendStr("DK-E305 — Return: return the function's declared type on every path.");
-        return true;
-    }
-    if (StrEq(code, "DK-E306")) {
-        outBuf.AppendStr("DK-E306 — Effects: remove the write through an `in` binding or take the region without `in`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E307")) {
-        outBuf.AppendStr("DK-E307 — Interface: implement every method with the signature declared by the interface.");
-        return true;
-    }
-    if (StrEq(code, "DK-E308")) {
-        outBuf.AppendStr("DK-E308 — Member: use a field, column, or method that exists on the receiver.");
-        return true;
-    }
-    if (StrEq(code, "DK-E309")) {
-        outBuf.AppendStr("DK-E309 — Control flow: move `break` or `continue` inside `while`, `for`, or `foreach`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E320")) {
-        outBuf.AppendStr("DK-E320 — Exhaustiveness: add every missing `case` or an explicit `default: { }`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E501")) {
-        outBuf.AppendStr("DK-E501 — Concurrency: split conflicting writes onto disjoint columns or run dependent steps sequentially.");
-        return true;
-    }
-    if (StrEq(code, "DK-E701")) {
-        outBuf.AppendStr("DK-E701 — Policy: remove the forbidden capability or relax `[ModulePolicy]`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E702")) {
-        outBuf.AppendStr("DK-E702 — Dependency: the dependency requests a capability outside the root `allow` capability ceiling.");
-        return true;
-    }
-    if (StrEq(code, "DK-E703")) {
-        outBuf.AppendStr("DK-E703 — Dependency: the dependency does not satisfy a required package policy.");
-        return true;
-    }
-    if (StrEq(code, "DK-E704")) {
-        outBuf.AppendStr("DK-E704 — Dependency: the dependency weakens a root deterministic, no-growth, or constant-time policy.");
-        return true;
-    }
-    if (StrEq(code, "DK-E705")) {
-        outBuf.AppendStr("DK-E705 — Dependency: the dependency exceeds the root `max_stack_bytes` ceiling.");
-        return true;
-    }
-    if (StrEq(code, "DK-E706")) {
-        outBuf.AppendStr("DK-E706 — Capability: add `[Capability(Fs)]` to the function and allow `Fs` in `[ModulePolicy]`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E709")) {
-        outBuf.AppendStr("DK-E709 — Manifest/package: fix the unreadable or unresolved manifest, dependency manifest, or module path.");
-        return true;
-    }
-    if (StrEq(code, "DK-E710")) {
-        outBuf.AppendStr("DK-E710 — Manifest: declare `[package] name = \"...\"`.");
-        return true;
-    }
-    if (StrEq(code, "DK-E711")) {
-        outBuf.AppendStr("DK-E711 — Manifest: use a known `dekker.toml` section and `key = value` entry.");
-        return true;
-    }
-    if (StrEq(code, "DK-E712")) {
-        outBuf.AppendStr("DK-E712 — Manifest: remove `[build-dependencies]` and build scripts.");
-        return true;
-    }
-    if (StrEq(code, "DK-E713")) {
-        outBuf.AppendStr("DK-E713 — Dependency: remove `Main` from the dependency package.");
-        return true;
-    }
-    if (StrEq(code, "DK-E714")) {
-        outBuf.AppendStr("DK-E714 — Manifest: add at least one module to the package manifest.");
-        return true;
-    }
-    if (StrEq(code, "DK-E910")) {
-        outBuf.AppendStr("DK-E910 — Anti-abuse: remove `[SealLogic]` from a function that holds I/O capabilities.");
-        return true;
-    }
-    if (StrEq(code, "DK-E911")) {
-        outBuf.AppendStr("DK-E911 — IP protection: do not combine `[SealLogic]` with `[Hot]` or `[Vectorize]`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T001")) {
-        outBuf.AppendStr("DK-T001 — Foreign idiom: allocate in a typed `region` or with `Arena.Scratch`, never on a global heap.");
-        return true;
-    }
-    if (StrEq(code, "DK-T002")) {
-        outBuf.AppendStr("DK-T002 — Foreign idiom: reclaim with `region.Destroy(id)` or lexical `Arena` / `using var` scope exit.");
-        return true;
-    }
-    if (StrEq(code, "DK-T003")) {
-        outBuf.AppendStr("DK-T003 — Foreign idiom: replace `class` with `region`, `struct`, `columns`/`include`, or `interface`/`implement`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T004")) {
-        outBuf.AppendStr("DK-T004 — Foreign idiom: replace null with `none` and use `T?`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T005")) {
-        outBuf.AppendStr("DK-T005 — Foreign idiom: return `T ! E`, propagate with `?`, and match with `is ok` / `is err`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T006")) {
-        outBuf.AppendStr("DK-T006 — Foreign idiom: replace `unsafe` with an explicit capability such as `[Capability(Ffi)]`, gated by `[ModulePolicy]`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T007")) {
-        outBuf.AppendStr("DK-T007 — Foreign idiom: replace `dyn` with a static `where T : Interface` bound or a `variant region`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T008")) {
-        outBuf.AppendStr("DK-T008 — Foreign idiom: replace preprocessor directives with `using`, `const`, or `comptime if`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T009")) {
-        outBuf.AppendStr("DK-T009 — Foreign idiom: replace `trait` with `interface Name { ... }`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T010")) {
-        outBuf.AppendStr("DK-T010 — Foreign idiom: replace `impl` with `implement Name for Target { ... }`.");
-        return true;
-    }
-    if (StrEq(code, "DK-T011")) {
-        outBuf.AppendStr("DK-T011 — Foreign idiom: replace wildcard `using *` with an explicit namespace or symbol import.");
-        return true;
-    }
-    if (StrEq(code, "DK-P001")) {
-        outBuf.AppendStr("DK-P001 — Proof: discharge the obligation with valid bounds or a sound dominating guard.");
-        return true;
-    }
-    return false;
+    return DiagExplainNormalized(code, outBuf);
 }
 
 // Register one diagnostic in the fixed diagnostic bag.
@@ -1155,6 +900,9 @@ pub u32 EmitDiagFull(
     str repair,
     str ebnfHint,
 ) {
+    if (diags.LiveCount >= 4096) {
+        return u32.MaxValue;
+    }
     var id = diags.Spawn();
     if (!diags.TryGetAt(id.Slot, out var d)) {
         return u32.MaxValue;
@@ -1189,11 +937,12 @@ pub u32 EmitDiagFull(
     return id.Slot;
 }
 
-void RenderDiagnosticHuman(
+void DiagRenderOneHuman(
     u32 severity,
     str fileName,
     str source,
     str code,
+    str bckCode,
     str message,
     u32 start,
     u32 end,
@@ -1201,6 +950,7 @@ void RenderDiagnosticHuman(
     u32 col,
     str hint,
     str repair,
+    str repairPatch,
     str ebnfHint,
     Arena outBuf,
 ) {
@@ -1239,21 +989,37 @@ void RenderDiagnosticHuman(
         }
         if (curLine == line) {
             u32 lineEnd = lineStart;
-            while (lineEnd < len && StrByteAt(source, lineEnd) != 10) {
+            while (
+                lineEnd < len
+                && SubU32(lineEnd, lineStart) <= 256
+                && StrByteAt(source, lineEnd) != 10
+            ) {
                 if (lineEnd < u32.MaxValue) {
                     lineEnd += 1;
                 }
             }
+            if (lineEnd > lineStart && StrByteAt(source, SubU32(lineEnd, 1)) == 13) {
+                lineEnd = SubU32(lineEnd, 1);
+            }
+            u32 rawWidth = SubU32(lineEnd, lineStart);
+            u32 lineWidth = rawWidth;
+            if (lineWidth > 256) {
+                lineWidth = 256;
+            }
+            u32 displayEnd = AddU32(lineStart, lineWidth);
             outBuf.AppendStr("   |\n");
             outBuf.AppendStr(" ");
             outBuf.AppendU64(line);
             outBuf.AppendStr(" | ");
             i = lineStart;
-            while (i < lineEnd) {
+            while (i < displayEnd) {
                 outBuf.AppendByte(StrByteAt(source, i));
                 if (i < u32.MaxValue) {
                     i += 1;
                 }
+            }
+            if (rawWidth > 256) {
+                outBuf.AppendStr("...");
             }
             outBuf.AppendByte(10);
             outBuf.AppendStr("   | ");
@@ -1268,7 +1034,6 @@ void RenderDiagnosticHuman(
             if (spaces > 0) {
                 spaces -= 1;
             }
-            u32 lineWidth = SubU32(lineEnd, lineStart);
             if (spaces >= lineWidth) {
                 spaces = lineWidth;
                 carets = 1;
@@ -1316,6 +1081,16 @@ void RenderDiagnosticHuman(
         outBuf.AppendStr(repair);
         outBuf.AppendByte(10);
     }
+    if (StrLen(repairPatch) > 0) {
+        outBuf.AppendStr("   = repair_patch: ");
+        outBuf.AppendStr(repairPatch);
+        outBuf.AppendByte(10);
+    }
+    if (StrLen(bckCode) > 0) {
+        outBuf.AppendStr("   = note: alias ");
+        outBuf.AppendStr(bckCode);
+        outBuf.AppendByte(10);
+    }
     if (StrLen(ebnfHint) > 0) {
         outBuf.AppendStr("   = note: expected ");
         outBuf.AppendStr(ebnfHint);
@@ -1333,26 +1108,38 @@ pub void RenderDiagsHuman(
     u32 i = 0;
     while (i < diags.LiveCount) {
         if (diags.TryGetAt(i, out var d)) {
+            str effFile = fileName;
+            str dFile = text.Get(d.FileName);
+            if (StrLen(dFile) > 0) {
+                effFile = dFile;
+            }
+            str bckCode = "";
+            if (d.BckCodeSet == 1) {
+                bckCode = text.Get(d.BckCode);
+            }
             str hint = "";
-            str repair = "";
-            str ebnf = "";
             if (d.HelpSet == 1) {
                 hint = text.Get(d.Help);
             }
-
+            str repair = "";
             if (d.RepairSet == 1) {
                 repair = text.Get(d.Repair);
             }
-
+            str repairPatch = "";
+            if (d.RepairPatchSet == 1) {
+                repairPatch = text.Get(d.RepairPatch);
+            }
+            str ebnf = "";
             if (d.EbnfHintSet == 1) {
                 ebnf = text.Get(d.EbnfHint);
             }
 
-            RenderDiagnosticHuman(
+            DiagRenderOneHuman(
                 d.Severity,
-                fileName,
+                effFile,
                 source,
                 text.Get(d.Code),
+                bckCode,
                 text.Get(d.Message),
                 d.StartOff,
                 d.EndOff,
@@ -1360,6 +1147,7 @@ pub void RenderDiagsHuman(
                 d.Col,
                 hint,
                 repair,
+                repairPatch,
                 ebnf,
                 outBuf,
             );
@@ -1394,15 +1182,39 @@ pub void RenderDiagsAgentJsonl(in Diagnostics diags, in Text text, str fileName,
     u32 i = 0;
     while (i < diags.LiveCount) {
         if (diags.TryGetAt(i, out var d)) {
-            outBuf.AppendStr("{\"code\":\"");
-            DiagAppendJsonEscaped(outBuf, text.Get(d.Code));
-            outBuf.AppendStr("\",\"file\":\"");
-            DiagAppendJsonEscaped(outBuf, fileName);
+            str code = text.Get(d.Code);
+            str explicitBck = "";
+            if (d.BckCodeSet == 1) {
+                explicitBck = text.Get(d.BckCode);
+            }
+            str bck = DiagResolveBckCode(code, explicitBck, d.BckCodeSet);
+            str effFile = fileName;
+            str dFile = text.Get(d.FileName);
+            if (StrLen(dFile) > 0) {
+                effFile = dFile;
+            }
+
+            outBuf.AppendStr("{\"sev\":");
+            if (d.Severity == 2) {
+                outBuf.AppendStr("\"warning\"");
+            } else {
+                outBuf.AppendStr("\"error\"");
+            }
+            outBuf.AppendStr(",\"code\":\"");
+            DiagAppendJsonEscaped(outBuf, code);
+            outBuf.AppendByte(34);
+            if (StrLen(bck) > 0) {
+                outBuf.AppendStr(",\"bck_code\":\"");
+                DiagAppendJsonEscaped(outBuf, bck);
+                outBuf.AppendByte(34);
+            }
+            outBuf.AppendStr(",\"file\":\"");
+            DiagAppendJsonEscaped(outBuf, effFile);
             outBuf.AppendStr("\",\"line\":");
             outBuf.AppendU64(d.Line);
             outBuf.AppendStr(",\"col\":");
             outBuf.AppendU64(d.Col);
-            outBuf.AppendStr(",\"message\":\"");
+            outBuf.AppendStr(",\"msg\":\"");
             DiagAppendJsonEscaped(outBuf, text.Get(d.Message));
             outBuf.AppendStr("\"}\n");
         }
@@ -1413,23 +1225,10 @@ pub void RenderDiagsAgentJsonl(in Diagnostics diags, in Text text, str fileName,
 }
 
 pub void RenderDiagsJson(in Diagnostics diags, in Text text, str fileName, Arena outBuf) {
-    u32 errors = 0;
-    u32 i = 0;
-    while (i < diags.LiveCount) {
-        if (diags.TryGetAt(i, out var d)) {
-            if (d.Severity == 1) {
-                if (errors < u32.MaxValue) {
-                    errors += 1;
-                }
-            }
-        }
-        if (i < u32.MaxValue) {
-            i += 1;
-        }
-    }
+    u32 errors = DiagErrorCount(diags);
 
     outBuf.AppendStr("{\n");
-    outBuf.AppendStr("  \"compiler_version\": \"0.2.0\",\n");
+    outBuf.AppendStr("  \"compiler_version\": \"0.4.0\",\n");
     outBuf.AppendStr("  \"file\": \"");
     DiagAppendJsonEscaped(outBuf, fileName);
     outBuf.AppendStr("\",\n");
@@ -1442,7 +1241,7 @@ pub void RenderDiagsJson(in Diagnostics diags, in Text text, str fileName, Arena
     if (diags.LiveCount > 0) {
         outBuf.AppendByte(10);
     }
-    i = 0;
+    u32 i = 0;
     u32 emitted = 0;
     while (i < diags.LiveCount) {
         if (diags.TryGetAt(i, out var d)) {
