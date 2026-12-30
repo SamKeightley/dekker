@@ -5331,6 +5331,386 @@ u32 SsolUfElabForm(
             }
             i = AddU32(i, 1);
         }
+        return acc;
+    }
+
+    // Boolean-returning uninterpreted function application
+    u32 bTerm = SsolUfElabTerm(
+        sexps,
+        decls,
+        funParams,
+        declStart,
+        text,
+        terms,
+        termArgs,
+        ufAtoms,
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        locals,
+        expSet,
+        localLen,
+        expLen,
+        curDepth,
+        sexpIdx,
+        AddU32(recDepth, 1),
+    );
+
+    if (bTerm != u32.MaxValue && SsolUfTermSort(terms, bTerm) == 0) {
+        return SsolUfInternAtom(ufAtoms, st, vars, heap, wh, trail, 1, bTerm, 0);
+    }
+    return 4_294_967_293;
+}
+
+u32 SsolUfFind(SsolUfDisjoint dsu, u32 x) {
+    u32 root = x;
+    u32 guard = 0;
+    while (guard < 4_096) {
+        u32 par = root;
+        if (dsu.TryGetAt(root, out var e)) {
+            par = e.Parent;
+        }
+        if (par == root) {
+            break;
+        }
+        root = par;
+        guard = AddU32(guard, 1);
+    }
+    u32 cur = x;
+    guard = 0;
+    while (cur != root && guard < 4_096) {
+        u32 nxt = root;
+        if (dsu.TryGetAt(cur, out var e2)) {
+            nxt = e2.Parent;
+            e2.Parent = root;
+        }
+        cur = nxt;
+        guard = AddU32(guard, 1);
+    }
+    return root;
+}
+
+bool SsolUfUnion(SsolUfDisjoint dsu, u32 a, u32 b) {
+    u32 ra = SsolUfFind(dsu, a);
+    u32 rb = SsolUfFind(dsu, b);
+    if (ra == rb) {
+        return false;
+    }
+    if (ra < rb) {
+        if (dsu.TryGetAt(rb, out var eb)) {
+            eb.Parent = ra;
+        }
+    } else if (dsu.TryGetAt(ra, out var ea)) {
+        ea.Parent = rb;
+    }
+    return true;
+}
+
+SmtcSolveRes SsolSolveUf(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    in SsolAsserts asserts,
+    SsolScriptMeta meta,
+    u32 maxDecisions,
+    Text text,
+    SmtcModel modelOut,
+) {
+    using var st = SsolCnfState.Init();
+    using var vars = SsolCnfVars.Init();
+    using var heap = SsolCnfHeap.Init();
+    using var wh = SsolCnfWatchHead.Init();
+    using var wn = SsolCnfWatchNode.Init();
+    using var clauses = SsolCnfClauses.Init();
+    using var lits = SsolCnfLits.Init();
+    using var trail = SsolCnfTrail.Init();
+    using var units = SsolCnfUnits.Init();
+    using var buf = SsolCnfLearnBuf.Init();
+    using var locals = SsolScopeLocals.Init();
+    using var expSet = SsolExpandSet.Init();
+    using var terms = SsolUfTerms.Init();
+    using var termArgs = SsolUfTermArgs.Init();
+    using var ufAtoms = SsolUfAtoms.Init();
+    using var dsu = SsolUfDisjoint.Init();
+    using var diseq = SsolUfDiseq.Init();
+
+    SsolCdclInitState(st, maxDecisions);
+
+    // Intern canonical Bool constant terms: 0="true", 1="false"
+    SsolUfInternTerm(terms, termArgs, text.Intern("true"), 0, 0, 0);
+    SsolUfInternTerm(terms, termArgs, text.Intern("false"), 0, 0, 0);
+
+    // Intern all declared constants so every constant appears in model extraction
+    u32 dIdx = meta.DeclStart;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var dd)) {
+            if (dd.Kind == 0) {
+                if (dd.RetSortKind != 0 && dd.RetSortKind != 3) {
+                    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                }
+                TextId sid = 0;
+                if (dd.RetSortKind == 3) {
+                    sid = dd.RetSortSym;
+                }
+                u32 tid = SsolUfInternTerm(terms, termArgs, dd.Name, sid, 0, 0);
+                if (tid == u32.MaxValue) {
+                    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                }
+                if (sid == 0) {
+                    SsolUfInternAtom(ufAtoms, st, vars, heap, wh, trail, 1, tid, 0);
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    u32 ai = meta.AssertStart;
+    while (ai < asserts.LiveCount) {
+        u32 aSexp = u32.MaxValue;
+        if (asserts.TryGetAt(ai, out var asr)) {
+            aSexp = asr.SexpIdx;
+        }
+        u32 aLit = SsolUfElabForm(
+            sexps,
+            decls,
+            funParams,
+            meta.DeclStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            u32.MaxValue,
+            0,
+            0,
+            aSexp,
+            0,
+        );
+
+        if (aLit == 4_294_967_293) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        if (!SsolCdclAdd1(st, wh, wn, clauses, lits, units, buf, aLit)) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        ai = AddU32(ai, 1);
+    }
+
+    // Pre-allocate DSU & Diseq slots
+    u32 nTerms = terms.LiveCount;
+    u32 ti = 0;
+    while (ti < nTerms && dsu.LiveCount < 4_096) {
+        var did = dsu.Spawn();
+        if (dsu.TryGet(did, out var de)) {
+            de.Parent = ti;
+            de.ClassTag = 0;
+            de.ClassVal = 0;
+        }
+        ti = AddU32(ti, 1);
+    }
+
+    // DPLL(T) congruence-closure loop
+    while (true) {
+        u32 satAns = SsolCdclSolve(st, vars, heap, wh, wn, clauses, lits, trail, units, buf);
+        if (satAns != 1) {
+            return SmtcSolveRes { Answer = satAns, ModelStart = 0, ModelCount = 0 };
+        }
+
+        // Reset DSU
+        ti = 0;
+        while (ti < nTerms) {
+            if (dsu.TryGetAt(ti, out var de)) {
+                de.Parent = ti;
+                de.ClassTag = 0;
+                de.ClassVal = 0;
+            }
+            ti = AddU32(ti, 1);
+        }
+
+        u32 diseqCnt = 0;
+        u32 nAtoms = ufAtoms.LiveCount;
+        u32 k = 0;
+        while (k < nAtoms) {
+            u32 aKind = 0;
+            u32 aLhs = 0;
+            u32 aRhs = 0;
+            u32 aLit = 0;
+            if (ufAtoms.TryGetAt(k, out var atm)) {
+                aKind = atm.Kind;
+                aLhs = atm.LhsTerm;
+                aRhs = atm.RhsTerm;
+                aLit = atm.Lit;
+            }
+            u32 aVal = SsolCdclLitVal(vars, aLit);
+            if (aKind == 0) {
+                if (aVal == 1) {
+                    SsolUfUnion(dsu, aLhs, aRhs);
+                } else {
+                    if (diseqCnt < diseq.LiveCount) {
+                        if (diseq.TryGetAt(diseqCnt, out var dq)) {
+                            dq.LhsTerm = aLhs;
+                            dq.RhsTerm = aRhs;
+                            dq.AtomIdx = k;
+                        }
+                    } else if (diseq.LiveCount < 4_096) {
+                        var dqId = diseq.Spawn();
+                        if (diseq.TryGet(dqId, out var dq2)) {
+                            dq2.LhsTerm = aLhs;
+                            dq2.RhsTerm = aRhs;
+                            dq2.AtomIdx = k;
+                        }
+                    }
+                    diseqCnt = AddU32(diseqCnt, 1);
+                }
+            } else if (aVal == 1) {
+                SsolUfUnion(dsu, aLhs, 0);
+            } else {
+                SsolUfUnion(dsu, aLhs, 1);
+            }
+
+            k = AddU32(k, 1);
+        }
+
+        // Congruence closure fixpoint
+        bool merged = true;
+        while (merged) {
+            merged = false;
+            u32 i = 0;
+            while (i < nTerms) {
+                TextId s1 = 0;
+                u32 st1 = 0;
+                u32 ac1 = 0;
+                if (terms.TryGetAt(i, out var t1)) {
+                    s1 = t1.Sym;
+                    st1 = t1.ArgStart;
+                    ac1 = t1.ArgCount;
+                }
+                if (ac1 > 0) {
+                    u32 j = AddU32(i, 1);
+                    while (j < nTerms) {
+                        TextId s2 = 0;
+                        u32 st2 = 0;
+                        u32 ac2 = 0;
+                        if (terms.TryGetAt(j, out var t2)) {
+                            s2 = t2.Sym;
+                            st2 = t2.ArgStart;
+                            ac2 = t2.ArgCount;
+                        }
+                        if (ac2 == ac1 && s2 == s1 && SsolUfFind(dsu, i) != SsolUfFind(dsu, j)) {
+                            bool allEq = true;
+                            u32 p = 0;
+                            while (p < ac1) {
+                                u32 ag1 = 0;
+                                u32 ag2 = 0;
+                                if (termArgs.TryGetAt(AddU32(st1, p), out var ta1)) {
+                                    ag1 = ta1.TermId;
+                                }
+                                if (termArgs.TryGetAt(AddU32(st2, p), out var ta2)) {
+                                    ag2 = ta2.TermId;
+                                }
+                                if (SsolUfFind(dsu, ag1) != SsolUfFind(dsu, ag2)) {
+                                    allEq = false;
+                                    break;
+                                }
+                                p = AddU32(p, 1);
+                            }
+                            if (allEq) {
+                                SsolUfUnion(dsu, i, j);
+                                merged = true;
+                            }
+                        }
+                        j = AddU32(j, 1);
+                    }
+                }
+                i = AddU32(i, 1);
+            }
+        }
+
+        // Check for theory conflicts: true == false or any violated disequality
+        bool conflict = SsolUfFind(dsu, 0) == SsolUfFind(dsu, 1);
+        u32 badDiseqAtom = u32.MaxValue;
+        if (!conflict) {
+            u32 di = 0;
+            while (di < diseqCnt) {
+                u32 dl = 0;
+                u32 dr = 0;
+                u32 da = 0;
+                if (diseq.TryGetAt(di, out var dq)) {
+                    dl = dq.LhsTerm;
+                    dr = dq.RhsTerm;
+                    da = dq.AtomIdx;
+                }
+                if (SsolUfFind(dsu, dl) == SsolUfFind(dsu, dr)) {
+                    conflict = true;
+                    badDiseqAtom = da;
+                    break;
+                }
+                di = AddU32(di, 1);
+            }
+        }
+
+        if (conflict) {
+            if (!SsolCdclConsumeFuel(st)) {
+                return SmtcSolveRes { Answer = 3, ModelStart = 0, ModelCount = 0 };
+            }
+            u32 bLen = 0;
+            k = 0;
+            while (k < nAtoms && bLen < 4_090) {
+                u32 aKind = 0;
+                u32 aLit2 = 0;
+                if (ufAtoms.TryGetAt(k, out var at2)) {
+                    aKind = at2.Kind;
+                    aLit2 = at2.Lit;
+                }
+                u32 aVal = SsolCdclLitVal(vars, aLit2);
+                if (aKind == 0) {
+                    if (aVal == 1) {
+                        SsolSetLearnLit(buf, bLen, aLit2 ^ 1);
+                        bLen = AddU32(bLen, 1);
+                    } else if (k == badDiseqAtom) {
+                        SsolSetLearnLit(buf, bLen, aLit2);
+                        bLen = AddU32(bLen, 1);
+                    }
+                } else {
+                    if (aVal == 1) {
+                        SsolSetLearnLit(buf, bLen, aLit2 ^ 1);
+                    } else {
+                        SsolSetLearnLit(buf, bLen, aLit2);
+                    }
+                    bLen = AddU32(bLen, 1);
+                }
+                k = AddU32(k, 1);
+            }
+            if (!SsolCdclAddClauseFromBuf(st, wh, wn, clauses, lits, units, buf, bLen)) {
+                return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+            }
+            continue;
+        }
+
+        // Theory SAT! Extract concrete model for all declared constants
+        u32 trueRoot = SsolUfFind(dsu, 0);
+        u32 declConsts = 0;
+        dIdx = meta.DeclStart;
+        while (dIdx < decls.LiveCount) {
+            if (decls.TryGetAt(dIdx, out var dd)) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
