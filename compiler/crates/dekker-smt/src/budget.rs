@@ -796,6 +796,386 @@ fn tarjan_scc(adj: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
     (sccs, scc_of)
 }
 
+fn region_bytes_for_capacity(
+    region: &DirRegion,
+    capacity: u64,
+    module: &Module,
+    dir: &DirModule,
+) -> u64 {
+    // M15: `derived` virtual columns (`physical_index.is_none()`) occupy 0 bytes of RAM.
+    // M9:  `[BitPacked]` 1-bit bool columns occupy `ceil(capacity / 64) * 8` bytes;
+    //      non-fused `[PackedBits(W)]` columns occupy `ceil(capacity * W / 64) * 8` bytes.
+    // M16: `[Compressed]` columns occupy `ceil(capacity / 64) * 528` bytes (`sizeof(DkForBlock64)`).
+    // M24: `[FuseBits]` columns share one 64-bit word per `FusedWordGroup` (`capacity * 8` bytes once per group).
+    let mut fused_groups_tmr: BTreeMap<&str, bool> = BTreeMap::new();
+    for group in &region.fused_word_groups {
+        fused_groups_tmr.insert(group.name.as_str(), region.is_tmr);
+    }
+    let mut column_bytes = 0u64;
+    for col in region.physical_columns() {
+        let tmr_mult = if col.is_tmr { 3u64 } else { 1u64 };
+        if let Some(slot) = &col.fuse_group {
+            let entry = fused_groups_tmr
+                .entry(slot.group.as_str())
+                .or_insert(region.is_tmr);
+            *entry |= col.is_tmr;
+        } else if col.is_bitpacked {
+            let bits_bytes = capacity.div_ceil(64).saturating_mul(8);
+            column_bytes = column_bytes.saturating_add(bits_bytes.saturating_mul(tmr_mult));
+        } else if let Some(w) = col.packed_bits {
+            let packed_bytes = capacity
+                .saturating_mul(u64::from(w))
+                .div_ceil(64)
+                .saturating_mul(8);
+            column_bytes = column_bytes.saturating_add(packed_bytes.saturating_mul(tmr_mult));
+        } else if col.compress_mode.is_some() {
+            let block_bytes = capacity.div_ceil(64).saturating_mul(528);
+            column_bytes = column_bytes.saturating_add(block_bytes.saturating_mul(tmr_mult));
+        } else {
+            let elem_bytes = size_of(&col.ty, module, dir);
+            column_bytes = column_bytes
+                .saturating_add(capacity.saturating_mul(elem_bytes).saturating_mul(tmr_mult));
+        }
+    }
+    for &is_tmr in fused_groups_tmr.values() {
+        let tmr_mult = if is_tmr { 3u64 } else { 1u64 };
+        column_bytes =
+            column_bytes.saturating_add(capacity.saturating_mul(8).saturating_mul(tmr_mult));
+    }
+    let metadata = capacity
+        .saturating_mul(2)
+        .saturating_add(capacity.div_ceil(64).saturating_mul(16));
+    let intern_bytes = if region.is_interned {
+        // M14 `DkRegionInternIndex`: 64-byte header + next_pow2(cap * 2) * 16-byte buckets.
+        let bcap = next_pow2_min16(capacity.saturating_mul(2));
+        64u64.saturating_add(bcap.saturating_mul(16))
+    } else {
+        0
+    };
+    let delta_bytes = if region.is_append_delta {
+        // M18 `DkRegionDeltaOverlay`: 64-byte header + aligned bucket table + max_d * stride.
+        let cap_u32 = u32::try_from(capacity).unwrap_or(u32::MAX);
+        let raw_d = u64::from(region.delta_capacity.unwrap_or_else(|| cap_u32.min(256)));
+        let max_d = if raw_d == 0 { 16 } else { raw_d };
+        let bcap = next_pow2_min16(max_d.saturating_mul(2));
+        let max_elem = region
+            .physical_columns()
+            .map(|c| size_of(&c.ty, module, dir))
+            .max()
+            .unwrap_or(8)
+            .max(8);
+        let stride = align(max_elem, 8);
+        let ent_bytes = align(bcap.saturating_mul(16), 64);
+        64u64
+            .saturating_add(ent_bytes)
+            .saturating_add(max_d.saturating_mul(stride))
+    } else {
+        0
+    };
+    column_bytes
+        .saturating_add(metadata)
+        .saturating_add(intern_bytes)
+        .saturating_add(delta_bytes)
+}
+
+const DEFAULT_BCK_COLUMNAR_CAP: u64 = dekker_dir::DEFAULT_BCK_POOL_CAP as u64;
+
+struct ScratchWalker<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    names: &'a BTreeSet<String>,
+    name_to_idx: &'a BTreeMap<&'a str, usize>,
+    scc_of: &'a [usize],
+    best_scratch: &'a [u64],
+    current_scc: Option<usize>,
+    const_env: BTreeMap<String, dekker_dir::comptime::ConstValue>,
+    local_peak: u64,
+    has_unbounded_scratch: bool,
+}
+
+impl ScratchWalker<'_> {
+    fn columnar_new_scratch_bytes(
+        &self,
+        expr_id: ExprId,
+        callee: ExprId,
+        var_hint: Option<(StmtId, &TypeRef)>,
+    ) -> Option<u64> {
+        if self.module.syntax_style != SyntaxStyle::Clean {
+            return None;
+        }
+        let arena = &self.module.arena;
+        let mut cu = callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        let (is_col_new, call_type_args): (bool, &[String]) = match arena.expr(cu) {
+            Expr::GenericInst { name, type_args }
+                if arena.text.resolve(*name) == "columnar_new" && type_args.len() < 2 =>
+            {
+                (true, type_args.as_slice())
+            }
+            Expr::Ident(name) if arena.text.resolve(*name) == "columnar_new" => (true, &[]),
+            _ => (false, &[]),
+        };
+        if !is_col_new {
+            return None;
+        }
+        let mut elem_ty_str: Option<String> = call_type_args.first().cloned();
+        if let Some((sid, ty)) = var_hint {
+            let base = unwrap_alias_type_ref(ty, &self.dir.type_aliases);
+            if base.name == "Columnar" {
+                let var_args = bck_type_args_for_var(sid, &base, self.module);
+                if var_args.len() >= 2 {
+                    let cap_raw = var_args[1].split('@').next().unwrap_or(&var_args[1]);
+                    if parse_channel_cap(cap_raw, self.dir).is_some() {
+                        return None;
+                    }
+                }
+                if elem_ty_str.is_none() {
+                    elem_ty_str = var_args.first().cloned();
+                }
+            }
+        }
+        if elem_ty_str.is_none() {
+            if let Some(ty) = self.dir.expr_types.get(&expr_id) {
+                let base = unwrap_alias_type_ref(ty, &self.dir.type_aliases);
+                if base.name == "Columnar" {
+                    if let Some(meta) = self
+                        .module
+                        .arena
+                        .bck_type_meta_by_span
+                        .get(&(base.span.start, base.span.end))
+                    {
+                        if let Some(first) = meta.type_args.first() {
+                            elem_ty_str = Some(first.clone());
+                        }
+                    }
+                    if elem_ty_str.is_none() {
+                        if let Some(unit) = &base.unit {
+                            if let Some(first) = unit.split(',').next().map(str::trim) {
+                                if !first.is_empty() {
+                                    elem_ty_str = Some(first.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let elem_sz = elem_ty_str.as_deref().map_or(8u64, |ty_str| {
+            bck_type_str_size(ty_str, self.module, self.dir, &mut BTreeSet::new()).max(1)
+        });
+        Some(align(
+            DEFAULT_BCK_COLUMNAR_CAP
+                .saturating_mul(elem_sz)
+                .saturating_add(8),
+            8,
+        ))
+    }
+
+    fn direct_scratch_alloc(
+        &mut self,
+        id: ExprId,
+        var_hint: Option<(StmtId, &TypeRef)>,
+    ) -> Option<u64> {
+        let arena = &self.module.arena;
+        let mut cur = id;
+        while let Expr::Grouped(inner) = arena.expr(cur) {
+            cur = *inner;
+        }
+        if let Expr::Call { callee, args } = arena.expr(cur) {
+            if is_scratch(self.module, *callee) {
+                return match args
+                    .first()
+                    .and_then(|arg| scratch_bytes_with_env(self.module, &self.const_env, *arg))
+                {
+                    Some(bytes) => Some(bytes),
+                    None => {
+                        self.has_unbounded_scratch = true;
+                        Some(0)
+                    }
+                };
+            }
+            if let Some(bytes) = self.columnar_new_scratch_bytes(cur, *callee, var_hint) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+
+    fn callee_peak_scratch(&self, callee: ExprId) -> u64 {
+        let arena = &self.module.arena;
+        let mut peak = 0u64;
+        let mut consider = |name: &str| {
+            if let Some(&v) = self.name_to_idx.get(name) {
+                let next_c = self.scc_of[v];
+                if self.current_scc != Some(next_c) {
+                    peak = peak.max(self.best_scratch[next_c]);
+                }
+            }
+        };
+        match arena.expr(callee) {
+            Expr::Ident(name) => {
+                consider(arena.text.resolve(*name));
+            }
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(*field);
+                if let Expr::Ident(ty) = arena.expr(*base) {
+                    let full = format!("{}.{}", arena.text.resolve(*ty), method);
+                    consider(&full);
+                }
+                for name in self.names {
+                    if name.rsplit_once('.').is_some_and(|(_, m)| m == method) {
+                        consider(name);
+                    }
+                }
+            }
+            _ => {}
+        }
+        peak
+    }
+
+    fn expr(&mut self, id: ExprId, live: u64, ignore_top_scratch: bool) {
+        let arena = &self.module.arena;
+        match arena.expr(id) {
+            Expr::Call { callee, args } => {
+                if !ignore_top_scratch {
+                    if is_scratch(self.module, *callee) {
+                        match args.first().and_then(|arg| {
+                            scratch_bytes_with_env(self.module, &self.const_env, *arg)
+                        }) {
+                            Some(bytes) => {
+                                self.local_peak = self.local_peak.max(live.saturating_add(bytes));
+                            }
+                            None => {
+                                self.has_unbounded_scratch = true;
+                            }
+                        }
+                    } else if let Some(bytes) = self.columnar_new_scratch_bytes(id, *callee, None) {
+                        self.local_peak = self.local_peak.max(live.saturating_add(bytes));
+                    }
+                }
+                let callee_peak = self.callee_peak_scratch(*callee);
+                if callee_peak > 0 {
+                    self.local_peak = self.local_peak.max(live.saturating_add(callee_peak));
+                }
+                self.expr(*callee, live, false);
+                for &arg in args {
+                    self.expr(arg, live, false);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::NumericConversion { receiver: base, .. }
+            | Expr::Grouped(base)
+            | Expr::Ref(base)
+            | Expr::Move(base)
+            | Expr::Try(base)
+            | Expr::ErrVal(base)
+            | Expr::OkVal(Some(base))
+            | Expr::Unary { rhs: base, .. }
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            } => self.expr(*base, live, false),
+            Expr::BitIndex { base, bit } => {
+                self.expr(*base, live, false);
+                self.expr(*bit, live, false);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.expr(*base, live, false);
+                self.expr(*hi, live, false);
+                self.expr(*lo, live, false);
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                self.expr(*lhs, live, false);
+                self.expr(*rhs, live, false);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, value) in fields {
+                    self.expr(value, live, false);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee, live, false);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                        self.expr(pattern, live, false);
+                    }
+                    self.expr(arm.value, live, false);
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.expr(*source, live, false);
+                for stage in stages {
+                    if let Some(rhs) = stage.rhs_region {
+                        self.expr(rhs, live, false);
+                    }
+                    self.expr(stage.lambda_body, live, false);
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for part in parts {
+                    if let dekker_front::ast::InterpPart::Expr(e) = part {
+                        self.expr(*e, live, false);
+                    }
+                }
+            }
+            Expr::Lambda { params, body } => {
+                let saved_env = self.const_env.clone();
+                for p in params {
+                    self.const_env
+                        .remove(self.module.arena.text.resolve(p.name));
+                }
+                match body {
+                    dekker_front::ast::LambdaBody::Expr(e) => self.expr(*e, live, false),
+                    dekker_front::ast::LambdaBody::Block(stmts) => self.stmts(stmts, live),
+                }
+                self.const_env = saved_env;
+            }
+            _ => {}
+        }
+    }
+
+    fn stmt_in_scope(&mut self, sid: StmtId, live: &mut u64) {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return;
+        }
+        match self.module.arena.stmt(sid) {
+            Stmt::VarDecl { name, ty, init, .. } => {
+                let var_hint = ty.as_ref().map(|t| (sid, t));
+                if let Some(bytes) = self.direct_scratch_alloc(*init, var_hint) {
+                    self.expr(*init, *live, true);
+                    *live = live.saturating_add(bytes);
+                    self.local_peak = self.local_peak.max(*live);
+                } else {
+                    self.expr(*init, *live, false);
+                }
+                let vname = self.module.arena.text.resolve(*name).to_string();
+                if let Some((cv, _)) = self.dir.local_const_values.get(&sid) {
+                    self.const_env.insert(vname, *cv);
+                } else {
+                    self.const_env.remove(&vname);
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.expr(*target, *live, false);
+                self.expr(*value, *live, false);
+            }
+            Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+                self.expr(*expr, *live, false);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if self.module.arena.comptime_if_stmts.contains(&sid) {
+                    let selected = self
+                        .dir
+                        .comptime_branches
+                        .get(&sid)
+                        .copied()
+                        .unwrap_or(false);
 pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     let functions: BTreeMap<String, _> = module
         .functions
