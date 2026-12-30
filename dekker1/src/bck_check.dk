@@ -4714,6 +4714,163 @@ BchkVal BchkCheckMethodCall(
     u32 rk = BchkTyKind(tyPool, recvVal.TyIdx);
     u32 rInner = BchkTyInner(tyPool, recvVal.TyIdx);
 
+    // Bounded slab-backed `Dyn[Proto @G]` method dispatch (`DK-E307`)
+    if (rk == 23) {
+        TextId protoSym = 0;
+        if (tyPool.TryGetAt(recvVal.TyIdx, out var rdt)) {
+            protoSym = rdt.Name;
+        }
+        str protoStr = text.Get(protoSym);
+        u32 sigIdx = BchkFindEffectMethodSig(fns, text, protoStr, methStr);
+        if (sigIdx == u32.MaxValue) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "method is not declared on `Dyn` protocol",
+                "call only methods declared on the `Dyn[Proto @G]` protocol",
+                "replace with a method declared on the protocol",
+            );
+
+            return BchkMakeUnknownVal();
+        }
+        u32 sigPFirst = u32.MaxValue;
+        u32 sigPCount = 0;
+        u32 sigRetOk = 0;
+        u32 sigRetErr = 0;
+        if (fns.TryGetAt(sigIdx, out var sf)) {
+            sigPFirst = sf.ParamFirst;
+            sigPCount = sf.ParamCount;
+            sigRetOk = sf.RetOkTy;
+            sigRetErr = sf.RetErrTy;
+        }
+        u32 callArgCnt = 0;
+        u32 aScan = argFirst;
+        while (aScan != u32.MaxValue && callArgCnt < 64) {
+            if (!args.TryGetAt(aScan, out var alS)) {
+                break;
+            }
+            callArgCnt = AddU32(callArgCnt, 1);
+            aScan = alS.NextArg;
+        }
+        u32 pWalk = sigPFirst;
+        u32 expCnt = sigPCount;
+        if (sigPCount > 0 && AddU32(callArgCnt, 1) == sigPCount && sigPFirst != u32.MaxValue) {
+            if (fnParams.TryGetAt(sigPFirst, out var p0)) {
+                u32 p0k = BchkTyKind(tyPool, p0.TyIdx);
+                if (StrEq(text.Get(p0.Name), "self") || p0k == 10 || p0k == 11) {
+                    expCnt = SubU32(sigPCount, 1);
+                    pWalk = p0.NextParam;
+                }
+            }
+        }
+        if (callArgCnt != expCnt) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "wrong argument count in `Dyn` protocol method call",
+                "pass the exact number of arguments declared by the protocol method",
+                "align call arguments with the protocol method signature",
+            );
+        } else {
+            u32 curA = argFirst;
+            u32 curP = pWalk;
+            u32 steps = 0;
+            while (curA != u32.MaxValue && curP != u32.MaxValue && steps < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                if (!fnParams.TryGetAt(curP, out var fp)) {
+                    break;
+                }
+                BchkVal av = BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    fp.TyIdx,
+                    AddU32(depth, 1),
+                );
+
+                BchkVerifyAssignable(
+                    units,
+                    tyPool,
+                    schemas,
+                    sfields,
+                    ctx,
+                    text,
+                    diags,
+                    fp.TyIdx,
+                    av,
+                    line,
+                    0,
+                );
+
+                u32 ek = BchkTyKind(tyPool, fp.TyIdx);
+                u32 ak = BchkTyKind(tyPool, av.TyIdx);
+                if (ek != 0 && ak != 0 && ek != 22 && ak != 22 && ek != 23 && ak != 23) {
+                    bool numMatch = (ek == 3 || ek == 6) && (ak == 3 || ak == 6);
+                    bool fltMatch = (ek == 4 || ek == 7) && (ak == 4 || ak == 7);
+                    if (ek != ak && !numMatch && !fltMatch) {
+                        BchkEmitDiag(
+                            ctx,
+                            diags,
+                            text,
+                            "DK-E307",
+                            "",
+                            line,
+                            "argument type mismatch in `Dyn` protocol method call",
+                            "ensure argument types match the protocol method signature",
+                            "align argument types with the protocol declaration",
+                        );
+                    }
+                }
+
+                curA = al.NextArg;
+                curP = fp.NextParam;
+                steps = AddU32(steps, 1);
+            }
+        }
+        if (sigRetErr != 0) {
+            u32 resTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, sigRetOk, sigRetErr, 0, 0);
+            return BchkMakeRval(resTy, 0);
+        }
+        return BchkMakeRval(sigRetOk, BchkTySecret(tyPool, sigRetOk));
+    }
+
     // Slice[T] methods
     if (rk == 8) {
         if (BchkIsSecretIndexMethod(methStr)) {
@@ -6105,7 +6262,7 @@ BchkVal BchkCheckCallExpr(
         return pv;
     }
 
-    // 3. `Link(...)` direct constructor is ALWAYS a link forge (`DK-E328`)
+    // 3. `Link(...)` / `Dyn(...)` direct constructors are ALWAYS a handle forge (`DK-E328`)
     if (StrEq(cname, "Link")) {
         BchkEmitDiag(
             ctx,
