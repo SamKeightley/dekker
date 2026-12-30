@@ -1210,6 +1210,386 @@ u16 BcstPushType(
     return 0;
 }
 
+void BcstInternCoreTypes(BcastTypes types, BcstState st, Text text, Diagnostics diags) {
+    if (types.LiveCount > 0) {
+        return;
+    }
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyVoid,
+        0,
+        1,
+        0,
+        text.Intern("void"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyBool,
+        8,
+        1,
+        1,
+        text.Intern("bool"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyUInt,
+        8,
+        1,
+        1,
+        text.Intern("u8"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyUInt,
+        16,
+        2,
+        2,
+        text.Intern("u16"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyUInt,
+        32,
+        4,
+        4,
+        text.Intern("u32"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyUInt,
+        64,
+        8,
+        8,
+        text.Intern("u64"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTySInt,
+        8,
+        1,
+        1,
+        text.Intern("i8"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTySInt,
+        16,
+        2,
+        2,
+        text.Intern("i16"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTySInt,
+        32,
+        4,
+        4,
+        text.Intern("i32"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTySInt,
+        64,
+        8,
+        8,
+        text.Intern("i64"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyFloat,
+        32,
+        4,
+        4,
+        text.Intern("f32"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyFloat,
+        64,
+        8,
+        8,
+        text.Intern("f64"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyPtr,
+        64,
+        8,
+        8,
+        text.Intern("str"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyPtr,
+        64,
+        8,
+        8,
+        text.Intern("Arena"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyPtr,
+        64,
+        8,
+        8,
+        text.Intern("Text"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyUInt,
+        32,
+        4,
+        4,
+        text.Intern("TextId"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+
+    BcstPushType(
+        types,
+        st,
+        text,
+        diags,
+        BcastTyId,
+        32,
+        4,
+        4,
+        text.Intern("Id"),
+        0,
+        0,
+        u32.MaxValue,
+    );
+}
+
+void BcstInternDeclAndDynTypes(
+    in Decls decls,
+    in BcastDynTables dynTables,
+    BcastTypes types,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                BcstPushType(types, st, text, diags, BcastTyRegion, 64, 8, 8, d.Name, 0, 0, di);
+            } else if (d.Tag == DeclsTag.StructDecl || d.Tag == DeclsTag.SchemaDecl) {
+                BcstPushType(types, st, text, diags, BcastTyStruct, 64, 8, 8, d.Name, 0, 0, di);
+            } else if (d.Tag == DeclsTag.EnumDecl) {
+                BcstPushType(types, st, text, diags, BcastTyUInt, 32, 4, 4, d.Name, 0, 0, di);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    u32 ti = 0;
+    while (ti < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            BcstPushType(
+                types,
+                st,
+                text,
+                diags,
+                BcastTyDyn,
+                64,
+                8,
+                8,
+                dt.ProtoName,
+                dt.BrandSym,
+                ti,
+                dt.ProtoDeclSlot,
+            );
+        }
+
+        ti = AddU32(ti, 1);
+    }
+}
+
+u16 BcstFindDynTypeId(in BcastTypes types, u32 tableId) {
+    if (tableId == u32.MaxValue) {
+        return BcstTyIdVoid;
+    }
+    u32 i = 0;
+    while (i < types.LiveCount) {
+        if (types.TryGetAt(i, out var t)) {
+            if (t.Kind == BcastTyDyn && t.InnerTypeId == tableId) {
+                return i.ClampTo<u16>();
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return BcstTyIdVoid;
+}
+
+u32 BcstTypeDynTableId(in BcastTypes types, u16 tyId) {
+    u32 idx = tyId.ProvenTo<u32>();
+    if (idx < types.LiveCount) {
+        if (types.TryGetAt(idx, out var t)) {
+            if (t.Kind == BcastTyDyn) {
+                return t.InnerTypeId;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+bool BcstTypeIsFloat(in BcastTypes types, u16 tyId) {
+    u32 idx = tyId.ProvenTo<u32>();
+    if (idx < types.LiveCount) {
+        if (types.TryGetAt(idx, out var t)) {
+            return t.Kind == BcastTyFloat;
+        }
+    }
+    return false;
+}
+
+bool BcstTypeIsSigned(in BcastTypes types, u16 tyId) {
+    u32 idx = tyId.ProvenTo<u32>();
+    if (idx < types.LiveCount) {
+        if (types.TryGetAt(idx, out var t)) {
+            return t.Kind == BcastTySInt;
+        }
+    }
+    return false;
+}
+
+u8 BcstTypeBits(in BcastTypes types, u16 tyId) {
+    u32 idx = tyId.ProvenTo<u32>();
+    if (idx < types.LiveCount) {
+        if (types.TryGetAt(idx, out var t)) {
+            return t.ElemBits;
+        }
+    }
+    return 32;
+}
+
+u32 BcstTypeByteSize(in BcastTypes types, u16 tyId) {
+    u32 idx = tyId.ProvenTo<u32>();
+    if (idx < types.LiveCount) {
+        if (types.TryGetAt(idx, out var t)) {
+            if (t.ByteSize > 0) {
+                return t.ByteSize;
+            }
+        }
+    }
+    return 4;
+}
+
+u16 BcstResolveTypeId(
+    in BcastTypes types,
+    in TypeNodes typeNodes,
+    in BcastDynTables dynTables,
+    TextId typeName,
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
