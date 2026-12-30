@@ -6695,6 +6695,386 @@ void SchkWalkStmtChain(
                     stmts,
                     exprs,
                     attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    nextD,
+                );
+
+                SchkRestoreBranchScope(vars, prems, undoLog, vMark, pMark, uMark);
+                SchkInvalidateModVars(loopMod, prems, premVars, undoLog);
+            }
+            case StmtsTag.ForStmt: {
+                u32 fVarMark = vars.LiveCount;
+                u32 fPremMark = prems.LiveCount;
+                u32 fUndoMark = undoLog.LiveCount;
+                if (s.InitStmt != u32.MaxValue) {
+                    SchkWalkStmtChain(
+                        s.InitStmt,
+                        fnDeclSlot,
+                        subjectSym,
+                        fnRetType,
+                        fnRetTypeSlot,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        nextD,
+                    );
+                }
+
+                using var forMod = SchkModVars.Init();
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    forMod,
+                    0,
+                );
+
+                SchkCollectModVarsStmtChain(
+                    s.StepStmt,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    forMod,
+                    0,
+                );
+
+                SchkInvalidateModVars(forMod, prems, premVars, undoLog);
+                if (s.CondExpr != u32.MaxValue) {
+                    SchkCheckExpr(
+                        s.CondExpr,
+                        cur,
+                        fnDeclSlot,
+                        subjectSym,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        0,
+                    );
+                }
+
+                SchkWalkStmtChain(
+                    s.BodyFirst,
+                    fnDeclSlot,
+                    subjectSym,
+                    fnRetType,
+                    fnRetTypeSlot,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    nextD,
+                );
+
+                if (s.StepStmt != u32.MaxValue) {
+                    SchkWalkStmtChain(
+                        s.StepStmt,
+                        fnDeclSlot,
+                        subjectSym,
+                        fnRetType,
+                        fnRetTypeSlot,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        nextD,
+                    );
+                }
+
+                SchkRestoreBranchScope(vars, prems, undoLog, fVarMark, fPremMark, fUndoMark);
+                SchkInvalidateModVars(forMod, prems, premVars, undoLog);
+            }
+            case StmtsTag.RangeForStmt: {
+                SchkCheckExpr(
+                    s.CondExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+
+                SchkCheckExpr(
+                    s.ValueExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+
+                using var rfMod = SchkModVars.Init();
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    rfMod,
+                    0,
+                );
+
+                SchkInvalidateModVars(rfMod, prems, premVars, undoLog);
+                u32 vMark = vars.LiveCount;
+                u32 pMark = prems.LiveCount;
+                u32 uMark = undoLog.LiveCount;
+                TextId lvTy = SchkInferExprScalarType(
+                    s.ValueExpr,
+                    decls,
+                    members,
+                    exprs,
+                    typeNodes,
+                    vars,
+                    text,
+                    0,
+                );
+
+                if (lvTy == 0 || SmtcIntTypeRange(text.Get(lvTy)).Valid == 0) {
+                    lvTy = text.Intern("u64");
+                }
+                SchkPushVar(vars, s.LoopVar, lvTy, lvTy, u32.MaxValue, 0, 1, 0, 0, 0, 0, 0);
+
+                // Soundness: only assume start <= i < end if neither start nor end is mutated in body
+                using var emptySub = SchkSubst.Init();
+                using var sMent = SchkMentioned.Init();
+                using var sBuf = Arena.Scratch(2.KB);
+                if (SchkLowerIntExpr(
+                    s.CondExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    emptySub,
+                    text,
+                    sMent,
+                    sBuf,
+                    0,
+                )) {
+                    bool sMut = false;
+                    u32 mi = 0;
+                    while (mi < sMent.LiveCount) {
+                        if (sMent.TryGetAt(mi, out var sm)) {
+                            if (SchkModVarsContains(rfMod, sm.VarName)) {
+                                sMut = true;
+                                break;
+                            }
+                        }
+                        mi = AddU32(mi, 1);
+                    }
+                    if (!sMut) {
+                        SchkAddMentionedFromVars(sMent, vars, s.LoopVar);
+                        using var loPrem = Arena.Scratch(2.KB);
+                        SmtcPushStr(loPrem, "(>= ");
+                        SchkPushSmtVarName(loPrem, text.Get(s.LoopVar));
+                        SmtcPushByte(loPrem, 32);
+                        SmtcPushStr(loPrem, sBuf.AsStr());
+                        SmtcPushByte(loPrem, 41);
+                        SchkPushPremise(prems, premVars, sMent, text.Intern(loPrem.AsStr()));
+                    }
+                }
+                using var eMent = SchkMentioned.Init();
+                using var eBuf = Arena.Scratch(2.KB);
+                if (SchkLowerIntExpr(
+                    s.ValueExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    emptySub,
+                    text,
+                    eMent,
+                    eBuf,
+                    0,
+                )) {
+                    bool eMut = false;
+                    u32 mi = 0;
+                    while (mi < eMent.LiveCount) {
+                        if (eMent.TryGetAt(mi, out var em)) {
+                            if (SchkModVarsContains(rfMod, em.VarName)) {
+                                eMut = true;
+                                break;
+                            }
+                        }
+                        mi = AddU32(mi, 1);
+                    }
+                    if (!eMut) {
+                        SchkAddMentionedFromVars(eMent, vars, s.LoopVar);
+                        using var hiPrem = Arena.Scratch(2.KB);
+                        if ((s.StmtFlags & 16) != 0) {
+                            SmtcPushStr(hiPrem, "(<= ");
+                        } else {
+                            SmtcPushStr(hiPrem, "(< ");
+                        }
+                        SchkPushSmtVarName(hiPrem, text.Get(s.LoopVar));
+                        SmtcPushByte(hiPrem, 32);
+                        SmtcPushStr(hiPrem, eBuf.AsStr());
+                        SmtcPushByte(hiPrem, 41);
+                        SchkPushPremise(prems, premVars, eMent, text.Intern(hiPrem.AsStr()));
+                    }
+                }
+
+                SchkWalkStmtChain(
+                    s.BodyFirst,
+                    fnDeclSlot,
+                    subjectSym,
+                    fnRetType,
+                    fnRetTypeSlot,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    nextD,
+                );
+
+                SchkRestoreBranchScope(vars, prems, undoLog, vMark, pMark, uMark);
+                SchkInvalidateModVars(rfMod, prems, premVars, undoLog);
+            }
+            case StmtsTag.ForeachStmt: {
+                SchkCheckExpr(
+                    s.RegionExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
     }
 }
 
