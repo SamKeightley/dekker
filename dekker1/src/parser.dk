@@ -5346,12 +5346,16 @@ void ClsParseContractClauses(
                 1,
             );
 
+            u32 firstPendingIdx = ClsGetPendingContractLen(aux);
+            ClsPushPendingContract(pendContracts, aux, cKind, firstExpr, 0, cLine);
+
             if (isDec) {
                 while (EatKind(ps, tokens, TokenKind.Comma)) {
                     if (PeekKind(ps, tokens) == TokenKind.RParen || IsAtEof(ps, tokens)) {
                         break;
                     }
-                    ParseExpr(
+                    u32 extraStart = GetPos(ps);
+                    u32 extraExpr = ParseExpr(
                         ps,
                         tokens,
                         text,
@@ -5366,6 +5370,10 @@ void ClsParseContractClauses(
                         aux,
                         1,
                     );
+
+                    u32 extraEnd = GetPos(ps);
+                    TextId extraRaw = ClsFormatTokenRange(tokens, text, extraStart, extraEnd);
+                    ClsPushPendingContract(pendContracts, aux, 7, extraExpr, extraRaw, cLine);
                 }
             }
 
@@ -5411,7 +5419,9 @@ void ClsParseContractClauses(
                 "expected `)` closing contract expression",
             );
 
-            ClsPushPendingContract(pendContracts, aux, cKind, firstExpr, rawTxt, cLine);
+            if (pendContracts.TryGetAt(firstPendingIdx, out var fp)) {
+                fp.RawText = rawTxt;
+            }
         }
     }
 }
@@ -10010,10 +10020,27 @@ void ParseTopDecl(
                     Advance(ps);
                 }
                 TextId vTarget = 0;
+                TextId vArgsRaw = 0;
+                u32 vHasVal = 0;
                 if (PeekKind(ps, tokens) == TokenKind.LParen) {
-                    vTarget = PeekLexemeAt(tokens, AddU32(GetPos(ps), 1));
+                    u32 argsStart = AddU32(GetPos(ps), 1);
+                    vTarget = PeekLexemeAt(tokens, argsStart);
+                    SkipBalanced(ps, tokens, TokenKind.LParen, TokenKind.RParen);
+                    u32 endPos = GetPos(ps);
+                    u32 argsEnd = argsStart;
+                    if (
+                        endPos > argsStart
+                        && PeekKindAt(tokens, SubU32(endPos, 1)) == TokenKind.RParen
+                    ) {
+                        argsEnd = SubU32(endPos, 1);
+                    } else if (endPos > argsStart) {
+                        argsEnd = endPos;
+                    }
+                    vArgsRaw = ClsFormatTokenRange(tokens, text, argsStart, argsEnd);
+                    vHasVal = 1;
+                } else {
+                    SkipBalanced(ps, tokens, TokenKind.LParen, TokenKind.RParen);
                 }
-                SkipBalanced(ps, tokens, TokenKind.LParen, TokenKind.RParen);
                 ExpectKindDiag(
                     ps,
                     tokens,
@@ -10033,8 +10060,8 @@ void ParseTopDecl(
                     vTail,
                     vKind,
                     vTarget,
-                    0,
-                    0,
+                    vArgsRaw,
+                    vHasVal,
                     0,
                     0,
                     vLine,
