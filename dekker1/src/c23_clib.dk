@@ -2671,6 +2671,82 @@ void C23lWalkReachStmtList(
                 decls,
                 members,
                 args,
+                arms,
+                stmts,
+                exprs,
+                regs,
+                cols,
+                binds,
+                bindCur,
+                fnHasSchema,
+                text,
+                s.BodyFirst,
+                nextD,
+            );
+
+            C23lCurSet(bindCur, hMark);
+        }
+
+        // Break / Continue
+        curS = s.NextStmt;
+        sGuard = AddU32(sGuard, 1);
+    }
+}
+
+void C23lWalkDerivedDepExpr(
+    in ArgLinks args,
+    in Exprs exprs,
+    C23lRegTable regs,
+    in C23lColTable cols,
+    in Text text,
+    u32 regIdx,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 32) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (e.Tag == ExprsTag.Ident) {
+        C23lMarkColOnRegion(regs, cols, text, regIdx, text.Get(e.Sym));
+    } else if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+        C23lMarkColOnRegion(regs, cols, text, regIdx, text.Get(e.FieldName));
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.BaseExpr, nextD);
+    } else if (e.Tag == ExprsTag.Unary) {
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.RhsExpr, nextD);
+    } else if (
+        e.Tag == ExprsTag.Binary
+        || e.Tag == ExprsTag.IndexExpr
+        || e.Tag == ExprsTag.TryFallbackExpr
+    ) {
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.LhsExpr, nextD);
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.RhsExpr, nextD);
+    } else if (e.Tag == ExprsTag.NumericConversion) {
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.ConversionSource, nextD);
+    } else if (e.Tag == ExprsTag.Call) {
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.CalleeExpr, nextD);
+        u32 curA = e.ArgFirst;
+        u32 guard = 0;
+        while (curA != u32.MaxValue && guard < 64) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, al.ExprSlot, nextD);
+            curA = al.NextArg;
+            guard = AddU32(guard, 1);
+        }
+    } else if (e.Tag == ExprsTag.BitSliceExpr) {
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.LhsExpr, nextD);
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.RhsExpr, nextD);
+        C23lWalkDerivedDepExpr(args, exprs, regs, cols, text, regIdx, e.InnerExpr, nextD);
+    } else {
+        return;
+    }
+}
+
 pub void C23lComputeReachableCols(
     in Decls decls,
     in Params params,
@@ -2686,8 +2762,287 @@ pub void C23lComputeReachableCols(
     C23hReachCols reachCols,
     in Text text,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ reachable.LiveCount ^ opts.LiveCount ^ reachCols.LiveCount ^ text.Count;
-    if (sink == u32.MaxValue) {
+    u32 libMode = 1;
+    u32 hasMain = 0;
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            libMode = o.LibraryMode;
+            hasMain = o.HasMain;
+        }
+    }
+    bool globalAllowStrip = libMode == 0 && hasMain != 0 && reachable.LiveCount == decls.LiveCount;
+
+    using var regs = C23lRegTable.Init();
+    using var cols = C23lColTable.Init();
+    using var binds = C23lLocalBind.Init();
+    using var bindCur = C23lCursor.Init();
+    C23lCurInit(bindCur);
+
+    // 1. Register every RegionDecl and collect its canonical columns
+    u32 dCount = decls.LiveCount;
+    u32 dIdx = 0;
+    while (dIdx < dCount && regs.LiveCount < 4_096) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                u32 isLiveDecl = 1;
+                if (reachable.LiveCount == dCount) {
+                    if (reachable.TryGetAt(dIdx, out var rdReach)) {
+                        isLiveDecl = rdReach.IsLive;
+                    }
+                }
+                u32 stripElig = 0;
+                if (globalAllowStrip) {
+                    stripElig = 1;
+                }
+                str rNameStr = text.Get(d.Name);
+                if (stripElig == 1) {
+                    if (
+                        C23lIsGenericDecl(decls, typeNodes, dIdx)
+                        || C23lRegionHasForbiddenAttr(attrs, text, dIdx)
+                        || C23lMemberListHasForbiddenAttr(decls, members, attrs, text, d.MemberFirst, 0)
+                        || C23lRegionTargetedByMigrateOrExtern(decls, params, attrs, text, rNameStr)
+                    ) {
+                        stripElig = 0;
+                    }
+                }
+                u32 colStart = cols.LiveCount;
+                var rid = regs.Spawn();
+                u32 regIdx = rid.Slot;
+                if (regs.TryGet(rid, out var rt)) {
+                    rt.DeclSlot = dIdx;
+                    rt.Name = d.Name;
+                    rt.IsVariant = d.IsVariant;
+                    rt.IsLiveDecl = isLiveDecl;
+                    rt.ColStart = colStart;
+                    rt.ColCount = 0;
+                    rt.UsedMask = 0;
+                    rt.StripEligible = stripElig;
+                    rt.FirstNonGhostBit = u32.MaxValue;
+                }
+                if (d.IsVariant == 1) {
+                    // Synthetic Tag column always occupies bit 0 and is always used
+                    if (cols.LiveCount < 16_384) {
+                        var tcid = cols.Spawn();
+                        if (cols.TryGet(tcid, out var tc)) {
+                            tc.RegIdx = regIdx;
+                            tc.ColName = 0;
+                            tc.BitIdx = 0;
+                            tc.IsGhost = 0;
+                            tc.IsDerived = 0;
+                            tc.DerivedExpr = u32.MaxValue;
+                        }
+                        if (regs.TryGetAt(regIdx, out var rTag)) {
+                            rTag.ColCount = 1;
+                            rTag.UsedMask = 1;
+                            rTag.FirstNonGhostBit = 0;
+                        }
+                    }
+                }
+                C23lCollectRegMembers(decls, members, text, regs, cols, regIdx, d.MemberFirst, 0);
+
+                // Disqualify regions with > 60 columns (exceeds 64-bit mask safely)
+                if (regs.TryGetAt(regIdx, out var rCheck)) {
+                    if (rCheck.ColCount > 60 || rCheck.StripEligible == 0) {
+                        rCheck.StripEligible = 0;
+                        rCheck.UsedMask = u64.MaxValue;
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // 2. Walk live non-ghost functions, pipelines, and lattices to record column uses
+    if (globalAllowStrip) {
+        dIdx = 0;
+        while (dIdx < dCount) {
+            bool isLive = true;
+            if (reachable.TryGetAt(dIdx, out var rr)) {
+                isLive = rr.IsLive != 0;
+            }
+            if (isLive) {
+                if (decls.TryGetAt(dIdx, out var d)) {
+                    if ((d.DeclFlags & 2) == 0) {
+                        if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0) {
+                            C23lCurSet(bindCur, 0);
+                            u32 curP = d.ParamFirst;
+                            u32 pGuard = 0;
+                            while (curP != u32.MaxValue && pGuard < 128) {
+                                if (!params.TryGetAt(curP, out var p)) {
+                                    break;
+                                }
+                                u32 pReg = C23lFindRegInTable(regs, text, text.Get(p.TypeName));
+                                if (pReg != u32.MaxValue) {
+                                    C23lPushLocalBind(binds, bindCur, p.Name, pReg, 0);
+                                } else if (d.TypeParam != 0 && p.TypeName == d.TypeParam) {
+                                    C23lPushLocalBind(binds, bindCur, p.Name, u32.MaxValue, 0);
+                                } else {
+                                    C23lPushLocalBind(binds, bindCur, p.Name, u32.MaxValue, 2);
+                                }
+                                curP = p.NextParam;
+                                pGuard = AddU32(pGuard, 1);
+                            }
+                            C23lWalkReachStmtList(
+                                decls,
+                                members,
+                                args,
+                                arms,
+                                stmts,
+                                exprs,
+                                regs,
+                                cols,
+                                binds,
+                                bindCur,
+                                d.HasSchema,
+                                text,
+                                d.BodyFirst,
+                                0,
+                            );
+                        } else if (
+                            d.Tag == DeclsTag.PipelineDecl
+                            || d.Tag == DeclsTag.LatticeDecl
+                        ) {
+                            C23lCurSet(bindCur, 0);
+                            u32 curP = d.ParamFirst;
+                            u32 pGuard = 0;
+                            while (curP != u32.MaxValue && pGuard < 128) {
+                                if (!params.TryGetAt(curP, out var p)) {
+                                    break;
+                                }
+                                u32 pReg = C23lFindRegInTable(regs, text, text.Get(p.TypeName));
+                                if (pReg != u32.MaxValue) {
+                                    C23lPushLocalBind(binds, bindCur, p.Name, pReg, 0);
+                                } else {
+                                    C23lPushLocalBind(binds, bindCur, p.Name, u32.MaxValue, 2);
+                                }
+                                curP = p.NextParam;
+                                pGuard = AddU32(pGuard, 1);
+                            }
+                            C23lWalkReachStmtList(
+                                decls,
+                                members,
+                                args,
+                                arms,
+                                stmts,
+                                exprs,
+                                regs,
+                                cols,
+                                binds,
+                                bindCur,
+                                0,
+                                text,
+                                d.BodyFirst,
+                                0,
+                            );
+                        }
+                    }
+                }
+            }
+
+            dIdx = AddU32(dIdx, 1);
+        }
+
+        // 3. Transitive fixpoint for `derived` column dependencies
+        u32 passIdx = 0;
+        while (passIdx < 16) {
+            u32 changed = 0;
+            u32 rIdx = 0;
+            while (rIdx < regs.LiveCount) {
+                u32 stripE = 0;
+                u32 cStart = 0;
+                u32 cCount = 0;
+                u64 beforeMask = 0;
+                if (regs.TryGetAt(rIdx, out var r0)) {
+                    stripE = r0.StripEligible;
+                    cStart = r0.ColStart;
+                    cCount = r0.ColCount;
+                    beforeMask = r0.UsedMask;
+                }
+                if (stripE == 1) {
+                    u32 cEnd = AddU32(cStart, cCount);
+                    u32 cIdx = cStart;
+                    while (cIdx < cEnd && cIdx < cols.LiveCount) {
+                        if (cols.TryGetAt(cIdx, out var c)) {
+                            if (
+                                c.IsDerived == 1
+                                && c.IsGhost == 0
+                                && c.DerivedExpr != u32.MaxValue
+                            ) {
+                                u64 curMask = 0;
+                                if (regs.TryGetAt(rIdx, out var rNow)) {
+                                    curMask = rNow.UsedMask;
+                                }
+                                if ((curMask & C23lBitMask64(c.BitIdx)) != 0) {
+                                    C23lWalkDerivedDepExpr(
+                                        args,
+                                        exprs,
+                                        regs,
+                                        cols,
+                                        text,
+                                        rIdx,
+                                        c.DerivedExpr,
+                                        0,
+                                    );
+                                }
+                            }
+                        }
+
+                        cIdx = AddU32(cIdx, 1);
+                    }
+                    if (regs.TryGetAt(rIdx, out var rAfter)) {
+                        if (rAfter.UsedMask != beforeMask) {
+                            changed = 1;
+                        }
+                    }
+                }
+                rIdx = AddU32(rIdx, 1);
+            }
+            if (changed == 0) {
+                break;
+            }
+            passIdx = AddU32(passIdx, 1);
+        }
+    }
+
+    // 4. Emit deterministic C23hReachCols records in Decls order
+    u32 rEmit = 0;
+    while (rEmit < regs.LiveCount && reachCols.LiveCount < 4_096) {
+        if (regs.TryGetAt(rEmit, out var r)) {
+            u64 finalMask = r.UsedMask;
+            if (r.StripEligible == 0) {
+                finalMask = u64.MaxValue;
+            } else {
+                // Keep variant Tag bit 0 set and avoid C11 zero-length specs[0] on live regions
+                if (r.IsVariant == 1) {
+                    finalMask = finalMask | 1;
+                }
+                if (finalMask == 0 && r.IsLiveDecl != 0 && r.FirstNonGhostBit < 60) {
+                    finalMask = C23lBitMask64(r.FirstNonGhostBit);
+                }
+            }
+            var outId = reachCols.Spawn();
+            if (reachCols.TryGet(outId, out var rc)) {
+                rc.RegionDeclSlot = r.DeclSlot;
+                rc.UsedColMask = finalMask;
+                rc.StripEligible = r.StripEligible;
+            }
+        }
+        rEmit = AddU32(rEmit, 1);
+    }
+}
+
+// ============================================================================
+// Section 3: B4 / F24 / Binchkn U3 Monomorphization & Size-Class Planner
+// ============================================================================
+void C23lPushTypeEnv(
+    C23lTypeEnv env,
+    C23lCursor cur,
+    TextId paramName,
+    TextId valueSym,
+    u32 isConst,
+) {
+    u32 len = C23lCurGet(cur);
+    if (len >= 256 || paramName == 0) {
         return;
     }
 }
