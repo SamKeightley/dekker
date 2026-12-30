@@ -212,6 +212,17 @@ region SspcUlpRetSites[64] {
     SspcDyadic AbsErr;
 }
 
+[Static]
+region SspcUlpVarSnap[4_096] {
+    TextId Name;
+    u32 HasLo;
+    u32 HasHi;
+    u32 Prec;
+    SspcDyadic Lo;
+    SspcDyadic Hi;
+    SspcDyadic AbsErr;
+}
+
 // Compositional requires reconciliation tables
 [Static]
 region SspcReqFnInfo[8_192] {
@@ -304,6 +315,8 @@ region SspcEqHandles[32] {
     TextId RegTypeName;
     TextId HandleSmt;
     TextId TryGetOkSmt;
+    u32 HasHandle;
+    u32 HandleMethod;
 }
 
 [Static]
@@ -472,7 +485,8 @@ u64 SspcSafeShlU64(u64 v, u32 sh) {
         return 0;
     }
     u64 s = sh.ClampTo<u64>() & 63;
-    return v << s;
+    u64 mask = u64.MaxValue >> s;
+    return (v & mask) << s;
 }
 
 u64 SspcMaskBitsU64(u32 bits) {
@@ -542,6 +556,42 @@ bool SspcIsIdentChar(u8 b) {
         return true;
     }
     return b == 95;
+}
+
+bool SspcIsZeroU64Lit(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return false;
+    }
+    u32 i = 0;
+    if (
+        len >= 2
+        && StrByteAt(raw, 0) == 48
+        && (StrByteAt(raw, 1) == 120 || StrByteAt(raw, 1) == 88 || StrByteAt(raw, 1) == 98 || StrByteAt(raw, 1) == 66)
+    ) {
+        i = 2;
+        if (i >= len) {
+            return false;
+        }
+    }
+    bool sawZero = false;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 48) {
+            sawZero = true;
+        } else if (b != 95) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return sawZero;
+}
+
+bool SspcBufTruncated(Arena buf) {
+    if (buf.CapacityBytes <= 32) {
+        return true;
+    }
+    return buf.UsedBytes >= SubU32(buf.CapacityBytes, 32);
 }
 
 void SspcPushSanitizedComment(Arena buf, str raw) {
@@ -2111,50 +2161,82 @@ pub SmtcBudgetRes SspcVerifyBudgets(
         fnIdx = AddU32(fnIdx, 1);
     }
 
-    // Also scan PipelineDecl bodies for Arena.Scratch calls
+    // Also scan PipelineDecl bodies via SspcAnalyzeFnBodyForBudget so nested if/while Arena.Scratch calls are counted
+    u32 fnNodeCount = nodes.LiveCount;
+    u32 pipeNodeIdx = u32.MaxValue;
+    if (nodes.LiveCount < 8_192) {
+        var pid = nodes.Spawn();
+        pipeNodeIdx = pid.Slot;
+    }
     di = 0;
     while (di < dCount) {
         if (decls.TryGetAt(di, out var pd)) {
             if (pd.Tag == DeclsTag.PipelineDecl && pd.BodyFirst != u32.MaxValue) {
-                u32 sCur = pd.BodyFirst;
-                u32 sGuard = 0;
-                while (sCur != u32.MaxValue && sGuard < 256) {
-                    if (!stmts.TryGetAt(sCur, out var ps)) {
-                        break;
+                if (pipeNodeIdx != u32.MaxValue) {
+                    if (nodes.TryGetAt(pipeNodeIdx, out var pndInit)) {
+                        pndInit.DeclSlot = di;
+                        pndInit.Name = pd.Name;
+                        pndInit.ImplTarget = 0;
+                        pndInit.FrameBytes = 64;
+                        pndInit.EdgeFirst = u32.MaxValue;
+                        pndInit.Color = 2;
+                        pndInit.InCycle = 0;
+                        pndInit.BestChainBytes = 64;
+                        pndInit.BestNextFn = u32.MaxValue;
+                        pndInit.OwnScratchBytes = 0;
+                        pndInit.BestScratchBytes = 0;
+                        pndInit.HasDynamicScratch = 0;
                     }
-                    if (ps.Tag == StmtsTag.VarDecl && ps.InitExpr != u32.MaxValue) {
-                        if (exprs.TryGetAt(ps.InitExpr, out var pe)) {
-                            if (
-                                pe.Tag == ExprsTag.Call
-                                && SspcIsArenaScratchCallee(exprs, text, pe.CalleeExpr)
-                            ) {
-                                if (pe.ArgFirst != u32.MaxValue) {
-                                    if (args.TryGetAt(pe.ArgFirst, out var pa0)) {
-                                        SspcU64Opt sc = SspcEvalConstU64(
-                                            decls,
-                                            stmts,
-                                            exprs,
-                                            text,
-                                            pa0.ExprSlot,
-                                            0,
-                                        );
+                    SspcAnalyzeFnBodyForBudget(
+                        decls,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        text,
+                        nodes,
+                        edges,
+                        buckets,
+                        nextHash,
+                        ws,
+                        pipeNodeIdx,
+                        pd.BodyFirst,
+                        0,
+                    );
 
-                                        if (sc.Valid == 1) {
-                                            if (sc.Val > peakScratch) {
-                                                peakScratch = sc.Val;
-                                            }
-                                        } else {
-                                            hasDynamicScratch = true;
-                                        }
-                                    }
-                                } else {
-                                    hasDynamicScratch = true;
+                    u64 pOwnSc = 0;
+                    u32 pEdge = u32.MaxValue;
+                    if (nodes.TryGetAt(pipeNodeIdx, out var pndPost)) {
+                        pOwnSc = pndPost.OwnScratchBytes;
+                        pEdge = pndPost.EdgeFirst;
+                        if (pndPost.HasDynamicScratch == 1) {
+                            hasDynamicScratch = true;
+                        }
+                    }
+                    u64 pChildSc = 0;
+                    u32 peGuard = 0;
+                    while (pEdge != u32.MaxValue && peGuard < 1_024) {
+                        if (!edges.TryGetAt(pEdge, out var ped)) {
+                            break;
+                        }
+                        if (ped.CalleeFnIdx < fnNodeCount) {
+                            if (nodes.TryGetAt(ped.CalleeFnIdx, out var cnd)) {
+                                if (cnd.BestScratchBytes > pChildSc) {
+                                    pChildSc = cnd.BestScratchBytes;
                                 }
                             }
                         }
+                        pEdge = ped.NextEdge;
+                        peGuard = AddU32(peGuard, 1);
                     }
-                    sCur = ps.NextStmt;
-                    sGuard = AddU32(sGuard, 1);
+                    u64 pTotalSc = SspcSatAddU64(pOwnSc, pChildSc);
+                    if (pTotalSc > peakScratch) {
+                        peakScratch = pTotalSc;
+                    }
+                } else {
+                    hasDynamicScratch = true;
                 }
             }
         }
@@ -2164,13 +2246,16 @@ pub SmtcBudgetRes SspcVerifyBudgets(
     // 4. RegionBytes & [Resizable] check (derived & ghost columns = 0B)
     u64 regionBytes = 0;
     bool hasResizable = false;
+    bool hasDynamicRegionCap = false;
     using var capBuf = Arena.Scratch(256);
     di = 0;
     while (di < dCount) {
         if (decls.TryGetAt(di, out var rd)) {
             if (rd.Tag == DeclsTag.RegionDecl && (rd.DeclFlags & 2) == 0) {
-                u64 cap = AstParseU64Lit(text.Get(rd.CapacityLit));
-                if (cap == 0 && rd.CapacityLit != 0) {
+                str capRaw = text.Get(rd.CapacityLit);
+                u64 cap = AstParseU64Lit(capRaw);
+                if (cap == 0 && rd.CapacityLit != 0 && !SspcIsZeroU64Lit(capRaw)) {
+                    bool resolvedCap = false;
                     u32 cDecl = SspcFindDeclByTagAndName(decls, DeclsTag.ConstDecl, rd.CapacityLit);
                     if (cDecl != u32.MaxValue) {
                         if (decls.TryGetAt(cDecl, out var cd)) {
@@ -2188,11 +2273,29 @@ pub SmtcBudgetRes SspcVerifyBudgets(
 
                                         if (cv.Valid == 1) {
                                             cap = cv.Val;
+                                            resolvedCap = true;
+                                        }
+                                    } else if (cs.Tag == StmtsTag.ExprStmt) {
+                                        SspcU64Opt cv2 = SspcEvalConstU64(
+                                            decls,
+                                            stmts,
+                                            exprs,
+                                            text,
+                                            cs.ExprSlot,
+                                            0,
+                                        );
+
+                                        if (cv2.Valid == 1) {
+                                            cap = cv2.Val;
+                                            resolvedCap = true;
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                    if (!resolvedCap) {
+                        hasDynamicRegionCap = true;
                     }
                 }
                 u32 resAttr = AstFindDeclAttr(attrs, text, di, "Resizable");
@@ -2373,7 +2476,7 @@ pub SmtcBudgetRes SspcVerifyBudgets(
         if (memSubj == 0) {
             memSubj = text.Intern("module");
         }
-        if (hasRecursion == 1 || hasResizable || hasDynamicScratch) {
+        if (hasRecursion == 1 || hasResizable || hasDynamicScratch || hasDynamicRegionCap) {
             using var failSmt = Arena.Scratch(1.KB);
             using var reasonBuf = Arena.Scratch(1.KB);
             SmtcPushStr(
@@ -2403,6 +2506,17 @@ pub SmtcBudgetRes SspcVerifyBudgets(
                 SmtcPushStr(
                     reasonBuf,
                     "dynamic Arena.Scratch allocation prevents finite memory bound",
+                );
+
+                needAnd = true;
+            }
+            if (hasDynamicRegionCap) {
+                if (needAnd) {
+                    SmtcPushStr(reasonBuf, "; ");
+                }
+                SmtcPushStr(
+                    reasonBuf,
+                    "unresolved or non-constant region capacity prevents finite memory bound",
                 );
             }
 
@@ -3785,6 +3899,15 @@ void SspcSeedRequiresConjunct(
 }
 
 SspcErrInterval SspcLookupUlpVar(in SspcUlpVars vars, TextId nameSym) {
+    if (nameSym == 0) {
+        return SspcErrInterval {
+            Valid = 0,
+            Prec = 1,
+            Lo = SspcDyInvalid(),
+            Hi = SspcDyInvalid(),
+            AbsErr = SspcDyInvalid(),
+        };
+    }
     u32 i = 0;
     while (i < vars.LiveCount) {
         if (vars.TryGetAt(i, out var v)) {
@@ -3812,7 +3935,8 @@ SspcErrInterval SspcLookupUlpVar(in SspcUlpVars vars, TextId nameSym) {
     };
 }
 
-void SspcSetUlpVar(SspcUlpVars vars, TextId nameSym, SspcErrInterval iv) {
+bool SspcSetUlpVar(SspcUlpVars vars, TextId nameSym, SspcErrInterval iv) {
+    u32 freeIdx = u32.MaxValue;
     u32 i = 0;
     while (i < vars.LiveCount) {
         if (vars.TryGetAt(i, out var v)) {
@@ -3823,10 +3947,25 @@ void SspcSetUlpVar(SspcUlpVars vars, TextId nameSym, SspcErrInterval iv) {
                 v.Lo = iv.Lo;
                 v.Hi = iv.Hi;
                 v.AbsErr = iv.AbsErr;
-                return;
+                return true;
+            }
+            if (v.Name == 0 && freeIdx == u32.MaxValue) {
+                freeIdx = i;
             }
         }
         i = AddU32(i, 1);
+    }
+    if (freeIdx != u32.MaxValue) {
+        if (vars.TryGetAt(freeIdx, out var rv)) {
+            rv.Name = nameSym;
+            rv.HasLo = 1;
+            rv.HasHi = 1;
+            rv.Prec = iv.Prec;
+            rv.Lo = iv.Lo;
+            rv.Hi = iv.Hi;
+            rv.AbsErr = iv.AbsErr;
+            return true;
+        }
     }
     if (vars.LiveCount < 256) {
         var vid = vars.Spawn();
@@ -3838,6 +3977,7 @@ void SspcSetUlpVar(SspcUlpVars vars, TextId nameSym, SspcErrInterval iv) {
             nv.Lo = iv.Lo;
             nv.Hi = iv.Hi;
             nv.AbsErr = iv.AbsErr;
+            return true;
         }
     }
 }
