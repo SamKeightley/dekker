@@ -2,6 +2,7 @@
 
 use super::{sexpr, Model, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Term {
@@ -44,10 +45,18 @@ struct Problem {
 
 /// Decide a QF_UF script. Fuel bounds both Boolean case splits and closure work.
 pub fn solve(script: &str, fuel: usize) -> Result {
+    solve_with_deadline(script, fuel, None)
+}
+
+/// Decide a QF_UF script subject to fuel and an optional wall-clock deadline.
+pub fn solve_with_deadline(script: &str, fuel: usize, deadline: Option<Instant>) -> Result {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Result::Unknown;
+    }
     let Ok(commands) = sexpr::parse(script) else {
         return Result::Unknown;
     };
-    solve_commands(&commands, fuel)
+    solve_commands_with_deadline(&commands, fuel, deadline)
 }
 
 pub(crate) fn has_qf_uf_logic(commands: &[sexpr::Sexp]) -> bool {
@@ -59,7 +68,19 @@ pub(crate) fn has_qf_uf_logic(commands: &[sexpr::Sexp]) -> bool {
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn solve_commands(commands: &[sexpr::Sexp], fuel: usize) -> Result {
+    solve_commands_with_deadline(commands, fuel, None)
+}
+
+pub(crate) fn solve_commands_with_deadline(
+    commands: &[sexpr::Sexp],
+    fuel: usize,
+    deadline: Option<Instant>,
+) -> Result {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Result::Unknown;
+    }
     let mut problem = Problem {
         functions: BTreeMap::new(),
         constants: BTreeMap::new(),
@@ -172,7 +193,14 @@ pub(crate) fn solve_commands(commands: &[sexpr::Sexp], fuel: usize) -> Result {
     let formula = Formula::And(problem.assertions.clone());
     let mut assignments = vec![None; problem.atoms.len()];
     let mut remaining_fuel = fuel;
-    match search(&problem, &formula, &mut assignments, 0, &mut remaining_fuel) {
+    match search(
+        &problem,
+        &formula,
+        &mut assignments,
+        0,
+        &mut remaining_fuel,
+        deadline,
+    ) {
         Search::Sat(model) => Result::Sat(model),
         Search::Unsat => Result::Unsat,
         Search::Unknown => Result::Unknown,
@@ -366,12 +394,16 @@ fn search(
     assignments: &mut [Option<bool>],
     next: usize,
     fuel: &mut usize,
+    deadline: Option<Instant>,
 ) -> Search {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Search::Unknown;
+    }
     if next == assignments.len() {
         if !evaluate(formula, assignments) {
             return Search::Unsat;
         }
-        return match theory_model(problem, assignments, fuel) {
+        return match theory_model(problem, assignments, fuel, deadline) {
             Some(Some(model)) => Search::Sat(model),
             Some(None) => Search::Unsat,
             None => Search::Unknown,
@@ -379,12 +411,12 @@ fn search(
     }
 
     for value in [false, true] {
-        if *fuel == 0 {
+        if *fuel == 0 || deadline.is_some_and(|dl| Instant::now() >= dl) {
             return Search::Unknown;
         }
         *fuel -= 1;
         assignments[next] = Some(value);
-        match search(problem, formula, assignments, next + 1, fuel) {
+        match search(problem, formula, assignments, next + 1, fuel, deadline) {
             Search::Sat(model) => return Search::Sat(model),
             Search::Unknown => return Search::Unknown,
             Search::Unsat => {}
@@ -413,6 +445,7 @@ fn theory_model(
     problem: &Problem,
     assignments: &[Option<bool>],
     fuel: &mut usize,
+    deadline: Option<Instant>,
 ) -> Option<Option<Model>> {
     let mut terms = BTreeSet::new();
     for constant in problem.constants.keys() {
@@ -465,7 +498,8 @@ fn theory_model(
             if term.args.is_empty() {
                 continue;
             }
-            if *fuel == 0 {
+            if *fuel == 0 || ((*fuel & 255) == 0 && deadline.is_some_and(|dl| Instant::now() >= dl))
+            {
                 return None;
             }
             *fuel -= 1;
