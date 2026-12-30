@@ -4953,6 +4953,386 @@ u32 SssaLowerExpr(
             fnEffects,
             st,
             terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.ConversionSource,
+            srcTy,
+            AddU32(depth, 1),
+        );
+
+        if (e.ConversionKind == 3) {
+            SssaCheckProvenTo(
+                decls,
+                params,
+                members,
+                exprs,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                e.ConversionSource,
+                srcTerm,
+                srcTy,
+                e.ConversionTarget,
+                exprIdx,
+                curStmt,
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+
+            return srcTerm;
+        }
+        if (e.ConversionKind == 1) {
+            SssaTypeInfo dstTy = SssaResolveTypeInfo(
+                decls,
+                typeNodes,
+                text,
+                e.ConversionTarget,
+                u32.MaxValue,
+            );
+
+            if (dstTy.Kind == 1) {
+                u32 clSsa = SssaAllocSsaVar(
+                    ssaDecls,
+                    text.Intern("__clamp"),
+                    SssaNextFresh(st),
+                    0,
+                    1,
+                    dstTy.Bits,
+                    dstTy.IsSigned,
+                    0,
+                    u32.MaxValue,
+                    0,
+                );
+
+                return SssaMkVar(terms, ssaDecls, clSsa);
+            }
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        if (e.OpKind == TokenKind.Minus) {
+            // Negative integer literal `-128` -> direct constant, no unary neg overflow check!
+            if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                if (re.Tag == ExprsTag.IntLit) {
+                    SmtcI128Parse p = SssaParseIntLit(text.Get(re.Raw));
+                    if (p.Valid == 1) {
+                        return SssaMkInt(terms, SmtcI128Neg(p.Val));
+                    }
+                } else if (re.Tag == ExprsTag.FloatLit) {
+                    SmtcI128Parse fp = SssaParseFloatScaled(text.Get(re.Raw));
+                    if (fp.Valid == 1) {
+                        return SssaMkFloatScaled(terms, SmtcI128Neg(fp.Val));
+                    }
+                }
+            }
+            SssaTypeInfo rTy = SssaInferExprType(
+                decls,
+                members,
+                exprs,
+                typeNodes,
+                st,
+                vars,
+                text,
+                e.RhsExpr,
+                0,
+            );
+
+            if (rTy.Kind != 1 && expectedTy.Kind == 1) {
+                rTy = expectedTy;
+            }
+            u32 rhsTerm = SssaLowerExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                deltas,
+                pureCalls,
+                subst,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                e.RhsExpr,
+                rTy,
+                AddU32(depth, 1),
+            );
+
+            using var uDesc = Arena.Scratch(1.KB);
+            SmtcPushStr(uDesc, "SSA WP check `");
+            SssaFormatExprBrief(exprs, text, exprIdx, 0, uDesc);
+            SmtcPushByte(uDesc, 96);
+            SssaCheckUnaryNeg(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                rhsTerm,
+                rTy,
+                exprIdx,
+                curStmt,
+                uDesc.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+
+            return SssaMkNeg(terms, rhsTerm);
+        }
+        if (e.OpKind == TokenKind.Bang) {
+            u32 rhsTerm = SssaLowerExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                deltas,
+                pureCalls,
+                subst,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                e.RhsExpr,
+                SssaBoolType(text),
+                AddU32(depth, 1),
+            );
+
+            return SssaMkNot(terms, rhsTerm);
+        }
+
+        // Bitwise ~
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.RhsExpr,
+            expectedTy,
+            AddU32(depth, 1),
+        );
+
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        return SssaLowerBinaryExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            exprIdx,
+            e.OpKind,
+            e.LhsExpr,
+            e.RhsExpr,
+            expectedTy,
+            depth,
+        );
+    }
+
+    if (e.Tag == ExprsTag.Call) {
+        return SssaLowerCallExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            exprIdx,
+            e.CalleeExpr,
+            e.ArgFirst,
+            e.ArgCount,
+            expectedTy,
+            inContract,
+            depth,
+        );
+    }
+
+    if (
+        e.Tag == ExprsTag.OkVal
+        || e.Tag == ExprsTag.ErrVal
+        || e.Tag == ExprsTag.MoveExpr
+        || e.Tag == ExprsTag.TryOp
+    ) {
+        if (e.InnerExpr != u32.MaxValue) {
+            return SssaLowerExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                deltas,
+                pureCalls,
+                subst,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                e.InnerExpr,
+                expectedTy,
+                AddU32(depth, 1),
+            );
+        }
+
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.IsPat) {
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.ScrutineeExpr,
+            SssaUnknownType(),
+            AddU32(depth, 1),
+        );
+
+        if (e.BindVar != 0) {
+            SssaTypeInfo bTy = SssaUnknownType();
+            SssaPushVar(st, vars, ssaDecls, text, e.BindVar, 0, bTy, 0, 0, 0, u32.MaxValue);
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaBoolType(text));
+    }
+    if (e.Tag == ExprsTag.StructLit || e.Tag == ExprsTag.AnonStructLit) {
+        u32 curF = e.FieldFirst;
+        u32 guard = 0;
+        while (curF != u32.MaxValue && guard < 128) {
+            if (args.TryGetAt(curF, out var al)) {
+                SssaLowerExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    st,
+                    terms,
+                    ssaDecls,
+                    vars,
+                    facts,
+                    deltas,
+                    pureCalls,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
