@@ -4434,6 +4434,386 @@ void DocLowerRegions(
 TextId DocVarGet(in DocVarMap vm, u32 kind, TextId varSym) {
     u32 i = 0;
     while (i < vm.LiveCount) {
+        if (vm.TryGetAt(i, out var v)) {
+            if (v.Kind == kind && v.VarSym == varSym) {
+                return v.RegSym;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+TextId DocVarSet(DocVarMap vm, u32 kind, TextId varSym, TextId regSym) {
+    u32 i = 0;
+    while (i < vm.LiveCount) {
+        if (vm.TryGetAt(i, out var v)) {
+            if (v.Kind == kind && v.VarSym == varSym) {
+                TextId prev = v.RegSym;
+                v.RegSym = regSym;
+                return prev;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (regSym == 0 || vm.LiveCount >= 512) {
+        return 0;
+    }
+    var id = vm.Spawn();
+    if (vm.TryGet(id, out var nr)) {
+        nr.Kind = kind;
+        nr.VarSym = varSym;
+        nr.RegSym = regSym;
+    }
+    return 0;
+}
+
+bool DocAddEffect(DocEffects effs, u32 ownerIdx, TextId regSym, TextId colSym, u32 access) {
+    u32 i = 0;
+    while (i < effs.LiveCount) {
+        if (effs.TryGetAt(i, out var e)) {
+            if (
+                e.OwnerIdx == ownerIdx
+                && e.RegSym == regSym
+                && e.ColSym == colSym
+                && e.Access == access
+            ) {
+                return false;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (effs.LiveCount >= 32_768) {
+        return false;
+    }
+    var id = effs.Spawn();
+    if (effs.TryGet(id, out var nr)) {
+        nr.OwnerIdx = ownerIdx;
+        nr.RegSym = regSym;
+        nr.ColSym = colSym;
+        nr.Access = access;
+        return true;
+    }
+    return false;
+}
+
+void DocEmitFuseGroupEffect(
+    in DocRegions regs,
+    in DocCols cols,
+    Text text,
+    DocEffects effs,
+    u32 ownerIdx,
+    TextId regSym,
+    TextId colSym,
+    u32 access,
+) {
+    if (access != 0 && access != 1) {
+        return;
+    }
+    u32 rIdx = DocFindRegionIdx(regs, regSym);
+    if (rIdx == u32.MaxValue) {
+        return;
+    }
+    if (!regs.TryGetAt(rIdx, out var r)) {
+        return;
+    }
+    u32 ci = 0;
+    while (ci < r.ColCount) {
+        if (cols.TryGetAt(AddU32(r.ColStart, ci), out var c)) {
+            if (c.Name == colSym && (c.ColFlags & 64) != 0) {
+                using var fb = Arena.Scratch(1.KB);
+                DocBufPushStr(fb, "@fuse:");
+                DocBufPushStr(fb, text.Get(c.FuseGroup));
+                TextId fSym = text.Intern(fb.AsStr());
+                DocAddEffect(effs, ownerIdx, regSym, fSym, access);
+                return;
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+}
+
+void DocExpandMappedEffect(
+    in DocRegions regs,
+    in DocCols cols,
+    Text text,
+    DocEffects effs,
+    u32 ownerIdx,
+    TextId regSym,
+    TextId colSym,
+    u32 access,
+) {
+    DocEmitFuseGroupEffect(regs, cols, text, effs, ownerIdx, regSym, colSym, access);
+    DocAddEffect(effs, ownerIdx, regSym, colSym, access);
+}
+
+void DocRecordColRead(
+    in DocRegions regs,
+    in DocCols cols,
+    in DocColAux colAux,
+    in DocColDeps colDeps,
+    Text text,
+    DocEffects effs,
+    u32 ownerIdx,
+    TextId regSym,
+    TextId colSym,
+) {
+    u32 rIdx = DocFindRegionIdx(regs, regSym);
+    if (rIdx != u32.MaxValue) {
+        if (regs.TryGetAt(rIdx, out var r)) {
+            u32 ci = 0;
+            while (ci < r.ColCount) {
+                u32 absIdx = AddU32(r.ColStart, ci);
+                if (cols.TryGetAt(absIdx, out var c)) {
+                    if (c.Name == colSym) {
+                        if ((c.ColFlags & 8192) != 0) {
+                            if (colAux.TryGetAt(absIdx, out var ca)) {
+                                u32 dc = ca.DepFirst;
+                                while (dc != u32.MaxValue) {
+                                    if (colDeps.TryGetAt(dc, out var dr)) {
+                                        DocAddEffect(effs, ownerIdx, regSym, dr.ColName, 0);
+                                        DocEmitFuseGroupEffect(
+                                            regs,
+                                            cols,
+                                            text,
+                                            effs,
+                                            ownerIdx,
+                                            regSym,
+                                            dr.ColName,
+                                            0,
+                                        );
+
+                                        dc = dr.NextDep;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                        if ((c.ColFlags & 64) != 0) {
+                            DocEmitFuseGroupEffect(
+                                regs,
+                                cols,
+                                text,
+                                effs,
+                                ownerIdx,
+                                regSym,
+                                colSym,
+                                0,
+                            );
+                        }
+
+                        break;
+                    }
+                }
+                ci = AddU32(ci, 1);
+            }
+        }
+    }
+    DocAddEffect(effs, ownerIdx, regSym, colSym, 0);
+}
+
+void DocRecordColWrite(
+    in DocRegions regs,
+    in DocCols cols,
+    Text text,
+    DocEffects effs,
+    u32 ownerIdx,
+    TextId regSym,
+    TextId colSym,
+) {
+    DocEmitFuseGroupEffect(regs, cols, text, effs, ownerIdx, regSym, colSym, 1);
+    DocAddEffect(effs, ownerIdx, regSym, colSym, 1);
+}
+
+bool DocIsKnownBuiltinFn(str nm) {
+    if (
+        StrEq(nm, "PrintLn")
+        || StrEq(nm, "Print")
+        || StrEq(nm, "PrintStr")
+        || StrEq(nm, "PrintU64")
+        || StrEq(nm, "PrintI64")
+        || StrEq(nm, "PrintF32")
+        || StrEq(nm, "Assert")
+        || StrEq(nm, "StrLen")
+    ) {
+        return true;
+    }
+    return StrEq(nm, "CliArgCount") || StrEq(nm, "StrByteAt") || StrEq(nm, "StrEq") || StrEq(nm, "FsReadFile") || StrEq(nm, "FsWriteFile") || StrEq(nm, "FsWriteArena") || StrEq(nm, "CliArgAt");
+}
+
+u32 DocUnwrapGrouped(in CastExprs exprs, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 32) {
+        if (exprs.TryGetAt(cur, out var e)) {
+            if (e.Kind == 14) {
+                cur = e.A;
+                steps = AddU32(steps, 1);
+                continue;
+            }
+        }
+        break;
+    }
+    return cur;
+}
+
+u32 DocUnwrapGroupedRefMove(in CastExprs exprs, u32 exprSlot, bool unwrapMove) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 32) {
+        if (exprs.TryGetAt(cur, out var e)) {
+            if (e.Kind == 14 || e.Kind == 22 || (unwrapMove && e.Kind == 23)) {
+                cur = e.A;
+                steps = AddU32(steps, 1);
+                continue;
+            }
+        }
+        break;
+    }
+    return cur;
+}
+
+TextId DocResolveRegionName(in CastExprs exprs, in DocVarMap vm, Text text, u32 exprSlot) {
+    if (exprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(exprSlot, out var e)) {
+            if (e.Kind == 7) {
+                TextId mapped = DocVarGet(vm, 0, e.Sym);
+                if (mapped != 0) {
+                    return mapped;
+                }
+                return e.Sym;
+            }
+        }
+    }
+    return text.Intern("<unknown>");
+}
+
+TextId DocResolveKnownRegionVar(in CastExprs exprs, in DocVarMap vm, u32 exprSlot) {
+    u32 u = DocUnwrapGrouped(exprs, exprSlot);
+    if (u != u32.MaxValue) {
+        if (exprs.TryGetAt(u, out var e)) {
+            if (e.Kind == 7) {
+                return DocVarGet(vm, 0, e.Sym);
+            }
+        }
+    }
+    return 0;
+}
+
+TextId DocExtractRegionGetCall(in CastExprs exprs, in DocVarMap vm, in Text text, u32 exprSlot) {
+    u32 u = DocUnwrapGrouped(exprs, exprSlot);
+    if (u == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(u, out var e)) {
+        return 0;
+    }
+    if (e.Kind != 17) {
+        return 0;
+    }
+    u32 cu = DocUnwrapGrouped(exprs, e.A);
+    if (cu == u32.MaxValue) {
+        return 0;
+    }
+    if (exprs.TryGetAt(cu, out var ce)) {
+        if (ce.Kind == 9 && StrEq(text.Get(ce.Sym), "Get")) {
+            return DocResolveKnownRegionVar(exprs, vm, ce.A);
+        }
+    }
+    return 0;
+}
+
+TextId DocExtractRegionInitName(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    u32 exprSlot,
+    bool allowPersistentShared,
+) {
+    u32 u = DocUnwrapGrouped(exprs, exprSlot);
+    if (u == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(u, out var e)) {
+        return 0;
+    }
+    if (e.Kind != 17) {
+        return 0;
+    }
+    u32 argCnt = 0;
+    u32 ac = e.B;
+    while (ac != u32.MaxValue && argCnt < 4) {
+        if (eaux.TryGetAt(ac, out var ax)) {
+            argCnt = AddU32(argCnt, 1);
+            ac = ax.NextAux;
+        } else {
+            break;
+        }
+    }
+    u32 cu = DocUnwrapGrouped(exprs, e.A);
+    if (cu == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(cu, out var ce)) {
+        return 0;
+    }
+    if (ce.Kind != 9) {
+        return 0;
+    }
+    var m = text.Get(ce.Sym);
+    bool isInitOk = StrEq(m, "Init") && argCnt == 0;
+    if (!isInitOk && allowPersistentShared) {
+        isInitOk = (StrEq(m, "OpenPersistent") || StrEq(m, "OpenShared")) && argCnt == 1;
+    }
+    if (!isInitOk) {
+        return 0;
+    }
+    u32 bu = DocUnwrapGrouped(exprs, ce.A);
+    if (bu != u32.MaxValue) {
+        if (exprs.TryGetAt(bu, out var be)) {
+            if (be.Kind == 7 || be.Kind == 9) {
+                return be.Sym;
+            }
+        }
+    }
+    return 0;
+}
+
+DocTryGetRes DocExtractTryGetCursor(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocVarMap vm,
+    Text text,
+    u32 exprSlot,
+) {
+    DocTryGetRes emptyRes = DocTryGetRes { Found = false, VarSym = 0, RegSym = 0, Negated = false };
+    if (exprSlot == u32.MaxValue) {
+        return emptyRes;
+    }
+    u32 inner = exprSlot;
+    bool negated = false;
+    if (exprs.TryGetAt(exprSlot, out var e0)) {
+        if (e0.Kind == 15 && e0.Op == 1) {
+            inner = e0.A;
+            negated = true;
+        }
+    }
+    if (inner == u32.MaxValue) {
+        return emptyRes;
+    }
+    if (!exprs.TryGetAt(inner, out var e1)) {
+        return emptyRes;
+    }
+    if (e1.Kind != 17) {
+        return emptyRes;
+    }
+    if (e1.A == u32.MaxValue) {
+        return emptyRes;
+    }
+    if (!exprs.TryGetAt(e1.A, out var ce)) {
+        return emptyRes;
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
