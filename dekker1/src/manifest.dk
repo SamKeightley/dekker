@@ -1191,9 +1191,383 @@ pub u32 MfstParseManifest(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = tomlBuf.UsedBytes ^ pkg.LiveCount ^ mods.LiveCount ^ deps.LiveCount ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue) {
-        return 0;
+    // Initialize package metadata slot 0 with Stage 0 defaults
+    if (pkg.LiveCount == 0) {
+        pkg.Spawn();
+    }
+    var emptySym = text.Intern("");
+    if (pkg.TryGetAt(0, out var pInit)) {
+        pInit.Name = emptySym;
+        pInit.Version = emptySym;
+        pInit.Entry = emptySym;
+        pInit.Environment = text.Intern("Std.Env.Sys");
+        pInit.Deterministic = 0;
+        pInit.ConstantTime = 0;
+        pInit.NoDynamicGrowth = 0;
+        pInit.MaxStackBytes = 0;
+        pInit.MaxMemoryBytes = 0;
+        pInit.ForbidCapsCsv = emptySym;
+    }
+
+    using var cur = MfstCursor.Init();
+    var cId = cur.Spawn();
+    if (cur.TryGet(cId, out var cInit)) {
+        cInit.Pos = 0;
+        cInit.Len = tomlBuf.UsedBytes;
+        cInit.Line = 1;
+        cInit.Section = 0;
+        cInit.HasPkgSec = 0;
+        cInit.ActiveDepSlot = u32.MaxValue;
+        cInit.ErrCount = 0;
+    }
+
+    using var seen = MfstSeenKeys.Init();
+    using var secBuf = Arena.Scratch(4.KB);
+    using var keyBuf = Arena.Scratch(4.KB);
+    using var strBuf = Arena.Scratch(4.KB);
+    using var forbidCsv = Arena.Scratch(4.KB);
+    using var flagBuf = Arena.Scratch(4.KB);
+    using var depNameBuf = Arena.Scratch(4.KB);
+    using var dummyMods = MfstModules.Init();
+
+    while (!MfstAtEof(cur)) {
+        MfstSkipWsAndComments(tomlBuf, cur);
+        if (MfstAtEof(cur)) {
+            break;
+        }
+        u32 lineNo = MfstCurLine(cur);
+        u8 ch = MfstPeek(tomlBuf, cur);
+
+        // Section header `[...]`
+        if (ch == 91) {
+            MfstAdvance(tomlBuf, cur);
+            secBuf.Reset();
+            bool closed = false;
+            bool inQuotes = false;
+            while (!MfstAtEof(cur)) {
+                u8 sc = MfstPeek(tomlBuf, cur);
+                if (sc == 10 || sc == 13) {
+                    break;
+                }
+                if (sc == 34) {
+                    inQuotes = !inQuotes;
+                    MfstPushByte(secBuf, sc);
+                    MfstAdvance(tomlBuf, cur);
+                } else if (sc == 93 && !inQuotes) {
+                    MfstAdvance(tomlBuf, cur);
+                    closed = true;
+                    break;
+                } else {
+                    MfstPushByte(secBuf, sc);
+                    MfstAdvance(tomlBuf, cur);
+                }
+            }
+            if (!closed) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    lineNo,
+                    "unclosed `[section]` header in `dekker.toml`",
+                    "close the section header with `]`",
+                );
+
+                MfstCurAddErr(cur);
+                MfstSkipToEol(tomlBuf, cur);
+                continue;
+            }
+            MfstSkipLineTail(tomlBuf, cur, diags, text);
+
+            // Trim surrounding spaces in section header
+            str rawSec = secBuf.AsStr();
+            u32 sLen = StrLen(rawSec);
+            u32 sStart = 0;
+            while (sStart < sLen && MfstIsHorizSpace(StrByteAt(rawSec, sStart))) {
+                sStart = AddU32(sStart, 1);
+            }
+            u32 sEnd = sLen;
+            while (sEnd > sStart && MfstIsHorizSpace(StrByteAt(rawSec, SubU32(sEnd, 1)))) {
+                sEnd = SubU32(sEnd, 1);
+            }
+            strBuf.Reset();
+            u32 si = sStart;
+            while (si < sEnd) {
+                MfstPushByte(strBuf, StrByteAt(rawSec, si));
+                si = AddU32(si, 1);
+            }
+            str secName = strBuf.AsStr();
+
+            if (StrEq(secName, "package")) {
+                if (cur.TryGetAt(0, out var cp)) {
+                    cp.Section = 1;
+                    cp.HasPkgSec = 1;
+                    cp.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "policy")) {
+                if (cur.TryGetAt(0, out var cpol)) {
+                    cpol.Section = 2;
+                    cpol.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "dependencies")) {
+                if (cur.TryGetAt(0, out var cdep)) {
+                    cdep.Section = 3;
+                    cdep.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "workspace")) {
+                if (cur.TryGetAt(0, out var cws)) {
+                    cws.Section = 4;
+                    cws.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (StrEq(secName, "build-dependencies")) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E712",
+                    "manifest",
+                    lineNo,
+                    "`[build-dependencies]` and build scripts are prohibited in `dekker.toml` (Spec 7.3)",
+                    "remove `[build-dependencies]` from `dekker.toml`",
+                );
+
+                MfstCurAddErr(cur);
+                if (cur.TryGetAt(0, out var cbd)) {
+                    cbd.Section = 99;
+                    cbd.ActiveDepSlot = u32.MaxValue;
+                }
+            } else if (MfstStrStartsWith(secName, "dependencies.")) {
+                depNameBuf.Reset();
+                u32 dnStart = 13;
+                u32 dnEnd = StrLen(secName);
+                if (
+                    SubU32(dnEnd, dnStart) >= 2
+                    && StrByteAt(secName, dnStart) == 34
+                    && StrByteAt(secName, SubU32(dnEnd, 1)) == 34
+                ) {
+                    dnStart = AddU32(dnStart, 1);
+                    dnEnd = SubU32(dnEnd, 1);
+                }
+                u32 di = dnStart;
+                while (di < dnEnd) {
+                    MfstPushByte(depNameBuf, StrByteAt(secName, di));
+                    di = AddU32(di, 1);
+                }
+                if (depNameBuf.UsedBytes == 0) {
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E711",
+                        "manifest",
+                        lineNo,
+                        "empty dependency subtable name in `[dependencies.]`",
+                        "specify a non-empty dependency name after `dependencies.`",
+                    );
+
+                    MfstCurAddErr(cur);
+                    if (cur.TryGetAt(0, out var cbad)) {
+                        cbad.Section = 99;
+                    }
+                } else {
+                    u32 dSlot = MfstAllocDepSlot(
+                        deps,
+                        depNameBuf.AsStr(),
+                        lineNo,
+                        diags,
+                        text,
+                        cur,
+                    );
+
+                    if (cur.TryGetAt(0, out var cdsub)) {
+                        cdsub.Section = 5;
+                        cdsub.ActiveDepSlot = dSlot;
+                    }
+                }
+            } else {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    lineNo,
+                    "unknown `dekker.toml` section header",
+                    "use `[package]`, `[policy]`, `[dependencies]`, or `[workspace]`",
+                );
+
+                MfstCurAddErr(cur);
+                if (cur.TryGetAt(0, out var cunk)) {
+                    cunk.Section = 99;
+                    cunk.ActiveDepSlot = u32.MaxValue;
+                }
+            }
+            continue;
+        }
+
+        // Key = Value entry
+        u32 activeSec = 0;
+        u32 activeDep = u32.MaxValue;
+        if (cur.TryGetAt(0, out var cs)) {
+            activeSec = cs.Section;
+            activeDep = cs.ActiveDepSlot;
+        }
+        if (activeSec == 0) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                lineNo,
+                "entry appears outside any `dekker.toml` section",
+                "place keys under `[package]`, `[policy]`, or `[dependencies]`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(tomlBuf, cur);
+            continue;
+        }
+        if (!MfstParseKeyToken(tomlBuf, cur, keyBuf, diags, text)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                lineNo,
+                "malformed `dekker.toml` entry",
+                "use `key = value` entries",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(tomlBuf, cur);
+            continue;
+        }
+        MfstSkipHoriz(tomlBuf, cur);
+        if (MfstAtEof(cur) || MfstPeek(tomlBuf, cur) != 61) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                lineNo,
+                "malformed `dekker.toml` entry (missing `=`)",
+                "use `key = value` syntax",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(tomlBuf, cur);
+            continue;
+        }
+        MfstAdvance(tomlBuf, cur);
+        MfstSkipHoriz(tomlBuf, cur);
+        str key = keyBuf.AsStr();
+
+        if (activeSec == 1) {
+            // [package]
+            if (!MfstRecordKeyUnique(seen, 1, key, lineNo, diags, text, cur)) {
+                MfstSkipToEol(tomlBuf, cur);
+                continue;
+            }
+            if (StrEq(key, "name")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Name = text.Intern(strBuf.AsStr());
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "version")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Version = text.Intern(strBuf.AsStr());
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "edition")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "environment")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Environment = text.Intern(strBuf.AsStr());
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "entry")) {
+                if (MfstParseQuotedStr(tomlBuf, cur, strBuf, diags, text)) {
+                    if (MfstIsContainedRelPath(strBuf.AsStr())) {
+                        if (pkg.TryGetAt(0, out var p)) {
+                            p.Entry = text.Intern(strBuf.AsStr());
+                        }
+                    } else {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E709",
+                            "manifest",
+                            lineNo,
+                            "package `entry` path must be a relative path contained within the package directory",
+                            "use a relative path without `..` or leading root/drive prefixes",
+                        );
+
+                        MfstCurAddErr(cur);
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "modules")) {
+                if (MfstParseStrArray(tomlBuf, cur, 0, mods, flagBuf, diags, text)) {
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                }
+            } else if (StrEq(key, "build")) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E712",
+                    "manifest",
+                    lineNo,
+                    "arbitrary `build` scripts are prohibited in `dekker.toml` (Spec 7.3)",
+                    "remove `build = ...` from `[package]`",
+                );
+
+                MfstCurAddErr(cur);
+                MfstSkipToEol(tomlBuf, cur);
+            } else {
+                MfstSkipToEol(tomlBuf, cur);
+            }
+        } else if (activeSec == 2) {
+            // [policy]
+            if (!MfstRecordKeyUnique(seen, 2, key, lineNo, diags, text, cur)) {
+                MfstSkipToEol(tomlBuf, cur);
+                continue;
+            }
+            if (StrEq(key, "deterministic")) {
+                if (MfstParseStrictBool(tomlBuf, cur, diags, text, flagBuf)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.Deterministic = flagBuf.ByteAt(0).ProvenTo<u32>();
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "constant_time")) {
+                if (MfstParseStrictBool(tomlBuf, cur, diags, text, flagBuf)) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.ConstantTime = flagBuf.ByteAt(0).ProvenTo<u32>();
+                    }
+                    MfstSkipLineTail(tomlBuf, cur, diags, text);
+                } else {
+                    MfstSkipToEol(tomlBuf, cur);
+                }
+            } else if (StrEq(key, "no_dynamic_growth")) {
+                if (MfstParseStrictBool(tomlBuf, cur, diags, text, flagBuf)) {
+                    if (pkg.TryGetAt(0, out var p)) {
     }
     return 0;
 }
