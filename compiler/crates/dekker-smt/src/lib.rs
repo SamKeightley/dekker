@@ -16157,3 +16157,383 @@ namespace Proof.Cache;
 u64 Id(u64 x) {
     return x;
 }
+u64 Also(u64 y) {
+    return y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("cache.dk"));
+        let first =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(first.cache_hits, 0);
+        assert!(!first.has_failures(), "{}", first.to_human("cache.dk"));
+
+        let second =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(second.cache_hits, 2, "{}", second.to_human("cache.dk"));
+        assert_eq!(second.obligations.len(), first.obligations.len());
+        assert!(!second.has_failures());
+
+        let edited = r#"
+namespace Proof.Cache;
+u64 Id(u64 x) {
+    return x;
+}
+u64 Also(u64 y) {
+    return y + 0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(edited, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("cache-edit.dk"));
+        let third =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(third.cache_hits, 1, "{}", third.to_human("cache-edit.dk"));
+        assert!(!third.has_failures(), "{}", third.to_human("cache-edit.dk"));
+    }
+
+    #[test]
+    fn proof_cache_reuses_module_level_passes_for_unchanged_module() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_memory_cache();
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Proof.ModuleCache;
+type NonZeroU64 = u64 where self != 0;
+const NonZeroU64 DefaultDiv = 8;
+u64 Id(u64 x) {
+    return x;
+}
+claim "CACHE-01: Policy holds" {
+    verify policy(Proof.ModuleCache, Deterministic && NoDynamicGrowth);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("module-cache.dk"));
+        let first =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(first.module_cache_hits, 0);
+        assert!(
+            first
+                .obligations
+                .iter()
+                .any(|o| o.kind == "refinement_const" && o.status == ProofStatus::Proven),
+            "{}",
+            first.to_human("module-cache.dk")
+        );
+        assert!(
+            first.obligations.iter().any(|o| o.kind == "policy_claim"),
+            "{}",
+            first.to_human("module-cache.dk")
+        );
+
+        let second =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            second.module_cache_hits,
+            4,
+            "{}",
+            second.to_human("module-cache.dk")
+        );
+        assert_eq!(second.obligations.len(), first.obligations.len());
+        assert!(!second.has_failures() && !second.has_unimplemented());
+
+        let edited = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Proof.ModuleCache;
+type NonZeroU64 = u64 where self != 0;
+const NonZeroU64 DefaultDiv = 8;
+u64 Id(u64 x) {
+    return x;
+}
+claim "CACHE-02: Policy still holds" {
+    verify policy(Proof.ModuleCache, Deterministic && NoDynamicGrowth);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(edited, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("module-cache-edit.dk")
+        );
+        let third =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            third.module_cache_hits,
+            0,
+            "{}",
+            third.to_human("module-cache-edit.dk")
+        );
+        assert!(
+            third
+                .obligations
+                .iter()
+                .any(|o| o.kind == "policy_claim" && o.description.contains("CACHE-02")),
+            "{}",
+            third.to_human("module-cache-edit.dk")
+        );
+    }
+
+    #[test]
+    fn proof_cache_reuses_crdt_lattice_checks_and_keeps_static_proof() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_memory_cache();
+        let src = r#"
+namespace Proof.CrdtCache;
+pub lattice u64 MaxU64(u64 a, u64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+claim "CRDT-CACHE-01: Max join is proven" {
+    verify static_proof(MaxU64);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("crdt-cache.dk"));
+        let first =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            first.obligations.iter().any(|o| {
+                o.subject == "MaxU64"
+                    && o.kind == "crdt_idempotence"
+                    && o.status == ProofStatus::Proven
+            }),
+            "{}",
+            first.to_human("crdt-cache.dk")
+        );
+        assert!(
+            first
+                .obligations
+                .iter()
+                .any(|o| { o.kind == "static_proof_claim" && o.status == ProofStatus::Proven }),
+            "{}",
+            first.to_human("crdt-cache.dk")
+        );
+
+        let second =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            second.module_cache_hits,
+            4,
+            "{}",
+            second.to_human("crdt-cache.dk")
+        );
+        assert!(
+            second
+                .obligations
+                .iter()
+                .any(|o| { o.kind == "static_proof_claim" && o.status == ProofStatus::Proven }),
+            "cached CRDT checks must still prove the lattice static_proof claim:\n{}",
+            second.to_human("crdt-cache.dk")
+        );
+        assert!(!second.has_failures() && !second.has_unimplemented());
+    }
+
+    #[test]
+    fn max_solver_ms_zero_fails_closed() {
+        let src = r#"
+[ModulePolicy(MaxSolverMs = 0)]
+namespace Proof.Fuel;
+u64 Id(u64 x)
+    ensures(result == x)
+{
+    return x;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("fuel.dk"));
+        assert_eq!(dir.policy.max_solver_ms, Some(0));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.has_failures(),
+            "MaxSolverMs = 0 must fail closed:\n{}",
+            report.to_human("fuel.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.status == ProofStatus::Failed
+                    && o.counterexample
+                        .as_deref()
+                        .is_some_and(|cex| cex.contains("solver fuel exhausted"))
+            }),
+            "fuel exhaustion should be reported:\n{}",
+            report.to_human("fuel.dk")
+        );
+    }
+
+    #[test]
+    fn max_solver_ms_generous_limit_still_proves() {
+        let src = r#"
+[ModulePolicy(MaxSolverMs = 5000)]
+namespace Proof.FuelOk;
+u64 Id(u64 x)
+    ensures(result == x)
+{
+    return x;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("fuel-ok.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            !report.has_failures() && !report.has_unimplemented(),
+            "a generous MaxSolverMs should still prove:\n{}",
+            report.to_human("fuel-ok.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_certifies_single_rounded_add() {
+        let src = r#"
+namespace Proof.UlpOk;
+[MaxUlp(1)]
+f64 Add(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return x + y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-ok.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Add" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a single rounded add should certify `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-ok.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_rejects_unbounded_or_excess_drift() {
+        let unbounded = r#"
+namespace Proof.UlpOpen;
+[MaxUlp(1)]
+f64 Add(f64 x, f64 y) {
+    return x + y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(unbounded, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-open.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Add" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "unbounded inputs must fail `[MaxUlp]` closed:\n{}",
+            report.to_human("ulp-open.dk")
+        );
+
+        let tight = r#"
+namespace Proof.UlpTight;
+[MaxUlp(0)]
+f64 Add(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return x + y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(tight, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-tight.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Add" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "a rounded add must not certify `[MaxUlp(0)]`:\n{}",
+            report.to_human("ulp-tight.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_certifies_call_and_bounded_loop() {
+        let src = r#"
+namespace Proof.UlpCallLoop;
+[MaxUlp(1)]
+f64 Add(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return x + y;
+}
+[MaxUlp(1)]
+f64 UseAdd(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return Add(x, y);
+}
+[MaxUlp(2)]
+f64 Acc(f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    f64 s = 0.0;
+    for (var i in 0..2) {
+        s = s + x;
+    }
+    return s;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("ulp-call-loop.dk")
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "UseAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a call to a certified add should prove `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-call-loop.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Acc" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a two-trip accumulation should prove `[MaxUlp(2)]`:\n{}",
+            report.to_human("ulp-call-loop.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_certifies_bounded_region_column_read() {
+        let bounded = r#"
+namespace Proof.UlpRegion;
+[Monotonic]
+region Samples[4] {
+    f64 Value;
+}
