@@ -1656,3 +1656,383 @@ pub fn encode_dmeta(
 // Public Decoder (`decode_dmeta` — Fail-Closed)
 // ============================================================================
 
+/// Decodes and verifies a `DKMETA01` binary `.dmeta` artifact (fail-closed on bad magic/digest).
+pub fn decode_dmeta(bytes: &[u8]) -> Result<DmetaArtifact, DmetaError> {
+    if bytes.len() < DMETA_MAGIC.len() {
+        return Err(DmetaError::Truncated);
+    }
+    if &bytes[0..DMETA_MAGIC.len()] != DMETA_MAGIC {
+        return Err(DmetaError::BadMagic);
+    }
+    if bytes.len() < DMETA_HEADER_BYTES {
+        return Err(DmetaError::Truncated);
+    }
+
+    let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    let mut ast_sha256 = [0u8; 32];
+    ast_sha256.copy_from_slice(&bytes[12..44]);
+    let mut interface_sha256 = [0u8; 32];
+    interface_sha256.copy_from_slice(&bytes[44..76]);
+    let mut proof_merkle_root = [0u8; 32];
+    proof_merkle_root.copy_from_slice(&bytes[76..108]);
+
+    // Pass 1: Validate section framing, reject unknown section tags, verify trailing SHA-256.
+    let mut sections: BTreeMap<u8, &[u8]> = BTreeMap::new();
+    let mut pos = DMETA_HEADER_BYTES;
+    let mut saw_trailer = false;
+
+    while pos < bytes.len() {
+        let header_end = pos.checked_add(5).ok_or(DmetaError::Truncated)?;
+        if header_end > bytes.len() {
+            return Err(DmetaError::Truncated);
+        }
+        let tag = bytes[pos];
+        let sec_len = u32::from_le_bytes([
+            bytes[pos + 1],
+            bytes[pos + 2],
+            bytes[pos + 3],
+            bytes[pos + 4],
+        ]) as usize;
+        let payload_end = header_end
+            .checked_add(sec_len)
+            .ok_or(DmetaError::Truncated)?;
+        if payload_end > bytes.len() {
+            return Err(DmetaError::Truncated);
+        }
+        let payload = &bytes[header_end..payload_end];
+
+        match tag {
+            SEC_PACKAGE_POLICY | SEC_TYPES_LAYOUTS | SEC_REGIONS | SEC_FUNCTIONS
+            | SEC_PROOF_CHAIN => {
+                if sections.insert(tag, payload).is_some() {
+                    return Err(DmetaError::Malformed("duplicate section tag"));
+                }
+                pos = payload_end;
+            }
+            SEC_TRAILER_SHA256 => {
+                // Reject trailing garbage after trailer section.
+                if payload_end != bytes.len() {
+                    return Err(DmetaError::Truncated);
+                }
+                if sec_len != 32 {
+                    return Err(DmetaError::ChecksumMismatch);
+                }
+                let expected = sha256(&bytes[0..pos]);
+                if payload != expected.as_slice() {
+                    return Err(DmetaError::ChecksumMismatch);
+                }
+                saw_trailer = true;
+                break;
+            }
+            other => return Err(DmetaError::UnknownSection(other)),
+        }
+    }
+
+    if !saw_trailer {
+        return Err(DmetaError::ChecksumMismatch);
+    }
+
+    if (flags & !DMETA_FLAG_KNOWN_MASK) != 0 {
+        return Err(DmetaError::Malformed("unsupported header flag bits"));
+    }
+    let profile = decode_profile_from_flags(flags)?;
+    let syntax_style = if (flags & DMETA_FLAG_SYNTAX_CLEAN) != 0 {
+        SyntaxStyle::Clean
+    } else {
+        SyntaxStyle::Classic
+    };
+
+    let sec1 = sections
+        .get(&SEC_PACKAGE_POLICY)
+        .ok_or(DmetaError::Malformed("missing SEC_PACKAGE_POLICY section"))?;
+    let sec2 = sections
+        .get(&SEC_TYPES_LAYOUTS)
+        .ok_or(DmetaError::Malformed("missing SEC_TYPES_LAYOUTS section"))?;
+    let sec3 = sections
+        .get(&SEC_REGIONS)
+        .ok_or(DmetaError::Malformed("missing SEC_REGIONS section"))?;
+    let sec4 = sections
+        .get(&SEC_FUNCTIONS)
+        .ok_or(DmetaError::Malformed("missing SEC_FUNCTIONS section"))?;
+    let sec5 = sections
+        .get(&SEC_PROOF_CHAIN)
+        .ok_or(DmetaError::Malformed("missing SEC_PROOF_CHAIN section"))?;
+
+    // Pass 2: Decode sections and reconstruct body-free contract+effect-carrying `stub_module`.
+    let mut stub_module = Module {
+        syntax_style,
+        profile,
+        ..Module::default()
+    };
+
+    // Decode 0x01 SEC_PACKAGE_POLICY
+    let mut r1 = Reader::new(sec1);
+    let package_name = r1.read_str()?;
+    let version = r1.read_str()?;
+    let namespace = r1.read_str()?;
+    let environment = r1.read_str()?;
+    let max_stack_bytes = r1.read_opt_u32()?;
+    let max_memory_bytes = r1.read_opt_u64()?;
+    let max_solver_ms = r1.read_opt_u32()?;
+    let capabilities_used = r1.read_str_list()?;
+    let forbid_capabilities = r1.read_str_list()?;
+    let exports = r1.read_str_list()?;
+    r1.expect_eof()?;
+
+    stub_module.namespace = namespace.clone();
+    stub_module.exports = exports
+        .iter()
+        .map(|e| (e.clone(), Span::default()))
+        .collect();
+    if !environment.is_empty() {
+        stub_module.policy.push(AttrArg {
+            key: Some("Environment".to_string()),
+            value: environment,
+        });
+    }
+    if !forbid_capabilities.is_empty() {
+        let caps: Vec<String> = forbid_capabilities
+            .iter()
+            .map(|c| format!("Capability.{c}"))
+            .collect();
+        stub_module.policy.push(AttrArg {
+            key: Some("ForbidCapabilities".to_string()),
+            value: format!("[{}]", caps.join(", ")),
+        });
+    }
+    stub_module.policy.push(AttrArg {
+        key: Some("Deterministic".to_string()),
+        value: if (flags & DMETA_FLAG_DETERMINISTIC) != 0 {
+            "true"
+        } else {
+            "false"
+        }
+        .to_string(),
+    });
+    if (flags & DMETA_FLAG_CONSTANT_TIME) != 0 {
+        stub_module.policy.push(AttrArg {
+            key: Some("ConstantTime".to_string()),
+            value: "true".to_string(),
+        });
+    }
+    stub_module.policy.push(AttrArg {
+        key: Some("NoDynamicGrowth".to_string()),
+        value: if (flags & DMETA_FLAG_NO_DYNAMIC_GROWTH) != 0 {
+            "true"
+        } else {
+            "false"
+        }
+        .to_string(),
+    });
+    if let Some(ms) = max_stack_bytes {
+        stub_module.policy.push(AttrArg {
+            key: Some("MaxStackBytes".to_string()),
+            value: ms.to_string(),
+        });
+    }
+    if let Some(mm) = max_memory_bytes {
+        stub_module.policy.push(AttrArg {
+            key: Some("MaxMemoryBytes".to_string()),
+            value: mm.to_string(),
+        });
+    }
+    if let Some(ms) = max_solver_ms {
+        stub_module.policy.push(AttrArg {
+            key: Some("MaxSolverMs".to_string()),
+            value: ms.to_string(),
+        });
+    }
+
+    // Decode 0x02 SEC_TYPES_LAYOUTS
+    let mut r2 = Reader::new(sec2);
+    let unit_count = r2.read_u32()? as usize;
+    for _ in 0..unit_count {
+        let name = r2.read_str()?;
+        let is_pub = r2.read_bool()?;
+        let expr = r2.read_opt_str()?;
+        stub_module.units.push(UnitDecl {
+            is_pub,
+            name,
+            expr,
+            span: Span::default(),
+        });
+    }
+
+    let alias_count = r2.read_u32()? as usize;
+    for _ in 0..alias_count {
+        let name = r2.read_str()?;
+        let is_pub = r2.read_bool()?;
+        let mut base_ty = r2.read_type_ref(0)?;
+        let preds = r2.read_str_list()?;
+        if base_ty.refinement.is_none() && !preds.is_empty() {
+            base_ty.refinement = Some(preds.join(" && "));
+        }
+        stub_module.type_aliases.push(TypeAliasDecl {
+            attrs: Vec::new(),
+            is_pub,
+            name,
+            base_ty,
+            span: Span::default(),
+        });
+    }
+
+    let const_count = r2.read_u32()? as usize;
+    for _ in 0..const_count {
+        let name = r2.read_str()?;
+        let is_pub = r2.read_bool()?;
+        let ty = r2.read_type_ref(0)?;
+        let init = match r2.read_u8()? {
+            0 => {
+                let n = r2.read_i128()?;
+                alloc_int_const_expr(n, &mut stub_module.arena)
+            }
+            1 => {
+                let b = r2.read_bool()?;
+                stub_module
+                    .arena
+                    .alloc_expr(Expr::BoolLit(b), Span::default())
+            }
+            2 => {
+                let raw = r2.read_str()?;
+                parse_expr_into_arena(&raw, &mut stub_module.arena).unwrap_or_else(|| {
+                    stub_module
+                        .arena
+                        .alloc_expr(Expr::IntLit("0".to_string()), Span::default())
+                })
+            }
+            _ => return Err(DmetaError::Malformed("invalid const value kind tag")),
+        };
+        stub_module.consts.push(ConstDecl {
+            is_pub,
+            ty,
+            name,
+            init,
+            span: Span::default(),
+        });
+    }
+
+    let enum_count = r2.read_u32()? as usize;
+    for _ in 0..enum_count {
+        let name = r2.read_str()?;
+        let is_pub = r2.read_bool()?;
+        let backing_ty = r2.read_opt_str()?;
+        let var_count = r2.read_u32()? as usize;
+        let mut variants =
+            Vec::with_capacity(var_count.min(r2.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..var_count {
+            let vname = r2.read_str()?;
+            let val = r2.read_opt_i64()?;
+            variants.push(EnumVariant {
+                name: vname,
+                value: val,
+                span: Span::default(),
+            });
+        }
+        stub_module.enums.push(EnumDecl {
+            attrs: Vec::new(),
+            is_pub,
+            name,
+            backing_ty,
+            variants,
+            span: Span::default(),
+        });
+    }
+
+    let struct_count = r2.read_u32()? as usize;
+    for _ in 0..struct_count {
+        let name = r2.read_str()?;
+        let is_pub = r2.read_bool()?;
+        let is_wire = r2.read_bool()?;
+        let field_count = r2.read_u32()? as usize;
+        let mut fields =
+            Vec::with_capacity(field_count.min(r2.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..field_count {
+            let fname = r2.read_str()?;
+            let fty = r2.read_type_ref(0)?;
+            fields.push(FieldDecl {
+                attrs: Vec::new(),
+                ty: fty,
+                name: fname,
+                span: Span::default(),
+            });
+        }
+        let mut attrs = Vec::new();
+        match r2.read_u8()? {
+            0 => {}
+            1 => {
+                let endian_str = match r2.read_u8()? {
+                    0 => "Big",
+                    1 => "Little",
+                    _ => return Err(DmetaError::Malformed("invalid wire endian tag")),
+                };
+                let is_packed = r2.read_bool()?;
+                let _total_bytes = r2.read_u32()?;
+                let wf_count = r2.read_u32()? as usize;
+                for _ in 0..wf_count {
+                    let _wfname = r2.read_str()?;
+                    let _offset = r2.read_u32()?;
+                    let _size = r2.read_u32()?;
+                }
+                attrs.push(Attr {
+                    name: "Endian".to_string(),
+                    args: vec![AttrArg {
+                        key: None,
+                        value: endian_str.to_string(),
+                    }],
+                    span: Span::default(),
+                });
+                if is_packed {
+                    attrs.push(Attr {
+                        name: "Packed".to_string(),
+                        args: Vec::new(),
+                        span: Span::default(),
+                    });
+                }
+            }
+            _ => return Err(DmetaError::Malformed("invalid wire layout presence tag")),
+        }
+        stub_module.structs.push(StructDecl {
+            attrs,
+            is_pub,
+            is_wire,
+            name,
+            generic_params: Vec::new(),
+            fields,
+            span: Span::default(),
+        });
+    }
+
+    let iface_count = r2.read_u32()? as usize;
+    for _ in 0..iface_count {
+        let name = r2.read_str()?;
+        let is_pub = r2.read_bool()?;
+        let method_count = r2.read_u32()? as usize;
+        let mut methods =
+            Vec::with_capacity(method_count.min(r2.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..method_count {
+            let mname = r2.read_str()?;
+            let ret_ty = r2.read_type_ref(0)?;
+            let p_count = r2.read_u32()? as usize;
+            let mut params =
+                Vec::with_capacity(p_count.min(r2.remaining()).min(MAX_PREALLOC_ELEMS));
+            for _ in 0..p_count {
+                let pname = r2.read_str()?;
+                let mode = r2.read_param_mode()?;
+                let pty = r2.read_type_ref(0)?;
+                params.push(ParamDecl {
+                    mode,
+                    ty: pty,
+                    name: pname,
+                    span: Span::default(),
+                });
+            }
+            let e_count = r2.read_u32()? as usize;
+            let mut effects =
+                Vec::with_capacity(e_count.min(r2.remaining()).min(MAX_PREALLOC_ELEMS));
+            for _ in 0..e_count {
+                let kind = r2.read_effect_kind()?;
+                let targets = r2.read_str_list()?;
+                effects.push(EffectClause {
+                    kind,
+                    targets,
+                    span: Span::default(),
