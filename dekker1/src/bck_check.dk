@@ -6278,6 +6278,258 @@ BchkVal BchkCheckCallExpr(
 
         return BchkMakeUnknownVal();
     }
+    if (StrEq(cname, "Dyn")) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "unforgeable `Dyn[Proto @G]` cannot be constructed directly; use `DynPack[Proto @G](pool, link)`",
+            "construct `Dyn[Proto @G]` handles exclusively via `DynPack[Proto @G](pool, link)`",
+            "replace `Dyn(...)` with `DynPack[Proto @G](pool, link)`",
+        );
+
+        return BchkMakeUnknownVal();
+    }
+
+    // 3b. `DynPack[Proto @G](pool, link)` / `DynPack(pool, link)` bounded slab packing
+    if (StrEq(cname, "DynPack")) {
+        u32 targetDynTy = 0;
+        if (ce.TypeSlot != u32.MaxValue) {
+            targetDynTy = BchkResolveTypeNode(
+                typeNodes,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                variants,
+                aliases,
+                text,
+                ce.TypeSlot,
+                0,
+            );
+        } else if (BchkTyKind(tyPool, expTy) == 23) {
+            targetDynTy = expTy;
+        } else {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E303",
+                "E_TYPE",
+                line,
+                "cannot infer `Dyn[Proto @G]` target type for `DynPack(...)`",
+                "write `DynPack[Proto @G](pool, link)` or annotate the target binding as `Dyn[Proto @G]`",
+                "specify `DynPack[Proto @G](pool, link)`",
+            );
+        }
+
+        TextId dynProtoSym = 0;
+        TextId dynBrandSym = 0;
+        if (targetDynTy != 0) {
+            if (tyPool.TryGetAt(targetDynTy, out var dty)) {
+                dynProtoSym = dty.Name;
+                dynBrandSym = dty.BrandSym;
+            }
+        }
+        u32 a0Slot = u32.MaxValue;
+        u32 a1Slot = u32.MaxValue;
+        u32 argCnt = 0;
+        u32 curA = argFirst;
+        while (curA != u32.MaxValue && argCnt < 8) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            if (argCnt == 0) {
+                a0Slot = al.ExprSlot;
+            } else if (argCnt == 1) {
+                a1Slot = al.ExprSlot;
+            }
+            argCnt = AddU32(argCnt, 1);
+            curA = al.NextArg;
+        }
+        if (argCnt != 2) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "`DynPack` requires exactly 2 arguments: `(pool, link)`",
+                "pass a `topology[T] @G` pool and a matching `Link[T @G]` handle",
+                "call `DynPack[Proto @G](pool, link)`",
+            );
+
+            return BchkMakeRval(targetDynTy, 0);
+        }
+        BchkVal poolV = BchkCheckExpr(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            a0Slot,
+            0,
+            AddU32(depth, 1),
+        );
+
+        BchkVal linkV = BchkCheckExpr(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            a1Slot,
+            0,
+            AddU32(depth, 1),
+        );
+
+        u32 pk = BchkTyKind(tyPool, poolV.TyIdx);
+        u32 lk = BchkTyKind(tyPool, linkV.TyIdx);
+        TextId poolElemSym = 0;
+        TextId poolBrandSym = 0;
+        if (pk == 10) {
+            if (tyPool.TryGetAt(poolV.TyIdx, out var pty)) {
+                poolElemSym = pty.Name;
+                poolBrandSym = pty.BrandSym;
+            }
+        } else if (pk != 0) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "first argument to `DynPack` must be a bounded `topology[T] @G` pool",
+                "pass a `topology[T] @G` backing pool whose element schema implements `Proto`",
+                "pass a `topology` pool",
+            );
+        }
+
+        TextId linkElemSym = 0;
+        TextId linkBrandSym = 0;
+        if (lk == 11) {
+            if (tyPool.TryGetAt(linkV.TyIdx, out var lty)) {
+                linkElemSym = lty.Name;
+                linkBrandSym = lty.BrandSym;
+            }
+        } else if (lk != 0) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E328",
+                "E_LINK_FORGE",
+                line,
+                "second argument to `DynPack` must be an unforgeable `Link[T @G]` handle",
+                "mint a `Link[T @G]` from `pool.mint(...)` instead of forging an integer",
+                "pass a pool-minted `Link[T @G]`",
+            );
+        }
+
+        // Brand compatibility checks (`DK-E330` / `E_BRAND`)
+        str dbStr = text.Get(dynBrandSym);
+        str pbStr = text.Get(poolBrandSym);
+        str lbStr = text.Get(linkBrandSym);
+        if (
+            (StrLen(lbStr) > 0 && StrLen(dbStr) > 0 && !StrEq(lbStr, dbStr))
+            || (StrLen(pbStr) > 0 && StrLen(dbStr) > 0 && !StrEq(pbStr, dbStr))
+            || (StrLen(pbStr) > 0 && StrLen(lbStr) > 0 && !StrEq(pbStr, lbStr))
+        ) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E330",
+                "E_BRAND",
+                line,
+                "brand mismatch in `DynPack`: `Link[T @A]` / `topology[T] @A` cannot be packed into `Dyn[Proto @B]`",
+                "match `@Brand` across `topology`, `Link`, and `Dyn[Proto @G]`",
+                "align `@G` brand parameters",
+            );
+        }
+
+        // Check `implement Proto for T`
+        str elemStr = text.Get(poolElemSym);
+        if (StrLen(elemStr) == 0) {
+            elemStr = text.Get(linkElemSym);
+        }
+        str protoStr = text.Get(dynProtoSym);
+        if (
+            StrLen(protoStr) > 0
+            && StrLen(elemStr) > 0
+            && BchkIsEffectName(effects, text, protoStr)
+        ) {
+            if (!BchkTargetImplementsProto(fns, text, protoStr, elemStr)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E307",
+                    "",
+                    line,
+                    "packed schema does not implement the target `Dyn` protocol",
+                    "add `implement Proto for Target { ... }` for the packed schema",
+                    "implement the protocol for the backing schema",
+                );
+            }
+        }
+
+        return BchkMakeRval(targetDynTy, 0);
+    }
 
     // 4. `secret_eq(a, b)` -> constant-time comparison returning NON-secret `bool`!
     if (StrEq(cname, "secret_eq")) {
@@ -6372,7 +6624,8 @@ BchkVal BchkCheckCallExpr(
                 );
 
                 isSec = av.IsSecret;
-                if (BchkTyKind(tyPool, av.TyIdx) == 11) {
+                u32 avK = BchkTyKind(tyPool, av.TyIdx);
+                if (avK == 11 || avK == 23) {
                     BchkEmitDiag(
                         ctx,
                         diags,
@@ -6380,9 +6633,9 @@ BchkVal BchkCheckCallExpr(
                         "DK-E328",
                         "E_LINK_FORGE",
                         line,
-                        "unforgeable `Link[T @G]` cannot be cast to a number",
-                        "do not coerce `Link[T @G]` to integers",
-                        "remove integer cast on `Link`",
+                        "unforgeable `Link[T @G]` or `Dyn[Proto @G]` cannot be cast to a number",
+                        "do not coerce `Link[T @G]` or `Dyn[Proto @G]` handles to integers",
+                        "remove integer cast on handle",
                     );
                 }
             }
@@ -6936,6 +7189,22 @@ BchkVal BchkCheckExpr(
                 AddU32(depth, 1),
             );
 
+            u32 rvk = BchkTyKind(tyPool, rv.TyIdx);
+            if (rvk == 11 || rvk == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "unary operator cannot be applied to an unforgeable `Link[T @G]` or `Dyn[Proto @G]`",
+                    "handles and `Dyn[Proto @G]` do not support unary arithmetic or negation",
+                    "remove the unary operator",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             if (e.OpKind == TokenKind.Bang) {
                 u32 bTy = BchkAddType(
                     tyPool,
@@ -10099,10 +10368,16 @@ void BchkCheckAllBodies(
             pCount = fi.ParamCount;
             isIsr = fi.IsIsr;
         }
+        if (dSlot == u32.MaxValue) {
+            fnIdx = AddU32(fnIdx, 1);
+            continue;
+        }
         u32 bodyFirst = u32.MaxValue;
+        TextId implTargetSym = 0;
         if (decls.TryGetAt(dSlot, out var d)) {
             if (d.Tag == DeclsTag.FnDecl) {
                 bodyFirst = d.BodyFirst;
+                implTargetSym = d.ImplTarget;
             }
         }
         if (ctx.TryGetAt(0, out var c)) {
@@ -10165,6 +10440,12 @@ void BchkCheckAllBodies(
                 break;
             }
             pk = AddU32(pk, 1);
+        }
+
+        // For `implement Proto for Target` methods without explicit `self`, bind implicit `self : Target`
+        if (implTargetSym != 0 && BchkLookupLocal(ctx, locals, text, "self") == u32.MaxValue) {
+            u32 selfTy = BchkAddType(tyPool, 17, 0, implTargetSym, 0, 0, 0, 0, 0, 2, 0);
+            BchkAddLocal(locals, text.Intern("self"), selfTy, 2, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0);
         }
 
         // Check `require` / `ensure` contracts on this function (`InContract = 1`)
@@ -10542,6 +10823,9 @@ pub u32 BchkCheckModule(
 
     // Pass 2b: Direct schema value cycle DFS (`DK-E329`)
     BchkCheckSchemaCycles(tyPool, schemas, sfields, ctx, text, diags);
+
+    // Pass 2c: Validate `Dyn[Proto @G]` TypeNodes & `implement` blocks (`DK-E220` / `DK-E330` / `DK-E307`)
+    BchkValidateDynAndImpls(decls, members, typeNodes, effects, ctx, text, diags);
 
     // Pass 3: Function bodies, contracts, verify blocks, and typed holes (`??`)
     BchkCheckAllBodies(
