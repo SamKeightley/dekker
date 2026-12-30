@@ -14057,3 +14057,383 @@ void C23fHoistQueryExpr(
         qe.AggParam,
         qe.AggBody,
         accSym,
+        foundSym,
+        valDkTy,
+        depth,
+        AddU32(inInd, 2),
+        text,
+        outBuf,
+    );
+
+    C23hEmitIndent(outBuf, AddU32(inInd, 1));
+    C23hEmitLn(outBuf, "});");
+    C23hEmitIndent(outBuf, inInd);
+    C23hEmitLn(outBuf, "}");
+    C23hEmitIndent(outBuf, inInd);
+    if (isCount) {
+        C23hPushStr(outBuf, "(void)");
+        C23hPushStr(outBuf, text.Get(foundSym));
+        C23hEmitLn(outBuf, ";");
+        C23hEmitIndent(outBuf, inInd);
+        C23hPushStr(outBuf, text.Get(dstSym));
+        C23hPushStr(outBuf, " = ");
+        C23hPushStr(outBuf, text.Get(accSym));
+        C23hEmitLn(outBuf, ";");
+    } else {
+        C23hPushStr(outBuf, "if (");
+        C23hPushStr(outBuf, text.Get(foundSym));
+        C23hPushStr(outBuf, ") { ");
+        C23hPushStr(outBuf, text.Get(dstSym));
+        C23hPushStr(outBuf, ".is_some = true; ");
+        C23hPushStr(outBuf, text.Get(dstSym));
+        C23hPushStr(outBuf, ".val = ");
+        C23hPushStr(outBuf, text.Get(accSym));
+        C23hEmitLn(outBuf, "; }");
+    }
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "}");
+    TextId resTy2 = valDkTy;
+    if (!isCount) {
+        resTy2 = C23fMakeOptTypeSym(text, valDkTy);
+    }
+    C23fPushHoisted(hoisted, qExprSlot, dstSym, resTy2, u32.MaxValue, 0, 0);
+}
+
+void C23fHoistCallExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 callExprSlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (!exprs.TryGetAt(callExprSlot, out var ce)) {
+        return;
+    }
+
+    // Check `arena.Format($"...")`
+    if (ce.ArgCount == 1) {
+        if (exprs.TryGetAt(ce.CalleeExpr, out var fce)) {
+            if (fce.Tag == ExprsTag.Field && StrEq(text.Get(fce.FieldName), "Format")) {
+                if (exprs.TryGetAt(fce.BaseExpr, out var abe)) {
+                    if (abe.Tag == ExprsTag.Ident) {
+                        u32 avSlot = C23fFindActiveVar(vars, abe.Sym);
+                        if (avSlot != u32.MaxValue) {
+                            if (vars.TryGetAt(avSlot, out var av)) {
+                                if (av.Kind == 6 || av.Kind == 7) {
+                                    u32 arg0 = GetArgExprAt(args, ce.ArgFirst, 0);
+                                    if (exprs.TryGetAt(arg0, out var a0e)) {
+                                        if (a0e.Tag == ExprsTag.InterpStr) {
+                                            using var aPtrBuf = Arena.Scratch(128);
+                                            C23fEmitVarPtr(vars, text, avSlot, aPtrBuf);
+                                            TextId fmtSym = C23fMakeTmpSym(st, text, "dk_fmt_");
+                                            C23fEmitInterpIntoArena(
+                                                decls,
+                                                params,
+                                                members,
+                                                attrs,
+                                                consts,
+                                                aliases,
+                                                reachCols,
+                                                monoSpecs,
+                                                provenElide,
+                                                vars,
+                                                defers,
+                                                loops,
+                                                snaps,
+                                                tenv,
+                                                st,
+                                                text.Get(a0e.Raw),
+                                                aPtrBuf.AsStr(),
+                                                true,
+                                                fmtSym,
+                                                depth,
+                                                indent,
+                                                text,
+                                                trampBuf,
+                                                outBuf,
+                                            );
+
+                                            C23fPushHoisted(
+                                                hoisted,
+                                                callExprSlot,
+                                                fmtSym,
+                                                text.Intern("str"),
+                                                u32.MaxValue,
+                                                0,
+                                                0,
+                                            );
+
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Check `WireStruct.TryDecode(buf, [off,] out var x)` — hoist `x` declaration!
+            if (fce.Tag == ExprsTag.Field && StrEq(text.Get(fce.FieldName), "TryDecode")) {
+                if (exprs.TryGetAt(fce.BaseExpr, out var wbe)) {
+                    TextId wSym = 0;
+                    if (wbe.Tag == ExprsTag.Ident) {
+                        wSym = C23fStripName(text, C23fStNsSym(st), text.Get(wbe.Sym));
+                    }
+                    u32 wSlot = C23fFindWireStructSlot(decls, text, text.Get(wSym));
+                    if (wSlot != u32.MaxValue && ce.ArgCount >= 2) {
+                        u32 lastArg = GetArgExprAt(args, ce.ArgFirst, SubU32(ce.ArgCount, 1));
+                        if (exprs.TryGetAt(lastArg, out var ov)) {
+                            if (ov.Tag == ExprsTag.OutVar) {
+                                if (C23fFindActiveVar(vars, ov.Sym) == u32.MaxValue) {
+                                    C23hEmitIndent(outBuf, indent);
+                                    C23hPushStr(outBuf, text.Get(wSym));
+                                    C23hPushByte(outBuf, 32);
+                                    C23hPushStr(outBuf, text.Get(ov.Sym));
+                                    C23hEmitLn(outBuf, " = { 0 };");
+                                    C23hEmitIndent(outBuf, indent);
+                                    C23hPushStr(outBuf, "(void)");
+                                    C23hPushStr(outBuf, text.Get(ov.Sym));
+                                    C23hEmitLn(outBuf, ";");
+                                    C23fPushVarFull(
+                                        vars,
+                                        ov.Sym,
+                                        1,
+                                        wSym,
+                                        u32.MaxValue,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        wSlot,
+                                        u32.MaxValue,
+                                        depth,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Resolve callee fn decl (if user fn) to supply expected param types (especially for LambdaExpr & AnonStructLit!)
+    u32 fnSlot = u32.MaxValue;
+    using var callTenv = C23fTypeEnv.Init();
+
+    // Copy outer tenv entries first
+    u32 teI = 0;
+    while (teI < tenv.LiveCount) {
+        if (tenv.TryGetAt(teI, out var te)) {
+            if (te.Active == 1) {
+                C23fPushTypeEnv(callTenv, te.ParamName, te.ArgVal, te.IsConst);
+            }
+        }
+        teI = AddU32(teI, 1);
+    }
+    if (exprs.TryGetAt(ce.CalleeExpr, out var calE)) {
+        if (calE.Tag == ExprsTag.Ident) {
+            str fnStr = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(calE.Sym)));
+            fnSlot = C23fFindFnDeclSlot(decls, text, fnStr);
+        } else if (calE.Tag == ExprsTag.Field) {
+            using var qPref = Arena.Scratch(256);
+            if (C23fFlattenFieldChain(exprs, text, calE.BaseExpr, qPref)) {
+                if (C23fIsNsSuffixMatch(text, C23fStNsSym(st), qPref.AsStr())) {
+                    fnSlot = C23fFindFnDeclSlot(decls, text, text.Get(calE.FieldName));
+                }
+            }
+        }
+    }
+    u32 paramHead = u32.MaxValue;
+    if (fnSlot != u32.MaxValue) {
+        if (decls.TryGetAt(fnSlot, out var fd)) {
+            if (fd.Tag == DeclsTag.FnDecl) {
+                paramHead = fd.ParamFirst;
+                if (fd.GenericFirst != u32.MaxValue && fd.HasSchema == 0) {
+                    var cta = C23fResolveCallTypeArgs(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        fnSlot,
+                        ce.CalleeExpr,
+                        ce.ArgFirst,
+                        text,
+                    );
+
+                    u32 curG = fd.GenericFirst;
+                    u32 k = 0;
+                    while (curG != u32.MaxValue && k < cta.Count) {
+                        if (typeNodes.TryGetAt(curG, out var gp)) {
+                            TextId av = 0;
+                            if (k == 0) {
+                                av = cta.Arg0;
+                            } else if (k == 1) {
+                                av = cta.Arg1;
+                            } else if (k == 2) {
+                                av = cta.Arg2;
+                            } else if (k == 3) {
+                                av = cta.Arg3;
+                            }
+                            if (av != 0) {
+                                C23fPushTypeEnv(callTenv, gp.Name, av, 0);
+                            }
+                            curG = gp.NextType;
+                        } else {
+                            break;
+                        }
+                        k = AddU32(k, 1);
+                    }
+                }
+            }
+        }
+    }
+
+    // Hoist callee base if field call (e.g. `MakePoint(3).X`, `bytes.Slice(0, 2)`)
+    if (exprs.TryGetAt(ce.CalleeExpr, out var calE2)) {
+        if (calE2.Tag == ExprsTag.Field) {
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                calE2.BaseExpr,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+    }
+
+    // Detect static `<WireStruct>.TryDecode(..., out var dec)` so `out var` is declared
+    TextId wireDecodeStructSym = 0;
+    if (exprs.TryGetAt(ce.CalleeExpr, out var wdCal)) {
+        if (wdCal.Tag == ExprsTag.Field) {
+            if (StrEq(text.Get(wdCal.FieldName), "TryDecode")) {
+                if (exprs.TryGetAt(wdCal.BaseExpr, out var wdBase)) {
+                    if (wdBase.Tag == ExprsTag.Ident) {
+                        TextId cleanW = C23fStripName(text, C23fStNsSym(st), text.Get(wdBase.Sym));
+                        if (C23fFindWireStructSlot(decls, text, text.Get(cleanW)) != u32.MaxValue) {
+                            wireDecodeStructSym = cleanW;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    u32 curA = ce.ArgFirst;
+    u32 curP = paramHead;
+    while (curA != u32.MaxValue) {
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+        TextId expTy = 0;
+        u32 expTySlot = u32.MaxValue;
+        u32 pMode = 0;
+        if (curP != u32.MaxValue) {
+            if (params.TryGetAt(curP, out var p)) {
+                expTy = C23fSubstSym(callTenv, p.TypeName);
+                expTySlot = p.TypeSlot;
+                pMode = p.ParamMode;
+                curP = p.NextParam;
+            }
+        }
+        if (exprs.TryGetAt(al.ExprSlot, out var argE)) {
+            if (argE.Tag == ExprsTag.LambdaExpr) {
+                C23fEmitLambdaTrampoline(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    callTenv,
+                    st,
+                    al.ExprSlot,
+                    expTySlot,
+                    indent,
+                    text,
+                    trampBuf,
+                    outBuf,
+                    hoisted,
+                );
+            } else if (argE.Tag == ExprsTag.OutVar && (pMode == 3 || wireDecodeStructSym != 0)) {
+                TextId outTy = expTy;
+                if (outTy == 0) {
+                    outTy = wireDecodeStructSym;
+                }
+                if (C23fFindActiveVar(vars, argE.Sym) == u32.MaxValue && outTy != 0) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23fEmitCTypeSpec(
+                        decls,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        callTenv,
