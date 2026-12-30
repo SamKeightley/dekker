@@ -1920,6 +1920,386 @@ void LirvPassV4(
             if (lFns.TryGetAt(fi, out var fnRec)) {
                 fnBlockFirst = fnRec.BlockFirst;
                 fnBlockCount = fnRec.BlockCount;
+            }
+            bool domOk = true;
+            if (fnBlockCount > 8_192) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    4,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V4: function BlockCount exceeds 4096 dominator slab limit",
+                );
+
+                domOk = false;
+            } else if (
+                !LirvPrepareBlkMeta(blkMeta, fnBlockCount)
+                || !LirvPrepareDfsStack(dfsStack, fnBlockCount)
+            ) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    4,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V4: failed to prepare bounded dominator scratch slabs",
+                );
+
+                domOk = false;
+            }
+
+            if (domOk) {
+                u32 fnBlockEnd = AddU32(fnBlockFirst, fnBlockCount);
+
+                // 4a: Iterative DFS from entry LocalIdx == 0 to compute post-order
+                if (blkMeta.TryGetAt(0, out var m0)) {
+                    m0.Visited = 1;
+                }
+                if (dfsStack.TryGetAt(0, out var s0)) {
+                    s0.LocalBlk = 0;
+                    s0.NextSuccIdx = 0;
+                }
+                u32 stackTop = 1;
+                u32 postCount = 0;
+                u32 maxDfsSteps = AddU32(
+                    AddU32(lSuccs.LiveCount, fnBlockCount),
+                    AddU32(fnBlockCount, 8),
+                );
+
+                u32 dfsSteps = 0;
+
+                while (stackTop > 0 && domOk) {
+                    if (dfsSteps >= maxDfsSteps) {
+                        LirvMarkOverflow(st);
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: iterative DFS step budget exceeded",
+                        );
+
+                        domOk = false;
+                    } else {
+                        dfsSteps = AddU32(dfsSteps, 1);
+                        u32 topIdx = SubU32(stackTop, 1);
+                        u32 curLocal = 0;
+                        u32 nextSi = 0;
+                        if (dfsStack.TryGetAt(topIdx, out var topEntry)) {
+                            curLocal = topEntry.LocalBlk;
+                            nextSi = topEntry.NextSuccIdx;
+                        }
+                        u32 curBid = AddU32(fnBlockFirst, curLocal);
+                        u32 succFirst = 0;
+                        u32 succCount = 0;
+                        if (lBlocks.TryGetAt(curBid, out var curBlk)) {
+                            succFirst = curBlk.SuccFirst;
+                            succCount = curBlk.SuccCount;
+                        }
+
+                        if (nextSi < succCount) {
+                            if (dfsStack.TryGetAt(topIdx, out var topUpd)) {
+                                topUpd.NextSuccIdx = AddU32(nextSi, 1);
+                            }
+                            u32 succBid = u32.MaxValue;
+                            if (lSuccs.TryGetAt(AddU32(succFirst, nextSi), out var su)) {
+                                succBid = su.BlockId;
+                            }
+                            if (!LirvBlockInFn(succBid, fnBlockFirst, fnBlockEnd)) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    4,
+                                    fi,
+                                    curBid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V4: successor target outside function during DFS",
+                                );
+
+                                domOk = false;
+                            } else {
+                                u32 succLocal = SubU32(succBid, fnBlockFirst);
+                                u32 wasVisited = 1;
+                                if (blkMeta.TryGetAt(succLocal, out var sm)) {
+                                    wasVisited = sm.Visited;
+                                    if (wasVisited == 0) {
+                                        sm.Visited = 1;
+                                    }
+                                }
+                                if (wasVisited == 0) {
+                                    if (stackTop >= fnBlockCount) {
+                                        LirvMarkOverflow(st);
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            4,
+                                            fi,
+                                            curBid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V4: DFS stack overflow",
+                                        );
+
+                                        domOk = false;
+                                    } else {
+                                        if (dfsStack.TryGetAt(stackTop, out var pushEntry)) {
+                                            pushEntry.LocalBlk = succLocal;
+                                            pushEntry.NextSuccIdx = 0;
+                                        }
+                                        stackTop = AddU32(stackTop, 1);
+                                    }
+                                }
+                            }
+                        } else {
+                            stackTop = topIdx;
+                            if (postCount >= fnBlockCount) {
+                                LirvMarkOverflow(st);
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    4,
+                                    fi,
+                                    curBid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V4: post-order buffer overflow",
+                                );
+
+                                domOk = false;
+                            } else {
+                                if (blkMeta.TryGetAt(postCount, out var pm)) {
+                                    pm.PostOrder = curLocal;
+                                }
+                                postCount = AddU32(postCount, 1);
+                            }
+                        }
+                    }
+                }
+
+                if (domOk && postCount == 0) {
+                    domOk = false;
+                }
+
+                // 4b: Reverse post-order numbering
+                u32 r = 0;
+                while (r < postCount && domOk) {
+                    u32 postIdx = SubU32(SubU32(postCount, 1), r);
+                    u32 blkLocal = u32.MaxValue;
+                    if (blkMeta.TryGetAt(postIdx, out var pm)) {
+                        blkLocal = pm.PostOrder;
+                    }
+                    if (blkLocal >= fnBlockCount) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: corrupted RPO entry",
+                        );
+
+                        domOk = false;
+                    } else {
+                        if (blkMeta.TryGetAt(r, out var rm)) {
+                            rm.RpoOrder = blkLocal;
+                        }
+                        if (blkMeta.TryGetAt(blkLocal, out var bm)) {
+                            bm.RpoNum = r;
+                        }
+                    }
+                    r = AddU32(r, 1);
+                }
+
+                // 4c: Cooper-Harvey-Kennedy iterative dominator fixed-point
+                if (domOk) {
+                    if (blkMeta.TryGetAt(0, out var entryMeta)) {
+                        entryMeta.LocalIdom = 0;
+                    }
+                    u32 maxIter = AddU32(postCount, 8);
+                    u32 iter = 0;
+                    bool changed = true;
+
+                    while (changed && iter < maxIter && domOk) {
+                        changed = false;
+                        iter = AddU32(iter, 1);
+                        u32 rIdx = 1;
+                        while (rIdx < postCount && domOk) {
+                            u32 curLocal = u32.MaxValue;
+                            if (blkMeta.TryGetAt(rIdx, out var rm)) {
+                                curLocal = rm.RpoOrder;
+                            }
+                            if (curLocal < fnBlockCount) {
+                                u32 curBid = AddU32(fnBlockFirst, curLocal);
+                                u32 predFirst = 0;
+                                u32 predCount = 0;
+                                if (lBlocks.TryGetAt(curBid, out var curBlk)) {
+                                    predFirst = curBlk.PredFirst;
+                                    predCount = curBlk.PredCount;
+                                }
+                                u32 newIdom = u32.MaxValue;
+                                u32 pi = 0;
+                                while (pi < predCount && domOk) {
+                                    u32 predBid = u32.MaxValue;
+                                    if (lPreds.TryGetAt(AddU32(predFirst, pi), out var pr)) {
+                                        predBid = pr.BlockId;
+                                    }
+                                    if (LirvBlockInFn(predBid, fnBlockFirst, fnBlockEnd)) {
+                                        u32 predLocal = SubU32(predBid, fnBlockFirst);
+                                        u32 predIdom = LirvGetLocalIdom(blkMeta, predLocal);
+                                        if (predIdom != u32.MaxValue) {
+                                            if (newIdom == u32.MaxValue) {
+                                                newIdom = predLocal;
+                                            } else {
+                                                u32 joined = LirvChkIntersect(
+                                                    blkMeta,
+                                                    predLocal,
+                                                    newIdom,
+                                                    postCount,
+                                                );
+
+                                                if (joined == u32.MaxValue) {
+                                                    LirvRecordErr(
+                                                        st,
+                                                        pDiags,
+                                                        text,
+                                                        4,
+                                                        fi,
+                                                        curBid,
+                                                        u32.MaxValue,
+                                                        1,
+                                                        "LIR V4: Cooper-Harvey-Kennedy intersect failed to converge",
+                                                    );
+
+                                                    domOk = false;
+                                                } else {
+                                                    newIdom = joined;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    pi = AddU32(pi, 1);
+                                }
+
+                                if (domOk && newIdom != u32.MaxValue) {
+                                    u32 oldIdom = LirvGetLocalIdom(blkMeta, curLocal);
+                                    if (oldIdom != newIdom) {
+                                        if (blkMeta.TryGetAt(curLocal, out var cm)) {
+                                            cm.LocalIdom = newIdom;
+                                        }
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            rIdx = AddU32(rIdx, 1);
+                        }
+                    }
+
+                    if (domOk && changed) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: Cooper-Harvey-Kennedy dominator fixed-point did not converge",
+                        );
+
+                        domOk = false;
+                    }
+                }
+
+                // 4d: Write computed global IdomBlock to LirBlocks
+                // Entry (LocalIdx == 0) and unreachable blocks receive u32.MaxValue (`idom=none`).
+                u32 bi = 0;
+                while (bi < fnBlockCount && domOk) {
+                    u32 bid = AddU32(fnBlockFirst, bi);
+                    u32 rpo = LirvGetRpoNum(blkMeta, bi);
+                    u32 idomLocal = LirvGetLocalIdom(blkMeta, bi);
+                    if (bi == 0 || rpo == u32.MaxValue) {
+                        if (lBlocks.TryGetAt(bid, out var blk)) {
+                            blk.IdomBlock = u32.MaxValue;
+                        }
+                    } else if (idomLocal >= fnBlockCount) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: reachable non-entry block missing immediate dominator",
+                        );
+
+                        domOk = false;
+                    } else if (lBlocks.TryGetAt(bid, out var blk2)) {
+                        blk2.IdomBlock = AddU32(fnBlockFirst, idomLocal);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+
+                if (domOk) {
+                    if (fnFlags.TryGetAt(fi, out var ff4)) {
+                        ff4.V4Ok = 1;
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 6: V5 — SSA Single-Def, Dominance & Phi Completeness (`FirstErrKind=5`)
+// ============================================================================
+void LirvCheckUseVReg(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirVRegs lVRegs,
+    in LirvVRegMeta vregMeta,
+    u32 fi,
+    u32 useBid,
+    u32 useLocal,
+    u32 useIid,
+    u32 instLocalIdx,
+    u32 line,
+    u32 useVReg,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fnBlockFirst = 0;
+    u32 fnBlockEnd = 0;
+    u32 fnVRegFirst = 0;
+    u32 fnVRegEnd = 0;
+    if (lFns.TryGetAt(fi, out var fnRec)) {
+        fnBlockFirst = fnRec.BlockFirst;
+        fnBlockEnd = AddU32(fnRec.BlockFirst, fnRec.BlockCount);
+        fnVRegFirst = fnRec.VRegFirst;
 pub LirVerifyReport LirVerifyModule(
     in LirFns lFns,
     LirBlocks lBlocks,
