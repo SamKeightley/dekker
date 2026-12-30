@@ -2346,20 +2346,7 @@ pub void SmtcEmitProofsJson(
         SmtcPushStr(outBuf, "false");
     }
     SmtcPushStr(outBuf, ",\n    \"capabilities_used\": [");
-    bool sawFsCap = false;
-    i = 0;
-    while (i < decls.LiveCount) {
-        if (decls.TryGetAt(i, out var d)) {
-            if (d.HasCapFs == 1) {
-                sawFsCap = true;
-                break;
-            }
-        }
-        i = AddU32(i, 1);
-    }
-    if (sawFsCap) {
-        SmtcPushStr(outBuf, "\"Fs\"");
-    }
+    SmtcEmitCapabilitiesUsedJson(decls, attrs, text, outBuf);
     SmtcPushStr(outBuf, "],\n    \"max_stack_budget_bytes\": ");
     if (opts.HasMaxStack == 1) {
         SmtcPushU64(outBuf, opts.MaxStackBytes.ProvenTo<u64>());
@@ -2411,30 +2398,7 @@ pub void SmtcEmitProofsJson(
     SmtcPushStr(outBuf, "\n  },\n");
 
     // Dependency proof roots
-    SmtcPushStr(outBuf, "  \"dependency_proof_roots\": [");
-    if (deps.LiveCount > 0) {
-        SmtcPushByte(outBuf, 10);
-        i = 0;
-        while (i < deps.LiveCount) {
-            if (deps.TryGetAt(i, out var dp)) {
-                SmtcPushStr(outBuf, "    { \"package\": \"");
-                SmtcPushJsonEsc(outBuf, text.Get(dp.Name));
-                SmtcPushStr(outBuf, "\", \"version\": \"");
-                SmtcPushJsonEsc(outBuf, text.Get(dp.Version));
-                SmtcPushStr(outBuf, "\", \"dmeta_sha256\": \"");
-                SmtcPushJsonEsc(outBuf, text.Get(dp.Sha256Pin));
-                SmtcPushStr(outBuf, "\", \"proof_merkle_root\": null, \"capabilities\": [] }");
-                if (AddU32(i, 1) < deps.LiveCount) {
-                    SmtcPushByte(outBuf, 44);
-                }
-                SmtcPushByte(outBuf, 10);
-            }
-            i = AddU32(i, 1);
-        }
-        SmtcPushStr(outBuf, "  ],\n");
-    } else {
-        SmtcPushStr(outBuf, "],\n");
-    }
+    SmtcEmitDepProofRootsJson(deps, text, outBuf);
 
     // Claims
     u32 totalClaims = 0;
@@ -2464,12 +2428,14 @@ pub void SmtcEmitProofsJson(
                         }
                     }
                     u32 cStatus = 0;
+                    bool matchedAny = false;
                     str cSolver = "dekker1_smt_builtin";
                     str cCert = astShaHex;
                     u32 oi = 0;
                     while (oi < obs.LiveCount) {
                         if (obs.TryGetAt(oi, out var ob)) {
                             if (ob.DeclSlot == i) {
+                                matchedAny = true;
                                 cSolver = text.Get(ob.Solver);
                                 cCert = text.Get(ob.Smt2HashHex);
                                 if (ob.Status == 2) {
@@ -2482,6 +2448,9 @@ pub void SmtcEmitProofsJson(
                             }
                         }
                         oi = AddU32(oi, 1);
+                    }
+                    if (obs.LiveCount >= 32_768 || !matchedAny) {
+                        cStatus = 2;
                     }
                     SmtcPushStr(outBuf, "    {\n      \"id\": \"CLAIM-");
                     SmtcPushTwoDigitId(outBuf, cNum);
