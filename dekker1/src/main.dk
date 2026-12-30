@@ -290,9 +290,6 @@ AppU64Parse AppParsePositiveDecU64(str raw) {
     bool saw = false;
     while (i < n) {
         u8 ch = StrByteAt(raw, i);
-        if (ch == 60) {
-            break;
-        }
         if (ch != 95) {
             if (ch < 48 || ch > 57) {
                 return AppU64Parse { Valid = false, Value = 0 };
@@ -372,6 +369,7 @@ void AppPopulateProvenElideFromSmt(
     in DeffWaves waves,
     in MfstPackage pkg,
     u32 syntaxKind,
+    u32 moduleCount,
     Text text,
     TextId nsSym,
     C23hProvenElide dstElide,
@@ -382,6 +380,9 @@ void AppPopulateProvenElideFromSmt(
     using var scratchModel = SmtcModel.Init();
     SmtcOptions opts = SmtcDefaultOptions(0, syntaxKind);
     opts.EmitElide = 1;
+    if (moduleCount > 0) {
+        opts.ModuleCount = moduleCount;
+    }
     var pr = ProveModuleFull(
         decls,
         params,
@@ -412,7 +413,6 @@ void AppPopulateProvenElideFromSmt(
 }
 
 bool AppExtractFlagValue(str arg, str prefix, Arena outBuf) {
-    outBuf.Reset();
     u32 n = StrLen(arg);
     u32 pLen = StrLen(prefix);
     if (n <= pLen) {
@@ -425,12 +425,34 @@ bool AppExtractFlagValue(str arg, str prefix, Arena outBuf) {
         }
         i = AddU32(i, 1);
     }
+    outBuf.Reset();
     u32 cap = outBuf.CapacityBytes;
     while (i < n && AddU32(outBuf.UsedBytes, 1) < cap) {
         outBuf.AppendByte(StrByteAt(arg, i));
         i = AddU32(i, 1);
     }
     return true;
+}
+
+bool AppAppendModHash(in Arena srcBuf, Arena modHashesBuf) {
+    using var modDig32 = Arena.Scratch(1.KB);
+    DmtaSha256Arena(srcBuf, srcBuf.UsedBytes, modDig32);
+    u32 cap = modHashesBuf.CapacityBytes;
+    if (cap <= 32 || modHashesBuf.UsedBytes > SubU32(cap, 33)) {
+        return false;
+    }
+    u32 k = 0;
+    while (k < 32 && k < modDig32.UsedBytes) {
+        modHashesBuf.AppendByte(modDig32.ByteAt(k));
+        k = AddU32(k, 1);
+    }
+    return true;
+}
+
+void AppHashArenaHex(in Arena srcBuf, Arena outHex) {
+    using var dig32 = Arena.Scratch(1.KB);
+    DmtaSha256Arena(srcBuf, srcBuf.UsedBytes, dig32);
+    DmtaHexDigest(dig32, outHex);
 }
 
 [Capability(Fs)]
@@ -492,10 +514,11 @@ i32 AppRunProveReport(
         using var ownRootHex = Arena.Scratch(1.KB);
         using var pkgRootHex = Arena.Scratch(1.KB);
         SmtcComputeMerkleRoots(obs, astShaHex, deps, text, ownRootHex, pkgRootHex);
-        using var proofBuf = Arena.Scratch(512.KB);
+        using var proofBuf = Arena.Scratch(1.MB);
         SmtcEmitProofsJson(
             decls,
             members,
+            attrs,
             pkg,
             deps,
             obs,
@@ -522,9 +545,13 @@ i32 AppRunProveReport(
     }
 
     if (proveJson != 0) {
-        using var repBuf = Arena.Scratch(1.MB);
+        using var repBuf = Arena.Scratch(4.MB);
         SmtcEmitReportJson(obs, effOpts, displayPath, text.Get(nsSym), astShaHex, text, repBuf);
 
+        if (AppBufTruncated(repBuf)) {
+            PrintStr("[ERROR] JSON proof report buffer exceeded (fail-closed)");
+            return 1;
+        }
         PrintStr(repBuf.AsStr());
         if (pr.FailedCount > 0 || pr.UnimplementedCount > 0) {
             return 1;
@@ -1428,6 +1455,13 @@ i32 AppProcessPackageEx(
     using var dirPrefix = Arena.Scratch(4.KB);
     using var modPathBuf = Arena.Scratch(4.KB);
     using var srcBuf = Arena.Scratch(2.MB);
+    using var modHashesBuf = Arena.Scratch(16.KB);
+    if (mode == 3) {
+        if (!AppAppendModHash(manifestBuf, modHashesBuf)) {
+            PrintStr("[ERROR] Package hash accumulator buffer exceeded");
+            return 1;
+        }
+    }
     if (!ExtractDirPrefix(manifestPath, dirPrefix)) {
         AppEmitPkgErr(
             pkgDiags,
@@ -1534,6 +1568,12 @@ i32 AppProcessPackageEx(
                 PrintStr("[ERROR] Failed to read module source file");
                 PrintStr(fullPath);
                 return 1;
+            }
+            if (mode == 3) {
+                if (!AppAppendModHash(srcBuf, modHashesBuf)) {
+                    PrintStr("[ERROR] Package hash accumulator buffer exceeded");
+                    return 1;
+                }
             }
             using var tokens = Tokens.Init();
             using var modDiags = Diagnostics.Init();
@@ -1789,10 +1829,10 @@ i32 AppProcessPackageEx(
                 envNameP = text.Get(pMeta.Environment);
             }
         }
-        using var pkgHash32 = Arena.Scratch(1.KB);
         using var pkgHashHex = Arena.Scratch(1.KB);
-        DmtaSha256Arena(manifestBuf, manifestBuf.UsedBytes, pkgHash32);
-        DmtaHexDigest(pkgHash32, pkgHashHex);
+        AppHashArenaHex(modHashesBuf, pkgHashHex);
+        SmtcOptions pkgProveOpts = proveOpts;
+        pkgProveOpts.ModuleCount = modCount;
         return AppRunProveReport(
             decls,
             params,
@@ -1808,7 +1848,7 @@ i32 AppProcessPackageEx(
             waves,
             pkg,
             deps,
-            proveOpts,
+            pkgProveOpts,
             proveJson,
             manifestPath,
             pkgNameP,
@@ -1840,6 +1880,7 @@ i32 AppProcessPackageEx(
             waves,
             pkg,
             0,
+            modCount,
             text,
             lastNs,
             provenElide,
@@ -2543,6 +2584,7 @@ i32 RunCliModeEx(
         } else {
             fileOpts.SyntaxKind = 0;
         }
+        fileOpts.ModuleCount = 1;
         return AppRunProveReport(
             decls,
             params,
@@ -2638,6 +2680,7 @@ i32 RunCliModeEx(
                     fnEffects,
                     waves,
                     bckEmptyPkg,
+                    1,
                     1,
                     text,
                     ast.Namespace,
@@ -2796,6 +2839,7 @@ i32 RunCliModeEx(
                 waves,
                 modEmptyPkg,
                 0,
+                1,
                 text,
                 ast.Namespace,
                 provenElide,
@@ -3141,11 +3185,7 @@ i32 Main() {
         u32 pi = 2;
         while (pi < argc) {
             var pa = CliArgAt(pi);
-            if (StrEq(pa, "--mode=dev")) {
-                pOpts.Mode = 1;
-            } else if (StrEq(pa, "--mode=release")) {
-                pOpts.Mode = 0;
-            } else if (StrEq(pa, "--mode")) {
+            if (StrEq(pa, "--mode")) {
                 if (AddU32(pi, 1) < argc) {
                     var mv = CliArgAt(AddU32(pi, 1));
                     if (StrEq(mv, "dev")) {
@@ -3159,11 +3199,29 @@ i32 Main() {
                     pi = AddU32(pi, 2);
                     continue;
                 }
+                PrintStr("[ERROR] Missing value for --mode");
+                return 1;
+            } else if (StrEq(pa, "--mode=")) {
+                PrintStr("[ERROR] Unknown --mode value (expected dev or release)");
+                return 1;
+            } else if (AppExtractFlagValue(pa, "--mode=", flagValBuf)) {
+                var mvEq = flagValBuf.AsStr();
+                if (StrEq(mvEq, "dev")) {
+                    pOpts.Mode = 1;
+                } else if (StrEq(mvEq, "release")) {
+                    pOpts.Mode = 0;
+                } else {
+                    PrintStr("[ERROR] Unknown --mode value (expected dev or release)");
+                    return 1;
+                }
             } else if (StrEq(pa, "--solver=builtin") || StrEq(pa, "--solver=auto")) {
                 pi = AddU32(pi, 1);
                 continue;
             } else if (StrEq(pa, "--solver=z3")) {
                 PrintStr("[ERROR] External z3 solver is not supported in zero-Ffi dekker1 (fail-closed)");
+                return 1;
+            } else if (StrEq(pa, "--solver=")) {
+                PrintStr("[ERROR] Missing value for --solver");
                 return 1;
             } else if (StrEq(pa, "--solver")) {
                 if (AddU32(pi, 1) < argc) {
@@ -3194,7 +3252,14 @@ i32 Main() {
                 }
                 PrintStr("[ERROR] Missing value for --max-solver-ms");
                 return 1;
+            } else if (StrEq(pa, "--max-solver-ms=")) {
+                PrintStr("[ERROR] Missing value for --max-solver-ms");
+                return 1;
             } else if (AppExtractFlagValue(pa, "--max-solver-ms=", flagValBuf)) {
+                if (AppBufTruncated(flagValBuf)) {
+                    PrintStr("[ERROR] Invalid integer for --max-solver-ms");
+                    return 1;
+                }
                 var msParsed2 = AppParsePositiveDecU64(flagValBuf.AsStr());
                 if (!msParsed2.Valid) {
                     PrintStr("[ERROR] Invalid integer for --max-solver-ms");
@@ -3204,20 +3269,44 @@ i32 Main() {
                 pOpts.HasMaxSolverMs = 1;
             } else if (StrEq(pa, "--out") || StrEq(pa, "-o") || StrEq(pa, "--output")) {
                 if (AddU32(pi, 1) < argc) {
-                    pOut = CliArgAt(AddU32(pi, 1));
+                    var outArg = CliArgAt(AddU32(pi, 1));
+                    if (StrLen(outArg) == 0 || StrByteAt(outArg, 0) == 45) {
+                        PrintStr("[ERROR] Missing path for --out");
+                        return 1;
+                    }
+                    pOut = outArg;
                     pi = AddU32(pi, 2);
                     continue;
                 }
                 PrintStr("[ERROR] Missing path for --out");
                 return 1;
+            } else if (StrEq(pa, "--out=") || StrEq(pa, "--output=")) {
+                PrintStr("[ERROR] Missing path for --out");
+                return 1;
             } else if (AppExtractFlagValue(pa, "--out=", outEqBuf)) {
+                if (AppBufTruncated(outEqBuf)) {
+                    PrintStr("[ERROR] Output path exceeds 4 KB buffer");
+                    return 1;
+                }
+                pOut = outEqBuf.AsStr();
+            } else if (AppExtractFlagValue(pa, "--output=", outEqBuf)) {
+                if (AppBufTruncated(outEqBuf)) {
+                    PrintStr("[ERROR] Output path exceeds 4 KB buffer");
+                    return 1;
+                }
                 pOut = outEqBuf.AsStr();
             } else if (StrEq(pa, "--json")) {
                 pJson = 1;
+            } else if (StrLen(pa) > 0 && StrByteAt(pa, 0) == 45) {
+                PrintStr("[ERROR] Unknown prove flag");
+                return 1;
             } else if (StrLen(pIn) == 0) {
                 pIn = pa;
             } else if (StrLen(pOut) == 0) {
                 pOut = pa;
+            } else {
+                PrintStr("[ERROR] Unexpected positional argument for prove");
+                return 1;
             }
             pi = AddU32(pi, 1);
         }
