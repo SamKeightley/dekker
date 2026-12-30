@@ -6,10 +6,14 @@
 
 pub(crate) mod bv_lia;
 pub mod cdcl;
+pub mod octagon;
+pub mod rat;
 pub mod sexpr;
+pub mod simplex;
 pub mod uf;
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 /// Deterministic limits applied before invoking the builtin solver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +31,7 @@ impl Default for Limits {
         Self {
             max_nodes: 100_000,
             max_input_bytes: 8 * 1024 * 1024,
-            max_decisions: 10_000,
+            max_decisions: 100_000,
         }
     }
 }
@@ -57,6 +61,14 @@ pub fn solve(script: &str) -> Result {
 
 /// Decide a script subject to a deterministic S-expression node limit.
 pub fn solve_with_limits(script: &str, limits: Limits) -> Result {
+    solve_with_deadline(script, limits, None)
+}
+
+/// Decide a script subject to deterministic limits and an optional wall-clock deadline.
+pub fn solve_with_deadline(script: &str, limits: Limits, deadline: Option<Instant>) -> Result {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Result::Unknown;
+    }
     if script.len() > limits.max_input_bytes {
         return Result::Unknown;
     }
@@ -72,16 +84,16 @@ pub fn solve_with_limits(script: &str, limits: Limits) -> Result {
             .as_ref()
             .is_none_or(|parsed| !is_pure_boolean(parsed))
     {
-        return uf::solve_commands(&commands, limits.max_decisions);
+        return uf::solve_commands_with_deadline(&commands, limits.max_decisions, deadline);
     }
 
     let Some(parsed) = parsed else {
         return Result::Unknown;
     };
     if is_pure_boolean(&parsed) {
-        return solve_boolean(&parsed, limits.max_decisions);
+        return solve_boolean_with_deadline(&parsed, limits.max_decisions, deadline);
     }
-    match bv_lia::solve_parsed_with_model(&parsed, limits.max_decisions) {
+    match bv_lia::solve_parsed_with_model_deadline(&parsed, limits.max_decisions, deadline) {
         (bv_lia::SmtAnswer::Unsat, _) => Result::Unsat,
         (bv_lia::SmtAnswer::Sat, _) if parsed.decls.is_empty() => Result::Sat(Model::default()),
         (bv_lia::SmtAnswer::Sat, Some(values)) => Result::Sat(Model { values }),
@@ -100,18 +112,21 @@ fn is_pure_boolean(script: &bv_lia::ParsedScript) -> bool {
         .all(|sort| *sort == bv_lia::Sort::Bool)
 }
 
-fn solve_boolean(script: &bv_lia::ParsedScript, fuel: usize) -> Result {
+fn solve_boolean_with_deadline(
+    script: &bv_lia::ParsedScript,
+    fuel: usize,
+    deadline: Option<Instant>,
+) -> Result {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Result::Unknown;
+    }
     let variables: BTreeMap<_, _> = script
         .decls
         .keys()
         .enumerate()
         .map(|(index, name)| (name.clone(), index))
         .collect();
-    let mut env = bv_lia::BoolEnv {
-        decls: &script.decls,
-        defs: &script.defs,
-        expanding: std::collections::BTreeSet::new(),
-    };
+    let mut env = bv_lia::BoolEnv::new(&script.decls, &script.defs);
     let mut assertions = Vec::with_capacity(script.asserts.len());
     for assertion in &script.asserts {
         let Some(formula) = env.elab(assertion) else {
@@ -122,7 +137,12 @@ fn solve_boolean(script: &bv_lia::ParsedScript, fuel: usize) -> Result {
         };
         assertions.push(formula);
     }
-    match cdcl::solve(&cdcl::Formula::And(assertions), variables.len(), fuel) {
+    match cdcl::solve_with_deadline(
+        &cdcl::Formula::And(assertions),
+        variables.len(),
+        fuel,
+        deadline,
+    ) {
         cdcl::Result::Sat(values) => {
             let mut model = Model::default();
             for (name, index) in variables {
@@ -211,11 +231,7 @@ mod tests {
             .iter()
             .map(|(name, value)| (name.clone(), value == "true"))
             .collect::<BTreeMap<_, _>>();
-        let mut env = super::bv_lia::BoolEnv {
-            decls: &parsed.decls,
-            defs: &parsed.defs,
-            expanding: std::collections::BTreeSet::new(),
-        };
+        let mut env = super::bv_lia::BoolEnv::new(&parsed.decls, &parsed.defs);
         for assertion in &parsed.asserts {
             let formula = env.elab(assertion).unwrap();
             assert!(eval_bool_formula(&formula, &values));
@@ -495,5 +511,28 @@ mod tests {
         );
         assert_ne!(limited, Result::Unsat);
         assert_eq!(limited, Result::Unknown);
+    }
+
+    #[test]
+    fn interpret_smt2_deadline_and_quoted_semicolons_behave_soundly() {
+        let expired = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(1))
+            .unwrap_or_else(std::time::Instant::now);
+        assert_eq!(
+            super::bv_lia::interpret_smt2_with_model_deadline(
+                "(set-logic QF_LIA) (declare-const x Int) (assert (= x 1)) (check-sat)",
+                Some(expired)
+            ),
+            (super::bv_lia::SmtAnswer::Unknown, None)
+        );
+
+        let quoted = "(set-logic QF_LIA) ; comment with ; semicolons\n\
+            (set-info :source \"string;with;semicolons\")\n\
+            (declare-const |a;b| Int)\n\
+            (assert (= |a;b| 19))\n\
+            (check-sat)";
+        let (ans, model) = super::bv_lia::interpret_smt2_with_model_deadline(quoted, None);
+        assert_eq!(ans, super::bv_lia::SmtAnswer::Sat);
+        assert_eq!(model.unwrap().get("a;b").map(String::as_str), Some("19"));
     }
 }
