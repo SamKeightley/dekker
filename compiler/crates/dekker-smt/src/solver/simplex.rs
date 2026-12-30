@@ -750,3 +750,353 @@ fn can_decrease(tab: &Tableau, j: usize) -> bool {
         None => true,
     }
 }
+
+fn check(tab: &mut Tableau, rem_fuel: &mut usize, deadline: Option<Instant>) -> CheckResult {
+    let mut nodes = 0usize;
+    loop {
+        nodes += 1;
+        if nodes > MAX_BNB_NODES {
+            return CheckResult::Unknown;
+        }
+        if (nodes & 63) == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return CheckResult::Unknown;
+        }
+        let Some(i) = (0..tab.names.len()).find(|&i| tab.basic[i] && bound_violated(tab, i)) else {
+            return CheckResult::Sat;
+        };
+        if *rem_fuel == 0 {
+            return CheckResult::Unknown;
+        }
+        *rem_fuel -= 1;
+        if below_lower(tab, i) {
+            let Some(j) = select_entering(tab, i, true) else {
+                return CheckResult::Unsat(conflict_core(tab, i, true));
+            };
+            let target = tab.lower[i].as_ref().expect("lower violation").value;
+            if pivot_and_update(tab, i, j, target).is_none() {
+                return CheckResult::Unknown;
+            }
+        } else if above_upper(tab, i) {
+            let Some(j) = select_entering(tab, i, false) else {
+                return CheckResult::Unsat(conflict_core(tab, i, false));
+            };
+            let target = tab.upper[i].as_ref().expect("upper violation").value;
+            if pivot_and_update(tab, i, j, target).is_none() {
+                return CheckResult::Unknown;
+            }
+        }
+    }
+}
+
+fn select_entering(tab: &Tableau, i: usize, below: bool) -> Option<usize> {
+    for (&j, coeff) in &tab.rows[i] {
+        if tab.basic[j] {
+            continue;
+        }
+        let can = if below {
+            (coeff.is_positive() && can_increase(tab, j))
+                || (coeff.is_negative() && can_decrease(tab, j))
+        } else {
+            (coeff.is_negative() && can_increase(tab, j))
+                || (coeff.is_positive() && can_decrease(tab, j))
+        };
+        if can {
+            return Some(j);
+        }
+    }
+    None
+}
+
+fn conflict_core(tab: &Tableau, i: usize, below: bool) -> Vec<usize> {
+    let mut core = Vec::new();
+    if below {
+        if let Some(id) = tab.lower[i].as_ref().and_then(|b| b.id) {
+            core.push(id);
+        }
+    } else if let Some(id) = tab.upper[i].as_ref().and_then(|b| b.id) {
+        core.push(id);
+    }
+    for (&j, coeff) in &tab.rows[i] {
+        if below {
+            if coeff.is_positive() {
+                if let Some(id) = tab.upper[j].as_ref().and_then(|b| b.id) {
+                    core.push(id);
+                }
+            } else if let Some(id) = tab.lower[j].as_ref().and_then(|b| b.id) {
+                core.push(id);
+            }
+        } else if coeff.is_negative() {
+            if let Some(id) = tab.upper[j].as_ref().and_then(|b| b.id) {
+                core.push(id);
+            }
+        } else if let Some(id) = tab.lower[j].as_ref().and_then(|b| b.id) {
+            core.push(id);
+        }
+    }
+    core.sort_unstable();
+    core.dedup();
+    core
+}
+
+fn pivot_and_update(tab: &mut Tableau, i: usize, j: usize, target: Rat) -> Option<()> {
+    let aij = *tab.rows[i].get(&j)?;
+    let theta = target.checked_sub(tab.beta[i])?.checked_div(aij)?;
+    tab.beta[i] = target;
+    tab.beta[j] = tab.beta[j].checked_add(theta)?;
+    for r in 0..tab.names.len() {
+        if r == i || !tab.basic[r] {
+            continue;
+        }
+        let Some(arj) = tab.rows[r].get(&j).copied() else {
+            continue;
+        };
+        tab.beta[r] = tab.beta[r].checked_add(arj.checked_mul(theta)?)?;
+    }
+
+    let mut new_row = BTreeMap::new();
+    let inv = Rat::one().checked_div(aij)?;
+    new_row.insert(i, inv);
+    for (&k, coeff) in &tab.rows[i] {
+        if k == j {
+            continue;
+        }
+        let scaled = coeff.checked_neg()?.checked_div(aij)?;
+        if !scaled.is_zero() {
+            new_row.insert(k, scaled);
+        }
+    }
+    tab.rows[i] = BTreeMap::new();
+    tab.basic[i] = false;
+    tab.basic[j] = true;
+    tab.rows[j] = new_row.clone();
+
+    for r in 0..tab.names.len() {
+        if r == j || !tab.basic[r] {
+            continue;
+        }
+        let Some(arj) = tab.rows[r].remove(&j) else {
+            continue;
+        };
+        for (&k, coeff) in &new_row {
+            let delta = arj.checked_mul(*coeff)?;
+            let entry = tab.rows[r].entry(k).or_insert(Rat::zero());
+            *entry = entry.checked_add(delta)?;
+            if entry.is_zero() {
+                tab.rows[r].remove(&k);
+            }
+        }
+    }
+    recompute_basic(tab)
+}
+
+fn integer_search(
+    vars: &[String],
+    constraints: &[NamedLinConstraint],
+    tab: &mut Tableau,
+    rem_fuel: &mut usize,
+    depth: usize,
+    cuts_added: usize,
+    deadline: Option<Instant>,
+) -> RawLiaResult {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return RawLiaResult::Unknown;
+    }
+    if let Some(model) = integer_model(vars, constraints, tab) {
+        return RawLiaResult::Sat(model);
+    }
+    if *rem_fuel == 0 || depth > 48 {
+        return RawLiaResult::Unknown;
+    }
+    *rem_fuel -= 1;
+
+    if cuts_added < MAX_GOMORY_CUTS {
+        match add_gomory_cut(tab, vars) {
+            CutResult::Added => match check(tab, rem_fuel, deadline) {
+                CheckResult::Unsat(core) => {
+                    return RawLiaResult::Unsat(expand_cut_provenance(&core, &tab.cut_provenance));
+                }
+                CheckResult::Unknown => return RawLiaResult::Unknown,
+                CheckResult::Sat => {
+                    return integer_search(
+                        vars,
+                        constraints,
+                        tab,
+                        rem_fuel,
+                        depth,
+                        cuts_added + 1,
+                        deadline,
+                    );
+                }
+            },
+            CutResult::None | CutResult::Skipped => {}
+        }
+    }
+
+    let Some((idx, value)) = first_fractional(vars, tab) else {
+        return RawLiaResult::Unknown;
+    };
+    let Some(fl) = value.floor() else {
+        return RawLiaResult::Unknown;
+    };
+    let Some(cl) = value.ceil() else {
+        return RawLiaResult::Unknown;
+    };
+    let branch_id_lo = BRANCH_ID_BASE + depth * 2;
+    let branch_id_hi = branch_id_lo + 1;
+    let snapshot = tab.clone();
+
+    let core_left =
+        match assert_live_upper(tab, idx, Rat::int(fl), branch_id_lo, rem_fuel, deadline) {
+            CheckResult::Sat => {
+                match integer_search(vars, constraints, tab, rem_fuel, depth + 1, 0, deadline) {
+                    RawLiaResult::Sat(model) => return RawLiaResult::Sat(model),
+                    RawLiaResult::Unknown => return RawLiaResult::Unknown,
+                    RawLiaResult::Unsat(core) => core,
+                }
+            }
+            CheckResult::Unsat(core) => expand_cut_provenance(&core, &tab.cut_provenance),
+            CheckResult::Unknown => return RawLiaResult::Unknown,
+        };
+    if !core_left.contains(&branch_id_lo) {
+        return RawLiaResult::Unsat(core_left);
+    }
+
+    *tab = snapshot;
+    let core_right =
+        match assert_live_lower(tab, idx, Rat::int(cl), branch_id_hi, rem_fuel, deadline) {
+            CheckResult::Sat => {
+                match integer_search(vars, constraints, tab, rem_fuel, depth + 1, 0, deadline) {
+                    RawLiaResult::Sat(model) => return RawLiaResult::Sat(model),
+                    RawLiaResult::Unknown => return RawLiaResult::Unknown,
+                    RawLiaResult::Unsat(core) => core,
+                }
+            }
+            CheckResult::Unsat(core) => expand_cut_provenance(&core, &tab.cut_provenance),
+            CheckResult::Unknown => return RawLiaResult::Unknown,
+        };
+    if !core_right.contains(&branch_id_hi) {
+        return RawLiaResult::Unsat(core_right);
+    }
+
+    let mut combined = core_left;
+    combined.remove(&branch_id_lo);
+    for id in core_right {
+        if id != branch_id_hi {
+            combined.insert(id);
+        }
+    }
+    RawLiaResult::Unsat(combined)
+}
+
+fn integer_model(
+    vars: &[String],
+    constraints: &[NamedLinConstraint],
+    tab: &Tableau,
+) -> Option<BTreeMap<String, i128>> {
+    let mut model = BTreeMap::new();
+    for name in vars {
+        let Some(idx) = tab.names.iter().position(|n| n == name) else {
+            model.insert(name.clone(), 0);
+            continue;
+        };
+        let value = tab.beta[idx];
+        if !value.is_integer() {
+            return None;
+        }
+        model.insert(name.clone(), value.n);
+    }
+    if verify_int_assignment(constraints, &model) {
+        Some(model)
+    } else {
+        None
+    }
+}
+
+fn first_fractional(vars: &[String], tab: &Tableau) -> Option<(usize, Rat)> {
+    for name in vars {
+        let Some(idx) = tab.names.iter().position(|n| n == name) else {
+            continue;
+        };
+        if !tab.beta[idx].is_integer() {
+            return Some((idx, tab.beta[idx]));
+        }
+    }
+    None
+}
+
+fn assert_live_lower(
+    tab: &mut Tableau,
+    idx: usize,
+    value: Rat,
+    id: usize,
+    rem_fuel: &mut usize,
+    deadline: Option<Instant>,
+) -> CheckResult {
+    if let Some(core) = assert_lower(tab, idx, value, id) {
+        return CheckResult::Unsat(core);
+    }
+    if !tab.basic[idx] && below_lower(tab, idx) && update(tab, idx, value).is_none() {
+        return CheckResult::Unknown;
+    }
+    check(tab, rem_fuel, deadline)
+}
+
+fn assert_live_upper(
+    tab: &mut Tableau,
+    idx: usize,
+    value: Rat,
+    id: usize,
+    rem_fuel: &mut usize,
+    deadline: Option<Instant>,
+) -> CheckResult {
+    if let Some(core) = assert_upper(tab, idx, value, id) {
+        return CheckResult::Unsat(core);
+    }
+    if !tab.basic[idx] && above_upper(tab, idx) && update(tab, idx, value).is_none() {
+        return CheckResult::Unknown;
+    }
+    check(tab, rem_fuel, deadline)
+}
+
+fn update(tab: &mut Tableau, j: usize, value: Rat) -> Option<()> {
+    let delta = value.checked_sub(tab.beta[j])?;
+    tab.beta[j] = value;
+    for i in 0..tab.names.len() {
+        if !tab.basic[i] {
+            continue;
+        }
+        let Some(coeff) = tab.rows[i].get(&j).copied() else {
+            continue;
+        };
+        tab.beta[i] = tab.beta[i].checked_add(coeff.checked_mul(delta)?)?;
+    }
+    Some(())
+}
+
+#[derive(Debug)]
+enum CutResult {
+    Added,
+    None,
+    Skipped,
+}
+
+fn add_gomory_cut(tab: &mut Tableau, vars: &[String]) -> CutResult {
+    let mut saw_fractional = false;
+    for row in 0..tab.names.len() {
+        if !tab.basic[row] || !tab.is_int_var[row] || tab.beta[row].is_integer() {
+            continue;
+        }
+        if !vars.iter().any(|v| v == &tab.names[row]) {
+            continue;
+        }
+        saw_fractional = true;
+        if try_add_gomory_cut_for_row(tab, row) {
+            return CutResult::Added;
+        }
+    }
+    if saw_fractional {
+        CutResult::Skipped
+    } else {
+        CutResult::None
+    }
+}
