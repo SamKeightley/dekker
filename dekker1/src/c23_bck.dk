@@ -12930,6 +12930,386 @@ C23bVal C23bEmitExprDepth(
                 consts,
                 fnSpecs,
                 ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                e.BaseExpr,
+                text.Get(e.FieldName),
+                expectedTy,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.MorphExpr: {
+            // `e@Funded(@balance deposit - fee, @fee)`
+            var sv = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                e.BaseExpr,
+                u32.MaxValue,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            TextId tmpM = C23bFreshTmp(ctx, text, "morph");
+            C23hEmitIndent(preBuf, indent);
+            C23bEmitTypeC(types, text, sv.TyId, preBuf);
+            C23hPushByte(preBuf, 32);
+            C23hPushStr(preBuf, text.Get(tmpM));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(sv.ExprSym));
+            C23hEmitLn(preBuf, ";");
+
+            u32 isSecM = sv.IsSecret;
+            str schName = "";
+            if (C23bTypeKind(types, sv.TyId) == 9) {
+                schName = text.Get(C23bTypeName(types, sv.TyId));
+            }
+            u32 aCur = e.ArgFirst;
+            u32 aGuard = 0;
+            while (aCur != u32.MaxValue && aGuard < 128) {
+                if (!args.TryGetAt(aCur, out var al)) {
+                    break;
+                }
+                str fName = text.Get(al.FieldName);
+                if (StrLen(fName) == 0 && al.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                        if (ae.Tag == ExprsTag.Ident) {
+                            fName = text.Get(ae.Sym);
+                        }
+                    }
+                }
+                if (StrLen(fName) > 0) {
+                    u32 fExp = u32.MaxValue;
+                    if (StrLen(schName) > 0) {
+                        u32 fi = C23bFindSchemaField(schemas, sfields, text, schName, fName);
+                        if (fi != u32.MaxValue) {
+                            if (sfields.TryGetAt(fi, out var sf)) {
+                                fExp = sf.TyId;
+                            }
+                        }
+                    }
+                    var fv = C23bEmitExprDepth(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        vpay,
+                        consts,
+                        fnSpecs,
+                        ctx,
+                        types,
+                        comps,
+                        locals,
+                        secrets,
+                        defers,
+                        loopBase,
+                        capSub,
+                        text,
+                        al.ExprSlot,
+                        fExp,
+                        indent,
+                        preBuf,
+                        AddU32(depth, 1),
+                    );
+
+                    if (fv.IsSecret == 1) {
+                        isSecM = 1;
+                    }
+                    TextId fValC = C23bCoerceVal(schemas, variants, types, comps, text, fv, fExp);
+                    C23hEmitIndent(preBuf, indent);
+                    C23hPushStr(preBuf, text.Get(tmpM));
+                    C23hPushByte(preBuf, 46);
+                    C23bSanitizeFieldToBuf(fName, preBuf);
+                    C23hPushStr(preBuf, " = ");
+                    C23hPushStr(preBuf, text.Get(fValC));
+                    C23hEmitLn(preBuf, ";");
+                }
+                aCur = al.NextArg;
+                aGuard = AddU32(aGuard, 1);
+            }
+            if (
+                isSecM == 1
+                || C23bTyContainsSecretDepth(types, schemas, variants, text, sv.TyId, 0)
+            ) {
+                isSecM = 1;
+                C23bRegisterSecret(secrets, 0, tmpM, scopeD);
+            }
+            return C23bMakeVal(tmpM, sv.TyId, isSecM, 0);
+        }
+        case ExprsTag.Binary: {
+            return C23bEmitBinaryExpr(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                e.OpKind,
+                e.LhsExpr,
+                e.RhsExpr,
+                expectedTy,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.TryOp: {
+            var innerEv = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                e.InnerExpr,
+                u32.MaxValue,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            return C23bEmitTryUnwrap(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                innerEv,
+                indent,
+                preBuf,
+            );
+        }
+        case ExprsTag.TryFallbackExpr: {
+            // `lhs ?> rhs`: fallible pipe (if rhs is a call/fn) OR unwrap-or fallback (if rhs is a value)
+            var lhsEv = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                e.LhsExpr,
+                u32.MaxValue,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            bool rhsIsPipeTarget = false;
+            u32 rhsCallee = e.RhsExpr;
+            u32 extraArgs = u32.MaxValue;
+            if (e.RhsExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.RhsExpr, out var reT)) {
+                    if (reT.Tag == ExprsTag.Call) {
+                        rhsIsPipeTarget = true;
+                        rhsCallee = reT.CalleeExpr;
+                        extraArgs = reT.ArgFirst;
+                    } else if (reT.Tag == ExprsTag.Ident) {
+                        str rnm = text.Get(reT.Sym);
+                        if (
+                            StrEq(rnm, "filter_larger_than")
+                            || StrEq(rnm, "to_tsv")
+                            || StrEq(rnm, "count_summary")
+                            || StrEq(rnm, "trim")
+                            || C23bFindDefaultFnSpec(fnSpecs, text, rnm) != u32.MaxValue
+                        ) {
+                            rhsIsPipeTarget = true;
+                        }
+                    }
+                }
+            }
+            if (rhsIsPipeTarget) {
+                u32 lk = C23bTypeKind(types, lhsEv.TyId);
+                if (lk == 14 || lk == 13) {
+                    lhsEv = C23bEmitTryUnwrap(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        vpay,
+                        consts,
+                        fnSpecs,
+                        ctx,
+                        types,
+                        comps,
+                        locals,
+                        secrets,
+                        defers,
+                        loopBase,
+                        capSub,
+                        text,
+                        lhsEv,
+                        indent,
+                        preBuf,
+                    );
+                }
+
+                return C23bEmitPipedTargetCall(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    lhsEv,
+                    rhsCallee,
+                    extraArgs,
+                    expectedTy,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+            }
+
+            // Fallback unwrap-or semantics
+            u32 lkF = C23bTypeKind(types, lhsEv.TyId);
+            if (lkF == 13 || lkF == 14) {
+                u32 okTy = C23bTypeInner(types, lhsEv.TyId);
+                TextId srcTmp = C23bFreshTmp(ctx, text, "fbsrc");
+                TextId outTmp = C23bFreshTmp(ctx, text, "fbout");
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, lhsEv.TyId, preBuf);
+                C23hPushByte(preBuf, 32);
+                C23hPushStr(preBuf, text.Get(srcTmp));
+                C23hPushStr(preBuf, " = ");
+                C23hPushStr(preBuf, text.Get(lhsEv.ExprSym));
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
