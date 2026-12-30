@@ -427,6 +427,386 @@ bool MfstCsvContains(str csv, str needle) {
     while (i <= len) {
         bool atSep = i == len;
         if (!atSep && StrByteAt(csv, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            item.Reset();
+            u32 s = start;
+            while (s < i && MfstIsAnySpace(StrByteAt(csv, s))) {
+                s = AddU32(s, 1);
+            }
+            u32 e = i;
+            while (e > s && MfstIsAnySpace(StrByteAt(csv, SubU32(e, 1)))) {
+                e = SubU32(e, 1);
+            }
+            u32 k = s;
+            while (k < e) {
+                MfstPushByte(item, StrByteAt(csv, k));
+                k = AddU32(k, 1);
+            }
+            if (StrEq(item.AsStr(), needle)) {
+                return true;
+            }
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void MfstAppendCsvItem(Arena csvBuf, str item) {
+    if (StrLen(item) == 0) {
+        return;
+    }
+    if (MfstCsvContains(csvBuf.AsStr(), item)) {
+        return;
+    }
+    if (csvBuf.UsedBytes > 0) {
+        MfstPushByte(csvBuf, 44);
+    }
+    MfstPushStr(csvBuf, item);
+}
+
+bool MfstRecordKeyUnique(
+    MfstSeenKeys seen,
+    u32 scope,
+    str keyName,
+    u32 line,
+    Diagnostics diags,
+    Text text,
+    MfstCursor cur,
+) {
+    u32 i = 0;
+    while (i < seen.LiveCount) {
+        if (seen.TryGetAt(i, out var e)) {
+            if (e.Scope == scope && StrEq(text.Get(e.KeyName), keyName)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    line,
+                    "duplicate key in `dekker.toml` table",
+                    "remove the duplicate key entry",
+                );
+
+                MfstCurAddErr(cur);
+                return false;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (seen.LiveCount < 512) {
+        var id = seen.Spawn();
+        if (seen.TryGet(id, out var e)) {
+            e.Scope = scope;
+            e.KeyName = text.Intern(keyName);
+        }
+    }
+    return true;
+}
+
+// ============================================================================
+// Streaming TOML Value Parsers (Strings, Bools, Integers, Arrays, Tables)
+// ============================================================================
+bool MfstParseQuotedStr(in Arena buf, MfstCursor cur, Arena outStr, Diagnostics diags, Text text) {
+    outStr.Reset();
+    u32 startLine = MfstCurLine(cur);
+    if (MfstAtEof(cur) || MfstPeek(buf, cur) != 34) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            startLine,
+            "expected quoted string literal in `dekker.toml`",
+            "wrap string values in double quotes `\"...\"`",
+        );
+
+        MfstCurAddErr(cur);
+        return false;
+    }
+    MfstAdvance(buf, cur);
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (ch == 34) {
+            MfstAdvance(buf, cur);
+            return true;
+        }
+        if (ch == 10 || ch == 13) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed string literal in `dekker.toml`",
+                "close the string literal with `\"`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        if (ch == 0) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E709",
+                "manifest",
+                startLine,
+                "embedded NUL byte in `dekker.toml` string",
+                "remove NUL bytes from manifest strings",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        if (ch == 92) {
+            MfstAdvance(buf, cur);
+            if (MfstAtEof(cur)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    startLine,
+                    "unclosed escape sequence in `dekker.toml` string",
+                    "complete the escape sequence and close the string with `\"`",
+                );
+
+                MfstCurAddErr(cur);
+                return false;
+            }
+            u8 esc = MfstPeek(buf, cur);
+            MfstAdvance(buf, cur);
+            if (esc == 34) {
+                MfstPushByte(outStr, 34);
+            } else if (esc == 92) {
+                MfstPushByte(outStr, 92);
+            } else if (esc == 110) {
+                MfstPushByte(outStr, 10);
+            } else if (esc == 114) {
+                MfstPushByte(outStr, 13);
+            } else if (esc == 116) {
+                MfstPushByte(outStr, 9);
+            } else {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    startLine,
+                    "invalid escape sequence in `dekker.toml` string",
+                    "use valid TOML string escapes (`\\\"`, `\\\\`, `\\n`, `\\r`, `\\t`)",
+                );
+
+                MfstCurAddErr(cur);
+                return false;
+            }
+        } else {
+            MfstPushByte(outStr, ch);
+            MfstAdvance(buf, cur);
+        }
+    }
+    MfstEmitErr(
+        diags,
+        text,
+        "DK-E711",
+        "manifest",
+        startLine,
+        "unclosed string literal at EOF in `dekker.toml`",
+        "close the string literal with `\"`",
+    );
+
+    MfstCurAddErr(cur);
+    return false;
+}
+
+bool MfstParseKeyToken(in Arena buf, MfstCursor cur, Arena outKey, Diagnostics diags, Text text) {
+    outKey.Reset();
+    MfstSkipHoriz(buf, cur);
+    if (MfstAtEof(cur)) {
+        return false;
+    }
+    if (MfstPeek(buf, cur) == 34) {
+        return MfstParseQuotedStr(buf, cur, outKey, diags, text);
+    }
+    while (!MfstAtEof(cur) && MfstIsBareKeyChar(MfstPeek(buf, cur))) {
+        MfstPushByte(outKey, MfstPeek(buf, cur));
+        MfstAdvance(buf, cur);
+    }
+    return outKey.UsedBytes > 0;
+}
+
+bool MfstParseStrictBool(in Arena buf, MfstCursor cur, Diagnostics diags, Text text, Arena outTag) {
+    outTag.Reset();
+    MfstSkipHoriz(buf, cur);
+    u32 line = MfstCurLine(cur);
+    using var raw = Arena.Scratch(4.KB);
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (MfstIsAnySpace(ch) || ch == 35 || ch == 44 || ch == 125 || ch == 93) {
+            break;
+        }
+        MfstPushByte(raw, ch);
+        MfstAdvance(buf, cur);
+    }
+    str s = raw.AsStr();
+    if (StrEq(s, "true")) {
+        MfstPushByte(outTag, 1);
+        return true;
+    }
+    if (StrEq(s, "false")) {
+        MfstPushByte(outTag, 0);
+        return true;
+    }
+    MfstEmitErr(
+        diags,
+        text,
+        "DK-E709",
+        "manifest",
+        line,
+        "invalid boolean value in `dekker.toml` `[policy]` (expected `true` or `false`)",
+        "set boolean policy keys to lowercase `true` or `false`",
+    );
+
+    MfstCurAddErr(cur);
+    return false;
+}
+
+u64 MfstParseStrictU64(
+    in Arena buf,
+    MfstCursor cur,
+    bool fitU32,
+    Diagnostics diags,
+    Text text,
+    Arena outOk,
+) {
+    outOk.Reset();
+    MfstSkipHoriz(buf, cur);
+    u32 line = MfstCurLine(cur);
+    using var raw = Arena.Scratch(4.KB);
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (MfstIsAnySpace(ch) || ch == 35 || ch == 44 || ch == 125 || ch == 93) {
+            break;
+        }
+        MfstPushByte(raw, ch);
+        MfstAdvance(buf, cur);
+    }
+    str s = raw.AsStr();
+    u32 len = StrLen(s);
+    if (len == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            line,
+            "missing integer value in `dekker.toml` `[policy]`",
+            "provide a non-negative integer value",
+        );
+
+        MfstCurAddErr(cur);
+        return 0;
+    }
+    u64 acc = 0;
+    u32 digits = 0;
+    bool prevUnderscore = false;
+    bool valid = true;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch == 95) {
+            if (digits == 0 || prevUnderscore || AddU32(i, 1) == len) {
+                valid = false;
+                break;
+            }
+            prevUnderscore = true;
+        } else if (MfstIsAsciiDigit(ch)) {
+            u64 d = SubU32(ch.ProvenTo<u32>(), 48).ProvenTo<u64>();
+            if (acc > (u64.MaxValue - d) / 10) {
+                valid = false;
+                break;
+            }
+            acc = acc * 10 + d;
+            digits = AddU32(digits, 1);
+            prevUnderscore = false;
+        } else {
+            valid = false;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    if (valid && fitU32 && acc > u32.MaxValue.ProvenTo<u64>()) {
+        valid = false;
+    }
+    if (!valid || digits == 0) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            line,
+            "invalid integer value in `dekker.toml` `[policy]`",
+            "use a non-negative decimal integer literal",
+        );
+
+        MfstCurAddErr(cur);
+        return 0;
+    }
+    MfstPushByte(outOk, 1);
+    return acc;
+}
+
+// Array mode: 0 = module paths -> mods, 1 = capabilities -> csvBuf, 2 = raw strings -> csvBuf
+bool MfstParseStrArray(
+    in Arena buf,
+    MfstCursor cur,
+    u32 mode,
+    MfstModules mods,
+    Arena csvBuf,
+    Diagnostics diags,
+    Text text,
+) {
+    MfstSkipHoriz(buf, cur);
+    u32 startLine = MfstCurLine(cur);
+    if (MfstAtEof(cur) || MfstPeek(buf, cur) != 91) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            startLine,
+            "expected `[` starting string array in `dekker.toml`",
+            "format list values as `[\"item1\", \"item2\"]`",
+        );
+
+        MfstCurAddErr(cur);
+        return false;
+    }
+    MfstAdvance(buf, cur);
+    using var itemBuf = Arena.Scratch(4.KB);
+    using var cleanCap = Arena.Scratch(4.KB);
+    bool expectElem = false;
+    while (true) {
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `[` array in `dekker.toml`",
+                "close the array with `]`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        u8 ch = MfstPeek(buf, cur);
+        if (ch == 93) {
 pub u32 MfstParseManifest(
     in Arena tomlBuf,
     MfstPackage pkg,
