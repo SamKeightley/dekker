@@ -4558,6 +4558,386 @@ bool SspcCallMatchesFn(
     TextId targetImplTy,
     TextId curImplTy,
 ) {
+    if (!exprs.TryGetAt(calleeExprIdx, out var ce)) {
+        return false;
+    }
+    if (targetImplTy == 0) {
+        return ce.Tag == ExprsTag.Ident && ce.Sym == targetName;
+    }
+    if (ce.Tag != ExprsTag.Field || ce.FieldName != targetName) {
+        return false;
+    }
+    if (!exprs.TryGetAt(ce.BaseExpr, out var be)) {
+        return false;
+    }
+    if (be.Tag != ExprsTag.Ident) {
+        return false;
+    }
+    if (be.Sym == targetImplTy) {
+        return true;
+    }
+    if (StrEq(text.Get(be.Sym), "self") && curImplTy == targetImplTy) {
+        return true;
+    }
+    u32 i = 0;
+    while (i < localTyLen && i < localTys.LiveCount) {
+        if (localTys.TryGetAt(i, out var lt)) {
+            if (lt.VarName == be.Sym && lt.TyName == targetImplTy) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 keepD = decls.LiveCount;
+    if (keepD == u32.MaxValue) {
+        return false;
+    }
+    return false;
+}
+
+// Evaluates a requires predicate directly against constant call arguments (exact integer + dyadic float)
+// Returns: 1 if definitely true, 0 if false or non-constant
+u32 SspcEvalReqConstExpr(
+    in Exprs exprs,
+    in ArgLinks args,
+    in Params params,
+    in Text text,
+    u32 calleeParamFirst,
+    u32 callArgFirst,
+    u32 reqExprIdx,
+    u32 depth,
+) {
+    if (reqExprIdx == u32.MaxValue || depth >= 32) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(reqExprIdx, out var e)) {
+        return 0;
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        if (e.BoolVal != 0) {
+            return 1;
+        }
+        return 0;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        if (e.OpKind == TokenKind.AndAnd) {
+            u32 lv = SspcEvalReqConstExpr(
+                exprs,
+                args,
+                params,
+                text,
+                calleeParamFirst,
+                callArgFirst,
+                e.LhsExpr,
+                AddU32(depth, 1),
+            );
+
+            if (lv == 0) {
+                return 0;
+            }
+            return SspcEvalReqConstExpr(
+                exprs,
+                args,
+                params,
+                text,
+                calleeParamFirst,
+                callArgFirst,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+        }
+
+        if (e.OpKind == TokenKind.OrOr) {
+            u32 lv = SspcEvalReqConstExpr(
+                exprs,
+                args,
+                params,
+                text,
+                calleeParamFirst,
+                callArgFirst,
+                e.LhsExpr,
+                AddU32(depth, 1),
+            );
+
+            if (lv == 1) {
+                return 1;
+            }
+            return SspcEvalReqConstExpr(
+                exprs,
+                args,
+                params,
+                text,
+                calleeParamFirst,
+                callArgFirst,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+        }
+
+        bool isCmp = e.OpKind == TokenKind.EqEq || e.OpKind == TokenKind.NotEq || e.OpKind == TokenKind.LAngle || e.OpKind == TokenKind.Le || e.OpKind == TokenKind.RAngle || e.OpKind == TokenKind.Ge;
+        if (isCmp) {
+            SspcDyadic lVal = SspcEvalReqConstScalar(
+                exprs,
+                args,
+                params,
+                text,
+                calleeParamFirst,
+                callArgFirst,
+                e.LhsExpr,
+                AddU32(depth, 1),
+            );
+
+            SspcDyadic rVal = SspcEvalReqConstScalar(
+                exprs,
+                args,
+                params,
+                text,
+                calleeParamFirst,
+                callArgFirst,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+
+            if (lVal.Valid == 0 || rVal.Valid == 0) {
+                return 0;
+            }
+            i32 c = SspcDyCmp(lVal, rVal);
+            if (e.OpKind == TokenKind.EqEq && c == 0) {
+                return 1;
+            }
+            if (e.OpKind == TokenKind.NotEq && c != 0) {
+                return 1;
+            }
+            if (e.OpKind == TokenKind.LAngle && c < 0) {
+                return 1;
+            }
+            if (e.OpKind == TokenKind.Le && c <= 0) {
+                return 1;
+            }
+            if (e.OpKind == TokenKind.RAngle && c > 0) {
+                return 1;
+            }
+            if (e.OpKind == TokenKind.Ge && c >= 0) {
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+SspcDyadic SspcEvalReqConstScalar(
+    in Exprs exprs,
+    in ArgLinks args,
+    in Params params,
+    in Text text,
+    u32 calleeParamFirst,
+    u32 callArgFirst,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 32) {
+        return SspcDyInvalid();
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return SspcDyInvalid();
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        u64 v = AstParseU64Lit(text.Get(e.Raw));
+
+        // Exact for values <= 2^53
+        if (v <= 9_007_199_254_740_992) {
+            return SspcDyFromU64(v, 0);
+        }
+        return SspcDyInvalid();
+    }
+    if (e.Tag == ExprsTag.FloatLit) {
+        SspcErrInterval iv = SspcParseFloatLitInterval(text.Get(e.Raw), 1);
+        if (iv.Valid == 1 && SspcDyCmp(iv.Lo, iv.Hi) == 0) {
+            return iv.Lo;
+        }
+        return SspcDyInvalid();
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        return SspcDyNeg(SspcEvalReqConstScalar(exprs, args, params, text, calleeParamFirst, callArgFirst, e.RhsExpr, AddU32(depth, 1)));
+    }
+
+    if (e.Tag == ExprsTag.Ident) {
+        u32 pCur = calleeParamFirst;
+        u32 aCur = callArgFirst;
+        u32 guard = 0;
+        while (pCur != u32.MaxValue && aCur != u32.MaxValue && guard < 64) {
+            if (!params.TryGetAt(pCur, out var pr)) {
+                break;
+            }
+            if (!args.TryGetAt(aCur, out var al)) {
+                break;
+            }
+            if (pr.Name == e.Sym) {
+                return SspcConstContractDyadic(exprs, text, al.ExprSlot, 0);
+            }
+            pCur = pr.NextParam;
+            aCur = al.NextArg;
+            guard = AddU32(guard, 1);
+        }
+    }
+    return SspcDyInvalid();
+}
+
+void SspcPushReqWork(SspcReqWork rw, u32 topLen, u32 kind, u32 nodeIdx) {
+    if (topLen >= 4_096) {
+        return;
+    }
+    if (topLen < rw.LiveCount) {
+        if (rw.TryGetAt(topLen, out var item)) {
+            item.Kind = kind;
+            item.NodeIdx = nodeIdx;
+        }
+    } else if (rw.LiveCount < 4_096) {
+        var id = rw.Spawn();
+        if (rw.TryGet(id, out var nw)) {
+            nw.Kind = kind;
+            nw.NodeIdx = nodeIdx;
+        }
+    }
+}
+
+void SspcAddLocalTy(SspcReqLocalTys localTys, u32 curLen, TextId varName, TextId tyName) {
+    if (curLen >= 256 || varName == 0 || tyName == 0) {
+        return;
+    }
+    if (curLen < localTys.LiveCount) {
+        if (localTys.TryGetAt(curLen, out var lt)) {
+            lt.VarName = varName;
+            lt.TyName = tyName;
+        }
+    } else if (localTys.LiveCount < 256) {
+        var id = localTys.Spawn();
+        if (localTys.TryGet(id, out var nlt)) {
+            nlt.VarName = varName;
+            nlt.TyName = tyName;
+        }
+    }
+}
+
+SspcCallCount SspcCountAstCallSitesForFn(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    in SspcReqFnInfo fnInfos,
+    SspcReqWork rw,
+    SspcReqLocalTys localTys,
+    u32 targetDeclIdx,
+    u32 reqExprIdx,
+) {
+    u32 totalSites = 0;
+    u32 escaped = 0;
+    u32 constSatCount = 0;
+    u32 hasWfConstCaller = 0;
+
+    TextId targetName = 0;
+    TextId targetImplTy = 0;
+    u32 targetParamFirst = u32.MaxValue;
+    if (decls.TryGetAt(targetDeclIdx, out var td)) {
+        targetName = td.Name;
+        targetImplTy = td.ImplTarget;
+        targetParamFirst = td.ParamFirst;
+    }
+    if (targetName == 0) {
+        return SspcCallCount {
+            TotalSites = 0,
+            Escaped = 0,
+            ConstSatisfied = 0,
+            HasWellFoundedConstCaller = 0,
+        };
+    }
+
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        u32 bodyFirst = u32.MaxValue;
+        TextId curImplTy = 0;
+        u32 pFirst = u32.MaxValue;
+        bool isCallerWellFounded = true;
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && (d.DeclFlags & 2) == 0 && d.IsTodo == 0) {
+                bodyFirst = d.BodyFirst;
+                curImplTy = d.ImplTarget;
+                pFirst = d.ParamFirst;
+
+                // Check if caller di is currently well-founded
+                u32 fi = 0;
+                while (fi < fnInfos.LiveCount) {
+                    if (fnInfos.TryGetAt(fi, out var fInfo)) {
+                        if (fInfo.DeclSlot == di) {
+                            if (fInfo.HasUnprovenReq == 1 || fInfo.HasFailedVc == 1) {
+                                isCallerWellFounded = false;
+                            }
+                            break;
+                        }
+                    }
+                    fi = AddU32(fi, 1);
+                }
+            } else if (d.Tag == DeclsTag.PipelineDecl || d.Tag == DeclsTag.VerifyDecl) {
+                bodyFirst = d.BodyFirst;
+                pFirst = d.ParamFirst;
+            }
+        }
+        if (bodyFirst == u32.MaxValue) {
+            di = AddU32(di, 1);
+            continue;
+        }
+
+        // Seed caller param types for method-call receiver matching
+        u32 ltLen = 0;
+        u32 pCur = pFirst;
+        u32 pGuard = 0;
+        while (pCur != u32.MaxValue && pGuard < 64) {
+            if (!params.TryGetAt(pCur, out var pr)) {
+                break;
+            }
+            SmtcAliasUnwrap uw = SmtcUnwrapAliasType(
+                decls,
+                typeNodes,
+                text,
+                pr.TypeName,
+                pr.TypeSlot,
+            );
+
+            SspcAddLocalTy(localTys, ltLen, pr.Name, uw.BaseTypeName);
+            if (ltLen < 256) {
+                ltLen = AddU32(ltLen, 1);
+            }
+            pCur = pr.NextParam;
+            pGuard = AddU32(pGuard, 1);
+        }
+
+        u32 top = 0;
+        SspcPushReqWork(rw, top, 0, bodyFirst);
+        top = 1;
+        u32 steps = 0;
+        while (top > 0 && steps < 65_536) {
+            top = SubU32(top, 1);
+            steps = AddU32(steps, 1);
+            u32 wKind = 0;
+            u32 wNode = u32.MaxValue;
+            if (rw.TryGetAt(top, out var w)) {
+                wKind = w.Kind;
+                wNode = w.NodeIdx;
+            }
+            if (wKind == 0) {
+                if (wNode == u32.MaxValue) {
+                    continue;
+                }
+                if (!stmts.TryGetAt(wNode, out var s)) {
+                    continue;
+                }
+                if (s.NextStmt != u32.MaxValue && top < 4_095) {
+                    SspcPushReqWork(rw, top, 0, s.NextStmt);
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
