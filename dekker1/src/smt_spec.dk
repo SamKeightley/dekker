@@ -11778,6 +11778,86 @@ pub void SspcVerifyClaimsAndEquiv(
                                     && fp.IsTodo == 1
                                 ) {
                                     unkStatus = 3;
+                                    break;
+                                }
+                            }
+                            fiChk = AddU32(fiChk, 1);
+                        }
+
+                        using var smtBuf = Arena.Scratch(1.KB);
+                        using var cexBuf = Arena.Scratch(512);
+                        SmtcPushStr(smtBuf, "; Dekker Claim: ");
+                        SspcPushSanitizedComment(smtBuf, descStr);
+                        SmtcPushStr(smtBuf, "\n; verify ");
+                        SspcPushSanitizedComment(smtBuf, vKind);
+                        SmtcPushByte(smtBuf, 40);
+                        SspcPushSanitizedComment(smtBuf, vArgs);
+                        SmtcPushStr(
+                            smtBuf,
+                            ")\n(set-logic QF_UF)\n(declare-const unknown_claim_holds Bool)\n(assert (= unknown_claim_holds false))\n(assert (not unknown_claim_holds))\n(check-sat)\n",
+                        );
+
+                        if (unkStatus == 2) {
+                            SmtcPushStr(cexBuf, "unknown verify kind `");
+                            SmtcPushStr(cexBuf, vKind);
+                            SmtcPushStr(cexBuf, "` is not a recognized proof obligation");
+                        }
+                        TextId unkSubj = nsSym;
+                        if (unkSubj == 0) {
+                            unkSubj = text.Intern("module");
+                        }
+                        SspcAddDirectObligation(
+                            smtBuf,
+                            unkSubj,
+                            "claim_unknown",
+                            descStr,
+                            unkStatus,
+                            cexBuf.AsStr(),
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            di,
+                            u32.MaxValue,
+                            text,
+                            obs,
+                        );
+                    }
+
+                    curV = v.NextMember;
+                    vGuard = AddU32(vGuard, 1);
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // 2. Clean `.bck` VerifyDecl & CheckStmt blocks
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d2)) {
+            if (d2.Tag == DeclsTag.VerifyDecl) {
+                SspcVerifyBckDecl(
+                    di,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                );
+            }
+        }
+
+        di = AddU32(di, 1);
+    }
+}
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
@@ -11820,12 +11900,7 @@ pub SmtcBudgetRes SspcVerifyBudgets(
         && exprs.LiveCount == 0
         && attrs.LiveCount == 0
     ) {
-        if (
-            typeNodes.LiveCount == 0
-            && obs.LiveCount == 0
-            && scratchModel.LiveCount == 0
-            && nsSym == 0
-        ) {
+        if (typeNodes.LiveCount == 0 && obs.LiveCount == 0 && scratchModel.LiveCount == 0 && nsSym == 0) {
             TextId k = text.Intern("");
             if (k == 0) {
                 return SmtcBudgetRes {
@@ -11991,3 +12066,4 @@ pub void SspcVerifyClaimsAndEquiv(
         }
     }
 }
+
