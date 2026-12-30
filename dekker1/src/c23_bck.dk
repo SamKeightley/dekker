@@ -3430,6 +3430,386 @@ void C23bScanExprCompositesDepth(
                 comps,
                 text,
                 e.RhsExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.Unary: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.RhsExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.TryOp: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.InnerExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.MoveExpr: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.InnerExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.Field: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.BaseExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.OptField: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.BaseExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.MorphExpr: {
+            C23bScanExprCompositesDepth(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                comps,
+                text,
+                e.BaseExpr,
+                encErrTy,
+                AddU32(depth, 1),
+            );
+
+            u32 mCur = e.ArgFirst;
+            u32 mGuard = 0;
+            while (mCur != u32.MaxValue && mGuard < 128) {
+                if (!args.TryGetAt(mCur, out var al)) {
+                    break;
+                }
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    al.ExprSlot,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                mCur = al.NextArg;
+                mGuard = AddU32(mGuard, 1);
+            }
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void C23bScanStmtListCompositesDepth(
+    in Decls decls,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    C23bComposites comps,
+    Text text,
+    u32 firstStmt,
+    u32 encErrTy,
+    u32 depth,
+) {
+    if (depth >= 24) {
+        return;
+    }
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 4096) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                if (s.TypeSlot != u32.MaxValue || s.VarType != 0) {
+                    u32 vTy = C23bResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        schemas,
+                        variants,
+                        consts,
+                        capSub,
+                        types,
+                        text,
+                        s.TypeSlot,
+                        s.VarType,
+                    );
+
+                    C23bVisitCompositeType(schemas, variants, types, comps, text, vTy);
+                }
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.InitExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.Assign: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.TargetExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ValueExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.ExprStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ExprSlot,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.ReturnStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ValueExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.FailStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ValueExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.CheckStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ExprSlot,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.IfStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.CondExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ThenFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ElseFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.WhenStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
