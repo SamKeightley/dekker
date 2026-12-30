@@ -1,21 +1,28 @@
 //! Deterministic static memory estimates for a module.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
-use dekker_dir::DirModule;
-use dekker_front::ast::{Expr, ExprId, FnBody, Module, Stmt, StmtId, TypeRef};
+use dekker_dir::refinement::unwrap_alias_type_ref;
+use dekker_dir::{DirModule, DirRegion};
+use dekker_front::ast::{Expr, ExprId, FnBody, Module, Stmt, StmtId, SyntaxStyle, TypeRef};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryBudgetReport {
     pub peak_stack_bytes: u64,
     pub peak_stack_fn: Option<String>,
     pub max_stack_limit: Option<u32>,
+    pub max_memory_limit: Option<u64>,
     pub has_recursion: bool,
     pub recursive_functions: Vec<String>,
     pub total_region_bytes: u64,
     pub total_scratch_arena_bytes: u64,
+    pub peak_scratch_arena_bytes: u64,
+    pub total_channel_vm_bytes: u64,
     pub overlay_saved_bytes: u64,
     pub total_memory_bytes: u64,
+    pub unbounded_resizable_regions: Vec<String>,
+    pub unbounded_scratch_sites: Vec<String>,
 }
 
 pub fn compute_memory_budget(module: &Module, dir: &DirModule) -> MemoryBudgetReport {
@@ -23,10 +30,288 @@ pub fn compute_memory_budget(module: &Module, dir: &DirModule) -> MemoryBudgetRe
     analyze(module, dir).report
 }
 
+fn build_stack_budget_smt2(chain: &[String], frames: &BTreeMap<String, u64>, limit: u32) -> String {
+    let mut smt2 = String::from(
+        "; Dekker VC: Static worst-case stack budget proof (`MaxStackBytes`)\n(set-logic QF_LIA)\n",
+    );
+    let _ = writeln!(smt2, "(declare-const max_stack Int)");
+    let _ = writeln!(smt2, "(assert (= max_stack {limit}))");
+    if chain.is_empty() {
+        smt2.push_str("(declare-const frame_0 Int)\n");
+        smt2.push_str("(assert (= frame_0 0))\n");
+        smt2.push_str("(assert (> frame_0 max_stack))\n(check-sat)\n");
+        return smt2;
+    }
+    let mut vars = Vec::with_capacity(chain.len());
+    for (idx, name) in chain.iter().enumerate() {
+        let size = frames.get(name).copied().unwrap_or(0);
+        let var = format!("frame_{idx}");
+        let _ = writeln!(smt2, "; frame `{name}` = {size} bytes");
+        let _ = writeln!(smt2, "(declare-const {var} Int)");
+        let _ = writeln!(smt2, "(assert (= {var} {size}))");
+        vars.push(var);
+    }
+    let sum_expr = if vars.len() == 1 {
+        vars[0].clone()
+    } else {
+        format!("(+ {})", vars.join(" "))
+    };
+    let _ = writeln!(smt2, "(assert (> {sum_expr} max_stack))");
+    smt2.push_str("(check-sat)\n");
+    smt2
+}
+
+fn build_memory_budget_smt2(
+    peak_stack: u64,
+    region_bytes: u64,
+    overlay_saved: u64,
+    peak_scratch: u64,
+    channel_bytes: u64,
+    limit: u64,
+) -> String {
+    let mut smt2 = String::from(
+        "; Dekker VC: Static WCMC memory budget proof (`MaxMemoryBytes`)\n(set-logic QF_LIA)\n",
+    );
+    smt2.push_str("(declare-const peak_stack Int)\n");
+    smt2.push_str("(declare-const region_bytes Int)\n");
+    smt2.push_str("(declare-const overlay_saved Int)\n");
+    smt2.push_str("(declare-const peak_scratch Int)\n");
+    smt2.push_str("(declare-const channel_bytes Int)\n");
+    smt2.push_str("(declare-const max_mem Int)\n");
+    let _ = writeln!(smt2, "(assert (= peak_stack {peak_stack}))");
+    let _ = writeln!(smt2, "(assert (= region_bytes {region_bytes}))");
+    let _ = writeln!(smt2, "(assert (= overlay_saved {overlay_saved}))");
+    let _ = writeln!(smt2, "(assert (= peak_scratch {peak_scratch}))");
+    let _ = writeln!(smt2, "(assert (= channel_bytes {channel_bytes}))");
+    let _ = writeln!(smt2, "(assert (= max_mem {limit}))");
+    smt2.push_str(
+        "(assert (> (- (+ peak_stack region_bytes peak_scratch channel_bytes) overlay_saved) max_mem))\n",
+    );
+    smt2.push_str("(check-sat)\n");
+    smt2
+}
+
+pub(crate) fn verify_memory_budgets(
+    module: &Module,
+    dir: &DirModule,
+    solver: crate::SolverCtx<'_>,
+    mode: crate::VerifyMode,
+    obligations: &mut Vec<crate::ProofObligation>,
+) {
+    if dir.policy.max_stack_bytes.is_none() && dir.policy.max_memory_bytes.is_none() {
+        return;
+    }
+    let analysis = analyze(module, dir);
+
+    if let Some(limit) = dir.policy.max_stack_bytes {
+        let (bytes, chain) = if analysis.report.has_recursion {
+            analysis
+                .frames
+                .iter()
+                .max_by_key(|(_, size)| *size)
+                .map_or((0, Vec::new()), |(name, size)| (*size, vec![name.clone()]))
+        } else {
+            (
+                analysis.report.peak_stack_bytes,
+                analysis.peak_chain.clone(),
+            )
+        };
+        let smt2 = build_stack_budget_smt2(&chain, &analysis.frames, limit);
+        let description = format!(
+            "{}: {} bytes (MaxStackBytes = {}){}",
+            if analysis.report.has_recursion {
+                "largest individual frame"
+            } else {
+                "call chain"
+            },
+            bytes,
+            limit,
+            if chain.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", chain.join(" -> "))
+            }
+        );
+        let fail_msg = format!(
+            "stack budget exceeded: {} bytes > MaxStackBytes = {}{}",
+            bytes,
+            limit,
+            if chain.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", chain.join(" -> "))
+            }
+        );
+        let (raw_status, solver_name, cex) =
+            crate::solve_or_builtin(&smt2, bytes <= u64::from(limit), solver, || fail_msg);
+        let status = if mode == crate::VerifyMode::Dev
+            && raw_status == crate::ProofStatus::Failed
+            && solver.mode != crate::SolverMode::Z3Missing
+            && solver.max_solver_ms != Some(0)
+        {
+            crate::ProofStatus::CheckedTrap
+        } else {
+            raw_status
+        };
+        crate::push_obligation(
+            obligations,
+            chain
+                .first()
+                .cloned()
+                .unwrap_or_else(|| module.namespace.clone()),
+            "stack_budget".to_string(),
+            description,
+            smt2,
+            status,
+            solver_name,
+            cex,
+        );
+    }
+
+    if let Some(limit) = dir.policy.max_memory_bytes {
+        let subject = if module.namespace.is_empty() {
+            "module".to_string()
+        } else {
+            module.namespace.clone()
+        };
+        if analysis.report.has_recursion
+            || !analysis.report.unbounded_resizable_regions.is_empty()
+            || !analysis.report.unbounded_scratch_sites.is_empty()
+        {
+            let smt2 = "; Dekker VC: Static WCMC memory budget fail-closed check (`MaxMemoryBytes`)\n(set-logic QF_LIA)\n(declare-const unbounded_memory Bool)\n(assert unbounded_memory)\n(check-sat)\n".to_string();
+            let mut reasons = Vec::new();
+            if analysis.report.has_recursion {
+                reasons.push(format!(
+                    "recursive functions [{}]",
+                    analysis.report.recursive_functions.join(", ")
+                ));
+            }
+            if !analysis.report.unbounded_resizable_regions.is_empty() {
+                reasons.push(format!(
+                    "unbounded [Resizable] regions [{}]",
+                    analysis.report.unbounded_resizable_regions.join(", ")
+                ));
+            }
+            if !analysis.report.unbounded_scratch_sites.is_empty() {
+                reasons.push(format!(
+                    "unbounded Arena.Scratch allocations in [{}]",
+                    analysis.report.unbounded_scratch_sites.join(", ")
+                ));
+            }
+            let reason = format!(
+                "WCMC memory budget failed closed (MaxMemoryBytes = {limit}): {} prevent a finite static upper bound",
+                reasons.join(" and ")
+            );
+            let (raw_status, solver_name, raw_cex) =
+                crate::solve_or_builtin(&smt2, false, solver, || reason.clone());
+            // Fail-closed invariant: recursion, unbounded `[Resizable]`, or dynamic `Arena.Scratch` can never prove `MaxMemoryBytes`.
+            let enforced = if raw_status == crate::ProofStatus::Proven {
+                crate::ProofStatus::Failed
+            } else {
+                raw_status
+            };
+            let status = if mode == crate::VerifyMode::Dev
+                && enforced == crate::ProofStatus::Failed
+                && solver.mode != crate::SolverMode::Z3Missing
+                && solver.max_solver_ms != Some(0)
+            {
+                crate::ProofStatus::CheckedTrap
+            } else {
+                enforced
+            };
+            let cex = match raw_cex {
+                Some(existing)
+                    if existing.contains("WCMC memory budget failed closed")
+                        || solver.mode == crate::SolverMode::Z3Missing
+                        || solver.max_solver_ms == Some(0) =>
+                {
+                    Some(existing)
+                }
+                Some(existing) => Some(format!("{reason}; {existing}")),
+                None => Some(reason.clone()),
+            };
+            crate::push_obligation(
+                obligations,
+                subject,
+                "memory_budget".to_string(),
+                reason,
+                smt2,
+                status,
+                solver_name,
+                cex,
+            );
+        } else {
+            let peak_stack = analysis.report.peak_stack_bytes;
+            let region_bytes = analysis.wcmc_region_bytes;
+            let overlay_saved = analysis.report.overlay_saved_bytes.min(region_bytes);
+            let peak_scratch = analysis.report.peak_scratch_arena_bytes;
+            let channel_bytes = analysis.report.total_channel_vm_bytes;
+            let wcmc_bytes = peak_stack
+                .saturating_add(region_bytes.saturating_sub(overlay_saved))
+                .saturating_add(peak_scratch)
+                .saturating_add(channel_bytes);
+            let smt2 = build_memory_budget_smt2(
+                peak_stack,
+                region_bytes,
+                overlay_saved,
+                peak_scratch,
+                channel_bytes,
+                limit,
+            );
+            let breakdown = format!(
+                "stack={peak_stack}, regions={region_bytes}, overlay_saved={overlay_saved}, scratch={peak_scratch}, channels={channel_bytes}, total={wcmc_bytes} > MaxMemoryBytes={limit}"
+            );
+            let description = format!(
+                "WCMC static memory: {wcmc_bytes} bytes (MaxMemoryBytes = {limit}) [stack={peak_stack}, regions={region_bytes}, overlay_saved={overlay_saved}, scratch={peak_scratch}, channels={channel_bytes}]"
+            );
+            let (raw_status, solver_name, raw_cex) =
+                crate::solve_or_builtin(&smt2, wcmc_bytes <= limit, solver, || breakdown.clone());
+            let status = if mode == crate::VerifyMode::Dev
+                && raw_status == crate::ProofStatus::Failed
+                && solver.mode != crate::SolverMode::Z3Missing
+                && solver.max_solver_ms != Some(0)
+            {
+                crate::ProofStatus::CheckedTrap
+            } else {
+                raw_status
+            };
+            let cex = if matches!(
+                status,
+                crate::ProofStatus::Failed | crate::ProofStatus::CheckedTrap
+            ) {
+                match raw_cex {
+                    Some(existing)
+                        if existing.contains("MaxMemoryBytes=")
+                            || solver.mode == crate::SolverMode::Z3Missing
+                            || solver.max_solver_ms == Some(0) =>
+                    {
+                        Some(existing)
+                    }
+                    Some(existing) => Some(format!("{breakdown}; {existing}")),
+                    None => Some(breakdown),
+                }
+            } else {
+                raw_cex
+            };
+            crate::push_obligation(
+                obligations,
+                subject,
+                "memory_budget".to_string(),
+                description,
+                smt2,
+                status,
+                solver_name,
+                cex,
+            );
+        }
+    }
+}
+
 pub(crate) struct Analysis {
     pub report: MemoryBudgetReport,
     pub peak_chain: Vec<String>,
     pub frames: BTreeMap<String, u64>,
+    pub wcmc_region_bytes: u64,
 }
 
 fn align(value: u64, alignment: u64) -> u64 {
@@ -49,12 +334,12 @@ fn type_size(
     visiting: &mut BTreeSet<String>,
 ) -> u64 {
     let base = match ty.name.as_str() {
-        "void" => 0,
-        "bool" | "i8" | "u8" => 1,
+        "void" | "unit" => 0,
+        "bool" | "i8" | "u8" | "byte" => 1,
         "i16" | "u16" => 2,
         "i32" | "u32" | "f32" | "Id" | "ProvenId" | "TextId" => 4,
-        "i64" | "u64" | "f64" | "SliceRange" => 8,
-        "ChunkRange" => 16,
+        "i64" | "u64" | "f64" | "usize" | "isize" | "Link" | "SliceRange" => 8,
+        "Text" | "Slice" | "ChunkRange" => 16,
         "SliceBuilder" => 24,
         "Channel" => 320,
         "ChunkPool" => dekker_dir::DK_REGION_STRUCT_BYTES.saturating_add(8),
@@ -91,15 +376,19 @@ fn size_of(ty: &TypeRef, module: &Module, dir: &DirModule) -> u64 {
     type_size(ty, module, dir, &mut BTreeSet::new())
 }
 
-fn scratch_bytes(module: &Module, id: ExprId) -> Option<u64> {
+fn scratch_bytes_with_env(
+    module: &Module,
+    const_env: &BTreeMap<String, dekker_dir::comptime::ConstValue>,
+    id: ExprId,
+) -> Option<u64> {
     let arena = &module.arena;
     match arena.expr(id) {
-        Expr::Grouped(inner) => scratch_bytes(module, *inner),
+        Expr::Grouped(inner) => scratch_bytes_with_env(module, const_env, *inner),
         Expr::IntLit(raw) => {
             let raw = raw.replace('_', "");
-            if let Some(hex) = raw.strip_prefix("0x") {
+            if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
                 u64::from_str_radix(hex, 16).ok()
-            } else if let Some(binary) = raw.strip_prefix("0b") {
+            } else if let Some(binary) = raw.strip_prefix("0b").or_else(|| raw.strip_prefix("0B")) {
                 u64::from_str_radix(binary, 2).ok()
             } else {
                 raw.parse().ok()
@@ -111,10 +400,32 @@ fn scratch_bytes(module: &Module, id: ExprId) -> Option<u64> {
                 "MB" => 1024 * 1024,
                 _ => return None,
             };
-            Some(scratch_bytes(module, *base)?.saturating_mul(multiplier))
+            Some(scratch_bytes_with_env(module, const_env, *base)?.saturating_mul(multiplier))
         }
-        _ => None,
+        _ => {
+            if let Ok(dekker_dir::comptime::ConstValue::Int(val)) =
+                dekker_dir::comptime::evaluate_expr(module, id, const_env)
+            {
+                return u64::try_from(val).ok();
+            }
+            if let Expr::Binary { op, lhs, rhs } = arena.expr(id) {
+                let l = scratch_bytes_with_env(module, const_env, *lhs)?;
+                let r = scratch_bytes_with_env(module, const_env, *rhs)?;
+                return match op {
+                    dekker_front::ast::BinaryOp::Add => l.checked_add(r),
+                    dekker_front::ast::BinaryOp::Sub => l.checked_sub(r),
+                    dekker_front::ast::BinaryOp::Mul => l.checked_mul(r),
+                    dekker_front::ast::BinaryOp::Div if r != 0 => Some(l / r),
+                    _ => None,
+                };
+            }
+            None
+        }
     }
+}
+
+fn scratch_bytes_with_dir(module: &Module, dir: &DirModule, id: ExprId) -> Option<u64> {
+    scratch_bytes_with_env(module, &dir.const_values, id)
 }
 
 fn is_scratch(module: &Module, callee: ExprId) -> bool {
