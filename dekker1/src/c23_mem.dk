@@ -7618,6 +7618,262 @@ pub void C23mEmitCrdtMerges(
 
                 C23hEmitLn(outBuf, "            }");
                 C23hEmitLn(outBuf, "            dst->liveness[dk_w] |= (1ULL << dk_b);");
+                C23hEmitLn(
+                    outBuf,
+                    "            if ((dst->liveness[dk_w] | dst->retired[dk_w]) == ~0ULL) {",
+                );
+
+                C23hEmitLn(outBuf, "                uint32_t dk_w1 = dk_w >> 6;");
+                C23hEmitLn(outBuf, "                uint32_t dk_b1 = dk_w & 63u;");
+                C23hEmitLn(outBuf, "                dst->summary_l1[dk_w1] &= ~(1ULL << dk_b1);");
+                C23hEmitLn(outBuf, "                if (dst->summary_l1[dk_w1] == 0ULL) {");
+                C23hEmitLn(
+                    outBuf,
+                    "                    dst->summary_l2[dk_w1 >> 6] &= ~(1ULL << (dk_w1 & 63u));",
+                );
+
+                C23hEmitLn(outBuf, "                }");
+                C23hEmitLn(outBuf, "            }");
+                C23hEmitLn(
+                    outBuf,
+                    "            if (src->generations && dst->generations && src->generations[dk_slot] > dst->generations[dk_slot]) {",
+                );
+
+                C23hEmitLn(
+                    outBuf,
+                    "                dst->generations[dk_slot] = src->generations[dk_slot];",
+                );
+
+                C23hEmitLn(outBuf, "            }");
+                C23hEmitLn(outBuf, "            dst->live_count++;");
+                C23hEmitLn(
+                    outBuf,
+                    "            if (dk_w + 1u > dst->high_water_word) { dst->high_water_word = dk_w + 1u; }",
+                );
+
+                C23mEmitCrdtSlotCopy(rName, cols, text, "            ", outBuf);
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(outBuf, "    }");
+                C23hEmitLn(outBuf, "    dk_region_persist_counts(dst);");
+                C23hEmitLn(outBuf, "}");
+
+                // Alias `dk_crdt_merge_<R>` matching Stage 0 naming
+                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_crdt_merge_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(
+                    outBuf,
+                    "(DkRegion * restrict dst, const DkRegion * restrict src) { dk_",
+                );
+
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "_merge(dst, src); }");
+                C23hEmitLn(outBuf, "");
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+}
+
+// ============================================================================
+// 8. Self-Contained Region & Wire Call Emitter (`C23mEmitRegionCall`)
+// ============================================================================
+C23mVarBind C23mMergeVarBind(C23mVarBind cur, u32 kind, u32 regSlot, TextId regName, u32 isPtr) {
+    if (cur.BindKind == 5) {
+        return cur;
+    }
+    if (cur.BindKind == 0) {
+        return C23mVarBind {
+            BindKind = kind,
+            RegDeclSlot = regSlot,
+            RegName = regName,
+            IsPtr = isPtr,
+        };
+    }
+    if (
+        cur.BindKind == kind
+        && cur.RegDeclSlot == regSlot
+        && cur.RegName == regName
+        && cur.IsPtr == isPtr
+    ) {
+        return cur;
+    }
+    return C23mVarBind { BindKind = 5, RegDeclSlot = u32.MaxValue, RegName = 0, IsPtr = 0 };
+}
+
+C23mVarBind C23mResolveUniqueVar(
+    in Decls decls,
+    in Params params,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId varSym,
+) {
+    var bind = C23mVarBind { BindKind = 0, RegDeclSlot = u32.MaxValue, RegName = 0, IsPtr = 0 };
+    if (varSym == 0) {
+        return bind;
+    }
+
+    // 1. Check Params
+    u32 pIdx = 0;
+    while (pIdx < params.LiveCount) {
+        if (params.TryGetAt(pIdx, out var p)) {
+            if (p.Name == varSym) {
+                str pt = text.Get(p.TypeName);
+                u32 isPtr = 1;
+                if (p.ParamMode == 4) {
+                    isPtr = 0;
+                }
+                u32 rSlot = C23mFindRegionDecl(decls, text, pt);
+                if (rSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(rSlot, out var rd)) {
+                        bind = C23mMergeVarBind(bind, 1, rSlot, rd.Name, isPtr);
+                    }
+                } else if (StrEq(pt, "Arena")) {
+                    bind = C23mMergeVarBind(bind, 2, u32.MaxValue, 0, isPtr);
+                } else if (StrEq(pt, "Span<u8>") || StrEq(pt, "Span<byte>")) {
+                    bind = C23mMergeVarBind(bind, 3, u32.MaxValue, 0, 0);
+                } else if (StrEq(pt, "ReadOnlySpan<u8>") || StrEq(pt, "ReadOnlySpan<byte>")) {
+                    bind = C23mMergeVarBind(bind, 4, u32.MaxValue, 0, 0);
+                } else {
+                    bind = C23mMergeVarBind(bind, 5, u32.MaxValue, 0, 0);
+                }
+            }
+        }
+        pIdx = AddU32(pIdx, 1);
+    }
+
+    // 2. Check VarDecl statements
+    u32 sIdx = 0;
+    while (sIdx < stmts.LiveCount) {
+        if (stmts.TryGetAt(sIdx, out var s)) {
+            if (s.Tag == StmtsTag.VarDecl && s.VarName == varSym) {
+                bool matched = false;
+                if (s.VarType != 0) {
+                    str vt = text.Get(s.VarType);
+                    u32 rSlot2 = C23mFindRegionDecl(decls, text, vt);
+                    if (rSlot2 != u32.MaxValue) {
+                        if (decls.TryGetAt(rSlot2, out var rd2)) {
+                            bind = C23mMergeVarBind(bind, 1, rSlot2, rd2.Name, 0);
+                            matched = true;
+                        }
+                    } else if (StrEq(vt, "Arena")) {
+                        bind = C23mMergeVarBind(bind, 2, u32.MaxValue, 0, 0);
+                        matched = true;
+                    }
+                }
+                if (!matched && s.InitExpr != u32.MaxValue) {
+                    if (exprs.TryGetAt(s.InitExpr, out var ie)) {
+                        if (ie.Tag == ExprsTag.Call && ie.CalleeExpr != u32.MaxValue) {
+                            if (exprs.TryGetAt(ie.CalleeExpr, out var ce)) {
+                                if (ce.Tag == ExprsTag.Field && ce.BaseExpr != u32.MaxValue) {
+                                    str mn = text.Get(ce.FieldName);
+                                    if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                                        if (be.Tag == ExprsTag.Ident) {
+                                            str bn = text.Get(be.Sym);
+                                            if (StrEq(bn, "Arena") && StrEq(mn, "Scratch")) {
+                                                bind = C23mMergeVarBind(
+                                                    bind,
+                                                    2,
+                                                    u32.MaxValue,
+                                                    0,
+                                                    0,
+                                                );
+
+                                                matched = true;
+                                            } else if (
+                                                StrEq(mn, "Init")
+                                                || StrEq(mn, "InitEager")
+                                                || StrEq(mn, "OpenPersistent")
+                                                || StrEq(mn, "OpenShared")
+                                            ) {
+                                                u32 rSlot3 = C23mFindRegionDecl(decls, text, bn);
+                                                if (rSlot3 != u32.MaxValue) {
+                                                    if (decls.TryGetAt(rSlot3, out var rd3)) {
+                                                        bind = C23mMergeVarBind(
+                                                            bind,
+                                                            1,
+                                                            rSlot3,
+                                                            rd3.Name,
+                                                            0,
+                                                        );
+
+                                                        matched = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!matched) {
+                    bind = C23mMergeVarBind(bind, 5, u32.MaxValue, 0, 0);
+                }
+            }
+        }
+        sIdx = AddU32(sIdx, 1);
+    }
+
+    if (typeNodes.LiveCount == u32.MaxValue) {
+        return bind;
+    }
+    return bind;
+}
+
+void C23mEmitVarPtr(str varName, u32 isPtr, Arena outBuf) {
+    if (isPtr == 0) {
+        C23hPushStr(outBuf, "&");
+    }
+    C23hPushStr(outBuf, varName);
+}
+
+u32 C23mArgExprAt(in ArgLinks args, u32 argFirst, u32 wantIdx) {
+    u32 cur = argFirst;
+    u32 k = 0;
+    while (cur != u32.MaxValue && k < 32) {
+        if (!args.TryGetAt(cur, out var al)) {
+            break;
+        }
+        if (k == wantIdx) {
+            return al.ExprSlot;
+        }
+        cur = al.NextArg;
+        k = AddU32(k, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23mIsSimpleScalarExpr(in Exprs exprs, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (
+        e.Tag == ExprsTag.IntLit
+        || e.Tag == ExprsTag.FloatLit
+        || e.Tag == ExprsTag.CharLit
+        || e.Tag == ExprsTag.StrLit
+        || e.Tag == ExprsTag.BoolLit
+    ) {
+        return true;
+    }
+    return e.Tag == ExprsTag.Ident;
+}
+
+void C23mEmitSimpleScalarExpr(
+    in Exprs exprs,
+    in C23hConsts consts,
+    in Text text,
+    u32 exprSlot,
+    Arena outBuf,
+) {
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        C23hPushStr(outBuf, "0");
         return;
     }
 }
