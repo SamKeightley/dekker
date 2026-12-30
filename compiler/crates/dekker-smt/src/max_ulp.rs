@@ -2418,3 +2418,109 @@ fn scale_ulp_ratio(abs_err: f64, unit: f64) -> (i128, i128) {
         (1, 1_i128 << 38)
     }
 }
+
+fn emit_scaled_vc(
+    obligations: &mut Vec<ProofObligation>,
+    subject: &str,
+    limit: u32,
+    cert: CertifiedUlp,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+) {
+    let (num, den) = scale_ulp_ratio(cert.worst_abs_err, cert.worst_unit);
+    let holds = num <= (limit as i128) * den;
+    let detail = if holds {
+        format!(
+            "certified maximum drift {:.3} ULP within `[MaxUlp({limit})]`",
+            cert.worst_ulps_f64
+        )
+    } else {
+        format!(
+            "maximum drift {:.3} ULP exceeds `[MaxUlp({limit})]`",
+            cert.worst_ulps_f64
+        )
+    };
+    let smt2 = format!(
+        "; Dekker MaxUlp VC in `{}`: {}\n(set-logic QF_LIA)\n(declare-const computed_ulp_num Int)\n(declare-const ulp_den Int)\n(declare-const max_ulp_limit Int)\n(assert (= computed_ulp_num {}))\n(assert (= ulp_den {}))\n(assert (= max_ulp_limit {}))\n(assert (> computed_ulp_num (* {} ulp_den)))\n(check-sat)\n",
+        sanitize_smt_comment(subject),
+        sanitize_smt_comment(&detail),
+        num,
+        den,
+        limit,
+        limit
+    );
+    let (raw_status, solver_name, raw_cex) =
+        solve_or_builtin(&smt2, holds, solver, || detail.clone());
+    let (status, cex) = if mode == VerifyMode::Dev
+        && solver.mode != SolverMode::Z3Missing
+        && raw_status != ProofStatus::Proven
+    {
+        (ProofStatus::CheckedTrap, raw_cex)
+    } else {
+        (raw_status, raw_cex)
+    };
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        "max_ulp".to_string(),
+        format!("`{subject}` satisfies `[MaxUlp({limit})]`"),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn emit_unquantified_failure(
+    obligations: &mut Vec<ProofObligation>,
+    subject: &str,
+    limit: u32,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    reason: String,
+) {
+    let smt2 = format!(
+        "; Dekker MaxUlp VC in `{}`: {}\n(set-logic QF_LIA)\n(declare-const max_ulp_certified Bool)\n(assert (not max_ulp_certified))\n(check-sat)\n",
+        sanitize_smt_comment(subject),
+        sanitize_smt_comment(&reason)
+    );
+    let (raw_status, solver_name, raw_cex) =
+        solve_or_builtin(&smt2, false, solver, || reason.clone());
+    let (status, cex) = if mode == VerifyMode::Dev
+        && solver.mode != SolverMode::Z3Missing
+        && raw_status != ProofStatus::Proven
+    {
+        (ProofStatus::CheckedTrap, Some(reason))
+    } else {
+        (raw_status, raw_cex.or(Some(reason)))
+    };
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        "max_ulp".to_string(),
+        format!("`{subject}` satisfies `[MaxUlp({limit})]`"),
+        smt2,
+        status,
+        solver_name,
+        cex,
+    );
+}
+
+fn emit_malformed_attr(obligations: &mut Vec<ProofObligation>, subject: &str, reason: String) {
+    let smt2 = format!(
+        "; Dekker MaxUlp malformed attribute in `{}`: {}\n(set-logic QF_LIA)\n(declare-const max_ulp_attr_valid Bool)\n(assert (not max_ulp_attr_valid))\n(check-sat)\n",
+        sanitize_smt_comment(subject),
+        sanitize_smt_comment(&reason)
+    );
+    push_obligation(
+        obligations,
+        subject.to_string(),
+        "max_ulp".to_string(),
+        format!("`{subject}` has valid `[MaxUlp]` attribute"),
+        smt2,
+        ProofStatus::Failed,
+        "dekker_smt_builtin".to_string(),
+        Some(reason),
+    );
+}
+
