@@ -532,3 +532,383 @@ i32 Main() {
                 }
                 AssignOp::Assign => {}
             }
+        }
+    }
+
+    // Partial-VC fail-closed sites:
+    for (fname, kind) in [
+        ("SignedDivOnlyDivByZero", ProvenTrapKind::DivByZero),
+        ("SignedDivOnlyOverflow", ProvenTrapKind::ArithOverflow),
+        ("SignedRemOnlyDivByZero", ProvenTrapKind::DivByZero),
+        ("ShlOnlyShiftBounds", ProvenTrapKind::ShiftBounds),
+        ("ShlOnlyOverflow", ProvenTrapKind::ArithOverflow),
+    ] {
+        let (exprs, _) = collect_fn_nodes(&module, fname);
+        for eid in exprs {
+            if matches!(module.arena.expr(eid), Expr::Binary { .. }) {
+                proven.record_expr_trap(eid, None, None, kind);
+            }
+        }
+    }
+    let (_, div_assign_stmts) = collect_fn_nodes(&module, "SignedDivAssignOnlyDivByZero");
+    for sid in div_assign_stmts {
+        if matches!(
+            module.arena.stmt(sid),
+            Stmt::Assign {
+                op: AssignOp::DivAssign,
+                ..
+            }
+        ) {
+            proven.record_stmt_trap(sid, None, None, ProvenTrapKind::DivByZero);
+        }
+    }
+
+    let c23 = emit_c23_with_options(
+        &module,
+        &dir,
+        &C23EmitOptions {
+            proven_ops: Some(proven),
+            ..C23EmitOptions::default()
+        },
+    );
+
+    let u_body = extract_c_fn_body(&c23, "dk_ProvenUnsigned");
+    assert!(u_body.contains("dk_unchecked_add_u"), "{u_body}");
+    assert!(u_body.contains("dk_unchecked_sub_u"), "{u_body}");
+    assert!(u_body.contains("dk_unchecked_mul_u"), "{u_body}");
+    assert!(u_body.contains("dk_unchecked_div_u"), "{u_body}");
+    assert!(u_body.contains("dk_unchecked_rem_u"), "{u_body}");
+    assert!(u_body.contains("dk_unchecked_shl_u"), "{u_body}");
+    assert!(u_body.contains("dk_unchecked_shr_u"), "{u_body}");
+    assert!(u_body.contains("dk_bit_index_unchecked_u"), "{u_body}");
+    assert!(u_body.contains("dk_bit_slice_unchecked_u"), "{u_body}");
+    assert!(
+        !u_body.contains("_trap_"),
+        "unexpected trap in ProvenUnsigned:\n{u_body}"
+    );
+    assert!(!u_body.contains("dk_bit_index_u("), "{u_body}");
+    assert!(!u_body.contains("dk_bit_slice_u("), "{u_body}");
+
+    let s_body = extract_c_fn_body(&c23, "dk_ProvenSigned");
+    assert!(s_body.contains("dk_unchecked_add_i"), "{s_body}");
+    assert!(s_body.contains("dk_unchecked_sub_i"), "{s_body}");
+    assert!(s_body.contains("dk_unchecked_mul_i"), "{s_body}");
+    assert!(s_body.contains("dk_unchecked_neg_i"), "{s_body}");
+    assert!(s_body.contains("dk_unchecked_div_i"), "{s_body}");
+    assert!(s_body.contains("dk_unchecked_rem_i"), "{s_body}");
+    assert!(s_body.contains("dk_unchecked_shl_i"), "{s_body}");
+    assert!(s_body.contains("dk_unchecked_shr_i"), "{s_body}");
+    assert!(
+        !s_body.contains("_trap_"),
+        "unexpected trap in ProvenSigned:\n{s_body}"
+    );
+
+    // Fail-closed assertions: partial VCs MUST retain checked traps!
+    let partial_div_dbz = extract_c_fn_body(&c23, "dk_SignedDivOnlyDivByZero");
+    assert!(
+        partial_div_dbz.contains("dk_div_trap_i"),
+        "{partial_div_dbz}"
+    );
+    assert!(
+        !partial_div_dbz.contains("dk_unchecked_div_i"),
+        "{partial_div_dbz}"
+    );
+
+    let partial_div_ovf = extract_c_fn_body(&c23, "dk_SignedDivOnlyOverflow");
+    assert!(
+        partial_div_ovf.contains("dk_div_trap_i"),
+        "{partial_div_ovf}"
+    );
+    assert!(
+        !partial_div_ovf.contains("dk_unchecked_div_i"),
+        "{partial_div_ovf}"
+    );
+
+    let partial_rem = extract_c_fn_body(&c23, "dk_SignedRemOnlyDivByZero");
+    assert!(partial_rem.contains("dk_rem_trap_i"), "{partial_rem}");
+    assert!(!partial_rem.contains("dk_unchecked_rem_i"), "{partial_rem}");
+
+    let partial_div_assign = extract_c_fn_body(&c23, "dk_SignedDivAssignOnlyDivByZero");
+    assert!(
+        partial_div_assign.contains("dk_div_trap_i"),
+        "{partial_div_assign}"
+    );
+    assert!(
+        !partial_div_assign.contains("dk_unchecked_div_i"),
+        "{partial_div_assign}"
+    );
+
+    let partial_shl_bounds = extract_c_fn_body(&c23, "dk_ShlOnlyShiftBounds");
+    assert!(
+        partial_shl_bounds.contains("dk_shl_trap_u"),
+        "{partial_shl_bounds}"
+    );
+    assert!(
+        !partial_shl_bounds.contains("dk_unchecked_shl_u"),
+        "{partial_shl_bounds}"
+    );
+
+    let partial_shl_ovf = extract_c_fn_body(&c23, "dk_ShlOnlyOverflow");
+    assert!(
+        partial_shl_ovf.contains("dk_shl_trap_u"),
+        "{partial_shl_ovf}"
+    );
+    assert!(
+        !partial_shl_ovf.contains("dk_unchecked_shl_u"),
+        "{partial_shl_ovf}"
+    );
+
+    let sibling = extract_c_fn_body(&c23, "dk_UnprovenSibling");
+    assert!(sibling.contains("dk_add_trap_u"), "{sibling}");
+    assert!(sibling.contains("dk_div_trap_u"), "{sibling}");
+    assert!(sibling.contains("dk_bit_index_u("), "{sibling}");
+    assert!(sibling.contains("dk_bit_slice_u("), "{sibling}");
+    assert!(!sibling.contains("dk_unchecked_"), "{sibling}");
+
+    compile_and_run_strict_c11(&c23, "dk_arith_multi_vc");
+}
+
+#[test]
+fn dk_proven_span_index_slice_set_and_elem_ptr_elision() {
+    let src = r#"
+namespace P35.SpanElision;
+
+struct Pt {
+    u32 X;
+    u32 Y;
+}
+
+[Monotonic]
+region Data[8] {
+    u32 Val;
+    Pt Pos;
+}
+
+u32 ProvenSpanOps(Span<u32> sp, ReadOnlySpan<u32> ro, Span<Pt> pts) {
+    sp[0] = 10;
+    sp[0] += 5;
+    var sub = sp.Slice(0, 2);
+    var rsub = ro.Slice(0, 2);
+    pts[0].X = 20;
+    pts[0].X += 7;
+    return sub[0] + rsub[1] + pts[0].X;
+}
+
+u32 UnprovenSpanOps(Span<u32> sp, ReadOnlySpan<u32> ro, Span<Pt> pts) {
+    sp[0] = 10;
+    sp[0] += 5;
+    var sub = sp.Slice(0, 2);
+    var rsub = ro.Slice(0, 2);
+    pts[0].X = 20;
+    pts[0].X += 7;
+    return sub[0] + rsub[1] + pts[0].X;
+}
+
+i32 Main() {
+    using var d = Data.Init();
+    var a = d.Spawn();
+    var b = d.Spawn();
+    d[a].Val = 1;
+    d[b].Val = 30;
+    d[a].Pos = Pt { X = 0, Y = 0 };
+    d[b].Pos = Pt { X = 0, Y = 0 };
+    var sp = d.ColumnSpan(Val);
+    var pts = d.ColumnSpan(Pos);
+    u32 r1 = ProvenSpanOps(sp, sp.AsReadOnly(), pts);
+    if (r1 != 72) { return 1; }
+    u32 r2 = UnprovenSpanOps(sp, sp.AsReadOnly(), pts);
+    if (r2 != 72) { return 2; }
+    return 0;
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let mut proven = ProvenOps::default();
+
+    let (exprs, stmts) = collect_fn_nodes(&module, "ProvenSpanOps");
+    for eid in exprs {
+        match module.arena.expr(eid) {
+            Expr::BitIndex { .. } | Expr::Call { .. } => {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::SliceBounds);
+            }
+            Expr::Binary {
+                op: BinaryOp::Add, ..
+            } => {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow);
+            }
+            _ => {}
+        }
+    }
+    for sid in stmts {
+        if let Stmt::Assign { op, .. } = module.arena.stmt(sid) {
+            proven.record_stmt_trap(sid, None, None, ProvenTrapKind::SliceBounds);
+            if matches!(op, AssignOp::AddAssign) {
+                proven.record_stmt_trap(sid, None, None, ProvenTrapKind::ArithOverflow);
+            }
+        }
+    }
+
+    let c23 = emit_c23_with_options(
+        &module,
+        &dir,
+        &C23EmitOptions {
+            proven_ops: Some(proven),
+            ..C23EmitOptions::default()
+        },
+    );
+
+    let p_body = extract_c_fn_body(&c23, "dk_ProvenSpanOps");
+    assert!(
+        p_body.contains("dk_span_set_unchecked_uint32_t"),
+        "{p_body}"
+    );
+    assert!(
+        p_body.contains("dk_span_slice_unchecked_uint32_t"),
+        "{p_body}"
+    );
+    assert!(
+        p_body.contains("dk_rospan_slice_unchecked_uint32_t"),
+        "{p_body}"
+    );
+    assert!(
+        p_body.contains("dk_span_get_unchecked_uint32_t"),
+        "{p_body}"
+    );
+    assert!(
+        p_body.contains("dk_rospan_get_unchecked_uint32_t"),
+        "{p_body}"
+    );
+    assert!(p_body.contains("dk_span_elem_ptr_unchecked_Pt"), "{p_body}");
+    assert!(
+        !p_body.contains("dk_assert("),
+        "unexpected dk_assert in ProvenSpanOps:\n{p_body}"
+    );
+    assert!(!p_body.contains("dk_span_set_uint32_t("), "{p_body}");
+    assert!(!p_body.contains("dk_span_get_uint32_t("), "{p_body}");
+    assert!(!p_body.contains("dk_rospan_get_uint32_t("), "{p_body}");
+    assert!(!p_body.contains("dk_span_slice_uint32_t("), "{p_body}");
+    assert!(!p_body.contains("dk_rospan_slice_uint32_t("), "{p_body}");
+    assert!(!p_body.contains("dk_span_elem_ptr_Pt("), "{p_body}");
+    assert!(!p_body.contains("_trap_"), "{p_body}");
+
+    let u_body = extract_c_fn_body(&c23, "dk_UnprovenSpanOps");
+    assert!(u_body.contains("dk_span_set_uint32_t("), "{u_body}");
+    assert!(u_body.contains("dk_span_slice_uint32_t("), "{u_body}");
+    assert!(u_body.contains("dk_rospan_slice_uint32_t("), "{u_body}");
+    assert!(u_body.contains("dk_span_get_uint32_t("), "{u_body}");
+    assert!(u_body.contains("dk_rospan_get_uint32_t("), "{u_body}");
+    assert!(u_body.contains("dk_span_elem_ptr_Pt("), "{u_body}");
+    assert!(u_body.contains("dk_assert("), "{u_body}");
+
+    compile_and_run_strict_c11(&c23, "dk_span_elision");
+}
+
+#[test]
+fn dk_div_strength_reduction_all_four_plans_and_boundary_values() {
+    let src = r#"
+namespace P35.DivStrength;
+
+u32 DivPow2U(u32 n) { return n / 8; }
+u32 RemPow2U(u32 n) { return n % 8; }
+i32 DivNonNegPow2I(i32 n) { return n / 4; }
+i32 RemNonNegPow2I(i32 n) { return n % 4; }
+i32 DivBranchlessI(i32 n) { return n / 4; }
+i32 RemBranchlessI(i32 n) { return n % 4; }
+u32 DivMagic3(u32 n) { return n / 3; }
+u32 RemMagic3(u32 n) { return n % 3; }
+u32 DivMagic10(u32 n) { return n / 10; }
+u32 RemMagic10(u32 n) { return n % 10; }
+u32 DivMagic7Add(u32 n) { return n / 7; }
+u32 RemMagic7Add(u32 n) { return n % 7; }
+u32 DivMagic14Add33Bit(u32 n) { return n / 14; }
+i32 PartialSignedDivNotReduced(i32 n) { return n / 4; }
+u64 Magic32RejectedOnU64(u64 n) { return n / 7; }
+
+i32 CheckU32Val(u32 n) {
+    if (DivPow2U(n) != n / 8) { return 1; }
+    if (RemPow2U(n) != n % 8) { return 2; }
+    if (DivMagic3(n) != n / 3) { return 3; }
+    if (RemMagic3(n) != n % 3) { return 4; }
+    if (DivMagic10(n) != n / 10) { return 5; }
+    if (RemMagic10(n) != n % 10) { return 6; }
+    if (DivMagic7Add(n) != n / 7) { return 7; }
+    if (RemMagic7Add(n) != n % 7) { return 8; }
+    if (DivMagic14Add33Bit(n) != n / 14) { return 9; }
+    return 0;
+}
+
+i32 CheckI32Val(i32 n) {
+    if (DivBranchlessI(n) != n / 4) { return 10; }
+    if (RemBranchlessI(n) != n % 4) { return 11; }
+    if (n >= 0) {
+        if (DivNonNegPow2I(n) != n / 4) { return 12; }
+        if (RemNonNegPow2I(n) != n % 4) { return 13; }
+    }
+    return 0;
+}
+
+i32 Main() {
+    if (CheckU32Val(0) != 0) { return 1; }
+    if (CheckU32Val(1) != 0) { return 2; }
+    if (CheckU32Val(2) != 0) { return 3; }
+    if (CheckU32Val(3) != 0) { return 4; }
+    if (CheckU32Val(6) != 0) { return 5; }
+    if (CheckU32Val(7) != 0) { return 6; }
+    if (CheckU32Val(8) != 0) { return 7; }
+    if (CheckU32Val(9) != 0) { return 8; }
+    if (CheckU32Val(10) != 0) { return 9; }
+    if (CheckU32Val(13) != 0) { return 10; }
+    if (CheckU32Val(14) != 0) { return 11; }
+    if (CheckU32Val(15) != 0) { return 12; }
+    if (CheckU32Val(1000000) != 0) { return 13; }
+    if (CheckU32Val(2147483647) != 0) { return 14; }
+    if (CheckU32Val(2147483648) != 0) { return 15; }
+    if (CheckU32Val(4294967294) != 0) { return 16; }
+    if (CheckU32Val(4294967295) != 0) { return 17; }
+
+    if (CheckI32Val(0) != 0) { return 20; }
+    if (CheckI32Val(1) != 0) { return 21; }
+    if (CheckI32Val(3) != 0) { return 22; }
+    if (CheckI32Val(4) != 0) { return 23; }
+    if (CheckI32Val(7) != 0) { return 24; }
+    if (CheckI32Val(-1) != 0) { return 25; }
+    if (CheckI32Val(-3) != 0) { return 26; }
+    if (CheckI32Val(-4) != 0) { return 27; }
+    if (CheckI32Val(-7) != 0) { return 28; }
+    if (CheckI32Val(2147483647) != 0) { return 29; }
+    i32 nearMin = -2147483647;
+    i32 min32 = nearMin - 1;
+    if (CheckI32Val(min32) != 0) { return 30; }
+
+    if (PartialSignedDivNotReduced(-7) != -1) { return 31; }
+    if (Magic32RejectedOnU64(42949672960) != 6135667565) { return 32; }
+    return 0;
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let mut proven = ProvenOps::default();
+
+    let attach_div = |proven: &mut ProvenOps,
+                      fname: &str,
+                      signed: bool,
+                      record_overflow: bool,
+                      plan: DivStrengthPlan| {
+        let (exprs, _) = collect_fn_nodes(&module, fname);
+        for eid in exprs {
+            if matches!(
+                module.arena.expr(eid),
+                Expr::Binary {
+                    op: BinaryOp::Div | BinaryOp::Rem,
+                    ..
+                }
+            ) {
+                proven.record_expr_trap(eid, None, None, ProvenTrapKind::DivByZero);
+                if signed && record_overflow {
+                    proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow);
+                }
+                proven.div_plans.insert(eid, plan.clone());
+            }
+        }
+    };
+
+    attach_div(
+        &mut proven,
