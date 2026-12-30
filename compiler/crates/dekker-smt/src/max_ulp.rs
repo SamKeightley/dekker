@@ -982,3 +982,365 @@ fn strip_float_lit_decorations(raw: &str) -> (String, bool) {
         (trimmed.to_string(), false)
     }
 }
+
+fn eval_float_literal(
+    text: &str,
+    ambient_prec: FpPrecision,
+) -> Result<(ErrInterval, FpPrecision), String> {
+    let (cleaned, has_f32_suffix) = strip_float_lit_decorations(text);
+    let val_f64 = cleaned
+        .parse::<f64>()
+        .map_err(|_| format!("cannot certify non-numeric literal `{text}`"))?;
+    if !val_f64.is_finite() {
+        return Err(format!("cannot certify non-finite float literal `{text}`"));
+    }
+    if has_f32_suffix || ambient_prec == FpPrecision::F32 {
+        let val_f32 = val_f64 as f32;
+        if !val_f32.is_finite() {
+            return Err(format!("float literal `{text}` overflows `f32`"));
+        }
+        let f32_as_f64 = f64::from(val_f32);
+        if f32_as_f64 == val_f64 && decimal_is_exact_dyadic(&cleaned) {
+            return Ok((
+                ErrInterval {
+                    lo: f32_as_f64,
+                    hi: f32_as_f64,
+                    abs_err: 0.0,
+                },
+                FpPrecision::F32,
+            ));
+        }
+        let lo = next_down_f64(val_f64);
+        let hi = next_up_f64(val_f64);
+        let f64_parse_err = 0.5 * ulp_upper(val_f64.abs(), false);
+        let abs_err = add_up((f32_as_f64 - val_f64).abs(), f64_parse_err);
+        return Ok((ErrInterval { lo, hi, abs_err }, FpPrecision::F32));
+    }
+    let out_prec = if ambient_prec == FpPrecision::F64x2 {
+        FpPrecision::F64x2
+    } else {
+        FpPrecision::F64
+    };
+    Ok((
+        ErrInterval {
+            lo: val_f64,
+            hi: val_f64,
+            abs_err: 0.0,
+        },
+        out_prec,
+    ))
+}
+
+/// A decimal literal `d * 10^-k` is an exact binary dyadic rational iff after
+/// dividing out factors of 2, no factors of 5 remain in the denominator `10^k`,
+/// i.e., `5^k` divides the integer significand `d`.
+fn decimal_is_exact_dyadic(cleaned: &str) -> bool {
+    let s = cleaned
+        .trim()
+        .strip_prefix(['+', '-'])
+        .unwrap_or(cleaned.trim());
+    let (mant, exp10) = match s.split_once(['e', 'E']) {
+        Some((m, e)) => {
+            let Ok(parsed_e) = e.parse::<i32>() else {
+                return false;
+            };
+            (m, parsed_e)
+        }
+        None => (s, 0),
+    };
+    let (digits, frac_len) = match mant.split_once('.') {
+        Some((int_part, frac_part)) => {
+            let mut combined = String::with_capacity(int_part.len() + frac_part.len());
+            combined.push_str(int_part);
+            combined.push_str(frac_part);
+            (combined, frac_part.len() as i32)
+        }
+        None => (mant.to_string(), 0),
+    };
+    let trimmed_digits = digits.trim_start_matches('0');
+    if trimmed_digits.is_empty() {
+        return true;
+    }
+    let total_exp10 = exp10.saturating_sub(frac_len);
+    if total_exp10 >= 0 {
+        return total_exp10 <= 38 && trimmed_digits.len() <= 38;
+    }
+    let neg_k = (-total_exp10) as u32;
+    if neg_k > 50 || trimmed_digits.len() > 38 {
+        return false;
+    }
+    let Ok(mut sig) = trimmed_digits.parse::<u128>() else {
+        return false;
+    };
+    for _ in 0..neg_k {
+        if sig % 5 != 0 {
+            return false;
+        }
+        sig /= 5;
+    }
+    true
+}
+
+fn parse_u128_literal(raw: &str) -> Option<u128> {
+    let cleaned = raw.trim().replace('_', "");
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        u128::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        u128::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        u128::from_str_radix(oct, 8).ok()
+    } else {
+        cleaned.parse::<u128>().ok()
+    }
+}
+
+fn eval_int_literal(
+    text: &str,
+    ambient_prec: FpPrecision,
+) -> Result<(ErrInterval, FpPrecision), String> {
+    let n = parse_u128_literal(text)
+        .ok_or_else(|| format!("cannot certify non-numeric literal `{text}`"))?;
+    if ambient_prec == FpPrecision::F32 {
+        let f = n as f32;
+        if !f.is_finite() {
+            return Err(format!("integer literal `{text}` overflows `f32`"));
+        }
+        let f_as_f64 = f64::from(f);
+        if n <= (1u128 << 24) {
+            return Ok((
+                ErrInterval {
+                    lo: f_as_f64,
+                    hi: f_as_f64,
+                    abs_err: 0.0,
+                },
+                FpPrecision::F32,
+            ));
+        }
+        let (lo, hi) = u128_to_f64_interval(n);
+        let abs_err = if n <= (1u128 << 53) {
+            let exact_f64 = n as f64;
+            let diff = (f_as_f64 - exact_f64).abs();
+            if diff == 0.0 {
+                0.5 * ulp_upper(hi, true)
+            } else {
+                diff
+            }
+        } else {
+            0.5 * ulp_upper(hi, true)
+        };
+        return Ok((ErrInterval { lo, hi, abs_err }, FpPrecision::F32));
+    }
+
+    let out_prec = if ambient_prec == FpPrecision::F64x2 {
+        FpPrecision::F64x2
+    } else {
+        FpPrecision::F64
+    };
+    let f = n as f64;
+    if !f.is_finite() {
+        return Err(format!("integer literal `{text}` overflows `f64`"));
+    }
+    if n <= (1u128 << 53) {
+        return Ok((
+            ErrInterval {
+                lo: f,
+                hi: f,
+                abs_err: 0.0,
+            },
+            out_prec,
+        ));
+    }
+    let (lo, hi) = u128_to_f64_interval(n);
+    let abs_err = if n < (1u128 << 100) {
+        let rounded_u128 = f as u128;
+        let diff = n.abs_diff(rounded_u128);
+        if diff == 0 {
+            0.5 * ulp_upper(hi, false)
+        } else {
+            next_up_f64(diff as f64)
+        }
+    } else {
+        0.5 * ulp_upper(hi, false)
+    };
+    Ok((ErrInterval { lo, hi, abs_err }, out_prec))
+}
+
+fn u128_to_f64_interval(n: u128) -> (f64, f64) {
+    let approx = n as f64;
+    if n <= (1u128 << 53) {
+        return (approx, approx);
+    }
+    if n < (1u128 << 127) {
+        let approx_u = approx as u128;
+        if approx_u == n {
+            (approx, approx)
+        } else if approx_u < n {
+            (approx, next_up_f64(approx))
+        } else {
+            (next_down_f64(approx), approx)
+        }
+    } else {
+        (next_down_f64(approx), approx)
+    }
+}
+
+fn eval_call(
+    cx: &mut CertCx<'_>,
+    callee: ExprId,
+    args: &[ExprId],
+    state: &mut CertState,
+    ambient_prec: FpPrecision,
+) -> Result<(ErrInterval, FpPrecision), String> {
+    cx.check_deadline()?;
+    let Expr::Ident(sym) = cx.module.arena.expr(callee) else {
+        return Err("cannot certify `[MaxUlp]` through an indirect call".into());
+    };
+    let name = cx.module.arena.text.resolve(*sym).to_string();
+    if cx.stack.iter().any(|frame| frame == &name) {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` through recursive call `{name}`"
+        ));
+    }
+    let Some(func) = cx.module.functions.iter().find(|func| func.name == name) else {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` through unknown call `{name}`"
+        ));
+    };
+    let ret_base = unwrap_alias_type_ref(&func.ret_ty, &cx.dir.type_aliases);
+    if ret_base.optional
+        || ret_base.error_ty.is_some()
+        || (ret_base.name != "f32" && ret_base.name != "f64")
+    {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` through non-float call `{name}`"
+        ));
+    }
+    let FnBody::Block(stmts) = &func.body else {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` through `todo` callee `{name}`"
+        ));
+    };
+    if args.len() != func.params.len() {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` because call `{name}` argument count mismatches declaration"
+        ));
+    }
+
+    let callee_auto_f64x2 = fn_effective_auto_f64x2(func, cx.dir);
+    let callee_body_prec = if ret_base.name == "f32" {
+        FpPrecision::F32
+    } else if callee_auto_f64x2 {
+        FpPrecision::F64x2
+    } else {
+        FpPrecision::F64
+    };
+    let callee_ret_prec = if ret_base.name == "f32" {
+        FpPrecision::F32
+    } else {
+        FpPrecision::F64
+    };
+
+    let mut callee_state = CertState::default();
+    let mut mutable_region_bindings: Vec<(String, String)> = Vec::new();
+    for (idx, param) in func.params.iter().enumerate() {
+        if matches!(param.mode, ParamMode::Ref | ParamMode::Out) {
+            return Err(format!(
+                "cannot certify `[MaxUlp]` through `{}{}` call parameter",
+                param.mode.as_prefix(),
+                param.name
+            ));
+        }
+        let arg = args[idx];
+        let pbase = unwrap_alias_type_ref(&param.ty, &cx.dir.type_aliases);
+        if !pbase.optional
+            && pbase.error_ty.is_none()
+            && (pbase.name == "f32" || pbase.name == "f64")
+        {
+            let abi_prec = if pbase.name == "f32" {
+                FpPrecision::F32
+            } else {
+                FpPrecision::F64
+            };
+            let (raw_bound, arg_prec) = eval_expr(cx, arg, state, ambient_prec)?;
+            let bound = collapse_precision(raw_bound, arg_prec, abi_prec)?;
+            if !bound.lo.is_finite() || !bound.hi.is_finite() || !bound.abs_err.is_finite() {
+                return Err(format!(
+                    "cannot certify `[MaxUlp]` because call `{name}` argument `{}` is unbounded",
+                    param.name
+                ));
+            }
+            let callee_param_prec = if pbase.name == "f32" {
+                FpPrecision::F32
+            } else if callee_auto_f64x2 {
+                FpPrecision::F64x2
+            } else {
+                FpPrecision::F64
+            };
+            callee_state.locals.insert(param.name.clone(), bound);
+            callee_state
+                .local_precisions
+                .insert(param.name.clone(), callee_param_prec);
+        } else if !pbase.optional
+            && pbase.error_ty.is_none()
+            && region_named(cx.module, &pbase.name)
+        {
+            let Some(caller_region) = region_arg_name(cx, arg, state) else {
+                return Err(format!(
+                    "cannot certify `[MaxUlp]` because call `{name}` region argument `{}` is not a named region",
+                    param.name
+                ));
+            };
+            copy_region_bounds(state, &mut callee_state, &caller_region, &param.name);
+            callee_state
+                .region_tys
+                .insert(param.name.clone(), pbase.name.clone());
+            if !matches!(param.mode, ParamMode::In) {
+                mutable_region_bindings.push((param.name.clone(), caller_region));
+            }
+        } else if pbase.name == "Id" || pbase.name.starts_with("Id<") {
+            // Row ids are not floating-point values; symbolic alias tracking handles region writes.
+        } else {
+            return Err(format!(
+                "cannot certify `[MaxUlp]` through non-float call argument `{}`",
+                param.name
+            ));
+        }
+    }
+
+    // Verify all callee `requires(...)` preconditions against the caller's perturbed state!
+    verify_callee_requires(cx, func, &callee_state)?;
+
+    cx.stack.push(name.clone());
+    let outcome_res = eval_block(
+        cx,
+        stmts,
+        &mut callee_state,
+        callee_body_prec,
+        callee_ret_prec,
+    );
+    cx.stack.pop();
+    let outcome = outcome_res?;
+
+    for (callee_reg, caller_reg) in mutable_region_bindings {
+        overwrite_caller_region_bounds(&callee_state, state, &callee_reg, &caller_reg);
+    }
+
+    let ret_bound = outcome.joined_return.ok_or_else(|| {
+        "cannot certify `[MaxUlp]` because the callee has no float return".to_string()
+    })?;
+    let caller_prec = if callee_ret_prec == FpPrecision::F64 && ambient_prec == FpPrecision::F64x2 {
+        FpPrecision::F64x2
+    } else {
+        callee_ret_prec
+    };
+    Ok((ret_bound, caller_prec))
+}
