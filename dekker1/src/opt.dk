@@ -168,7 +168,43 @@ u64 OptReadDigestU64(in Arena d, u32 off) {
     return v;
 }
 
-u32 OptRunIcfPass(in LirFns fns, in LirBlocks blocks, in LirInsts insts, OptIcfMap icfMap) {
+bool OptPushLeU32(Arena dst, u32 v) {
+    if (dst.UsedBytes >= dst.CapacityBytes || SubU32(dst.CapacityBytes, dst.UsedBytes) <= 4) {
+        return false;
+    }
+    dst.AppendByte((v & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 8) & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 16) & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 24) & 255).ClampTo<u8>());
+    return true;
+}
+
+bool OptPushLeU64(Arena dst, u64 v) {
+    if (!OptPushLeU32(dst, (v & 4_294_967_295).ClampTo<u32>())) {
+        return false;
+    }
+    return OptPushLeU32(dst, ((v >> 32) & 4_294_967_295).ClampTo<u32>());
+}
+
+u32 OptNormRel(u32 val, u32 base, u32 cnt) {
+    if (val >= base && SubU32(val, base) < cnt) {
+        return SubU32(val, base);
+    }
+    return u32.MaxValue;
+}
+
+u32 OptRunIcfPass(
+    in Text text,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    in LirVRegs vregs,
+    in LirConsts consts,
+    OptIcfMap icfMap,
+) {
     u32 folded = 0;
     using var hashBuf = Arena.Scratch(16.KB);
     using var digest32 = Arena.Scratch(1.KB);
@@ -176,34 +212,128 @@ u32 OptRunIcfPass(in LirFns fns, in LirBlocks blocks, in LirInsts insts, OptIcfM
     while (fi < fns.LiveCount) {
         hashBuf.Reset();
         digest32.Reset();
+        bool hOk = true;
         if (fns.TryGetAt(fi, out var fn)) {
-            OptPushU32(hashBuf, fn.ParamCount);
-            OptPushByte(hashBuf, fn.RetTy);
-            OptPushU32(hashBuf, fn.BlockCount);
+            u32 bf = fn.BlockFirst;
+            u32 bc = fn.BlockCount;
+            u32 vf = fn.VRegFirst;
+            u32 vc = fn.VRegCount;
+            hOk = hOk && OptPushLeU32(hashBuf, fn.ParamCount) && OptPushByte(hashBuf, fn.RetTy) && OptPushLeU32(hashBuf, bc);
+            u32 pi = 0;
+            while (hOk && pi < fn.ParamCount) {
+                u32 pvid = AddU32(fn.ParamFirst, pi);
+                u8 pty = 0;
+                if (pvid < vregs.LiveCount) {
+                    if (vregs.TryGetAt(pvid, out var pvr)) {
+                        pty = pvr.Ty;
+                    }
+                }
+                hOk = hOk && OptPushByte(hashBuf, pty);
+                pi = AddU32(pi, 1);
+            }
             u32 bi = 0;
-            while (bi < fn.BlockCount && hashBuf.UsedBytes < 15_000) {
-                u32 bid = AddU32(fn.BlockFirst, bi);
+            while (hOk && bi < bc) {
+                u32 bid = AddU32(bf, bi);
                 if (bid >= blocks.LiveCount) {
+                    hOk = false;
                     break;
                 }
                 if (blocks.TryGetAt(bid, out var blk)) {
-                    OptPushU32(hashBuf, blk.InstCount);
+                    hOk = hOk && OptPushLeU32(hashBuf, blk.PhiCount) && OptPushLeU32(hashBuf, blk.InstCount);
+                    u32 phiI = 0;
+                    while (hOk && phiI < blk.PhiCount) {
+                        u32 pid = AddU32(blk.PhiFirst, phiI);
+                        if (pid >= phis.LiveCount) {
+                            hOk = false;
+                            break;
+                        }
+                        if (phis.TryGetAt(pid, out var ph)) {
+                            hOk = hOk && OptPushByte(hashBuf, ph.Ty) && OptPushLeU32(hashBuf, OptNormRel(ph.DstVReg, vf, vc)) && OptPushLeU32(hashBuf, ph.ArgCount);
+                            u32 ai = 0;
+                            while (hOk && ai < ph.ArgCount) {
+                                u32 aid = AddU32(ph.ArgFirst, ai);
+                                if (aid >= phiArgs.LiveCount) {
+                                    hOk = false;
+                                    break;
+                                }
+                                if (phiArgs.TryGetAt(aid, out var pa)) {
+                                    hOk = hOk && OptPushLeU32(hashBuf, OptNormRel(pa.PredBlockId, bf, bc)) && OptPushLeU32(hashBuf, OptNormRel(pa.ValVReg, vf, vc));
+                                }
+                                ai = AddU32(ai, 1);
+                            }
+                        }
+                        phiI = AddU32(phiI, 1);
+                    }
                     u32 ii = 0;
-                    while (ii < blk.InstCount && hashBuf.UsedBytes < 15_000) {
+                    while (hOk && ii < blk.InstCount) {
                         u32 iid = AddU32(blk.InstFirst, ii);
                         if (iid >= insts.LiveCount) {
+                            hOk = false;
                             break;
                         }
                         if (insts.TryGetAt(iid, out var ins)) {
-                            OptPushByte(hashBuf, ins.Op);
-                            OptPushByte(hashBuf, ins.Ty);
-                            OptPushByte(hashBuf, ins.Flags);
+                            u8 op = ins.Op;
+                            hOk = hOk && OptPushByte(hashBuf, op) && OptPushByte(hashBuf, ins.Ty) && OptPushByte(hashBuf, ins.Flags) && OptPushLeU32(hashBuf, OptNormRel(ins.DstVReg, vf, vc));
+                            if (op >= LirOpConstInt && op <= LirOpConstStr) {
+                                if (ins.SrcA < consts.LiveCount) {
+                                    if (consts.TryGetAt(ins.SrcA, out var c)) {
+                                        str symStr = text.Get(c.Sym);
+                                        hOk = hOk && OptPushByte(hashBuf, c.Kind) && OptPushByte(hashBuf, c.Ty) && OptPushLeU64(hashBuf, c.IntVal) && OptPushLeU32(hashBuf, StrLen(symStr)) && OptPushStr(hashBuf, symStr);
+                                    }
+                                } else {
+                                    hOk = false;
+                                }
+                            } else if (op == LirOpBr) {
+                                hOk = hOk && OptPushLeU32(hashBuf, OptNormRel(ins.SrcA, bf, bc));
+                            } else if (op == LirOpCondBr) {
+                                hOk = hOk && OptPushLeU32(hashBuf, OptNormRel(ins.SrcA, vf, vc)) && OptPushLeU32(hashBuf, OptNormRel(ins.SrcB, bf, bc)) && OptPushLeU32(hashBuf, OptNormRel(ins.Extra, bf, bc));
+                            } else {
+                                u32 sA = ins.SrcA;
+                                if (OptOpSrcAIsVReg(op) || OptOpSrcAIsVRegOpt(op)) {
+                                    sA = OptNormRel(sA, vf, vc);
+                                }
+                                u32 sB = ins.SrcB;
+                                if (OptOpSrcBIsVReg(op) || OptOpSrcBIsVRegOpt(op)) {
+                                    sB = OptNormRel(sB, vf, vc);
+                                }
+                                u32 sE = ins.Extra;
+                                if (OptOpExtraIsVReg(op)) {
+                                    sE = OptNormRel(sE, vf, vc);
+                                }
+                                hOk = hOk && OptPushLeU32(hashBuf, sA) && OptPushLeU32(hashBuf, sB) && OptPushLeU32(hashBuf, sE);
+                            }
+                            hOk = hOk && OptPushLeU32(hashBuf, ins.OpCount);
+                            u32 oi = 0;
+                            while (hOk && oi < ins.OpCount) {
+                                u32 oid = AddU32(ins.OpFirst, oi);
+                                if (oid >= ops.LiveCount) {
+                                    hOk = false;
+                                    break;
+                                }
+                                if (ops.TryGetAt(oid, out var opr)) {
+                                    u32 ov = opr.VRegOrVal;
+                                    u32 oa = opr.AuxBlockOrTag;
+                                    if (opr.Kind == 0) {
+                                        ov = OptNormRel(ov, vf, vc);
+                                    } else if (opr.Kind == 1) {
+                                        ov = OptNormRel(ov, bf, bc);
+                                    } else {
+                                        oa = OptNormRel(oa, bf, bc);
+                                    }
+                                    hOk = hOk && OptPushByte(hashBuf, opr.Kind) && OptPushLeU32(hashBuf, ov) && OptPushLeU32(hashBuf, oa);
+                                }
+                                oi = AddU32(oi, 1);
+                            }
                         }
                         ii = AddU32(ii, 1);
                     }
                 }
                 bi = AddU32(bi, 1);
             }
+        }
+        if (!hOk) {
+            fi = AddU32(fi, 1);
+            continue;
         }
         DmtaSha256Arena(hashBuf, hashBuf.UsedBytes, digest32);
         u64 d0 = OptReadDigestU64(digest32, 0);
@@ -358,8 +488,20 @@ pub OptReport OptRunModule(
         fi = AddU32(fi, 1);
     }
     if (cfg.EnableIcf != 0) {
-        rep.IcfFoldedFns = OptRunIcfPass(fns, blocks, insts, icfMap);
+        rep.IcfFoldedFns = OptRunIcfPass(
+            text,
+            fns,
+            blocks,
+            insts,
+            ops,
+            phis,
+            phiArgs,
+            vregs,
+            consts,
+            icfMap,
+        );
     }
+
     return rep;
 }
 
