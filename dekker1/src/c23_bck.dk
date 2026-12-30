@@ -18630,6 +18630,91 @@ void C23bEmitStandaloneMain(
             }
 
             // 3. Call `bck_main(...)` and return exit code
+            using var callBuf = Arena.Scratch(1.KB);
+            C23hPushStr(callBuf, "bck_");
+            C23bSanitizeIdentPart(text.Get(mf.Name), callBuf);
+            C23hPushByte(callBuf, 40);
+            u32 cCur = mf.ParamFirst;
+            u32 cIdx = 0;
+            while (cCur != u32.MaxValue && cIdx < 64) {
+                if (!params.TryGetAt(cCur, out var cPrm)) {
+                    break;
+                }
+                if (cIdx > 0) {
+                    C23hPushStr(callBuf, ", ");
+                }
+                u32 cTy = C23bResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    cPrm.TypeSlot,
+                    cPrm.TypeName,
+                );
+
+                if (C23bParamIsByPtr(params, typeNodes, types, cCur, cTy)) {
+                    C23hPushStr(callBuf, "(&_bck_cli_arg_");
+                    C23hPushU64(callBuf, cIdx.ProvenTo<u64>());
+                    C23hPushByte(callBuf, 41);
+                } else {
+                    C23hPushStr(callBuf, "_bck_cli_arg_");
+                    C23hPushU64(callBuf, cIdx.ProvenTo<u64>());
+                }
+                cCur = cPrm.NextParam;
+                cIdx = AddU32(cIdx, 1);
+            }
+            C23hPushByte(callBuf, 41);
+
+            u32 mainRetTy = C23bResolveTypeNode(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                mf.RetTypeSlot,
+                mf.RetType,
+            );
+
+            u32 mrk = C23bTypeKind(types, mainRetTy);
+            if (mrk == 0) {
+                C23hPushStr(outBuf, "    ");
+                C23hPushStr(outBuf, callBuf.AsStr());
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "    return 0;");
+            } else if (mrk == 14) {
+                C23hPushStr(outBuf, "    ");
+                C23bEmitTypeC(types, text, mainRetTy, outBuf);
+                C23hPushStr(outBuf, " _bck_mres = ");
+                C23hPushStr(outBuf, callBuf.AsStr());
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "    return _bck_mres.is_ok ? 0 : 1;");
+            } else if (mrk == 1 && C23bScalarIsInt(C23bTypeSubKind(types, mainRetTy))) {
+                C23hPushStr(outBuf, "    return (int)(");
+                C23hPushStr(outBuf, callBuf.AsStr());
+                C23hEmitLn(outBuf, ");");
+            } else {
+                C23hPushStr(outBuf, "    (void)(");
+                C23hPushStr(outBuf, callBuf.AsStr());
+                C23hEmitLn(outBuf, ");");
+                C23hEmitLn(outBuf, "    return 0;");
+            }
+        }
+    } else {
+        C23hEmitLn(outBuf, "    return 0;");
+    }
+    C23hEmitLn(outBuf, "}");
+}
+
+// ============================================================================
+// 12. Locked Public Entrypoints (`C23bEmitModule` & `C23bEmitHeader`)
+// ============================================================================
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
@@ -18646,9 +18731,120 @@ pub void C23bEmitModule(
     TextId nsSym,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue && StrLen(text.Get(nsSym)) == 0) {
-        return;
+    using var ctx = C23bCtx.Init();
+    using var types = C23bTypes.Init();
+    using var comps = C23bComposites.Init();
+    using var schemas = C23bSchemas.Init();
+    using var sfields = C23bSFields.Init();
+    using var variants = C23bVariants.Init();
+    using var varms = C23bVArms.Init();
+    using var vpay = C23bVPay.Init();
+    using var consts = C23bConsts.Init();
+    using var fnSpecs = C23bFnSpecs.Init();
+    using var capSub = C23bCapSub.Init();
+
+    C23bInitCtx(ctx, opts, text);
+    C23bInitTypes(types);
+
+    // 1. Index schemas (+pick), variants, consts, secret closure & function specs
+    C23bRegisterSchemaAndVariantHeaders(decls, typeNodes, schemas, variants, text);
+    C23bIndexConsts(decls, exprs, typeNodes, schemas, variants, capSub, types, consts, text, true);
+    C23bResolveAllSchemaFields(
+        decls,
+        members,
+        typeNodes,
+        variants,
+        consts,
+        capSub,
+        types,
+        schemas,
+        sfields,
+        text,
+    );
+
+    C23bResolveAllVariantArms(
+        decls,
+        members,
+        typeNodes,
+        schemas,
+        consts,
+        capSub,
+        types,
+        variants,
+        varms,
+        vpay,
+        text,
+    );
+
+    C23bComputeSecretComposites(types, schemas, sfields, variants, varms, vpay, text);
+    C23bIndexDefaultFnSpecs(
+        decls,
+        typeNodes,
+        schemas,
+        variants,
+        consts,
+        ctx,
+        capSub,
+        types,
+        fnSpecs,
+        text,
+    );
+
+    // 2. Collect composite types from declarations, signatures, function bodies & verify blocks
+    C23bCollectDeclsComposites(
+        decls,
+        params,
+        typeNodes,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        capSub,
+        types,
+        comps,
+        text,
+    );
+
+    u32 fi = 0;
+    while (fi < fnSpecs.LiveCount) {
+        if (fnSpecs.TryGetAt(fi, out var sp)) {
+            C23bClearCapSub(capSub);
+            if (sp.CapParam0 != 0) {
+                C23bSetCapSub(capSub, sp.CapParam0, sp.CapVal0);
+            }
+            if (sp.CapParam1 != 0) {
+                C23bSetCapSub(capSub, sp.CapParam1, sp.CapVal1);
+            }
+            u32 encErr = 0;
+            if (C23bTypeKind(types, sp.RetTy) == 14) {
+                encErr = C23bTypeErr(types, sp.RetTy);
+            }
+            if (decls.TryGetAt(sp.DeclSlot, out var fd)) {
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    fd.BodyFirst,
+                    encErr,
+                    0,
+                );
+            }
+        }
+
+        fi = AddU32(fi, 1);
     }
 }
 
