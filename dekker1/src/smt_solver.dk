@@ -2671,6 +2671,386 @@ bool SsolCdclConsumeFuel(SsolCnfState st) {
     }
     return false;
 }
+
+// Returns: 0=Unsat, 1=Sat, 2=Unknown, 3=FuelExhausted
+u32 SsolCdclSolve(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf learnBuf,
+) {
+    if (st.TryGetAt(0, out var s0)) {
+        if (s0.UnsatAtRoot != 0) {
+            return 0;
+        }
+        if (s0.Overflowed != 0) {
+            return 2;
+        }
+        if (s0.FuelHit != 0) {
+            return 3;
+        }
+    }
+    SsolCdclResetTrail(st, vars, heap, trail);
+
+    // Enqueue all root unit clauses at level 0
+    u32 uCnt = units.LiveCount;
+    u32 ui = 0;
+    while (ui < uCnt) {
+        u32 uLit = 0;
+        if (units.TryGetAt(ui, out var un)) {
+            uLit = un.Lit;
+        }
+        if (!SsolCdclEnqueue(st, vars, trail, uLit, u32.MaxValue)) {
+            if (!SsolCdclConsumeFuel(st)) {
+                return 3;
+            }
+            return 0;
+        }
+        ui = AddU32(ui, 1);
+    }
+
+    while (true) {
+        u32 conflict = SsolCdclPropagate(st, vars, wh, wn, clauses, lits, trail);
+        if (conflict != u32.MaxValue) {
+            if (!SsolCdclConsumeFuel(st)) {
+                return 3;
+            }
+            u32 curLvl = 0;
+            if (st.TryGetAt(0, out var sc)) {
+                curLvl = sc.DecLevel;
+            }
+            if (curLvl == 0) {
+                return 0;
+            }
+            u32 learnLen = SsolCdclAnalyze(
+                st,
+                vars,
+                heap,
+                clauses,
+                lits,
+                trail,
+                learnBuf,
+                conflict,
+            );
+
+            if (learnLen == 0) {
+                return 2;
+            }
+            u32 btLvl = SsolGetLearnLit(learnBuf, 4_095);
+            u32 assertingLit = SsolGetLearnLit(learnBuf, 0);
+            SsolCdclBacktrack(st, vars, heap, trail, btLvl);
+            if (learnLen == 1) {
+                if (units.LiveCount < 16_384) {
+                    var nUid = units.Spawn();
+                    if (units.TryGet(nUid, out var nu)) {
+                        nu.Lit = assertingLit;
+                    }
+                }
+                if (!SsolCdclEnqueue(st, vars, trail, assertingLit, u32.MaxValue)) {
+                    return 0;
+                }
+            } else {
+                u32 learnedCid = SsolCdclAppendRawClause(
+                    st,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    learnBuf,
+                    learnLen,
+                );
+
+                if (learnedCid == u32.MaxValue) {
+                    return 2;
+                }
+                if (!SsolCdclEnqueue(st, vars, trail, assertingLit, learnedCid)) {
+                    return 2;
+                }
+            }
+
+            // Decay VSIDS via VarInc scaling & track Luby restart counter
+            if (st.TryGetAt(0, out var sd)) {
+                sd.ConflictsSinceRestart = AddU32(sd.ConflictsSinceRestart, 1);
+                u32 nextInc = AddU32(sd.VarInc, AddU32(sd.VarInc >> 4, 1));
+                sd.VarInc = nextInc;
+                if (nextInc >= 1_000_000_000) {
+                    u32 nV = sd.NumVars;
+                    u32 z = 0;
+                    while (z < nV) {
+                        if (vars.TryGetAt(z, out var zv)) {
+                            zv.Activity = zv.Activity >> 16;
+                        }
+                        z = AddU32(z, 1);
+                    }
+                    sd.VarInc = (nextInc >> 16) +% 1;
+                }
+            }
+            continue;
+        }
+
+        // Check Luby restart before decision
+        bool doRestart = false;
+        if (st.TryGetAt(0, out var sr)) {
+            u32 lim = SsolLuby(sr.LubyIdx) *% 64;
+            if (sr.ConflictsSinceRestart >= lim && sr.DecLevel > 0) {
+                doRestart = true;
+                sr.ConflictsSinceRestart = 0;
+                sr.LubyIdx = AddU32(sr.LubyIdx, 1);
+            }
+        }
+        if (doRestart) {
+            SsolCdclBacktrack(st, vars, heap, trail, 0);
+            continue;
+        }
+
+        // Pick highest-activity unassigned variable from VSIDS heap
+        u32 pick = u32.MaxValue;
+        while (true) {
+            u32 cand = SsolHeapPop(st, heap, vars);
+            if (cand == u32.MaxValue) {
+                break;
+            }
+            u32 cv = 0;
+            if (vars.TryGetAt(cand, out var cvr)) {
+                cv = cvr.Val;
+            }
+            if (cv == 0) {
+                pick = cand;
+                break;
+            }
+        }
+        if (pick == u32.MaxValue) {
+            return 1;
+        }
+        if (!SsolCdclConsumeFuel(st)) {
+            return 3;
+        }
+        u32 dLvlNow = 0;
+        u32 tLenNow = 0;
+        if (st.TryGetAt(0, out var sDec)) {
+            dLvlNow = sDec.DecLevel;
+            tLenNow = sDec.TrailLen;
+            sDec.DecLevel = AddU32(dLvlNow, 1);
+        }
+        if (trail.TryGetAt(dLvlNow, out var tLim)) {
+            tLim.Lim = tLenNow;
+        }
+        u32 phase = 0;
+        if (vars.TryGetAt(pick, out var pvr)) {
+            phase = pvr.SavedPhase;
+        }
+        u32 decLit = pick *% 2;
+        if (phase == 0) {
+            decLit = decLit ^ 1;
+        }
+        if (!SsolCdclEnqueue(st, vars, trail, decLit, u32.MaxValue)) {
+            return 2;
+        }
+    }
+    return 2;
+}
+
+// ============================================================================
+// Tseitin CNF Gate Encoders (Constant-Folding + Prime-Implicant ITE/MAJ3)
+// ============================================================================
+u32 SsolTseitinAnd(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    u32 a,
+    u32 b,
+) {
+    if (a == 4_294_967_293 || b == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (a == 4_294_967_295 || b == 4_294_967_295) {
+        return 4_294_967_295;
+    }
+    if (a == 4_294_967_294) {
+        return b;
+    }
+    if (b == 4_294_967_294) {
+        return a;
+    }
+    if (a == b) {
+        return a;
+    }
+    if ((a ^ 1) == b) {
+        return 4_294_967_295;
+    }
+    u32 o = SsolCdclFreshVar(st, vars, heap, wh, trail);
+    if (o == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd2(st, wh, wn, clauses, lits, units, buf, o ^ 1, a)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd2(st, wh, wn, clauses, lits, units, buf, o ^ 1, b)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, o, a ^ 1, b ^ 1)) {
+        return 4_294_967_293;
+    }
+    return o;
+}
+
+u32 SsolTseitinOr(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    u32 a,
+    u32 b,
+) {
+    return SsolLitNeg(SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, SsolLitNeg(a), SsolLitNeg(b)));
+}
+
+u32 SsolTseitinXor(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    u32 a,
+    u32 b,
+) {
+    if (a == 4_294_967_293 || b == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (a == 4_294_967_295) {
+        return b;
+    }
+    if (b == 4_294_967_295) {
+        return a;
+    }
+    if (a == 4_294_967_294) {
+        return SsolLitNeg(b);
+    }
+    if (b == 4_294_967_294) {
+        return SsolLitNeg(a);
+    }
+    if (a == b) {
+        return 4_294_967_295;
+    }
+    if ((a ^ 1) == b) {
+        return 4_294_967_294;
+    }
+    u32 o = SsolCdclFreshVar(st, vars, heap, wh, trail);
+    if (o == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, o ^ 1, a, b)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, o ^ 1, a ^ 1, b ^ 1)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, o, a ^ 1, b)) {
+        return 4_294_967_293;
+    }
+    if (!SsolCdclAdd3(st, wh, wn, clauses, lits, units, buf, o, a, b ^ 1)) {
+        return 4_294_967_293;
+    }
+    return o;
+}
+
+// 6-clause prime-implicant ITE: out = ite(c, t, e) (1 var + consensus clauses)
+u32 SsolTseitinIte(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    u32 c,
+    u32 t,
+    u32 e,
+) {
+    if (c == 4_294_967_293 || t == 4_294_967_293 || e == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    if (c == 4_294_967_294) {
+        return t;
+    }
+    if (c == 4_294_967_295) {
+        return e;
+    }
+    if (t == e) {
+        return t;
+    }
+    if (t == 4_294_967_294 && e == 4_294_967_295) {
+        return c;
+    }
+    if (t == 4_294_967_295 && e == 4_294_967_294) {
+        return SsolLitNeg(c);
+    }
+    if (t == 4_294_967_294) {
+        return SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, c, e);
+    }
+    if (t == 4_294_967_295) {
+        return SsolTseitinAnd(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            SsolLitNeg(c),
+            e,
+        );
+    }
+
+    if (e == 4_294_967_294) {
+        return SsolTseitinOr(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            SsolLitNeg(c),
+            t,
+        );
+    }
+
+    if (e == 4_294_967_295) {
+        return SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, c, t);
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
