@@ -959,3 +959,383 @@ u32 SmtcFindTypeAliasDecl(in Decls decls, TextId nameSym) {
         return u32.MaxValue;
     }
     u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub SmtcAliasUnwrap SmtcUnwrapAliasType(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId typeName,
+    u32 typeSlot,
+) {
+    TextId curName = typeName;
+    u32 curSlot = typeSlot;
+    u32 depth = 0;
+    while (depth < 16) {
+        if (curSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(curSlot, out var tn)) {
+                if (tn.Kind == 6) {
+                    curSlot = tn.InnerSlot;
+                    if (curSlot != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(curSlot, out var innerTn)) {
+                            if (innerTn.Name != 0) {
+                                curName = innerTn.Name;
+                            }
+                        }
+                    } else if (tn.Name != 0) {
+                        curName = tn.Name;
+                    }
+                    depth = AddU32(depth, 1);
+                    continue;
+                }
+                if (tn.Name != 0) {
+                    curName = tn.Name;
+                }
+            }
+        }
+        u32 aliasDecl = SmtcFindTypeAliasDecl(decls, curName);
+        if (aliasDecl == u32.MaxValue) {
+            break;
+        }
+        if (decls.TryGetAt(aliasDecl, out var ad)) {
+            curName = ad.RetType;
+            curSlot = ad.RetTypeSlot;
+            depth = AddU32(depth, 1);
+        } else {
+            break;
+        }
+    }
+    u32 keepLen = StrLen(text.Get(curName));
+    if (keepLen == u32.MaxValue) {
+        depth = depth;
+    }
+    return SmtcAliasUnwrap { BaseTypeName = curName, BaseTypeSlot = curSlot, Depth = depth };
+}
+
+void SmtcPushRefPred(SmtcRefPreds outPreds, u32 predExpr, TextId rawPred, TextId baseName) {
+    if (outPreds.LiveCount >= 256) {
+        return;
+    }
+    var pId = outPreds.Spawn();
+    if (outPreds.TryGet(pId, out var rp)) {
+        rp.PredExprSlot = predExpr;
+        rp.RawPred = rawPred;
+        rp.BaseTypeName = baseName;
+    }
+}
+
+pub u32 SmtcCollectTypeRefinements(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId typeName,
+    u32 typeSlot,
+    SmtcRefPreds outPreds,
+) {
+    u32 startCount = outPreds.LiveCount;
+    TextId curName = typeName;
+    u32 curSlot = typeSlot;
+    u32 depth = 0;
+    while (depth < 16) {
+        if (curSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(curSlot, out var tn)) {
+                if (tn.Kind == 6) {
+                    TextId bName = tn.Name;
+                    if (tn.InnerSlot != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(tn.InnerSlot, out var itn)) {
+                            if (itn.Name != 0) {
+                                bName = itn.Name;
+                            }
+                        }
+                    }
+                    SmtcPushRefPred(outPreds, tn.RefExprSlot, tn.RefinementRaw, bName);
+                    curSlot = tn.InnerSlot;
+                    if (bName != 0) {
+                        curName = bName;
+                    }
+                    depth = AddU32(depth, 1);
+                    continue;
+                }
+                if (tn.Name != 0) {
+                    curName = tn.Name;
+                }
+            }
+        }
+        u32 aliasDecl = SmtcFindTypeAliasDecl(decls, curName);
+        if (aliasDecl == u32.MaxValue) {
+            break;
+        }
+        if (decls.TryGetAt(aliasDecl, out var ad)) {
+            curName = ad.RetType;
+            curSlot = ad.RetTypeSlot;
+            depth = AddU32(depth, 1);
+        } else {
+            break;
+        }
+    }
+    SmtcAliasUnwrap unwrapped = SmtcUnwrapAliasType(decls, typeNodes, text, typeName, typeSlot);
+    u32 pIdx = startCount;
+    while (pIdx < outPreds.LiveCount) {
+        if (outPreds.TryGetAt(pIdx, out var upd)) {
+            upd.BaseTypeName = unwrapped.BaseTypeName;
+        }
+        pIdx = AddU32(pIdx, 1);
+    }
+    return SubU32(outPreds.LiveCount, startCount);
+}
+
+pub u32 SmtcCollectPayloadRefinements(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId typeName,
+    u32 typeSlot,
+    SmtcRefPreds outPreds,
+) {
+    TextId effName = typeName;
+    u32 effSlot = typeSlot;
+    if (effSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(effSlot, out var tn)) {
+            if (tn.Kind == 1 || tn.Kind == 2) {
+                effSlot = tn.InnerSlot;
+                if (effSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(effSlot, out var itn)) {
+                        if (itn.Name != 0) {
+                            effName = itn.Name;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return SmtcCollectTypeRefinements(decls, typeNodes, text, effName, effSlot, outPreds);
+}
+
+// ============================================================================
+// Obligation / Elision / Function Outcome Recorders
+// ============================================================================
+pub str SmtcStatusStr(u32 status) {
+    if (status == 0) {
+        return "PROVEN";
+    }
+    if (status == 1) {
+        return "CHECKED_TRAP";
+    }
+    if (status == 3) {
+        return "UNIMPLEMENTED";
+    }
+    return "FAILED";
+}
+
+pub u32 SmtcAddObligation(
+    SmtcObligations obs,
+    TextId subject,
+    TextId kind,
+    TextId desc,
+    u32 status,
+    TextId solver,
+    TextId smt2HashHex,
+    TextId cexText,
+    u32 exprSlot,
+    u32 stmtSlot,
+    u32 declSlot,
+    u32 auxSlot,
+    u32 devTrappable,
+    u32 trapBit,
+) {
+    if (obs.LiveCount >= 32_768) {
+        return u32.MaxValue;
+    }
+    var obId = obs.Spawn();
+    if (obs.TryGet(obId, out var o)) {
+        o.Subject = subject;
+        o.Kind = kind;
+        o.Desc = desc;
+        o.Status = status;
+        o.Solver = solver;
+        o.Smt2HashHex = smt2HashHex;
+        o.CexText = cexText;
+        o.ExprSlot = exprSlot;
+        o.StmtSlot = stmtSlot;
+        o.DeclSlot = declSlot;
+        o.AuxSlot = auxSlot;
+        o.DevTrappable = devTrappable;
+        o.TrapBit = trapBit;
+        return obId.Slot;
+    }
+    return u32.MaxValue;
+}
+
+pub u32 SmtcAddElide(
+    SmtcElide elide,
+    u32 exprSlot,
+    u32 stmtSlot,
+    u32 trapMask,
+    u32 divPlanKind,
+    u32 divShiftOrPost,
+    u64 divMagic,
+    u64 divDivisor,
+    u32 superoptKind,
+) {
+    // Merge into existing record if same ExprSlot/StmtSlot
+    u32 i = 0;
+    while (i < elide.LiveCount) {
+        if (elide.TryGetAt(i, out var ex)) {
+            if (ex.ExprSlot == exprSlot && ex.StmtSlot == stmtSlot) {
+                ex.TrapMask = ex.TrapMask | trapMask;
+                if (divPlanKind != 0) {
+                    ex.DivPlanKind = divPlanKind;
+                    ex.DivShiftOrPost = divShiftOrPost;
+                    ex.DivMagic = divMagic;
+                    ex.DivDivisor = divDivisor;
+                }
+                if (superoptKind != 0) {
+                    ex.SuperoptKind = superoptKind;
+                }
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (elide.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var eId = elide.Spawn();
+    if (elide.TryGet(eId, out var e)) {
+        e.ExprSlot = exprSlot;
+        e.StmtSlot = stmtSlot;
+        e.TrapMask = trapMask;
+        e.DivPlanKind = divPlanKind;
+        e.DivShiftOrPost = divShiftOrPost;
+        e.DivMagic = divMagic;
+        e.DivDivisor = divDivisor;
+        e.SuperoptKind = superoptKind;
+        return eId.Slot;
+    }
+    return u32.MaxValue;
+}
+
+pub void SmtcSetFnProven(
+    SmtcFnProven fnProven,
+    u32 declSlot,
+    TextId subject,
+    u32 allProven,
+    u32 isTodo,
+    u32 hasFailedReq,
+) {
+    u32 i = 0;
+    while (i < fnProven.LiveCount) {
+        if (fnProven.TryGetAt(i, out var f)) {
+            if (f.DeclSlot == declSlot) {
+                f.Subject = subject;
+                f.AllProven = allProven;
+                f.IsTodo = isTodo;
+                f.HasFailedReq = hasFailedReq;
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (fnProven.LiveCount >= 8_192) {
+        return;
+    }
+    var fId = fnProven.Spawn();
+    if (fnProven.TryGet(fId, out var nf)) {
+        nf.DeclSlot = declSlot;
+        nf.Subject = subject;
+        nf.AllProven = allProven;
+        nf.IsTodo = isTodo;
+        nf.HasFailedReq = hasFailedReq;
+    }
+}
+
+// ============================================================================
+// R043 Runnable .dk / .bck Counterexample Synthesis
+// ============================================================================
+bool SmtcModelLookup(
+    in SmtcModel model,
+    u32 mStart,
+    u32 mCount,
+    in Text text,
+    str varName,
+    Arena outVal,
+) {
+    outVal.Reset();
+    u32 k = 0;
+    while (k < mCount) {
+        u32 idx = AddU32(mStart, k);
+        if (model.TryGetAt(idx, out var mv)) {
+            str mn = text.Get(mv.VarName);
+            if (StrEq(mn, varName)) {
+                SmtcPushStr(outVal, text.Get(mv.ValText));
+                return true;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    // Fallback: match versioned SSA name `<varName>__v0` or `<varName>_0`
+    k = 0;
+    while (k < mCount) {
+        u32 idx = AddU32(mStart, k);
+        if (model.TryGetAt(idx, out var mv)) {
+            str mn = text.Get(mv.VarName);
+            if (SmtcStrStartsWith(mn, varName)) {
+                u32 vLen = StrLen(varName);
+                u32 mLen = StrLen(mn);
+                if (mLen > vLen && StrByteAt(mn, vLen) == 95) {
+                    SmtcPushStr(outVal, text.Get(mv.ValText));
+                    return true;
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    return false;
+}
+
+bool SmtcIsScalarReproType(str tyName) {
+    if (StrEq(tyName, "bool")) {
+        return true;
+    }
+    SmtcIntRange r = SmtcIntTypeRange(tyName);
+    return r.Valid == 1;
+}
+
+str SmtcDefaultLiteralForType(str tyName) {
+    if (StrEq(tyName, "bool")) {
+        return "false";
+    }
+    return "0";
+}
+
+pub void SmtcFormatCounterexample(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    u32 fnDeclSlot,
+    str desc,
+    in SmtcModel model,
+    u32 mStart,
+    u32 mCount,
+    u32 syntaxKind,
+    in Text text,
+    Arena outBuf,
+) {
+    outBuf.Reset();
+    SmtcPushStr(outBuf, desc);
+    if (mCount == 0) {
+        return;
+    }
+    SmtcPushStr(outBuf, "; witness: ");
+    u32 k = 0;
