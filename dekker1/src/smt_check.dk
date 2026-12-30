@@ -772,6 +772,386 @@ void SchkPushSubst(SchkSubst subst, TextId keySym, TextId smtText, u32 isBool) {
     var sid = subst.Spawn();
     if (subst.TryGet(sid, out var s)) {
         s.Key = keySym;
+        s.SmtText = smtText;
+        s.IsBool = isBool;
+    }
+}
+
+void SchkAddMentioned(
+    SchkMentioned mentioned,
+    TextId varName,
+    u32 isBool,
+    TextId scalarType,
+    u32 isGhost,
+) {
+    if (varName == 0) {
+        return;
+    }
+    u32 i = 0;
+    while (i < mentioned.LiveCount) {
+        if (mentioned.TryGetAt(i, out var m)) {
+            if (m.VarName == varName) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (mentioned.LiveCount >= 256) {
+        return;
+    }
+    var mid = mentioned.Spawn();
+    if (mentioned.TryGet(mid, out var nm)) {
+        nm.VarName = varName;
+        nm.IsBool = isBool;
+        nm.ScalarType = scalarType;
+        nm.IsGhost = isGhost;
+    }
+}
+
+void SchkAddMentionedFromVars(SchkMentioned mentioned, in SchkVars vars, TextId varName) {
+    u32 vIdx = SchkFindVar(vars, varName);
+    if (vIdx != u32.MaxValue) {
+        if (vars.TryGetAt(vIdx, out var v)) {
+            SchkAddMentioned(mentioned, varName, v.IsBool, v.BaseType, v.IsGhost);
+            return;
+        }
+    }
+    SchkAddMentioned(mentioned, varName, 0, 0, 0);
+}
+
+void SchkPushPremise(
+    SchkPremises prems,
+    SchkPremVars premVars,
+    in SchkMentioned mVars,
+    TextId smtText,
+) {
+    if (smtText == 0 || prems.LiveCount >= 2_048) {
+        return;
+    }
+    u32 vStart = premVars.LiveCount;
+    u32 vCount = 0;
+    u32 i = 0;
+    while (i < mVars.LiveCount) {
+        if (mVars.TryGetAt(i, out var m)) {
+            if (premVars.LiveCount < 8_192) {
+                var pvid = premVars.Spawn();
+                if (premVars.TryGet(pvid, out var pv)) {
+                    pv.VarName = m.VarName;
+                    vCount = AddU32(vCount, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    var pid = prems.Spawn();
+    if (prems.TryGet(pid, out var p)) {
+        p.SmtText = smtText;
+        p.VarStart = vStart;
+        p.VarCount = vCount;
+        p.Active = 1;
+    }
+}
+
+void SchkInvalidateVar(
+    SchkPremises prems,
+    in SchkPremVars premVars,
+    SchkUndoLog undoLog,
+    TextId varName,
+) {
+    if (varName == 0) {
+        return;
+    }
+    u32 i = 0;
+    while (i < prems.LiveCount) {
+        if (prems.TryGetAt(i, out var p)) {
+            if (p.Active == 1) {
+                bool hits = false;
+                u32 k = 0;
+                while (k < p.VarCount) {
+                    u32 pvIdx = AddU32(p.VarStart, k);
+                    if (premVars.TryGetAt(pvIdx, out var pv)) {
+                        if (pv.VarName == varName) {
+                            hits = true;
+                            break;
+                        }
+                    }
+                    k = AddU32(k, 1);
+                }
+                if (hits) {
+                    p.Active = 0;
+                    if (undoLog.LiveCount < 4_096) {
+                        var uid = undoLog.Spawn();
+                        if (undoLog.TryGet(uid, out var u)) {
+                            u.PremIdx = i;
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SchkInvalidateAllPremises(SchkPremises prems, SchkUndoLog undoLog) {
+    u32 i = 0;
+    while (i < prems.LiveCount) {
+        if (prems.TryGetAt(i, out var p)) {
+            if (p.Active == 1) {
+                p.Active = 0;
+                if (undoLog.LiveCount < 4_096) {
+                    var uid = undoLog.Spawn();
+                    if (undoLog.TryGet(uid, out var u)) {
+                        u.PremIdx = i;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SchkRestoreBranchScope(
+    SchkVars vars,
+    SchkPremises prems,
+    SchkUndoLog undoLog,
+    u32 varMark,
+    u32 premMark,
+    u32 undoMark,
+) {
+    SchkPopVarsTo(vars, varMark);
+    u32 pi = premMark;
+    while (pi < prems.LiveCount) {
+        if (prems.TryGetAt(pi, out var p)) {
+            p.Active = 0;
+        }
+        pi = AddU32(pi, 1);
+    }
+    u32 ui = undoLog.LiveCount;
+    while (ui > undoMark) {
+        ui = SubU32(ui, 1);
+        if (undoLog.TryGetAt(ui, out var u)) {
+            if (u.PremIdx < premMark) {
+                if (prems.TryGetAt(u.PremIdx, out var rp)) {
+                    rp.Active = 1;
+                }
+            }
+        }
+    }
+}
+
+bool SchkLowerIntExpr(
+    u32 exprIdx,
+    in Decls decls,
+    in Exprs exprs,
+    in SchkVars vars,
+    in SchkSubst subst,
+    in Text text,
+    SchkMentioned mentioned,
+    Arena outBuf,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 32) {
+        return false;
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        SchkIntParse ip = SchkParseIntLitStr(text.Get(e.Raw));
+        if (ip.Valid == 0) {
+            return false;
+        }
+        SmtcFmtSmtInt(ip.Val, outBuf);
+        return true;
+    }
+    if (e.Tag == ExprsTag.CharLit) {
+        SchkIntParse cp = SchkParseCharLitStr(text.Get(e.Raw));
+        if (cp.Valid == 0) {
+            return false;
+        }
+        SmtcFmtSmtInt(cp.Val, outBuf);
+        return true;
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 sIdx = SchkFindSubst(subst, e.Sym);
+        if (sIdx != u32.MaxValue) {
+            if (subst.TryGetAt(sIdx, out var sr)) {
+                if (sr.IsBool == 0) {
+                    return SmtcPushStr(outBuf, text.Get(sr.SmtText));
+                }
+                return false;
+            }
+        }
+        u32 vIdx = SchkFindVar(vars, e.Sym);
+        if (vIdx != u32.MaxValue) {
+            if (vars.TryGetAt(vIdx, out var vr)) {
+                if (vr.IsInt == 1 && vr.IsOpt == 0 && vr.IsRes == 0) {
+                    SchkAddMentioned(mentioned, e.Sym, 0, vr.BaseType, vr.IsGhost);
+                    SchkPushSmtVarName(outBuf, text.Get(e.Sym));
+                    return true;
+                }
+                return false;
+            }
+        }
+        SchkIntParse cVal = SchkEvalConstIntExpr(decls, exprs, text, cur, 0);
+        if (cVal.Valid == 1) {
+            SmtcFmtSmtInt(cVal.Val, outBuf);
+            return true;
+        }
+        return false;
+    }
+    if (e.Tag == ExprsTag.Field) {
+        SchkIntParse fVal = SchkEvalConstIntExpr(decls, exprs, text, cur, 0);
+        if (fVal.Valid == 1) {
+            SmtcFmtSmtInt(fVal.Val, outBuf);
+            return true;
+        }
+        return false;
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        using var rBuf = Arena.Scratch(2.KB);
+        if (!SchkLowerIntExpr(
+            e.RhsExpr,
+            decls,
+            exprs,
+            vars,
+            subst,
+            text,
+            mentioned,
+            rBuf,
+            AddU32(depth, 1),
+        )) {
+            return false;
+        }
+        SmtcPushStr(outBuf, "(- ");
+        SmtcPushStr(outBuf, rBuf.AsStr());
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        bool isAddSub = e.OpKind == TokenKind.Plus || e.OpKind == TokenKind.Minus;
+        bool isMul = e.OpKind == TokenKind.Star;
+        if (!isAddSub && !isMul) {
+            return false;
+        }
+        if (isMul) {
+            SchkIntParse lc = SchkEvalConstIntExpr(decls, exprs, text, e.LhsExpr, 0);
+            SchkIntParse rc = SchkEvalConstIntExpr(decls, exprs, text, e.RhsExpr, 0);
+            if (lc.Valid == 0 && rc.Valid == 0) {
+                return false;
+            }
+        }
+        using var lBuf = Arena.Scratch(2.KB);
+        using var rBuf = Arena.Scratch(2.KB);
+        if (!SchkLowerIntExpr(
+            e.LhsExpr,
+            decls,
+            exprs,
+            vars,
+            subst,
+            text,
+            mentioned,
+            lBuf,
+            AddU32(depth, 1),
+        )) {
+            return false;
+        }
+        if (!SchkLowerIntExpr(
+            e.RhsExpr,
+            decls,
+            exprs,
+            vars,
+            subst,
+            text,
+            mentioned,
+            rBuf,
+            AddU32(depth, 1),
+        )) {
+            return false;
+        }
+        if (e.OpKind == TokenKind.Plus) {
+            SmtcPushStr(outBuf, "(+ ");
+        } else if (e.OpKind == TokenKind.Minus) {
+            SmtcPushStr(outBuf, "(- ");
+        } else {
+            SmtcPushStr(outBuf, "(* ");
+        }
+        SmtcPushStr(outBuf, lBuf.AsStr());
+        SmtcPushByte(outBuf, 32);
+        SmtcPushStr(outBuf, rBuf.AsStr());
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    return false;
+}
+
+bool SchkLowerBoolExpr(
+    u32 exprIdx,
+    in Decls decls,
+    in Exprs exprs,
+    in SchkVars vars,
+    in SchkSubst subst,
+    in Text text,
+    SchkMentioned mentioned,
+    Arena outBuf,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 32) {
+        return false;
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        if (e.BoolVal != 0) {
+            return SmtcPushStr(outBuf, "true");
+        }
+        return SmtcPushStr(outBuf, "false");
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 sIdx = SchkFindSubst(subst, e.Sym);
+        if (sIdx != u32.MaxValue) {
+            if (subst.TryGetAt(sIdx, out var sr)) {
+                if (sr.IsBool == 1) {
+                    return SmtcPushStr(outBuf, text.Get(sr.SmtText));
+                }
+                return false;
+            }
+        }
+        u32 vIdx = SchkFindVar(vars, e.Sym);
+        if (vIdx != u32.MaxValue) {
+            if (vars.TryGetAt(vIdx, out var vr)) {
+                if (vr.IsBool == 1 && vr.IsOpt == 0 && vr.IsRes == 0) {
+                    SchkAddMentioned(mentioned, e.Sym, 1, vr.BaseType, vr.IsGhost);
+                    SchkPushSmtVarName(outBuf, text.Get(e.Sym));
+                    return true;
+                }
+                return false;
+            }
+        }
+        u32 cb = SchkEvalConstBoolExpr(decls, exprs, text, cur, 0);
+        if (cb == 2) {
+            return SmtcPushStr(outBuf, "true");
+        }
+        if (cb == 1) {
+            return SmtcPushStr(outBuf, "false");
+        }
+        return false;
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Bang) {
+        using var rBuf = Arena.Scratch(2.KB);
+        if (!SchkLowerBoolExpr(
+            e.RhsExpr,
+            decls,
+            exprs,
+            vars,
+            subst,
+            text,
+            mentioned,
+            rBuf,
+            AddU32(depth, 1),
 pub void SchkVerifyConstRefinements(
     in Decls decls,
     in Members members,
