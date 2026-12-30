@@ -1861,3 +1861,383 @@ struct ConcolicInterp<'a> {
     /// When `true`, evaluates `requires` symbolically without failing on concrete traps or short-circuiting `&&`/`||`.
     symbolic_contract_mode: bool,
 }
+
+impl<'a> ConcolicInterp<'a> {
+    fn new(
+        module: &'a Module,
+        dir: &'a DirModule,
+        env: BTreeMap<String, Val>,
+        old_env: BTreeMap<String, Val>,
+        max_steps: usize,
+        symbolic_contract_mode: bool,
+    ) -> Self {
+        Self {
+            module,
+            dir,
+            env,
+            old_env,
+            trace: Vec::new(),
+            sym_byte_decls: BTreeSet::new(),
+            steps: 0,
+            max_steps,
+            call_depth: 0,
+            symbolic_contract_mode,
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), Control> {
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            Err(Control::StepLimit)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn record_branch(&mut self, site_id: usize, sym: Option<&SymBool>, taken: bool) {
+        if self.symbolic_contract_mode {
+            return;
+        }
+        let Some(sb) = sym else {
+            return;
+        };
+        if sb.is_const {
+            return;
+        }
+        if self
+            .trace
+            .last()
+            .is_some_and(|p| !p.is_safety_guard && p.sym_pred == sb.smt && p.taken == taken)
+        {
+            return;
+        }
+        self.trace.push(PathCond {
+            site_id,
+            sym_pred: sb.smt.clone(),
+            taken,
+            is_safety_guard: false,
+        });
+    }
+
+    fn record_safety_guard(&mut self, site_id: usize, sym_pred: String) {
+        if self.symbolic_contract_mode || sym_pred.len() > MAX_SYM_EXPR_LEN {
+            return;
+        }
+        if sym_pred == "true" || sym_pred == "false" {
+            return;
+        }
+        self.trace.push(PathCond {
+            site_id,
+            sym_pred,
+            taken: true,
+            is_safety_guard: true,
+        });
+    }
+
+    fn check_ensures(&mut self, func: &FnDecl, ret_val: Val) -> Option<TrapEvent> {
+        let (is_ok, payload) = match ret_val {
+            Val::Err(e) => (false, *e),
+            Val::Ok(v) => (true, *v),
+            other => (true, other),
+        };
+        let saved_env = self.env.clone();
+        self.env.insert("result".to_string(), payload);
+        self.env.insert(
+            "ok".to_string(),
+            Val::Bool {
+                val: is_ok,
+                sym: Some(SymBool::const_bool(is_ok)),
+            },
+        );
+        let mut found_trap = None;
+        for (idx, clause) in func.contracts.iter().enumerate() {
+            if clause.kind != ContractKind::Ensures {
+                continue;
+            }
+            let Some(eid) = clause.expr else {
+                continue;
+            };
+            match self.eval_expr_in(eid, &self.module.arena, None) {
+                Ok(Val::Bool { val: false, .. }) => {
+                    found_trap = Some(TrapEvent {
+                        kind: "ensures_violated".to_string(),
+                        message: format!("postcondition `{}` violated", clause.expr_text),
+                    });
+                    break;
+                }
+                Ok(Val::Bool {
+                    val: true,
+                    sym: Some(sb),
+                }) => {
+                    if !sb.is_const {
+                        self.record_safety_guard(0xE000_0000usize + idx, sb.smt);
+                    }
+                }
+                Err(Control::Trap(t)) => {
+                    found_trap = Some(t);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        self.env = saved_env;
+        found_trap
+    }
+
+    fn exec_block(&mut self, stmts: &[StmtId]) -> Control {
+        let mut defers: Vec<Vec<StmtId>> = Vec::new();
+        let mut outcome = Control::Next;
+        for &sid in stmts {
+            if let Err(c) = self.tick() {
+                outcome = c;
+                break;
+            }
+            if let Stmt::Defer { body } = self.module.arena.stmt(sid) {
+                defers.push(body.clone());
+                continue;
+            }
+            let c = self.exec_stmt(sid);
+            if !matches!(c, Control::Next) {
+                outcome = c;
+                break;
+            }
+        }
+        if !matches!(outcome, Control::Trap(_) | Control::StepLimit) {
+            for dbody in defers.into_iter().rev() {
+                let dc = self.exec_block(&dbody);
+                if matches!(dc, Control::Trap(_) | Control::StepLimit) {
+                    return dc;
+                }
+            }
+        }
+        outcome
+    }
+
+    fn exec_stmt(&mut self, sid: StmtId) -> Control {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return Control::Next;
+        }
+        let stmt = self.module.arena.stmt(sid).clone();
+        match stmt {
+            Stmt::GhostBlock(_) | Stmt::Defer { .. } => Control::Next,
+            Stmt::Break => Control::Break,
+            Stmt::Continue => Control::Continue,
+            Stmt::Return(opt_eid) => {
+                let is_fail = self.module.arena.fail_stmts.contains(&sid);
+                let val = match opt_eid {
+                    Some(eid) => {
+                        let exp = self.expected_int_spec_for_expr(eid);
+                        match self.eval_expr_in(eid, &self.module.arena, exp) {
+                            Ok(v) => v,
+                            Err(c) => return c,
+                        }
+                    }
+                    None => Val::Unit,
+                };
+                if is_fail {
+                    Control::Return(Val::Err(Box::new(val)))
+                } else {
+                    Control::Return(val)
+                }
+            }
+            Stmt::VarDecl { ty, name, init, .. } => {
+                let expected = ty
+                    .as_ref()
+                    .and_then(|t| self.resolve_int_spec_of_typeref(t))
+                    .or_else(|| self.expected_int_spec_for_expr(init));
+                let val = match self.eval_expr_in(init, &self.module.arena, expected) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                let final_val = if let Some(spec) = expected {
+                    val.coerce_int(spec).unwrap_or(val)
+                } else {
+                    val
+                };
+                let vname = self.module.arena.text.resolve(name).to_string();
+                self.env.insert(vname, final_val);
+                Control::Next
+            }
+            Stmt::Assign { target, op, value } => self.exec_assign(sid, target, op, value),
+            Stmt::ExprStmt(eid) => match self.eval_expr_in(eid, &self.module.arena, None) {
+                Ok(_) => Control::Next,
+                Err(c) => c,
+            },
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let cond_val = match self.eval_expr_in(cond, &self.module.arena, None) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                let (taken, sym) = match cond_val {
+                    Val::Bool { val, sym } => (val, sym),
+                    _ => return Control::Next,
+                };
+                self.record_branch(sid.0 as usize, sym.as_ref(), taken);
+                if taken {
+                    self.exec_block(&then_body)
+                } else {
+                    self.exec_block(&else_body)
+                }
+            }
+            Stmt::While { cond, body } => {
+                loop {
+                    if let Err(c) = self.tick() {
+                        return c;
+                    }
+                    let cond_val = match self.eval_expr_in(cond, &self.module.arena, None) {
+                        Ok(v) => v,
+                        Err(c) => return c,
+                    };
+                    let (taken, sym) = match cond_val {
+                        Val::Bool { val, sym } => (val, sym),
+                        _ => break,
+                    };
+                    self.record_branch(sid.0 as usize, sym.as_ref(), taken);
+                    if !taken {
+                        break;
+                    }
+                    match self.exec_block(&body) {
+                        Control::Next | Control::Continue => {}
+                        Control::Break => break,
+                        other => return other,
+                    }
+                }
+                Control::Next
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i_sid) = init {
+                    let c = self.exec_stmt(i_sid);
+                    if !matches!(c, Control::Next) {
+                        return c;
+                    }
+                }
+                loop {
+                    if let Err(c) = self.tick() {
+                        return c;
+                    }
+                    if let Some(c_eid) = cond {
+                        let cond_val = match self.eval_expr_in(c_eid, &self.module.arena, None) {
+                            Ok(v) => v,
+                            Err(c) => return c,
+                        };
+                        let (taken, sym) = match cond_val {
+                            Val::Bool { val, sym } => (val, sym),
+                            _ => break,
+                        };
+                        self.record_branch(sid.0 as usize, sym.as_ref(), taken);
+                        if !taken {
+                            break;
+                        }
+                    }
+                    match self.exec_block(&body) {
+                        Control::Next | Control::Continue => {}
+                        Control::Break => break,
+                        other => return other,
+                    }
+                    if let Some(s_sid) = step {
+                        let c = self.exec_stmt(s_sid);
+                        if !matches!(c, Control::Next) {
+                            return c;
+                        }
+                    }
+                }
+                Control::Next
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let s_val = match self.eval_expr_in(start, &self.module.arena, None) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                let e_val = match self.eval_expr_in(end, &self.module.arena, None) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                let (
+                    Val::Int {
+                        spec, val: mut cur, ..
+                    },
+                    Val::Int { val: limit, .. },
+                ) = (s_val, e_val)
+                else {
+                    return Control::Next;
+                };
+                let vname = self.module.arena.text.resolve(var).to_string();
+                while cur < limit {
+                    if let Err(c) = self.tick() {
+                        return c;
+                    }
+                    self.env
+                        .insert(vname.clone(), Val::from_int_const(spec, cur, false));
+                    match self.exec_block(&body) {
+                        Control::Next | Control::Continue => {}
+                        Control::Break => break,
+                        other => return other,
+                    }
+                    cur = cur.saturating_add(1);
+                }
+                Control::Next
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let init_val = match self.eval_expr_in(init, &self.module.arena, None) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                match init_val {
+                    Val::Some(inner) => {
+                        let vname = self.module.arena.text.resolve(var).to_string();
+                        self.env.insert(vname, *inner);
+                        self.exec_block(&body)
+                    }
+                    Val::None => self.exec_block(&else_body),
+                    other => {
+                        let vname = self.module.arena.text.resolve(var).to_string();
+                        self.env.insert(vname, other);
+                        self.exec_block(&body)
+                    }
+                }
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                let scr = match self.eval_expr_in(scrutinee, &self.module.arena, None) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                };
+                for (arm_idx, arm) in arms.iter().enumerate() {
+                    let arm_site = ((sid.0 as usize) << 8) | (arm_idx & 0xFF);
+                    if self.match_switch_pattern(&arm.pattern, &scr, arm_site) {
+                        return self.exec_block(&arm.body);
+                    }
+                }
+                Control::Next
+            }
+            Stmt::Parallel(body) | Stmt::Snapshot { body, .. } => self.exec_block(&body),
+            Stmt::Foreach { .. } => Control::Next,
+        }
+    }
+
+    fn match_switch_pattern(&mut self, pat: &SwitchPattern, scr: &Val, site_id: usize) -> bool {
+        match pat {
+            SwitchPattern::Default => true,
+            SwitchPattern::Expr(peid) => {
+                let exp = match scr {
+                    Val::Int { spec, .. } => Some(*spec),
+                    _ => None,
+                };
