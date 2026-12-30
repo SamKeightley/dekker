@@ -17109,127 +17109,196 @@ u32 DocRenderClassicModuleAll(
     return itemCount;
 }
 
-void DocAppendDocMarkdownBody(Arena outBuf, str src, u32 start, u32 end, bool asHtml) {
-    u32 srcLen = StrLen(src);
-    if (end > srcLen) {
-        end = srcLen;
-    }
-    u32 pos = start;
-    while (pos < end) {
-        u32 lineStart = pos;
-        while (pos < end && DocByteAtSrc(src, srcLen, pos) != 10) {
-            if (pos < u32.MaxValue) {
-                pos += 1;
-            }
-        }
-        u32 lineEnd = pos;
-        u32 i = lineStart;
-        while (
-            i < lineEnd
-            && (DocByteAtSrc(src, srcLen, i) == 32 || DocByteAtSrc(src, srcLen, i) == 9)
-        ) {
-            if (i < u32.MaxValue) {
-                i += 1;
-            }
-        }
-        if (
-            AddU32(i, 2) < lineEnd
-            && DocByteAtSrc(src, srcLen, i) == 47
-            && DocByteAtSrc(src, srcLen, AddU32(i, 1)) == 47
-            && DocByteAtSrc(src, srcLen, AddU32(i, 2)) == 47
-        ) {
-            if (i <= u32.MaxValue - 3) {
-                i += 3;
-            }
-            if (i < lineEnd && DocByteAtSrc(src, srcLen, i) == 32) {
-                if (i < u32.MaxValue) {
-                    i += 1;
-                }
-            }
-        }
-        if (asHtml) {
-            if (i < lineEnd && DocByteAtSrc(src, srcLen, i) == 35) {
-                u32 h = i;
-                while (h < lineEnd && DocByteAtSrc(src, srcLen, h) == 35) {
-                    if (h < u32.MaxValue) {
-                        h += 1;
-                    }
-                }
-                if (h < lineEnd && DocByteAtSrc(src, srcLen, h) == 32) {
-                    if (h < u32.MaxValue) {
-                        h += 1;
-                    }
-                }
-                outBuf.AppendStr("<h4>");
-                DocAppendHtmlEscapedSlice(outBuf, src, h, SubU32(lineEnd, h));
-                outBuf.AppendStr("</h4>\n");
-            } else if (i >= lineEnd) {
-                outBuf.AppendStr("<br>\n");
-            } else {
-                outBuf.AppendStr("<p>");
-                DocAppendLinkedHtmlLine(outBuf, src, i, lineEnd);
-                outBuf.AppendStr("</p>\n");
-            }
-        } else {
-            if (lineEnd > i) {
-                DocAppendLinkedMdLine(outBuf, src, i, lineEnd);
-            }
-            outBuf.AppendByte(10);
-        }
-        if (pos < end && DocByteAtSrc(src, srcLen, pos) == 10) {
-            if (pos < u32.MaxValue) {
-                pos += 1;
-            }
-        }
-    }
+void DocEmitHtmlStyle(Arena htmlOutBuf) {
+    DocBufPushStr(htmlOutBuf, "<style>\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        ":root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; --sec:#d2a8ff; --warn:#f85149; --code:#1f242c; }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "* { box-sizing:border-box; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "body { margin:0; font:15px/1.6 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif; background:var(--bg); color:var(--fg); display:flex; min-height:100vh; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        "aside { width:280px; flex-shrink:0; background:var(--panel); border-right:1px solid var(--border); padding:20px 16px; position:sticky; top:0; height:100vh; overflow-y:auto; }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "main { flex:1; max-width:980px; padding:28px 36px 80px; }\n");
+    DocBufPushStr(htmlOutBuf, "h1 { margin:0 0 6px; font-size:22px; }\n");
+    DocBufPushStr(htmlOutBuf, "h2 { margin:0; font-size:20px; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "h3 { margin:28px 0 12px; font-size:15px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); border-bottom:1px solid var(--border); padding-bottom:6px; }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "a { color:var(--accent); text-decoration:none; }\n");
+    DocBufPushStr(htmlOutBuf, "a:hover { text-decoration:underline; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "code, pre { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:13px; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        "pre { background:var(--code); border:1px solid var(--border); border-radius:6px; padding:12px; overflow-x:auto; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".search-box { width:100%; padding:8px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--fg); margin:12px 0; font-size:13px; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        "#search-results { display:none; background:var(--code); border:1px solid var(--border); border-radius:6px; margin-bottom:16px; max-height:260px; overflow-y:auto; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        "#search-results a { display:block; padding:6px 10px; border-bottom:1px solid var(--border); font-size:13px; }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, ".nav-mod { margin-bottom:16px; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        ".nav-mod-title { font-weight:600; display:block; margin-bottom:4px; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".nav-group { font-size:11px; text-transform:uppercase; color:var(--muted); margin:8px 0 3px; }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "aside ul { list-style:none; margin:0; padding:0 0 0 8px; }\n");
+    DocBufPushStr(htmlOutBuf, "aside li { margin:2px 0; font-size:13px; }\n");
+    DocBufPushStr(htmlOutBuf, ".mod-section { margin-bottom:44px; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        ".mod-header { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, ".meta { color:var(--muted); font-size:13px; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        ".badge-row { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 16px; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".badge { display:inline-block; padding:2px 8px; border-radius:12px; font-size:12px; border:1px solid var(--border); background:var(--code); color:var(--fg); }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, ".badge-env { border-color:var(--accent); color:var(--accent); }\n");
+    DocBufPushStr(htmlOutBuf, ".badge-ok { border-color:var(--ok); color:var(--ok); }\n");
+    DocBufPushStr(htmlOutBuf, ".badge-sec { border-color:var(--sec); color:var(--sec); }\n");
+    DocBufPushStr(htmlOutBuf, ".badge-mem { border-color:#39c5cf; color:#56d4dd; }\n");
+    DocBufPushStr(htmlOutBuf, ".badge-cap { border-color:#d29922; color:#e3b341; }\n");
+    DocBufPushStr(htmlOutBuf, ".badge-forbid { border-color:var(--warn); color:var(--warn); }\n");
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px 18px; margin-bottom:14px; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".card-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".kw { color:#ff7b72; font-weight:600; font-family:ui-monospace,monospace; font-size:13px; }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, ".sym, .sig { font-weight:600; color:var(--fg); }\n");
+    DocBufPushStr(htmlOutBuf, ".doc-prose p { margin:6px 0; color:#c9d1d9; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        ".doc-prose h4 { margin:10px 0 4px; font-size:13px; color:var(--accent); }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".doc-rustdoc { margin-top:12px; padding-top:8px; border-top:1px solid var(--border); }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".doc-section-title { margin:0 0 6px; font-size:13px; color:var(--accent); }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".col-table { width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        ".col-table th, .col-table td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--border); }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, ".col-table th { color:var(--muted); font-weight:600; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        ".effects { margin-top:8px; padding:8px 10px; background:var(--code); border-radius:6px; font-size:13px; color:var(--muted); }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, ".contract { margin-top:6px; font-size:13px; color:var(--ok); }\n");
+    DocBufPushStr(htmlOutBuf, ".field-list, .wave-list { margin:6px 0 0; padding-left:20px; }\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "@media (max-width:860px) { body { flex-direction:column; } aside { width:100%; height:auto; position:static; } }\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "</style>\n</head>\n<body>\n<aside>\n");
 }
 
-void DocAppendLinkedMdLine(Arena outBuf, str src, u32 start, u32 end) {
-    u32 srcLen = StrLen(src);
-    u32 i = start;
-    while (i < end) {
-        u8 b = DocByteAtSrc(src, srcLen, i);
-        if (b == 91) {
-            u32 close = AddU32(i, 1);
-            while (close < end && DocByteAtSrc(src, srcLen, close) != 93) {
-                if (close < u32.MaxValue) {
-                    close += 1;
-                }
-            }
-            if (close < end && close > AddU32(i, 1)) {
-                bool alreadyLink = false;
-                if (AddU32(close, 1) < end && DocByteAtSrc(src, srcLen, AddU32(close, 1)) == 40) {
-                    alreadyLink = true;
-                }
-                if (!alreadyLink) {
-                    outBuf.AppendByte(91);
-                    DocAppendSlice(outBuf, src, AddU32(i, 1), SubU32(SubU32(close, i), 1));
-                    outBuf.AppendStr("](#");
-                    u32 s = AddU32(i, 1);
-                    while (s < close) {
-                        u8 ch = DocByteAtSrc(src, srcLen, s);
-                        if (ch >= 65 && ch <= 90) {
-                            outBuf.AppendByte(ch + 32);
-                        } else if ((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57)) {
-                            outBuf.AppendByte(ch);
-                        } else {
-                            outBuf.AppendByte(45);
-                        }
-                        if (s < u32.MaxValue) {
-                            s += 1;
-                        }
-                    }
-                    outBuf.AppendByte(41);
-                    i = AddU32(close, 1);
-                    continue;
-                }
-            }
-        }
-        outBuf.AppendByte(b);
-        if (i < u32.MaxValue) {
-            i += 1;
-        }
-    }
+void DocEmitHtmlScriptTail(Arena htmlOutBuf) {
+    DocBufPushStr(htmlOutBuf, ";\nconst inp = document.getElementById('search');\n");
+    DocBufPushStr(htmlOutBuf, "const box = document.getElementById('search-results');\n");
+    DocBufPushStr(htmlOutBuf, "inp.addEventListener('input', () => {\n");
+    DocBufPushStr(htmlOutBuf, "  const q = inp.value.trim().toLowerCase();\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "  if (!q) { box.style.display = 'none'; box.replaceChildren(); return; }\n",
+    );
+
+    DocBufPushStr(
+        htmlOutBuf,
+        "  const hits = DK_INDEX.filter(x => x.name.toLowerCase().includes(q) || x.namespace.toLowerCase().includes(q) || x.summary.toLowerCase().includes(q)).slice(0, 20);\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "  box.replaceChildren();\n");
+    DocBufPushStr(htmlOutBuf, "  if (!hits.length) {\n");
+    DocBufPushStr(htmlOutBuf, "    const empty = document.createElement('div');\n");
+    DocBufPushStr(htmlOutBuf, "    empty.style.padding = '8px';\n");
+    DocBufPushStr(htmlOutBuf, "    empty.style.color = '#8b949e';\n");
+    DocBufPushStr(htmlOutBuf, "    empty.textContent = 'No matches';\n");
+    DocBufPushStr(htmlOutBuf, "    box.appendChild(empty);\n");
+    DocBufPushStr(htmlOutBuf, "  } else {\n");
+    DocBufPushStr(htmlOutBuf, "    for (const h of hits) {\n");
+    DocBufPushStr(htmlOutBuf, "      const a = document.createElement('a');\n");
+    DocBufPushStr(htmlOutBuf, "      a.href = '#' + String(h.anchor || '');\n");
+    DocBufPushStr(htmlOutBuf, "      const strong = document.createElement('strong');\n");
+    DocBufPushStr(htmlOutBuf, "      strong.textContent = String(h.name || '');\n");
+    DocBufPushStr(htmlOutBuf, "      const meta = document.createElement('span');\n");
+    DocBufPushStr(htmlOutBuf, "      meta.className = 'meta';\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "      meta.textContent = ` (${String(h.kind || '')} in ${String(h.namespace || '')})`;\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "      a.appendChild(strong);\n");
+    DocBufPushStr(htmlOutBuf, "      a.appendChild(meta);\n");
+    DocBufPushStr(htmlOutBuf, "      box.appendChild(a);\n");
+    DocBufPushStr(htmlOutBuf, "    }\n");
+    DocBufPushStr(htmlOutBuf, "  }\n");
+    DocBufPushStr(htmlOutBuf, "  box.style.display = 'block';\n");
+    DocBufPushStr(htmlOutBuf, "});\n</script>\n</body>\n</html>\n");
 }
 
 void DocAppendLinkedHtmlLine(Arena outBuf, str src, u32 start, u32 end) {
