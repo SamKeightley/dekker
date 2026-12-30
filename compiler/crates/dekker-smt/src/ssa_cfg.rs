@@ -763,3 +763,383 @@ impl<'a> Lowerer<'a> {
                     }
                     return Some(());
                 }
+                self.lower_if(cond, &then_body, &else_body)?;
+            }
+            Stmt::While { cond, body } => {
+                self.lower_loop(sid, Some(cond), &body, None, None)?;
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let n = self.module.arena.text.resolve(var).to_string();
+                let start_e = self.lower_expr(start)?;
+                let end_e = self.lower_expr(end)?;
+                let sort = self
+                    .dir
+                    .expr_types
+                    .get(&start)
+                    .and_then(|t| sort_of_type(&t.name))
+                    .unwrap_or(SsaSort::UnboundedInt);
+                let dst = self.fresh(&n, sort);
+                self.emit(SsaInst::Assign {
+                    dst: dst.clone(),
+                    val: start_e.clone(),
+                });
+                self.lower_loop(sid, None, &body, Some((dst, start_e, end_e)), None)?;
+            }
+            Stmt::Return(val) => {
+                let ret_sort = sort_of_type(&self.f.ret_ty.name);
+                let prev_expected = self.expected_sort.clone();
+                if matches!(ret_sort, Some(SsaSort::Int { .. })) {
+                    self.expected_sort = ret_sort;
+                }
+                let lowered_res = if let Some(eid) = val {
+                    self.lower_expr(eid).map(Some)
+                } else {
+                    Some(None)
+                };
+                self.expected_sort = prev_expected;
+                let lowered = lowered_res?;
+                self.run_defers_from(0)?;
+                self.terminate(SsaTerminator::Return {
+                    val: lowered,
+                    is_ok: None,
+                });
+            }
+            Stmt::Break => {
+                if let Some((after, defer_depth)) = self
+                    .loops
+                    .last()
+                    .map(|ctx| (ctx.after, ctx.defer_scope_depth))
+                {
+                    self.run_defers_from(defer_depth)?;
+                    let exit = (self.current, self.versions.clone());
+                    if let Some(ctx) = self.loops.last_mut() {
+                        ctx.exits.push(exit);
+                    }
+                    self.terminate(SsaTerminator::Goto(after));
+                } else {
+                    self.terminate(SsaTerminator::Unreachable);
+                }
+            }
+            Stmt::Continue => {
+                if let Some((latch, defer_depth)) = self
+                    .loops
+                    .last()
+                    .map(|ctx| (ctx.latch, ctx.defer_scope_depth))
+                {
+                    self.run_defers_from(defer_depth)?;
+                    let incoming = (self.current, self.versions.clone());
+                    if let Some(ctx) = self.loops.last_mut() {
+                        ctx.latch_incoming.push(incoming);
+                    }
+                    self.terminate(SsaTerminator::Goto(latch));
+                } else {
+                    self.terminate(SsaTerminator::Unreachable);
+                }
+            }
+            Stmt::GhostBlock(body) => {
+                self.ghost_depth += 1;
+                let res = self.lower_scoped_stmts(&body);
+                self.ghost_depth -= 1;
+                res?;
+            }
+            Stmt::Defer { body } => {
+                if let Some((heid, _)) = self.module.arena.handle_stmts.get(&sid).cloned() {
+                    let _ = self.lower_expr(heid)?;
+                    self.lower_scoped_stmts(&body)?;
+                } else if let Some(scope) = self.defer_scopes.last_mut() {
+                    scope.push(body);
+                } else {
+                    self.lower_stmts(&body)?;
+                }
+            }
+            Stmt::Parallel(body) => {
+                self.lower_scoped_stmts(&body)?;
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let n = self.module.arena.text.resolve(var).to_string();
+                let val = self.lower_expr(init)?;
+                let val_sort = self
+                    .dir
+                    .expr_types
+                    .get(&init)
+                    .and_then(|t| sort_of_type(t.name.trim_end_matches('?')))
+                    .unwrap_or_else(|| val.sort());
+                let pred = SsaExpr::Uninterp {
+                    tag: format!("with_ok_{}_{}", n, sid.0),
+                    sort: SsaSort::Bool,
+                };
+                let then_bb = self.new_block();
+                let else_bb = self.new_block();
+                let join_bb = self.new_block();
+                self.terminate(SsaTerminator::Branch {
+                    cond: pred.clone(),
+                    then_bb,
+                    else_bb,
+                });
+                let before = self.versions.clone();
+                let cursors_before = self.cursor_of.clone();
+                let mut exits = Vec::new();
+
+                self.switch_to(then_bb);
+                self.emit(SsaInst::Assume {
+                    pred: pred.clone(),
+                    reason: "with_then".into(),
+                });
+                let dst = self.fresh(&n, val_sort);
+                self.emit(SsaInst::Assign { dst, val });
+                self.lower_scoped_stmts(&body)?;
+                let then_cursors = self.cursor_of.clone();
+                let then_term = self.terminated;
+                if !then_term {
+                    exits.push((self.current, self.versions.clone()));
+                    self.terminate(SsaTerminator::Goto(join_bb));
+                }
+
+                self.versions = before.clone();
+                self.cursor_of = cursors_before;
+                self.switch_to(else_bb);
+                self.emit(SsaInst::Assume {
+                    pred: not_expr(pred),
+                    reason: "with_else".into(),
+                });
+                self.lower_scoped_stmts(&else_body)?;
+                let else_cursors = self.cursor_of.clone();
+                let else_term = self.terminated;
+                if !else_term {
+                    exits.push((self.current, self.versions.clone()));
+                    self.terminate(SsaTerminator::Goto(join_bb));
+                }
+
+                if then_term && !else_term {
+                    self.cursor_of = else_cursors;
+                } else if !then_term && else_term {
+                    self.cursor_of = then_cursors;
+                } else if !then_term && !else_term {
+                    self.cursor_of = then_cursors;
+                    for (c, r) in else_cursors {
+                        self.cursor_of.entry(c).or_insert(r);
+                    }
+                }
+                self.merge_branch_exits(join_bb, &before, &exits);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                let scr = self.lower_expr(scrutinee)?;
+                self.lower_switch(sid, scrutinee, scr, &arms)?;
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                let before = self.cursor_of.clone();
+                if let Some(root) = ident_name(region_expr, &self.module.arena) {
+                    self.cursor_of
+                        .insert(self.module.arena.text.resolve(var).to_string(), root);
+                }
+                self.lower_loop(sid, None, &body, None, None)?;
+                self.cursor_of = before;
+            }
+            Stmt::Snapshot { body, .. } => {
+                self.lower_loop(sid, None, &body, None, None)?;
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(init) = init {
+                    self.lower_stmt(init)?;
+                }
+                self.lower_loop(sid, cond, &body, None, step)?;
+            }
+        }
+        Some(())
+    }
+
+    fn lower_if(&mut self, cond: ExprId, then_body: &[StmtId], else_body: &[StmtId]) -> Option<()> {
+        let pred = self.lower_expr(cond)?;
+        let then_bb = self.new_block();
+        let else_bb = self.new_block();
+        let join_bb = self.new_block();
+        self.terminate(SsaTerminator::Branch {
+            cond: pred.clone(),
+            then_bb,
+            else_bb,
+        });
+        let before = self.versions.clone();
+        let cursors_before = self.cursor_of.clone();
+        let try_get = extract_try_get_cursor(cond, &self.module.arena);
+        self.switch_to(then_bb);
+        self.emit(SsaInst::Assume {
+            pred: pred.clone(),
+            reason: "if_then".into(),
+        });
+        if let Some((cursor, region, negated)) = &try_get {
+            if !negated {
+                self.cursor_of.insert(cursor.clone(), region.clone());
+            }
+        }
+        self.lower_scoped_stmts(then_body)?;
+        let then_end = self.current;
+        let then_versions = self.versions.clone();
+        let then_cursors = self.cursor_of.clone();
+        let then_term = self.terminated;
+        if !then_term {
+            self.terminate(SsaTerminator::Goto(join_bb));
+        }
+        self.versions = before.clone();
+        self.cursor_of = cursors_before.clone();
+        self.switch_to(else_bb);
+        self.emit(SsaInst::Assume {
+            pred: not_expr(pred),
+            reason: "if_else".into(),
+        });
+        if let Some((cursor, region, negated)) = &try_get {
+            if *negated {
+                self.cursor_of.insert(cursor.clone(), region.clone());
+            }
+        }
+        self.lower_scoped_stmts(else_body)?;
+        let else_end = self.current;
+        let else_versions = self.versions.clone();
+        let else_cursors = self.cursor_of.clone();
+        let else_term = self.terminated;
+        if !else_term {
+            self.terminate(SsaTerminator::Goto(join_bb));
+        }
+        self.switch_to(join_bb);
+        if then_term && else_term {
+            self.terminate(SsaTerminator::Unreachable);
+            return Some(());
+        }
+        if then_term {
+            self.versions = else_versions;
+            self.cursor_of = else_cursors;
+            return Some(());
+        }
+        if else_term {
+            self.versions = then_versions;
+            self.cursor_of = then_cursors;
+            return Some(());
+        }
+        self.cursor_of = then_cursors;
+        for (cursor, region) in else_cursors {
+            self.cursor_of.entry(cursor).or_insert(region);
+        }
+        self.insert_phis(join_bb, then_end, &then_versions, else_end, &else_versions);
+        Some(())
+    }
+
+    fn insert_phis(
+        &mut self,
+        join: BlockId,
+        then_end: BlockId,
+        then_versions: &BTreeMap<String, SsaVar>,
+        else_end: BlockId,
+        else_versions: &BTreeMap<String, SsaVar>,
+    ) {
+        let mut names: BTreeSet<String> = then_versions.keys().cloned().collect();
+        names.extend(else_versions.keys().cloned());
+        for name in names {
+            let Some(tv) = then_versions.get(&name) else {
+                continue;
+            };
+            let Some(ev) = else_versions.get(&name) else {
+                continue;
+            };
+            if tv.version == ev.version {
+                self.versions.insert(name, tv.clone());
+                continue;
+            }
+            let dst = SsaVar {
+                base: name.clone(),
+                version: tv.version.max(ev.version) + 1,
+                sort: tv.sort.clone(),
+            };
+            self.blocks[join.0].phis.push(SsaPhi {
+                dst: dst.clone(),
+                incoming: vec![
+                    (then_end, SsaExpr::Var(tv.clone())),
+                    (else_end, SsaExpr::Var(ev.clone())),
+                ],
+            });
+            self.versions.insert(name, dst);
+        }
+    }
+
+    fn merge_branch_exits(
+        &mut self,
+        join: BlockId,
+        entry_versions: &BTreeMap<String, SsaVar>,
+        exits: &[(BlockId, BTreeMap<String, SsaVar>)],
+    ) {
+        self.switch_to(join);
+        if exits.is_empty() {
+            self.terminate(SsaTerminator::Unreachable);
+            return;
+        }
+        if exits.len() == 1 {
+            self.versions = exits[0].1.clone();
+            return;
+        }
+        let mut names: BTreeSet<String> = entry_versions.keys().cloned().collect();
+        for (_, vers) in exits {
+            names.extend(vers.keys().cloned());
+        }
+        let mut merged = BTreeMap::new();
+        for name in names {
+            let mut incoming = Vec::with_capacity(exits.len());
+            let mut all_have = true;
+            let mut max_ver = self.versions.get(&name).map(|v| v.version).unwrap_or(0);
+            let mut first_ver = None;
+            let mut all_same = true;
+            let mut sort_opt = self.sorts.get(&name).cloned();
+            for (pred, vers) in exits {
+                if let Some(v) = vers.get(&name).or_else(|| entry_versions.get(&name)) {
+                    max_ver = max_ver.max(v.version);
+                    match first_ver {
+                        None => first_ver = Some(v.version),
+                        Some(fv) if fv != v.version => all_same = false,
+                        _ => {}
+                    }
+                    if sort_opt.is_none() {
+                        sort_opt = Some(v.sort.clone());
+                    }
+                    incoming.push((*pred, SsaExpr::Var(v.clone())));
+                } else {
+                    all_have = false;
+                    break;
+                }
+            }
+            if !all_have || incoming.is_empty() {
+                continue;
+            }
+            if all_same {
+                if let SsaExpr::Var(v) = &incoming[0].1 {
+                    merged.insert(name, v.clone());
+                }
+                continue;
+            }
+            let Some(sort) = sort_opt else {
+                continue;
+            };
+            let dst = SsaVar {
+                base: name.clone(),
+                version: max_ver + 1,
+                sort: sort.clone(),
+            };
+            self.sorts.insert(name.clone(), sort);
+            self.blocks[join.0].phis.push(SsaPhi {
+                dst: dst.clone(),
