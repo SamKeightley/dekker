@@ -2396,6 +2396,195 @@ fn subst_and_abstract_bv_bool(
             Box::new(subst_and_abstract_bv_bool(
                 b,
                 bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::EqBool(a, b) => BvBool::EqBool(
+            Box::new(subst_and_abstract_bv_bool(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_bool(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Ite(c, t, e) => BvBool::Ite(
+            Box::new(subst_and_abstract_bv_bool(
+                c,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_bool(
+                t,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_bool(
+                e,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::EqBv(a, b) => BvBool::EqBv(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Ult(a, b) => BvBool::Ult(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Ule(a, b) => BvBool::Ule(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Ugt(a, b) => BvBool::Ugt(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Uge(a, b) => BvBool::Uge(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Slt(a, b) => BvBool::Slt(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Sle(a, b) => BvBool::Sle(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Sgt(a, b) => BvBool::Sgt(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+        BvBool::Sge(a, b) => BvBool::Sge(
+            Box::new(subst_and_abstract_bv_term(
+                a,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+            Box::new(subst_and_abstract_bv_term(
+                b,
+                bv_var_eq,
+                bv_const_eq,
+                nl_map,
+                nl_next,
+            )),
+        ),
+    }
 }
 
 impl BvEnv<'_> {
@@ -2993,13 +3182,30 @@ fn fold_bv_term(term: &BvTerm) -> BvTerm {
     let empty_bool = BTreeMap::new();
     let rebuilt = match term {
         BvTerm::Const { .. } | BvTerm::Var { .. } => return term.clone(),
-        BvTerm::Not(a) => BvTerm::Not(Box::new(fold_bv_term(a))),
+        BvTerm::Not(a) => {
+            let fa = fold_bv_term(a);
+            match fa {
+                BvTerm::Not(inner) => return *inner,
+                other => BvTerm::Not(Box::new(other)),
+            }
+        }
         BvTerm::Neg(a) => BvTerm::Neg(Box::new(fold_bv_term(a))),
         BvTerm::And(a, b) => BvTerm::And(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
         BvTerm::Or(a, b) => BvTerm::Or(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
         BvTerm::Xor(a, b) => BvTerm::Xor(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
         BvTerm::Add(a, b) => BvTerm::Add(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
-        BvTerm::Sub(a, b) => BvTerm::Sub(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
+        BvTerm::Sub(a, b) => {
+            let fa = fold_bv_term(a);
+            let fb = fold_bv_term(b);
+            if matches!(&fa, BvTerm::Const { bits, .. } if !bits.is_empty() && bits.iter().all(|&bit| bit))
+            {
+                match fb {
+                    BvTerm::Not(inner) => return *inner,
+                    other => return fold_bv_term(&BvTerm::Not(Box::new(other))),
+                }
+            }
+            BvTerm::Sub(Box::new(fa), Box::new(fb))
+        }
         BvTerm::Mul(a, b) => BvTerm::Mul(Box::new(fold_bv_term(a)), Box::new(fold_bv_term(b))),
         BvTerm::ZeroExtend { extra, arg } => BvTerm::ZeroExtend {
             extra: *extra,
@@ -3149,6 +3355,10 @@ fn fold_bv_bool(form: &BvBool) -> BvBool {
             match (&fa, &fb) {
                 (BvBool::True, BvBool::True) | (BvBool::False, BvBool::False) => BvBool::True,
                 (BvBool::True, BvBool::False) | (BvBool::False, BvBool::True) => BvBool::False,
+                (BvBool::True, _) => fb,
+                (_, BvBool::True) => fa,
+                (BvBool::False, _) => fold_bv_bool(&BvBool::Not(Box::new(fb))),
+                (_, BvBool::False) => fold_bv_bool(&BvBool::Not(Box::new(fa))),
                 _ if fa == fb => BvBool::True,
                 _ => BvBool::EqBool(Box::new(fa), Box::new(fb)),
             }
@@ -3164,15 +3374,15 @@ fn fold_bv_bool(form: &BvBool) -> BvBool {
                 _ => BvBool::Ite(Box::new(fc), Box::new(ft), Box::new(fe)),
             }
         }
-        BvBool::EqBv(a, b) => fold_bv_pred(a, b, BvBool::EqBv, &empty_bv, &empty_bool),
-        BvBool::Ult(a, b) => fold_bv_pred(a, b, BvBool::Ult, &empty_bv, &empty_bool),
-        BvBool::Ule(a, b) => fold_bv_pred(a, b, BvBool::Ule, &empty_bv, &empty_bool),
-        BvBool::Ugt(a, b) => fold_bv_pred(a, b, BvBool::Ugt, &empty_bv, &empty_bool),
-        BvBool::Uge(a, b) => fold_bv_pred(a, b, BvBool::Uge, &empty_bv, &empty_bool),
-        BvBool::Slt(a, b) => fold_bv_pred(a, b, BvBool::Slt, &empty_bv, &empty_bool),
-        BvBool::Sle(a, b) => fold_bv_pred(a, b, BvBool::Sle, &empty_bv, &empty_bool),
-        BvBool::Sgt(a, b) => fold_bv_pred(a, b, BvBool::Sgt, &empty_bv, &empty_bool),
-        BvBool::Sge(a, b) => fold_bv_pred(a, b, BvBool::Sge, &empty_bv, &empty_bool),
+        BvBool::EqBv(a, b) => fold_bv_pred(a, b, BvBool::EqBv, Some(true), &empty_bv, &empty_bool),
+        BvBool::Ult(a, b) => fold_bv_pred(a, b, BvBool::Ult, Some(false), &empty_bv, &empty_bool),
+        BvBool::Ule(a, b) => fold_bv_pred(a, b, BvBool::Ule, Some(true), &empty_bv, &empty_bool),
+        BvBool::Ugt(a, b) => fold_bv_pred(a, b, BvBool::Ugt, Some(false), &empty_bv, &empty_bool),
+        BvBool::Uge(a, b) => fold_bv_pred(a, b, BvBool::Uge, Some(true), &empty_bv, &empty_bool),
+        BvBool::Slt(a, b) => fold_bv_pred(a, b, BvBool::Slt, Some(false), &empty_bv, &empty_bool),
+        BvBool::Sle(a, b) => fold_bv_pred(a, b, BvBool::Sle, Some(true), &empty_bv, &empty_bool),
+        BvBool::Sgt(a, b) => fold_bv_pred(a, b, BvBool::Sgt, Some(false), &empty_bv, &empty_bool),
+        BvBool::Sge(a, b) => fold_bv_pred(a, b, BvBool::Sge, Some(true), &empty_bv, &empty_bool),
     }
 }
 
@@ -3180,11 +3390,17 @@ fn fold_bv_pred(
     a: &BvTerm,
     b: &BvTerm,
     cons: fn(Box<BvTerm>, Box<BvTerm>) -> BvBool,
+    reflexive_val: Option<bool>,
     empty_bv: &BTreeMap<String, Vec<bool>>,
     empty_bool: &BTreeMap<String, bool>,
 ) -> BvBool {
     let fa = fold_bv_term(a);
     let fb = fold_bv_term(b);
+    if fa == fb {
+        if let Some(val) = reflexive_val {
+            return if val { BvBool::True } else { BvBool::False };
+        }
+    }
     let rebuilt = cons(Box::new(fa.clone()), Box::new(fb.clone()));
     if fa.is_const() && fb.is_const() {
         if let Some(val) = eval_bv_bool(&rebuilt, empty_bv, empty_bool) {
@@ -3683,6 +3899,32 @@ fn bv_mul_bits(a: &[bool], b: &[bool]) -> Vec<bool> {
     acc
 }
 
+/// Recognizes unsigned addition overflow comparisons `a < b`:
+/// - `(x + y) < x` or `(x + y) < y`  ===  `carry_out(x, y)`
+/// - `(~y) < x` (i.e. `(2^w - 1 - y) < x`, equivalently `x + y >= 2^w`)  ===  `carry_out(x, y)`
+///
+/// Because `SatBlaster::blast_xor` and `blast_and` are commutative, both forms emit the
+/// exact same carry-out CNF literal, eliminating 64-bit ripple-carry SAT blowup.
+fn try_blast_uadd_overflow_ult(
+    a: &BvTerm,
+    b: &BvTerm,
+    sat: &mut SatBlaster,
+    deadline: Option<Instant>,
+) -> Option<Option<BlastLit>> {
+    let pair = match a {
+        BvTerm::Add(x, y) if x.as_ref() == b || y.as_ref() == b => Some((x.as_ref(), y.as_ref())),
+        BvTerm::Not(y) => Some((b, y.as_ref())),
+        _ => None,
+    }?;
+    let (p, q) = pair;
+    let res = (|| {
+        let pp = blast_bv_term(p, sat, deadline)?;
+        let qq = blast_bv_term(q, sat, deadline)?;
+        sat.blast_add_with_carry(&pp, &qq).map(|(_, carry)| carry)
+    })();
+    Some(res)
+}
+
 fn blast_bv_bool(
     form: &BvBool,
     sat: &mut SatBlaster,
@@ -3731,24 +3973,40 @@ fn blast_bv_bool(
             sat.blast_eq_bv(&aa, &bb)?
         }
         BvBool::Ult(a, b) => {
-            let aa = blast_bv_term(a, sat, deadline)?;
-            let bb = blast_bv_term(b, sat, deadline)?;
-            sat.blast_ult(&aa, &bb)?
+            if let Some(carry) = try_blast_uadd_overflow_ult(a, b, sat, deadline) {
+                carry?
+            } else {
+                let aa = blast_bv_term(a, sat, deadline)?;
+                let bb = blast_bv_term(b, sat, deadline)?;
+                sat.blast_ult(&aa, &bb)?
+            }
         }
         BvBool::Ule(a, b) => {
-            let aa = blast_bv_term(a, sat, deadline)?;
-            let bb = blast_bv_term(b, sat, deadline)?;
-            sat.blast_ult(&bb, &aa)?.negate()
+            if let Some(carry) = try_blast_uadd_overflow_ult(b, a, sat, deadline) {
+                carry?.negate()
+            } else {
+                let aa = blast_bv_term(a, sat, deadline)?;
+                let bb = blast_bv_term(b, sat, deadline)?;
+                sat.blast_ult(&bb, &aa)?.negate()
+            }
         }
         BvBool::Ugt(a, b) => {
-            let aa = blast_bv_term(a, sat, deadline)?;
-            let bb = blast_bv_term(b, sat, deadline)?;
-            sat.blast_ult(&bb, &aa)?
+            if let Some(carry) = try_blast_uadd_overflow_ult(b, a, sat, deadline) {
+                carry?
+            } else {
+                let aa = blast_bv_term(a, sat, deadline)?;
+                let bb = blast_bv_term(b, sat, deadline)?;
+                sat.blast_ult(&bb, &aa)?
+            }
         }
         BvBool::Uge(a, b) => {
-            let aa = blast_bv_term(a, sat, deadline)?;
-            let bb = blast_bv_term(b, sat, deadline)?;
-            sat.blast_ult(&aa, &bb)?.negate()
+            if let Some(carry) = try_blast_uadd_overflow_ult(a, b, sat, deadline) {
+                carry?.negate()
+            } else {
+                let aa = blast_bv_term(a, sat, deadline)?;
+                let bb = blast_bv_term(b, sat, deadline)?;
+                sat.blast_ult(&aa, &bb)?.negate()
+            }
         }
         BvBool::Slt(a, b) => {
             let aa = blast_flip_msb(blast_bv_term(a, sat, deadline)?);
@@ -4279,6 +4537,14 @@ impl SatBlaster {
     }
 
     fn blast_add(&mut self, a: &[BlastLit], b: &[BlastLit]) -> Option<Vec<BlastLit>> {
+        self.blast_add_with_carry(a, b).map(|(out, _)| out)
+    }
+
+    fn blast_add_with_carry(
+        &mut self,
+        a: &[BlastLit],
+        b: &[BlastLit],
+    ) -> Option<(Vec<BlastLit>, BlastLit)> {
         if a.len() != b.len() {
             return None;
         }
@@ -4292,7 +4558,7 @@ impl SatBlaster {
             carry = self.blast_or(c1, c2)?;
             out.push(sum);
         }
-        Some(out)
+        Some((out, carry))
     }
 
     fn blast_mul(
@@ -5006,21 +5272,6 @@ fn solve_lia_cdclt(
     }
     parts.extend(env.side_constraints);
     let raw_formula = LiaForm::And(parts);
-
-    let simplified = simplify_lia(raw_formula.clone());
-    let Some(expanded) = expand_lia_equalities(simplified) else {
-        return (SmtAnswer::Unknown, None);
-    };
-    let formula = simplify_lia(expanded);
-
-    let mut atom_map: BTreeMap<LiaAtomKey, usize> = BTreeMap::new();
-    let mut atoms: Vec<LiaAtom> = Vec::new();
-    collect_lia_atoms(&formula, &mut atom_map, &mut atoms);
-
-    let mut solver = super::cdcl::CnfSolver::new(atoms.len());
-    if encode_lia_formula(&formula, &atom_map, &mut solver).is_none() {
-        return (SmtAnswer::Unknown, None);
-    }
 
     let mut vars: Vec<String> = script
         .decls
