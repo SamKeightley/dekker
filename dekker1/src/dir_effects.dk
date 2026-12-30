@@ -5366,6 +5366,386 @@ void DeffCheckAliasInStmtChain(
                         st,
                         text,
                         diags,
+                        s.TargetExpr,
+                        0,
+                    );
+
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.ValueExpr,
+                        0,
+                    );
+                }
+                case StmtsTag.ExprStmt: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.ExprSlot,
+                        0,
+                    );
+                }
+                case StmtsTag.ReturnStmt: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.ValueExpr,
+                        0,
+                    );
+                }
+                case StmtsTag.IfStmt: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.CondExpr,
+                        0,
+                    );
+
+                    u32 mT = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.ThenFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mT);
+                    u32 mE = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.ElseFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mE);
+                }
+                case StmtsTag.WhileStmt: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.CondExpr,
+                        0,
+                    );
+
+                    u32 mW = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mW);
+                }
+                case StmtsTag.ForStmt: {
+                    u32 mF = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.InitStmt,
+                        nextD,
+                    );
+
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.CondExpr,
+                        0,
+                    );
+
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.StepStmt,
+                        nextD,
+                    );
+
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mF);
+                }
+                case StmtsTag.ForeachStmt: {
+                    u32 mFe = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mFe);
+                }
+                case StmtsTag.ParallelStmt: {
+                    u32 mP = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mP);
+                }
+                case StmtsTag.SwitchStmt: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.ScrutineeExpr,
+                        0,
+                    );
+
+                    u32 curA = s.ArmFirst;
+                    u32 aG = 0;
+                    while (curA != u32.MaxValue && aG < 256) {
+                        if (!arms.TryGetAt(curA, out var arm)) {
+                            break;
+                        }
+                        u32 mA = DeffScopeMark(st);
+                        DeffCheckAliasInStmtChain(
+                            decls,
+                            params,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            buckets,
+                            nextLinks,
+                            regs,
+                            scope,
+                            st,
+                            text,
+                            diags,
+                            arm.BodyFirst,
+                            nextD,
+                        );
+
+                        DeffScopeRestore(st, mA);
+                        curA = arm.NextArm;
+                        aG = AddU32(aG, 1);
+                    }
+                }
+                case StmtsTag.RangeForStmt: {
+                    u32 mR = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mR);
+                }
+                case StmtsTag.WithStmt: {
+                    DeffCheckAliasInExpr(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.InitExpr,
+                        0,
+                    );
+
+                    u32 mWi = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mWi);
+                    u32 mWe = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
