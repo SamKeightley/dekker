@@ -3490,6 +3490,386 @@ u32 BcstEmitCallExprNode(
             argHead,
             argCount,
             line,
+        );
+    }
+
+    if (callKind == 0) {
+        if (StrEq(calleeStr, "DynPack")) {
+            tA = BcstResolveDynPackTable(
+                dynTables,
+                dynImpls,
+                scope,
+                st,
+                exprs,
+                args,
+                astArgFirst,
+                text,
+            );
+
+            tyOut = BcstFindDynTypeId(types, tA);
+            flOut = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+            return BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpPack,
+                flOut,
+                tyOut,
+                argHead,
+                argCount,
+                tA,
+                line,
+            );
+        }
+
+        if (StrEq(calleeStr, "DynCall") && astArgFirst != u32.MaxValue) {
+            if (args.TryGetAt(astArgFirst, out var al0)) {
+                if (al0.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(al0.ExprSlot, out var hEx)) {
+                        if (hEx.Tag == ExprsTag.Ident) {
+                            var hVi = BcstScopeLookup(scope, st, hEx.Sym);
+                            if (hVi.Found == 1) {
+                                tA = hVi.NodeId;
+                                tB = hVi.DynTableId;
+                            }
+                        }
+                    }
+                }
+            }
+            if (tB < dynTables.LiveCount && dynCalls.LiveCount < BcstMaxDynCalls) {
+                bool validDc = false;
+                if (dynTables.TryGetAt(tB, out var dtDc)) {
+                    if (dtDc.Valid == 1 && dtDc.ImplCount > 0 && dtDc.MethodCount > 0) {
+                        validDc = true;
+                    }
+                }
+                if (validDc) {
+                    var dc2 = dynCalls.Spawn();
+                    if (dynCalls.TryGet(dc2, out var dcr)) {
+                        dcr.TableId = tB;
+                        dcr.MethodIdx = 0;
+                        dcr.HandleNode = tA;
+                        dcr.ArgFirst = argHead;
+                        dcr.ArgCount = argCount;
+                        dcr.Line = line;
+                    }
+                    tyOut = BcstDynMetaRetByIdx(dynMeta, tB, 0);
+                    flOut = BcastPackFlags(BcastStratumS3, 0, false, false, false, false);
+                    return BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpDynDispatch,
+                        flOut,
+                        tyOut,
+                        dc2.Slot,
+                        tB,
+                        0,
+                        line,
+                    );
+                }
+            }
+        }
+
+        tA = BcstLookupBcastFnByName(decls, fns, text, calleeSym, 0);
+        if (tA != u32.MaxValue) {
+            flOut = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+            if (fns.TryGetAt(tA, out var bf)) {
+                tyOut = bf.RetTypeId;
+                flOut = bf.Flags;
+            }
+            return BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpApply,
+                flOut,
+                tyOut,
+                tA,
+                argHead,
+                argCount,
+                line,
+            );
+        }
+
+        flOut = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+        if (BcstIsIoBuiltin(calleeStr)) {
+            flOut = BcastPackFlags(BcastStratumS3, 0, false, false, false, false);
+        }
+        tyOut = BcstBuiltinRetTy(calleeStr);
+        return BcstPushNodeChecked(
+            nodes,
+            st,
+            text,
+            diags,
+            BcastOpEffCall,
+            flOut,
+            tyOut,
+            BcstSymKey32(text, calleeSym),
+            argHead,
+            argCount,
+            line,
+        );
+    }
+
+    flOut = BcastPackFlags(BcastStratumS3, 0, false, false, false, false);
+    return BcstPushNodeChecked(
+        nodes,
+        st,
+        text,
+        diags,
+        BcastOpEffCall,
+        flOut,
+        BcstTyIdVoid,
+        recvNode,
+        argHead,
+        argCount,
+        line,
+    );
+}
+
+// Completely iterative post-order AST expression lowerer (compact locals, zero recursion)
+u32 BcstLowerExpr(
+    in Decls decls,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hProvenElide provenElide,
+    in BcastFns fns,
+    in BcastTypes types,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in BcstDynMethodMeta dynMeta,
+    BcstVarScope scope,
+    BcstRegWork workQ,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    BcastRegions regions,
+    BcastConsts consts,
+    BcastArgs bArgs,
+    BcastCols cols,
+    BcastDynCalls dynCalls,
+    u32 rootExprSlot,
+    u32 baseDepth,
+) {
+    if (rootExprSlot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (baseDepth >= BcstMaxDepth) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            1,
+            "BCAST expression lowering depth exceeded (max 256)",
+            0,
+        );
+
+        return u32.MaxValue;
+    }
+
+    using var stk = BcstExprStack.Init();
+    BcstExprStackPush(stk, 0, rootExprSlot, baseDepth);
+    u32 sp = 1;
+    u32 finalResult = u32.MaxValue;
+    u32 loopGuard = 0;
+    u32 eSlot = u32.MaxValue;
+    u32 phase = 0;
+    u32 valA = u32.MaxValue;
+    u32 valB = u32.MaxValue;
+    u32 valC = u32.MaxValue;
+    u32 argCur = u32.MaxValue;
+    u32 argHead = u32.MaxValue;
+    u32 argCount = 0;
+    u32 depth = 0;
+    u32 auxA = 0;
+    u32 auxB = u32.MaxValue;
+    TextId auxSym = 0;
+    u32 t1 = u32.MaxValue;
+    u32 t2 = u32.MaxValue;
+    u32 t3 = u32.MaxValue;
+    u16 tyTmp = BcstTyIdVoid;
+    u8 flTmp = 0;
+
+    while (sp > 0 && loopGuard < 16_384) {
+        loopGuard = AddU32(loopGuard, 1);
+        u32 curIdx = SubU32(sp, 1);
+        eSlot = u32.MaxValue;
+        phase = 0;
+        valA = u32.MaxValue;
+        valB = u32.MaxValue;
+        valC = u32.MaxValue;
+        argCur = u32.MaxValue;
+        argHead = u32.MaxValue;
+        argCount = 0;
+        depth = 0;
+        auxA = 0;
+        auxB = u32.MaxValue;
+        auxSym = 0;
+        if (stk.TryGetAt(curIdx, out var fr0)) {
+            eSlot = fr0.ExprSlot;
+            phase = fr0.Phase;
+            valA = fr0.ValA;
+            valB = fr0.ValB;
+            valC = fr0.ValC;
+            argCur = fr0.ArgCur;
+            argHead = fr0.ArgHead;
+            argCount = fr0.ArgCount;
+            depth = fr0.Depth;
+            auxA = fr0.AuxA;
+            auxB = fr0.AuxB;
+            auxSym = fr0.AuxSym;
+        }
+        if (eSlot == u32.MaxValue) {
+            sp = curIdx;
+            if (sp > 0) {
+                BcstDeliverExprResult(stk, SubU32(sp, 1), u32.MaxValue, bArgs, st, text, diags, 1);
+            } else {
+                finalResult = u32.MaxValue;
+            }
+            continue;
+        }
+        if (!exprs.TryGetAt(eSlot, out var e)) {
+            sp = curIdx;
+            if (sp > 0) {
+                BcstDeliverExprResult(stk, SubU32(sp, 1), u32.MaxValue, bArgs, st, text, diags, 1);
+            } else {
+                finalResult = u32.MaxValue;
+            }
+            continue;
+        }
+
+        u32 line = e.Line;
+        u32 resNode = u32.MaxValue;
+        bool doneFrame = false;
+        t1 = u32.MaxValue;
+        t2 = u32.MaxValue;
+        t3 = u32.MaxValue;
+        tyTmp = BcstTyIdVoid;
+        flTmp = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+
+        switch (e.Tag) {
+            case ExprsTag.IntLit: {
+                u64 iv = AstParseU64Lit(text.Get(e.Raw));
+                tyTmp = BcstTyIdU64;
+                if (iv <= u32.MaxValue.ProvenTo<u64>()) {
+                    tyTmp = BcstTyIdU32;
+                }
+                t1 = BcstPushConst(consts, st, text, diags, 0, tyTmp, iv, e.Raw, line);
+                if (t1 != u32.MaxValue) {
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flTmp,
+                        tyTmp,
+                        t1,
+                        0,
+                        line,
+                        line,
+                    );
+                }
+
+                doneFrame = true;
+            }
+            case ExprsTag.FloatLit: {
+                t1 = BcstPushConst(consts, st, text, diags, 1, BcstTyIdF64, 0, e.Raw, line);
+                if (t1 != u32.MaxValue) {
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flTmp,
+                        BcstTyIdF64,
+                        t1,
+                        1,
+                        line,
+                        line,
+                    );
+                }
+
+                doneFrame = true;
+            }
+            case ExprsTag.StrLit: {
+                t1 = BcstPushConst(consts, st, text, diags, 2, BcstTyIdStr, 0, e.Raw, line);
+                if (t1 != u32.MaxValue) {
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flTmp,
+                        BcstTyIdStr,
+                        t1,
+                        2,
+                        line,
+                        line,
+                    );
+                }
+
+                doneFrame = true;
+            }
+            case ExprsTag.BoolLit: {
+                u64 bv = 0;
+                if (e.BoolVal != 0) {
+                    bv = 1;
+                }
+                t1 = BcstPushConst(consts, st, text, diags, 3, BcstTyIdBool, bv, 0, line);
+                if (t1 != u32.MaxValue) {
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flTmp,
+                        BcstTyIdBool,
+                        t1,
+                        3,
+                        line,
+                        line,
+                    );
+                }
+
+                doneFrame = true;
+            }
+            case ExprsTag.CharLit: {
+                t2 = C23hParseCharByte(text.Get(e.Raw));
+                u64 ch64 = 0;
+                if (t2 <= 255) {
+                    ch64 = t2.ProvenTo<u64>();
+                }
+                t1 = BcstPushConst(consts, st, text, diags, 4, BcstTyIdU8, ch64, e.Raw, line);
+                if (t1 != u32.MaxValue) {
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flTmp,
+                        BcstTyIdU8,
+                        t1,
+                        4,
+                        line,
+                        line,
+                    );
+                }
+
+                doneFrame = true;
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
