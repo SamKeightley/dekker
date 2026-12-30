@@ -7990,6 +7990,386 @@ C23bVal C23bEmitLvalue(
                                 u32 fi2 = C23bFindSchemaField(
                                     schemas,
                                     sfields,
+                                    text,
+                                    text.Get(C23bTypeName(types, blv.TyId)),
+                                    fnm2,
+                                );
+
+                                if (fi2 != u32.MaxValue) {
+                                    if (sfields.TryGetAt(fi2, out var sf2)) {
+                                        fTy2 = sf2.TyId;
+                                        if (sf2.IsSecret == 1) {
+                                            fSec2 = 1;
+                                        }
+                                    }
+                                }
+                            }
+                            using var fBuf = Arena.Scratch(512);
+                            C23hPushStr(fBuf, text.Get(blv.CName));
+                            if (blv.IsPtr == 1) {
+                                C23hPushStr(fBuf, "->");
+                            } else {
+                                C23hPushByte(fBuf, 46);
+                            }
+                            C23bSanitizeFieldToBuf(fnm2, fBuf);
+                            return C23bMakeVal(text.Intern(fBuf.AsStr()), fTy2, fSec2, 1);
+                        }
+                    }
+                }
+            }
+        }
+        var bv = C23bEmitLvalue(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            e.BaseExpr,
+            indent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        u32 fTy3 = C23bMkScalar(types, 10);
+        u32 fSec3 = bv.IsSecret;
+        if (C23bTypeKind(types, bv.TyId) == 9) {
+            u32 fi3 = C23bFindSchemaField(
+                schemas,
+                sfields,
+                text,
+                text.Get(C23bTypeName(types, bv.TyId)),
+                fnm2,
+            );
+
+            if (fi3 != u32.MaxValue) {
+                if (sfields.TryGetAt(fi3, out var sf3)) {
+                    fTy3 = sf3.TyId;
+                    if (sf3.IsSecret == 1) {
+                        fSec3 = 1;
+                    }
+                }
+            }
+        }
+        using var fBuf3 = Arena.Scratch(512);
+        C23hPushStr(fBuf3, text.Get(bv.ExprSym));
+        C23hPushByte(fBuf3, 46);
+        C23bSanitizeFieldToBuf(fnm2, fBuf3);
+        return C23bMakeVal(text.Intern(fBuf3.AsStr()), fTy3, fSec3, 1);
+    }
+    return C23bEmitExprDepth(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
+        exprSlot,
+        u32.MaxValue,
+        indent,
+        preBuf,
+        AddU32(depth, 1),
+    );
+}
+
+TextId C23bEvalArgAsUsize(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bLocals locals,
+    C23bSecrets secrets,
+    C23bDefers defers,
+    C23bLoopBase loopBase,
+    C23bCapSub capSub,
+    Text text,
+    u32 argExprSlot,
+    u32 indent,
+    Arena preBuf,
+    u32 depth,
+) {
+    if (argExprSlot == u32.MaxValue) {
+        return text.Intern("((size_t)0u)");
+    }
+    u32 usizeTy = C23bMkScalar(types, 6);
+    var ev = C23bEmitExprDepth(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
+        argExprSlot,
+        usizeTy,
+        indent,
+        preBuf,
+        AddU32(depth, 1),
+    );
+
+    return C23bCoerceVal(schemas, variants, types, comps, text, ev, usizeTy);
+}
+
+C23bVal C23bEmitSchemaConstruct(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bLocals locals,
+    C23bSecrets secrets,
+    C23bDefers defers,
+    C23bLoopBase loopBase,
+    C23bCapSub capSub,
+    Text text,
+    u32 schemaIdx,
+    u32 argFirst,
+    u32 indent,
+    Arena preBuf,
+    u32 depth,
+) {
+    if (!schemas.TryGetAt(schemaIdx, out var sc)) {
+        return C23bMakeUnitVal(text);
+    }
+    u32 schTy = C23bInternType(types, 9, 0, sc.Name, 0, 0, 0, 0, sc.DeclSlot);
+    using var sC = Arena.Scratch(256);
+    C23hPushStr(sC, "bck_");
+    C23bSanitizeIdentPart(text.Get(sc.Name), sC);
+    if (sc.FieldCount == 0) {
+        using var emptyCall = Arena.Scratch(256);
+        C23hPushStr(emptyCall, sC.AsStr());
+        C23hPushStr(emptyCall, "_make()");
+        return C23bMakeVal(text.Intern(emptyCall.AsStr()), schTy, sc.IsSecret, 0);
+    }
+
+    using var argSlots = C23bArgSlots.Init();
+    u32 fInit = 0;
+    while (fInit < sc.FieldCount && fInit < 128) {
+        var id = argSlots.Spawn();
+        if (argSlots.TryGet(id, out var as0)) {
+            as0.Bound = 0;
+            as0.ExprSlot = u32.MaxValue;
+            as0.TmpName = 0;
+            as0.IsSecret = 0;
+        }
+        fInit = AddU32(fInit, 1);
+    }
+
+    u32 scopeD = C23bCurScopeDepth(ctx);
+    u32 isSec = sc.IsSecret;
+    u32 nextPos = 0;
+    u32 aCur = argFirst;
+    u32 aGuard = 0;
+    while (aCur != u32.MaxValue && aGuard < 128) {
+        if (!args.TryGetAt(aCur, out var al)) {
+            break;
+        }
+        u32 targetIdx = u32.MaxValue;
+        if (al.FieldName != 0 && StrLen(text.Get(al.FieldName)) > 0) {
+            str lbl = text.Get(al.FieldName);
+            u32 fCur = sc.FieldFirst;
+            u32 fi = 0;
+            while (fCur != u32.MaxValue && fi < sc.FieldCount) {
+                if (!sfields.TryGetAt(fCur, out var sf)) {
+                    break;
+                }
+                if (StrEq(text.Get(sf.Name), lbl)) {
+                    targetIdx = fi;
+                    break;
+                }
+                fCur = sf.NextField;
+                fi = AddU32(fi, 1);
+            }
+        } else {
+            while (nextPos < sc.FieldCount && nextPos < 128) {
+                u32 bnd = 1;
+                if (argSlots.TryGetAt(nextPos, out var chk)) {
+                    bnd = chk.Bound;
+                }
+                if (bnd == 0) {
+                    targetIdx = nextPos;
+                    nextPos = AddU32(nextPos, 1);
+                    break;
+                }
+                nextPos = AddU32(nextPos, 1);
+            }
+        }
+
+        if (targetIdx != u32.MaxValue && targetIdx < 128) {
+            // Look up target field type
+            u32 fTy = C23bMkScalar(types, 10);
+            u32 fSec = 0;
+            u32 fCur2 = sc.FieldFirst;
+            u32 fi2 = 0;
+            while (fCur2 != u32.MaxValue && fi2 < sc.FieldCount) {
+                if (!sfields.TryGetAt(fCur2, out var sf2)) {
+                    break;
+                }
+                if (fi2 == targetIdx) {
+                    fTy = sf2.TyId;
+                    fSec = sf2.IsSecret;
+                    break;
+                }
+                fCur2 = sf2.NextField;
+                fi2 = AddU32(fi2, 1);
+            }
+            var ev = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                al.ExprSlot,
+                fTy,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            if (
+                ev.IsSecret == 1
+                || C23bTyContainsSecretDepth(types, schemas, variants, text, fTy, 0)
+            ) {
+                fSec = 1;
+            }
+            if (fSec == 1) {
+                isSec = 1;
+            }
+            TextId coerced = C23bCoerceVal(schemas, variants, types, comps, text, ev, fTy);
+            TextId tmp = C23bFreshTmp(ctx, text, "sf");
+            C23hEmitIndent(preBuf, indent);
+            C23bEmitTypeC(types, text, fTy, preBuf);
+            C23hPushByte(preBuf, 32);
+            C23hPushStr(preBuf, text.Get(tmp));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(coerced));
+            C23hEmitLn(preBuf, ";");
+            if (fSec == 1) {
+                C23bRegisterSecret(secrets, 0, tmp, scopeD);
+            }
+            if (argSlots.TryGetAt(targetIdx, out var asSet)) {
+                asSet.Bound = 1;
+                asSet.TmpName = tmp;
+                asSet.IsSecret = fSec;
+            }
+        }
+        aCur = al.NextArg;
+        aGuard = AddU32(aGuard, 1);
+    }
+
+    // Build final call expression, filling omitted fields with `@since` default or zero
+    using var callBuf = Arena.Scratch(2.KB);
+    C23hPushStr(callBuf, sC.AsStr());
+    C23hPushStr(callBuf, "_make(");
+    u32 fCur3 = sc.FieldFirst;
+    u32 fi3 = 0;
+    while (fCur3 != u32.MaxValue && fi3 < sc.FieldCount && fi3 < 128) {
+        if (!sfields.TryGetAt(fCur3, out var sf3)) {
+            break;
+        }
+        if (fi3 > 0) {
+            C23hPushStr(callBuf, ", ");
+        }
+        u32 bound = 0;
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
