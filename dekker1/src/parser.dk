@@ -1141,7 +1141,132 @@ u32 ClsBinOpPrec(TokenKind k, in Text text, TextId lex, bool inContract) {
     return 0;
 }
 
+// Operator families matching dekker-front/src/parser.rs for DK-E145 partial precedence
+// 1=Arith, 2=Bitwise, 3=Compare, 4=LogAnd, 5=LogOr, 6=Coalesce, 7=Implies
+u32 ClsOpFamily(TokenKind k) {
+    if (
+        k == TokenKind.Plus
+        || k == TokenKind.Minus
+        || k == TokenKind.Star
+        || k == TokenKind.Slash
+        || k == TokenKind.Percent
+        || k == TokenKind.WrapOp
+        || k == TokenKind.SatOp
+        || k == TokenKind.Shl
+        || k == TokenKind.Shr
+    ) {
+        return 1;
+    }
+    if (k == TokenKind.Amp || k == TokenKind.Pipe || k == TokenKind.Caret) {
+        return 2;
+    }
+    if (
+        k == TokenKind.EqEq
+        || k == TokenKind.NotEq
+        || k == TokenKind.LAngle
+        || k == TokenKind.RAngle
+        || k == TokenKind.Le
+        || k == TokenKind.Ge
+    ) {
+        return 3;
+    }
+    if (k == TokenKind.AndAnd) {
+        return 4;
+    }
+    if (k == TokenKind.OrOr) {
+        return 5;
+    }
+    if (k == TokenKind.Coalesce) {
+        return 6;
+    }
+    if (k == TokenKind.FatArrow || k == TokenKind.DoubleFatArrow) {
+        return 7;
+    }
+    return 0;
+}
+
+bool ClsIsAmbiguousPair(u32 parentFam, u32 childFam) {
+    if (parentFam == 2 && (childFam == 3 || childFam == 1)) {
+        return true;
+    }
+    if ((parentFam == 3 || parentFam == 1) && childFam == 2) {
+        return true;
+    }
+    if (parentFam == 4 && childFam == 5) {
+        return true;
+    }
+    if (parentFam == 5 && childFam == 4) {
+        return true;
+    }
+    return false;
+}
+
+void ClsCheckPartialPrec(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    in Exprs exprs,
+    Diagnostics diags,
+    TokenKind parentOp,
+    u32 lhsSlot,
+    bool lhsGrouped,
+    u32 rhsSlot,
+    bool rhsGrouped,
+    u32 opTokIdx,
+) {
+    u32 parentFam = ClsOpFamily(parentOp);
+    if (parentFam == 0) {
+        return;
+    }
+    if (!lhsGrouped && lhsSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(lhsSlot, out var le)) {
+            if (le.Tag == ExprsTag.Binary) {
+                if (ClsIsAmbiguousPair(parentFam, ClsOpFamily(le.OpKind))) {
+                    ClsEmitDiagAt(
+                        ps,
+                        tokens,
+                        text,
+                        diags,
+                        opTokIdx,
+                        false,
+                        "DK-E145",
+                        "precedence",
+                        "explicit parentheses `(...)` are required when mixing bitwise/arithmetic/comparison operators or `&&`/`||`",
+                        "add parentheses around mixed-precedence subexpressions",
+                        "wrap subexpressions in `(...)`",
+                    );
+                }
+            }
+        }
+    }
+
+    if (!rhsGrouped && rhsSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(rhsSlot, out var re)) {
+            if (re.Tag == ExprsTag.Binary) {
+                if (ClsIsAmbiguousPair(parentFam, ClsOpFamily(re.OpKind))) {
+                    ClsEmitDiagAt(
+                        ps,
+                        tokens,
+                        text,
+                        diags,
+                        opTokIdx,
+                        false,
+                        "DK-E145",
+                        "precedence",
+                        "explicit parentheses `(...)` are required when mixing bitwise/arithmetic/comparison operators or `&&`/`||`",
+                        "add parentheses around mixed-precedence subexpressions",
+                        "wrap subexpressions in `(...)`",
+                    );
+                }
+            }
+        }
+    }
+}
+
 u32 AppendArgLink(ArgLinks args, u32 head, u32 tail, TextId fname, u32 exprSlot) {
+    if (args.LiveCount >= 131072) {
+        return u32.MaxValue;
+    }
     var aId = args.Spawn();
     u32 linkIdx = aId.Slot;
     if (args.TryGet(aId, out var a)) {
@@ -1149,7 +1274,6 @@ u32 AppendArgLink(ArgLinks args, u32 head, u32 tail, TextId fname, u32 exprSlot)
         a.ExprSlot = exprSlot;
         a.NextArg = u32.MaxValue;
     }
-
     if (head != u32.MaxValue && tail != u32.MaxValue) {
         if (args.TryGetAt(tail, out var prev)) {
             prev.NextArg = linkIdx;
@@ -1170,6 +1294,9 @@ u32 AppendMember(
     u32 isInclude,
     u32 line,
 ) {
+    if (members.LiveCount >= 32768) {
+        return u32.MaxValue;
+    }
     var mId = members.Spawn();
     u32 memIdx = mId.Slot;
     if (members.TryGet(mId, out var m)) {
@@ -1182,7 +1309,6 @@ u32 AppendMember(
         m.Line = line;
         m.NextMember = u32.MaxValue;
     }
-
     if (head != u32.MaxValue && tail != u32.MaxValue) {
         if (members.TryGetAt(tail, out var prev)) {
             prev.NextMember = memIdx;
