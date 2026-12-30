@@ -1530,6 +1530,386 @@ u32 DmemCollectRegionAttrFlags(in Attrs attrs, in Text text, u32 declSlot) {
         }
         i = AddU32(i, 1);
     }
+    return flags;
+}
+
+void DmemCollectRegions(
+    in Decls decls,
+    in Attrs attrs,
+    in DmemPhaseStage phaseStages,
+    DmemRegInfo regInfo,
+    DmemState ms,
+    u32 policyNoDynGrowth,
+    u32 policyDeterministic,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                u32 flags = DmemCollectRegionAttrFlags(attrs, text, i);
+                if (d.IsTmr == 1) {
+                    flags = flags | 16384;
+                }
+                TextId phName = 0;
+                TextId stName = 0;
+                u32 phOrder = u32.MaxValue;
+                if (d.TargetType != 0) {
+                    flags = flags | 524288;
+                    var rawPh = text.Get(d.TargetType);
+                    phName = DmemInternDotPrefix(text, rawPh);
+                    stName = DmemInternDotSuffix(text, rawPh);
+                    if (phName == 0 || !DmemHasPhaseDecl(phaseStages, phName)) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E321",
+                            "phase",
+                            d.Line,
+                            "unknown phase on region `",
+                            d.Name,
+                            "`",
+                            "declare the `phase` before binding regions to its stages",
+                            "",
+                        );
+                    } else {
+                        phOrder = DmemFindPhaseStageOrder(phaseStages, phName, stName);
+                        if (phOrder == u32.MaxValue) {
+                            DmemEmitSym(
+                                ms,
+                                diags,
+                                text,
+                                "DK-E321",
+                                "phase",
+                                d.Line,
+                                "unknown phase stage on region `",
+                                d.Name,
+                                "`",
+                                "use a stage declared in the `phase` declaration",
+                                "",
+                            );
+                        }
+                    }
+                }
+
+                // Region attribute conflict checks
+                if ((flags & 2) != 0 && (flags & 4) != 0) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E319",
+                        "frame",
+                        d.Line,
+                        "region `",
+                        d.Name,
+                        "` cannot combine `[StrictEpoch]` and `[Frame]`",
+                        "remove `[StrictEpoch]` or `[Frame]` from the region",
+                        "",
+                    );
+                }
+
+                if ((flags & 2) != 0 && (flags & 1) != 0) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E319",
+                        "frame",
+                        d.Line,
+                        "region `",
+                        d.Name,
+                        "` cannot combine `[Frame]` and `[Monotonic]`",
+                        "remove `[Frame]` or `[Monotonic]` from the region",
+                        "",
+                    );
+                }
+
+                if ((flags & 2) != 0 && (flags & 128) != 0) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E319",
+                        "frame",
+                        d.Line,
+                        "region `",
+                        d.Name,
+                        "` cannot combine `[Snapshot]` and `[Frame]`",
+                        "remove `[Snapshot]` or `[Frame]` from the region",
+                        "",
+                    );
+                }
+
+                if ((flags & 4) != 0 && (flags & 1) != 0) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "region",
+                        d.Line,
+                        "region `",
+                        d.Name,
+                        "` cannot combine `[StrictEpoch]` and `[Monotonic]`",
+                        "remove `[StrictEpoch]` or `[Monotonic]` from the region",
+                        "",
+                    );
+                }
+
+                if ((flags & 8) != 0) {
+                    if (policyNoDynGrowth == 1) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E707",
+                            "policy",
+                            d.Line,
+                            "`[Resizable]` region `",
+                            d.Name,
+                            "` violates `[ModulePolicy(NoDynamicGrowth = true)]`",
+                            "remove `[Resizable]` or set `NoDynamicGrowth = false` in `[ModulePolicy]`",
+                            "",
+                        );
+                    }
+
+                    if ((flags & 16) != 0) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E707",
+                            "policy",
+                            d.Line,
+                            "region `",
+                            d.Name,
+                            "` cannot combine `[Resizable]` and `[Static]`",
+                            "remove `[Resizable]` or `[Static]`",
+                            "",
+                        );
+                    }
+                }
+
+                if ((flags & 2048) != 0) {
+                    if (policyDeterministic == 1) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E324",
+                            "isolation",
+                            d.Line,
+                            "`[HardenedGuard]` on region `",
+                            d.Name,
+                            "` is forbidden when `[ModulePolicy(Deterministic = true)]`",
+                            "remove `[HardenedGuard]` or set `Deterministic = false`",
+                            "",
+                        );
+                    }
+
+                    if ((flags & 4096) != 0) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E324",
+                            "isolation",
+                            d.Line,
+                            "region `",
+                            d.Name,
+                            "` cannot combine `[HardenedGuard]` with `[DeterministicAddr]`",
+                            "remove `[HardenedGuard]` or `[DeterministicAddr]`",
+                            "",
+                        );
+                    }
+                }
+
+                if ((flags & 262144) != 0 && (flags & 16) == 0) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E324",
+                        "silicon",
+                        d.Line,
+                        "`[Tcm]` on region `",
+                        d.Name,
+                        "` requires `[Static]`",
+                        "add `[Static]` to the region declaration",
+                        "",
+                    );
+                }
+
+                if (regInfo.LiveCount < 1_024) {
+                    var rId = regInfo.Spawn();
+                    if (regInfo.TryGet(rId, out var ri)) {
+                        ri.DeclSlot = i;
+                        ri.Name = d.Name;
+                        ri.Line = d.Line;
+                        ri.MemberFirst = d.MemberFirst;
+                        ri.Flags = flags;
+                        ri.PhaseName = phName;
+                        ri.StageName = stName;
+                        ri.PhaseOrder = phOrder;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemAddRegDep(DmemRegDep regDeps, TextId depReg, TextId targetReg, u32 isCascade) {
+    if (depReg == 0 || targetReg == 0 || depReg == targetReg) {
+        return;
+    }
+    u32 n = regDeps.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (regDeps.TryGetAt(i, out var rd)) {
+            if (rd.DepRegion == depReg && rd.TargetRegion == targetReg) {
+                if (isCascade == 1) {
+                    rd.IsCascade = 1;
+                }
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (regDeps.LiveCount < 2_048) {
+        var id = regDeps.Spawn();
+        if (regDeps.TryGet(id, out var rd2)) {
+            rd2.DepRegion = depReg;
+            rd2.TargetRegion = targetReg;
+            rd2.IsCascade = isCascade;
+        }
+    }
+}
+
+// Checks a member/field type in a struct/columns/const/region for forbidden storage
+void DmemCheckContainerFieldType(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 typeSlot,
+    TextId typeName,
+    TextId fieldName,
+    u32 line,
+    bool allowFrameHandle,
+) {
+    if (DmemTypeContainsSpan(decls, typeNodes, text, typeSlot, typeName, 0)) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E311",
+            "span",
+            line,
+            "field/column `",
+            fieldName,
+            "` cannot store non-escaping `Span<T>` / `ReadOnlySpan<T>`",
+            "keep spans strictly within lexical scope",
+            "",
+        );
+    }
+
+    var ti = DmemUnpackType(decls, typeNodes, regInfo, text, typeSlot, typeName, 0);
+    if (ti.VarKind == 2 && (ti.HandleFlags & 64) != 0 && !allowFrameHandle) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E319",
+            "frame",
+            line,
+            "field/column `",
+            fieldName,
+            "` cannot store handle to `[Frame]` region",
+            "copy plain values out of `[Frame]` regions instead of storing handles",
+            "",
+        );
+    }
+
+    if (ti.AffineKind == 4) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E317",
+            "protocol",
+            line,
+            "field/column `",
+            fieldName,
+            "` cannot store affine protocol handle",
+            "keep protocol handles in lexical variables",
+            "",
+        );
+    } else if (ti.AffineKind == 1 || ti.AffineKind == 2) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E316",
+            "affine",
+            line,
+            "field/column `",
+            fieldName,
+            "` cannot store affine `OwnedId` or `OwnedRegion`",
+            "keep affine handles and islands in lexical bindings",
+            "",
+        );
+    }
+}
+
+// 3-color DFS helper for `derived` column cycle detection
+u32 DmemFindDerivedIdx(in DmemDerivedCol derivedCols, TextId colName) {
+    u32 n = derivedCols.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (derivedCols.TryGetAt(i, out var dc)) {
+            if (dc.ColName == colName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool DmemWalkDerivedExpr(
+    in Exprs exprs,
+    in ArgLinks args,
+    DmemDerivedCol derivedCols,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 64) {
+        return false;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    switch (e.Tag) {
+        case ExprsTag.Ident: {
+            u32 targetIdx = DmemFindDerivedIdx(derivedCols, e.Sym);
+            if (targetIdx != u32.MaxValue) {
+                return DmemDfsDerived(exprs, args, derivedCols, targetIdx, AddU32(depth, 1));
+            }
+            return false;
+        }
+        case ExprsTag.Unary: {
+            return DmemWalkDerivedExpr(exprs, args, derivedCols, e.RhsExpr, AddU32(depth, 1));
+        }
+        case ExprsTag.Binary: {
+            if (DmemWalkDerivedExpr(exprs, args, derivedCols, e.LhsExpr, AddU32(depth, 1))) {
+                return true;
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
