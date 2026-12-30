@@ -807,6 +807,382 @@ bool MfstParseStrArray(
         }
         u8 ch = MfstPeek(buf, cur);
         if (ch == 93) {
+            MfstAdvance(buf, cur);
+            return true;
+        }
+        if (ch != 34) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E709",
+                "manifest",
+                MfstCurLine(cur),
+                "expected quoted string element inside `dekker.toml` array",
+                "quote every array element as `\"...\"`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+        u32 elemLine = MfstCurLine(cur);
+        if (!MfstParseQuotedStr(buf, cur, itemBuf, diags, text)) {
+            return false;
+        }
+        str val = itemBuf.AsStr();
+        if (mode == 0) {
+            if (!MfstIsContainedRelPath(val)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E709",
+                    "manifest",
+                    elemLine,
+                    "package `modules` path must be a relative path contained within the package directory",
+                    "use a relative path without `..` or leading root/drive prefixes",
+                );
+
+                MfstCurAddErr(cur);
+            } else if (mods.LiveCount < 256) {
+                var id = mods.Spawn();
+                if (mods.TryGet(id, out var m)) {
+                    m.Path = text.Intern(val);
+                    m.BatchId = 0;
+                    m.Line = elemLine;
+                }
+            }
+        } else if (mode == 1) {
+            MfstStripCapPrefix(val, cleanCap);
+            if (!MfstIsValidCapability(cleanCap.AsStr())) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E709",
+                    "manifest",
+                    elemLine,
+                    "unknown capability name in `dekker.toml`",
+                    "use a recognized capability name such as `Fs`, `Net`, `Ffi`, `Io`, `Console`, `Clock`, `Env`",
+                );
+
+                MfstCurAddErr(cur);
+            } else {
+                MfstAppendCsvItem(csvBuf, cleanCap.AsStr());
+            }
+        } else {
+            MfstAppendCsvItem(csvBuf, val);
+        }
+        expectElem = false;
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `[` array in `dekker.toml`",
+                "close the array with `]`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        u8 nextCh = MfstPeek(buf, cur);
+        if (nextCh == 44) {
+            MfstAdvance(buf, cur);
+            expectElem = true;
+        } else if (nextCh == 93) {
+            MfstAdvance(buf, cur);
+            return true;
+        } else {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                MfstCurLine(cur),
+                "expected `,` or `]` in `dekker.toml` array",
+                "separate array elements with `,` and close with `]`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+    }
+    return !expectElem;
+}
+
+u32 MfstAllocDepSlot(
+    MfstDeps deps,
+    str depName,
+    u32 line,
+    Diagnostics diags,
+    Text text,
+    MfstCursor cur,
+) {
+    u32 i = 0;
+    while (i < deps.LiveCount) {
+        if (deps.TryGetAt(i, out var d)) {
+            if (StrEq(text.Get(d.Name), depName)) {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E711",
+                    "manifest",
+                    line,
+                    "duplicate dependency entry in `dekker.toml`",
+                    "declare each dependency name at most once",
+                );
+
+                MfstCurAddErr(cur);
+                return u32.MaxValue;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (deps.LiveCount >= 64) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            line,
+            "manifest exceeds maximum 64 dependencies",
+            "reduce dependencies to <= 64",
+        );
+
+        MfstCurAddErr(cur);
+        return u32.MaxValue;
+    }
+    var id = deps.Spawn();
+    if (deps.TryGet(id, out var nd)) {
+        var emptySym = text.Intern("");
+        nd.Name = text.Intern(depName);
+        nd.Path = emptySym;
+        nd.Version = emptySym;
+        nd.Sha256Pin = emptySym;
+        nd.AllowCapsCsv = emptySym;
+        nd.RequirePolsCsv = emptySym;
+        nd.Line = line;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+void MfstApplyDepField(
+    in Arena buf,
+    MfstCursor cur,
+    u32 depSlot,
+    str fieldKey,
+    u32 fieldLine,
+    MfstDeps deps,
+    MfstModules dummyMods,
+    MfstSeenKeys seen,
+    Diagnostics diags,
+    Text text,
+) {
+    u32 depScope = AddU32(100, depSlot);
+    if (!MfstRecordKeyUnique(seen, depScope, fieldKey, fieldLine, diags, text, cur)) {
+        return;
+    }
+    using var strVal = Arena.Scratch(4.KB);
+    using var csvBuf = Arena.Scratch(4.KB);
+    if (StrEq(fieldKey, "path")) {
+        if (MfstParseQuotedStr(buf, cur, strVal, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.Path = text.Intern(strVal.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "version")) {
+        if (MfstParseQuotedStr(buf, cur, strVal, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.Version = text.Intern(strVal.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "sha256")) {
+        if (MfstParseQuotedStr(buf, cur, strVal, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.Sha256Pin = text.Intern(strVal.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "allow")) {
+        if (MfstParseStrArray(buf, cur, 1, dummyMods, csvBuf, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.AllowCapsCsv = text.Intern(csvBuf.AsStr());
+                }
+            }
+        }
+    } else if (StrEq(fieldKey, "require")) {
+        if (MfstParseStrArray(buf, cur, 2, dummyMods, csvBuf, diags, text)) {
+            if (depSlot != u32.MaxValue) {
+                if (deps.TryGetAt(depSlot, out var d)) {
+                    d.RequirePolsCsv = text.Intern(csvBuf.AsStr());
+                }
+            }
+        }
+    } else {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            fieldLine,
+            "unknown field in `dekker.toml` dependency specification",
+            "use supported dependency keys: `path`, `version`, `sha256`, `allow`, `require`",
+        );
+
+        MfstCurAddErr(cur);
+    }
+}
+
+bool MfstParseDepInlineTable(
+    in Arena buf,
+    MfstCursor cur,
+    u32 depSlot,
+    MfstDeps deps,
+    MfstModules dummyMods,
+    MfstSeenKeys seen,
+    Diagnostics diags,
+    Text text,
+) {
+    MfstSkipHoriz(buf, cur);
+    u32 startLine = MfstCurLine(cur);
+    if (MfstAtEof(cur) || MfstPeek(buf, cur) != 123) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E711",
+            "manifest",
+            startLine,
+            "dependency must use an inline table `{ path = \"...\", allow = [...] }`",
+            "format dependency specs as inline tables `{ ... }` or `[dependencies.<name>]`",
+        );
+
+        MfstCurAddErr(cur);
+        MfstSkipToEol(buf, cur);
+        return false;
+    }
+    MfstAdvance(buf, cur);
+    using var fKey = Arena.Scratch(4.KB);
+    while (true) {
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `{` inline table in `dekker.toml`",
+                "close the dependency inline table with `}`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        if (MfstPeek(buf, cur) == 125) {
+            MfstAdvance(buf, cur);
+            return true;
+        }
+        u32 fLine = MfstCurLine(cur);
+        if (!MfstParseKeyToken(buf, cur, fKey, diags, text)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                fLine,
+                "malformed key inside `dekker.toml` dependency inline table",
+                "use `key = value` entries inside `{ ... }`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+        MfstSkipHoriz(buf, cur);
+        if (MfstAtEof(cur) || MfstPeek(buf, cur) != 61) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                fLine,
+                "expected `=` after key in dependency inline table",
+                "use `key = value` entries inside `{ ... }`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+        MfstAdvance(buf, cur);
+        MfstSkipHoriz(buf, cur);
+        MfstApplyDepField(
+            buf,
+            cur,
+            depSlot,
+            fKey.AsStr(),
+            fLine,
+            deps,
+            dummyMods,
+            seen,
+            diags,
+            text,
+        );
+
+        MfstSkipWsAndComments(buf, cur);
+        if (MfstAtEof(cur)) {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                startLine,
+                "unclosed `{` inline table in `dekker.toml`",
+                "close the dependency inline table with `}`",
+            );
+
+            MfstCurAddErr(cur);
+            return false;
+        }
+        u8 sep = MfstPeek(buf, cur);
+        if (sep == 44) {
+            MfstAdvance(buf, cur);
+        } else if (sep == 125) {
+            MfstAdvance(buf, cur);
+            return true;
+        } else {
+            MfstEmitErr(
+                diags,
+                text,
+                "DK-E711",
+                "manifest",
+                MfstCurLine(cur),
+                "expected `,` or `}` in dependency inline table",
+                "separate fields with `,` and close with `}`",
+            );
+
+            MfstCurAddErr(cur);
+            MfstSkipToEol(buf, cur);
+            return false;
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// Public Pure `dekker.toml` Parser (`MfstParseManifest`)
+// ============================================================================
+// Returns count of diagnostic errors emitted (0 = clean manifest parse)
 pub u32 MfstParseManifest(
     in Arena tomlBuf,
     MfstPackage pkg,
