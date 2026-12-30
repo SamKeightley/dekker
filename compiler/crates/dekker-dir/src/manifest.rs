@@ -19,7 +19,10 @@ use dekker_front::parse_module_for_path;
 #[cfg(test)]
 use dekker_front::parser::parse_module;
 
-use crate::sha256::sha256_hex;
+use crate::dmeta::{
+    decode_dmeta, DMETA_FLAG_CONSTANT_TIME, DMETA_FLAG_DETERMINISTIC, DMETA_FLAG_NO_DYNAMIC_GROWTH,
+};
+use crate::sha256::{sha256_hex, sha256_to_hex};
 
 #[derive(Debug, Clone, Default)]
 pub struct PackageMeta {
@@ -37,6 +40,7 @@ pub struct ManifestPolicy {
     pub constant_time: bool,
     pub no_dynamic_growth: bool,
     pub max_stack_bytes: Option<u32>,
+    pub max_memory_bytes: Option<u64>,
     pub max_solver_ms: Option<u32>,
     pub forbid_capabilities: BTreeSet<String>,
 }
@@ -64,6 +68,7 @@ pub struct DependencyProofRoot {
     pub package: String,
     pub version: String,
     pub dmeta_sha256: String,
+    pub proof_merkle_root: Option<String>,
     pub capabilities: Vec<String>,
 }
 
@@ -229,6 +234,20 @@ pub fn parse_manifest(source: &str, diags: &mut DiagnosticBag) -> DekkerManifest
                         );
                     }
                 },
+                "max_memory_bytes" => match val.replace('_', "").parse::<u64>() {
+                    Ok(n) => manifest.policy.max_memory_bytes = Some(n),
+                    Err(_) => {
+                        diags.error(
+                            "DK-E709",
+                            "manifest",
+                            format!(
+                                "invalid integer value `{}` for `[policy].max_memory_bytes`",
+                                val
+                            ),
+                            span,
+                        );
+                    }
+                },
                 "max_solver_ms" => match val.replace('_', "").parse::<u32>() {
                     Ok(n) => manifest.policy.max_solver_ms = Some(n),
                     Err(_) => {
@@ -288,6 +307,9 @@ pub fn parse_manifest(source: &str, diags: &mut DiagnosticBag) -> DekkerManifest
 pub trait PackageSourceLoader {
     fn read_file(&mut self, path: &Path) -> io::Result<String>;
     fn list_dir(&mut self, path: &Path) -> io::Result<Vec<PathBuf>>;
+    fn read_bytes(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        self.read_file(path).map(String::into_bytes)
+    }
 }
 
 /// Default `std::fs`-backed [`PackageSourceLoader`] used by [`load_package`].
@@ -304,6 +326,10 @@ impl PackageSourceLoader for FsPackageLoader {
         let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         found.sort();
         Ok(found)
+    }
+
+    fn read_bytes(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        fs::read(path)
     }
 }
 
@@ -441,51 +467,136 @@ pub fn load_package_with_loader<L: PackageSourceLoader + ?Sized>(
     })
 }
 
-fn read_dep_manifest<L: PackageSourceLoader + ?Sized>(
+fn is_dmeta_file_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("dmeta"))
+}
+
+fn load_dmeta_dependency(
     dep: &DependencySpec,
-    dep_root: &Path,
-    loader: &mut L,
+    dmeta_path: PathBuf,
+    dmeta_bytes: Vec<u8>,
     dep_span: Span,
+    parsed_modules: &mut Vec<(PathBuf, Module, bool)>,
     diags: &mut DiagnosticBag,
-) -> Option<(PathBuf, String)> {
-    let manifest_path = if dep_root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("dekker.toml"))
-    {
-        dep_root.to_path_buf()
-    } else {
-        dep_root.join("dekker.toml")
-    };
-    match loader.read_file(&manifest_path) {
-        Ok(raw) => Some((manifest_path, raw)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            diags.error(
-                "DK-E709",
-                "dependency",
-                format!(
-                    "dependency `{}` path `{}` does not contain a `dekker.toml`",
-                    dep.name,
-                    dep_root.display()
-                ),
-                dep_span,
-            );
-            None
-        }
+) -> Option<DependencyProofRoot> {
+    let artifact = match decode_dmeta(&dmeta_bytes) {
+        Ok(a) => a,
         Err(err) => {
             diags.error(
                 "DK-E709",
                 "dependency",
                 format!(
-                    "failed to read dependency manifest `{}`: {}",
-                    manifest_path.display(),
+                    "failed to decode `.dmeta` dependency `{}` at `{}`: {}",
+                    dep.name,
+                    dmeta_path.display(),
                     err
                 ),
                 dep_span,
             );
-            None
+            return None;
+        }
+    };
+
+    // Library dependencies must not define `Main()` (or `.bck` `main()`)
+    if artifact.stub_module.functions.iter().any(|f| {
+        f.name == "Main"
+            || (artifact.stub_module.syntax_style == SyntaxStyle::Clean && f.name == "main")
+    }) {
+        diags.error(
+            "DK-E713",
+            "dependency",
+            format!(
+                "library dependency `{}` must not define an entry point `Main()`",
+                dep.name
+            ),
+            dep_span,
+        );
+    }
+
+    // Collect dependency capabilities & enforce capability ceiling (`DK-E702`)
+    let mut dep_caps_used: BTreeSet<String> = artifact.capabilities_used.iter().cloned().collect();
+    for link in &artifact.dep_links {
+        for cap in &link.capabilities {
+            dep_caps_used.insert(cap.clone());
         }
     }
+    for cap in collect_module_capabilities(&artifact.stub_module) {
+        dep_caps_used.insert(cap);
+    }
+    for cap in &dep_caps_used {
+        if !dep.allow.contains(cap) {
+            diags.error(
+                "DK-E702",
+                "capability_ceiling",
+                format!(
+                    "dependency `{}` uses `Capability.{}`, which exceeds its `dekker.toml` capability ceiling `allow = {:?}`",
+                    dep.name, cap, dep.allow
+                ),
+                dep_span,
+            );
+        }
+    }
+
+    // Check `require = [...]` policy guarantees on `.dmeta` dependency (`DK-E704`, fail-closed)
+    let dep_det = (artifact.flags & DMETA_FLAG_DETERMINISTIC) != 0;
+    let dep_ndg = (artifact.flags & DMETA_FLAG_NO_DYNAMIC_GROWTH) != 0;
+    let dep_ct = (artifact.flags & DMETA_FLAG_CONSTANT_TIME) != 0;
+    for req in &dep.require {
+        let ok = match req.as_str() {
+            "Deterministic" => dep_det,
+            "NoDynamicGrowth" => dep_ndg,
+            "ConstantTime" => dep_ct,
+            _ => false,
+        };
+        if !ok {
+            diags.error(
+                "DK-E704",
+                "dependency_policy",
+                format!(
+                    "dependency `{}` does not satisfy required policy `{}` declared in `dekker.toml`",
+                    dep.name, req
+                ),
+                dep_span,
+            );
+        }
+    }
+
+    // Verify optional pinned SHA-256 against the raw `.dmeta` bytes (`DK-E705`)
+    let dmeta_sha = sha256_hex(&dmeta_bytes);
+    if let Some(ref pinned) = dep.sha256 {
+        let clean_pin = pinned.trim();
+        if !clean_pin.is_empty() && !dmeta_sha.starts_with(clean_pin) {
+            diags.error(
+                "DK-E705",
+                "supply_chain",
+                format!(
+                    "dependency `{}` SHA-256 mismatch: expected prefix `{}`, computed `{}`",
+                    dep.name,
+                    clean_pin,
+                    &dmeta_sha[..16]
+                ),
+                dep_span,
+            );
+        }
+    }
+
+    let dep_version = if dep.version.is_empty() {
+        artifact.version.clone()
+    } else {
+        dep.version.clone()
+    };
+    let proof_merkle_hex = sha256_to_hex(&artifact.proof_merkle_root);
+    parsed_modules.push((dmeta_path, artifact.stub_module, true));
+
+    Some(DependencyProofRoot {
+        package: dep.name.clone(),
+        version: dep_version,
+        dmeta_sha256: dmeta_sha,
+        proof_merkle_root: Some(proof_merkle_hex),
+        capabilities: dep_caps_used.into_iter().collect(),
+    })
 }
 
 fn load_local_dependency<L: PackageSourceLoader + ?Sized>(
@@ -498,7 +609,96 @@ fn load_local_dependency<L: PackageSourceLoader + ?Sized>(
     let dep_span = Span::new(0, 0, dep.line, 1);
     let rel_path = dep.path.as_ref()?;
     let dep_root = root_dir.join(rel_path);
-    let (dep_manifest_path, dep_raw) = read_dep_manifest(dep, &dep_root, loader, dep_span, diags)?;
+
+    // Direct `.dmeta` file dependency (`path = ".../foo.dmeta"`).
+    if is_dmeta_file_path(&dep_root) {
+        let dmeta_bytes = match loader.read_bytes(&dep_root) {
+            Ok(b) => b,
+            Err(err) => {
+                diags.error(
+                    "DK-E709",
+                    "dependency",
+                    format!(
+                        "failed to read dependency `.dmeta` artifact `{}`: {}",
+                        dep_root.display(),
+                        err
+                    ),
+                    dep_span,
+                );
+                return None;
+            }
+        };
+        return load_dmeta_dependency(dep, dep_root, dmeta_bytes, dep_span, parsed_modules, diags);
+    }
+
+    // Prefer source `dekker.toml` when present; fall back to `<dep_root>/<dep.name>.dmeta`.
+    let explicit_manifest = dep_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("dekker.toml"));
+    let manifest_path = if explicit_manifest {
+        dep_root.clone()
+    } else {
+        dep_root.join("dekker.toml")
+    };
+    let (dep_manifest_path, dep_raw) = match loader.read_file(&manifest_path) {
+        Ok(raw) => (manifest_path, raw),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if !explicit_manifest {
+                let dmeta_candidate = dep_root.join(format!("{}.dmeta", dep.name));
+                match loader.read_bytes(&dmeta_candidate) {
+                    Ok(dmeta_bytes) => {
+                        return load_dmeta_dependency(
+                            dep,
+                            dmeta_candidate,
+                            dmeta_bytes,
+                            dep_span,
+                            parsed_modules,
+                            diags,
+                        );
+                    }
+                    Err(e2) if e2.kind() == io::ErrorKind::NotFound => {}
+                    Err(e2) => {
+                        diags.error(
+                            "DK-E709",
+                            "dependency",
+                            format!(
+                                "failed to read dependency `.dmeta` artifact `{}`: {}",
+                                dmeta_candidate.display(),
+                                e2
+                            ),
+                            dep_span,
+                        );
+                        return None;
+                    }
+                }
+            }
+            diags.error(
+                "DK-E709",
+                "dependency",
+                format!(
+                    "dependency `{}` path `{}` does not contain a `dekker.toml`",
+                    dep.name,
+                    dep_root.display()
+                ),
+                dep_span,
+            );
+            return None;
+        }
+        Err(err) => {
+            diags.error(
+                "DK-E709",
+                "dependency",
+                format!(
+                    "failed to read dependency manifest `{}`: {}",
+                    manifest_path.display(),
+                    err
+                ),
+                dep_span,
+            );
+            return None;
+        }
+    };
 
     let dep_manifest = parse_manifest(&dep_raw, diags);
     let dep_dir = dep_manifest_path
@@ -645,6 +845,7 @@ fn load_local_dependency<L: PackageSourceLoader + ?Sized>(
             dep.version.clone()
         },
         dmeta_sha256: dmeta_sha,
+        proof_merkle_root: None,
         capabilities: dep_caps_used.into_iter().collect(),
     })
 }
@@ -871,6 +1072,34 @@ fn enforce_package_policy_non_weakening(
                     }
                 }
             }
+            "MaxMemoryBytes" => match arg.value.replace('_', "").parse::<u64>() {
+                Ok(mod_max) => {
+                    if let Some(pkg_max) = pkg_policy.max_memory_bytes {
+                        if mod_max > pkg_max {
+                            diags.error(
+                                "DK-E703",
+                                "policy",
+                                format!(
+                                    "module `{}` requests `MaxMemoryBytes = {}`, exceeding `dekker.toml` ceiling `{}`",
+                                    module.namespace, mod_max, pkg_max
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    diags.error(
+                        "DK-E709",
+                        "policy",
+                        format!(
+                            "invalid integer value `{}` for `[ModulePolicy].MaxMemoryBytes` in module `{}`",
+                            arg.value, module.namespace
+                        ),
+                        span,
+                    );
+                }
+            },
             "MaxSolverMs" => match arg.value.replace('_', "").parse::<u32>() {
                 Ok(mod_max) => {
                     if let Some(pkg_max) = pkg_policy.max_solver_ms {
@@ -2080,6 +2309,7 @@ fn merge_modules(
     let mut ct = manifest.policy.constant_time;
     let mut ndg = manifest.policy.no_dynamic_growth;
     let mut max_stack = manifest.policy.max_stack_bytes;
+    let mut max_memory = manifest.policy.max_memory_bytes;
     let mut max_solver = manifest.policy.max_solver_ms;
     let mut forbid = manifest.policy.forbid_capabilities.clone();
     let mut env_name = if manifest.package.environment.is_empty() {
@@ -2104,6 +2334,14 @@ fn merge_modules(
                 "MaxStackBytes" => {
                     if let Ok(v) = arg.value.replace('_', "").parse::<u32>() {
                         max_stack = Some(match max_stack {
+                            Some(cur) => cur.min(v),
+                            None => v,
+                        });
+                    }
+                }
+                "MaxMemoryBytes" => {
+                    if let Ok(v) = arg.value.replace('_', "").parse::<u64>() {
+                        max_memory = Some(match max_memory {
                             Some(cur) => cur.min(v),
                             None => v,
                         });
@@ -2165,6 +2403,12 @@ fn merge_modules(
         merged.policy.push(AttrArg {
             key: Some("MaxStackBytes".to_string()),
             value: ms.to_string(),
+        });
+    }
+    if let Some(mm) = max_memory {
+        merged.policy.push(AttrArg {
+            key: Some("MaxMemoryBytes".to_string()),
+            value: mm.to_string(),
         });
     }
     if let Some(ms) = max_solver {
