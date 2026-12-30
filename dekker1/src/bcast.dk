@@ -5010,6 +5010,386 @@ u32 BcstLowerExpr(
                         text,
                         diags,
                         BcastOpConst,
+                        flTmp,
+                        BcstTyIdStr,
+                        t1,
+                        2,
+                        line,
+                        line,
+                    );
+                }
+
+                doneFrame = true;
+            }
+            case ExprsTag.MorphExpr: {
+                if (phase == 0 && e.BaseExpr != u32.MaxValue) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.BaseExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    flTmp = BcastPackFlags(BcastStratumS3, 0, false, false, false, false);
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpLinkTrapOp,
+                        flTmp,
+                        BcstTyIdHandle,
+                        6,
+                        valA,
+                        u32.MaxValue,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            default: {
+                resNode = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpHole,
+                    flTmp,
+                    0,
+                    line,
+                    0,
+                    0,
+                    line,
+                );
+
+                doneFrame = true;
+            }
+        }
+
+        if (doneFrame) {
+            sp = curIdx;
+            if (sp > 0) {
+                BcstDeliverExprResult(stk, SubU32(sp, 1), resNode, bArgs, st, text, diags, line);
+            } else {
+                finalResult = resNode;
+            }
+        }
+    }
+
+    return finalResult;
+}
+
+bool BcstExprIsArenaScratchCall(in Exprs exprs, in Text text, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (e.Tag != ExprsTag.Call || e.CalleeExpr == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(e.CalleeExpr, out var fe)) {
+        return false;
+    }
+    if (fe.Tag != ExprsTag.Field || fe.BaseExpr == u32.MaxValue) {
+        return false;
+    }
+    if (!StrEq(text.Get(fe.FieldName), "Scratch")) {
+        return false;
+    }
+    if (exprs.TryGetAt(fe.BaseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Ident && StrEq(text.Get(be.Sym), "Arena")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+TextId BcstExprInitRegionName(in Decls decls, in Exprs exprs, in Text text, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return 0;
+    }
+    if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var fe)) {
+            if (fe.Tag == ExprsTag.Field && fe.BaseExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(fe.BaseExpr, out var be)) {
+                    if (be.Tag == ExprsTag.Ident && BcstIsRegionDeclName(decls, text, be.Sym)) {
+                        return be.Sym;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// Leaf assignment emitter (NEVER calls BcstLowerExpr -> zero stack chaining with BcstLowerExpr!)
+void BcstEmitAssignLeaf(
+    in Decls decls,
+    in Exprs exprs,
+    in C23hProvenElide provenElide,
+    in BcastTypes types,
+    BcstVarScope scope,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    BcastCols cols,
+    u32 targetExpr,
+    TokenKind assignOp,
+    u32 rhsNode,
+    u32 idOrTargetNode,
+    u32 line,
+) {
+    if (targetExpr == u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(targetExpr, out var te)) {
+        return;
+    }
+    bool isCompound = assignOp != TokenKind.Assign && assignOp != TokenKind.LeftArrow;
+    u32 colIdx = u32.MaxValue;
+    u32 handleN = u32.MaxValue;
+    u32 storeVal = rhsNode;
+    u16 colTy = BcstTyIdU32;
+    u8 flA = 0;
+
+    if (te.Tag == ExprsTag.Field && te.BaseExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(te.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                var vi = BcstScopeLookup(scope, st, be.Sym);
+                if (vi.Found == 1 && vi.VarKind == 2 && vi.RegName != 0) {
+                    colIdx = BcstFindCol(cols, text, vi.RegName, te.FieldName);
+                    if (colIdx < cols.LiveCount) {
+                        u8 colOk = 0;
+                        if (cols.TryGetAt(colIdx, out var c)) {
+                            colTy = c.TypeId;
+                            if (c.IsLive == 1 && c.IsGhost == 0) {
+                                colOk = 1;
+                            }
+                        }
+                        if (colOk == 1) {
+                            if (isCompound) {
+                                if (cols.TryGetAt(colIdx, out var cRd)) {
+                                    cRd.IsRead = 1;
+                                }
+                                flA = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+                                handleN = BcstPushNodeChecked(
+                                    nodes,
+                                    st,
+                                    text,
+                                    diags,
+                                    BcastOpLoadCol,
+                                    flA,
+                                    colTy,
+                                    colIdx,
+                                    vi.NodeId,
+                                    0,
+                                    line,
+                                );
+
+                                storeVal = BcstEmitBinaryNode(
+                                    types,
+                                    provenElide,
+                                    st,
+                                    text,
+                                    diags,
+                                    nodes,
+                                    assignOp,
+                                    handleN,
+                                    rhsNode,
+                                    targetExpr,
+                                    line,
+                                );
+                            }
+
+                            if (cols.TryGetAt(colIdx, out var cWr)) {
+                                cWr.IsWrite = 1;
+                            }
+                            flA = BcastPackFlags(
+                                BcastStratumS2,
+                                0,
+                                false,
+                                false,
+                                false,
+                                BcstIsExprProvenNoTrap(provenElide, st, targetExpr),
+                            );
+
+                            BcstPushNodeChecked(
+                                nodes,
+                                st,
+                                text,
+                                diags,
+                                BcastOpStoreCol,
+                                flA,
+                                BcstTyIdVoid,
+                                colIdx,
+                                vi.NodeId,
+                                storeVal,
+                                line,
+                            );
+                        }
+
+                        return;
+                    }
+                }
+                if (vi.Found == 1 && vi.IsOut == 1) {
+                    flA = BcastPackFlags(BcastStratumS2, 3, false, true, false, false);
+                    BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpDpsWrite,
+                        flA,
+                        BcstTyIdVoid,
+                        vi.NodeId,
+                        rhsNode,
+                        BcstSymKey32(text, te.FieldName),
+                        line,
+                    );
+
+                    return;
+                }
+            } else if (be.Tag == ExprsTag.IndexExpr && be.LhsExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(be.LhsExpr, out var re)) {
+                    if (re.Tag == ExprsTag.Ident) {
+                        var rvi = BcstScopeLookup(scope, st, re.Sym);
+                        TextId rName = 0;
+                        if (rvi.Found == 1 && rvi.RegName != 0) {
+                            rName = rvi.RegName;
+                        } else if (BcstIsRegionDeclName(decls, text, re.Sym)) {
+                            rName = re.Sym;
+                        }
+                        if (rName != 0) {
+                            colIdx = BcstFindCol(cols, text, rName, te.FieldName);
+                            if (colIdx < cols.LiveCount) {
+                                u8 colOk2 = 0;
+                                if (cols.TryGetAt(colIdx, out var c2)) {
+                                    colTy = c2.TypeId;
+                                    if (c2.IsLive == 1 && c2.IsGhost == 0) {
+                                        colOk2 = 1;
+                                    }
+                                }
+                                if (colOk2 == 1) {
+                                    if (isCompound) {
+                                        if (cols.TryGetAt(colIdx, out var cRd2)) {
+                                            cRd2.IsRead = 1;
+                                        }
+                                        flA = BcastPackFlags(
+                                            BcastStratumS1,
+                                            0,
+                                            false,
+                                            false,
+                                            false,
+                                            false,
+                                        );
+
+                                        handleN = BcstPushNodeChecked(
+                                            nodes,
+                                            st,
+                                            text,
+                                            diags,
+                                            BcastOpLoadCol,
+                                            flA,
+                                            colTy,
+                                            colIdx,
+                                            idOrTargetNode,
+                                            1,
+                                            line,
+                                        );
+
+                                        storeVal = BcstEmitBinaryNode(
+                                            types,
+                                            provenElide,
+                                            st,
+                                            text,
+                                            diags,
+                                            nodes,
+                                            assignOp,
+                                            handleN,
+                                            rhsNode,
+                                            targetExpr,
+                                            line,
+                                        );
+                                    }
+
+                                    if (cols.TryGetAt(colIdx, out var cWr2)) {
+                                        cWr2.IsWrite = 1;
+                                    }
+                                    flA = BcastPackFlags(
+                                        BcastStratumS2,
+                                        0,
+                                        false,
+                                        false,
+                                        false,
+                                        BcstIsExprProvenNoTrap(provenElide, st, targetExpr),
+                                    );
+
+                                    BcstPushNodeChecked(
+                                        nodes,
+                                        st,
+                                        text,
+                                        diags,
+                                        BcastOpStoreCol,
+                                        flA,
+                                        BcstTyIdVoid,
+                                        colIdx,
+                                        idOrTargetNode,
+                                        storeVal,
+                                        line,
+                                    );
+                                }
+
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (te.Tag == ExprsTag.Ident) {
+        var vi2 = BcstScopeLookup(scope, st, te.Sym);
+        if (isCompound && vi2.Found == 1) {
+            storeVal = BcstEmitBinaryNode(
+                types,
+                provenElide,
+                st,
+                text,
+                diags,
+                nodes,
+                assignOp,
+                vi2.NodeId,
+                rhsNode,
+                targetExpr,
+                line,
+            );
+        }
+
+        if (vi2.Found == 1 && vi2.IsOut == 1) {
+            flA = BcastPackFlags(BcastStratumS2, 3, false, true, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpDpsWrite,
+                flA,
+                BcstTyIdVoid,
+                vi2.NodeId,
+                storeVal,
+                0,
+                line,
+            );
+
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
