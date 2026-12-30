@@ -162,6 +162,83 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// Encodes a 32-byte SHA-256 digest as lowercase 64-character hex.
+pub fn sha256_to_hex(digest: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &byte in digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Decodes a 64-character hexadecimal SHA-256 digest into 32 raw bytes.
+pub fn hex_to_sha256(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = decode_hex_nibble(bytes[i * 2])?;
+        let lo = decode_hex_nibble(bytes[i * 2 + 1])?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// RFC-6962 domain-separated Merkle leaf digest (`dekker:merkle:leaf:v1\0 || payload`).
+pub fn merkle_leaf_sha256(payload: &[u8]) -> [u8; 32] {
+    let prefix = b"dekker:merkle:leaf:v1\0";
+    let mut buf = Vec::with_capacity(prefix.len() + payload.len());
+    buf.extend_from_slice(prefix);
+    buf.extend_from_slice(payload);
+    sha256(&buf)
+}
+
+/// RFC-6962 domain-separated Merkle internal node digest (`dekker:merkle:node:v1\0 || left || right`).
+pub fn merkle_node_sha256(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    let prefix = b"dekker:merkle:node:v1\0";
+    let mut buf = Vec::with_capacity(prefix.len() + 64);
+    buf.extend_from_slice(prefix);
+    buf.extend_from_slice(left);
+    buf.extend_from_slice(right);
+    sha256(&buf)
+}
+
+/// Deterministic Merkle tree root over pre-hashed leaves (odd trailing nodes are
+/// promoted without duplication, preventing CVE-2012-2459 second-preimage forgery).
+pub fn merkle_root_sha256(leaves: &[[u8; 32]]) -> [u8; 32] {
+    if leaves.is_empty() {
+        return sha256(b"dekker:merkle:empty:v1");
+    }
+    let mut level = leaves.to_vec();
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut idx = 0;
+        while idx < level.len() {
+            if idx + 1 < level.len() {
+                next.push(merkle_node_sha256(&level[idx], &level[idx + 1]));
+            } else {
+                next.push(level[idx]);
+            }
+            idx += 2;
+        }
+        level = next;
+    }
+    level[0]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
