@@ -79,3 +79,17 @@ pub region Tokens[32_768] {
     u32 Line;
     u32 Col;
 }
+
+pub u32 AddU32(u32 a, u32 b) {
+    if (a > u32.MaxValue - b) {
+        return u32.MaxValue;
+    }
+    return a + b;
+}
+
+pub u32 SubU32(u32 a, u32 b) {
+    if (a < b) {
+        return 0;
+    }
+    return a - b;
+}
