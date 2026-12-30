@@ -8786,6 +8786,386 @@ u32 DeffTokOpNum(TokenKind k) {
             return 2;
         }
         case TokenKind.MinusEq: {
+            return 3;
+        }
+        case TokenKind.StarEq: {
+            return 4;
+        }
+        case TokenKind.SlashEq: {
+            return 5;
+        }
+        case TokenKind.PercentEq: {
+            return 6;
+        }
+        case TokenKind.AmpEq: {
+            return 7;
+        }
+        case TokenKind.PipeEq: {
+            return 8;
+        }
+        case TokenKind.CaretEq: {
+            return 9;
+        }
+        case TokenKind.Plus: {
+            return 10;
+        }
+        case TokenKind.Minus: {
+            return 11;
+        }
+        case TokenKind.Star: {
+            return 12;
+        }
+        case TokenKind.Slash: {
+            return 13;
+        }
+        case TokenKind.Percent: {
+            return 14;
+        }
+        case TokenKind.EqEq: {
+            return 15;
+        }
+        case TokenKind.NotEq: {
+            return 16;
+        }
+        case TokenKind.LAngle: {
+            return 17;
+        }
+        case TokenKind.RAngle: {
+            return 18;
+        }
+        case TokenKind.Le: {
+            return 19;
+        }
+        case TokenKind.Ge: {
+            return 20;
+        }
+        case TokenKind.AndAnd: {
+            return 21;
+        }
+        case TokenKind.OrOr: {
+            return 22;
+        }
+        case TokenKind.Amp: {
+            return 23;
+        }
+        case TokenKind.Pipe: {
+            return 24;
+        }
+        case TokenKind.Caret: {
+            return 25;
+        }
+        case TokenKind.Shl: {
+            return 26;
+        }
+        case TokenKind.Shr: {
+            return 27;
+        }
+        case TokenKind.Bang: {
+            return 28;
+        }
+        case TokenKind.Tilde: {
+            return 29;
+        }
+        case TokenKind.Coalesce: {
+            return 30;
+        }
+        case TokenKind.WrapOp: {
+            return 31;
+        }
+        case TokenKind.SatOp: {
+            return 32;
+        }
+        default: {
+            return 99;
+        }
+    }
+}
+
+bool DeffHashBudgetConsume(DeffState st) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.HashNodes >= 65_536) {
+            return false;
+        }
+        s.HashNodes = AddU32(s.HashNodes, 1);
+        return true;
+    }
+    return false;
+}
+
+u64 DeffHashExpr(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Text text,
+    DeffState st,
+    u64 h,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 64) {
+        return DeffHashU32(h, 0);
+    }
+    if (!DeffHashBudgetConsume(st)) {
+        return h;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return h;
+    }
+    u64 cur = h;
+    if (e.UnitSym != 0) {
+        cur = DeffHashStr(cur, text.Get(e.UnitSym));
+    }
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            cur = DeffHashU32(cur, 101);
+            return DeffHashStr(cur, text.Get(e.Raw));
+        }
+        case ExprsTag.FloatLit: {
+            cur = DeffHashU32(cur, 102);
+            return DeffHashStr(cur, text.Get(e.Raw));
+        }
+        case ExprsTag.StrLit: {
+            cur = DeffHashU32(cur, 103);
+            return DeffHashStr(cur, text.Get(e.Raw));
+        }
+        case ExprsTag.BoolLit: {
+            cur = DeffHashU32(cur, 104);
+            return DeffHashU32(cur, e.BoolVal);
+        }
+        case ExprsTag.Ident: {
+            cur = DeffHashU32(cur, 105);
+            return DeffHashStr(cur, text.Get(e.Sym));
+        }
+        case ExprsTag.OutVar: {
+            cur = DeffHashU32(cur, 106);
+            return DeffHashStr(cur, text.Get(e.Sym));
+        }
+        case ExprsTag.Field: {
+            cur = DeffHashU32(cur, 107);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.BaseExpr, nextD);
+            return DeffHashStr(cur, text.Get(e.FieldName));
+        }
+        case ExprsTag.Call: {
+            cur = DeffHashU32(cur, 108);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.CalleeExpr, nextD);
+            cur = DeffHashU32(cur, e.ArgCount);
+            u32 curA = e.ArgFirst;
+            u32 aG = 0;
+            while (curA != u32.MaxValue && aG < 128) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                cur = DeffHashU32(cur, al.ArgFlags);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, al.ExprSlot, nextD);
+                curA = al.NextArg;
+                aG = AddU32(aG, 1);
+            }
+            return cur;
+        }
+        case ExprsTag.NumericConversion: {
+            cur = DeffHashU32(cur, 109);
+            cur = DeffHashU32(cur, e.ConversionKind);
+            cur = DeffHashStr(cur, text.Get(e.ConversionTarget));
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.ConversionSource, nextD);
+        }
+        case ExprsTag.Unary: {
+            cur = DeffHashU32(cur, 110);
+            cur = DeffHashU32(cur, DeffTokOpNum(e.OpKind));
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.RhsExpr, nextD);
+        }
+        case ExprsTag.Binary: {
+            cur = DeffHashU32(cur, 111);
+            cur = DeffHashU32(cur, DeffTokOpNum(e.OpKind));
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.LhsExpr, nextD);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.RhsExpr, nextD);
+        }
+        case ExprsTag.OkVal: {
+            cur = DeffHashU32(cur, 112);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.InnerExpr, nextD);
+        }
+        case ExprsTag.ErrVal: {
+            cur = DeffHashU32(cur, 113);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.InnerExpr, nextD);
+        }
+        case ExprsTag.TryOp: {
+            cur = DeffHashU32(cur, 114);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.InnerExpr, nextD);
+        }
+        case ExprsTag.IsPat: {
+            cur = DeffHashU32(cur, 115);
+            cur = DeffHashU32(cur, e.PatKind);
+            cur = DeffHashStr(cur, text.Get(e.BindVar));
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.ScrutineeExpr, nextD);
+        }
+        case ExprsTag.Query: {
+            cur = DeffHashU32(cur, 116);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.SourceExpr, nextD);
+            cur = DeffHashStr(cur, text.Get(e.AggOp));
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.WhereBody, nextD);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.AggBody, nextD);
+        }
+        case ExprsTag.StructLit: {
+            cur = DeffHashU32(cur, 117);
+            cur = DeffHashStr(cur, text.Get(e.TypeName));
+            u32 curF = e.FieldFirst;
+            u32 fG = 0;
+            while (curF != u32.MaxValue && fG < 128) {
+                if (!args.TryGetAt(curF, out var fl)) {
+                    break;
+                }
+                cur = DeffHashStr(cur, text.Get(fl.FieldName));
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, fl.ExprSlot, nextD);
+                curF = fl.NextArg;
+                fG = AddU32(fG, 1);
+            }
+            return cur;
+        }
+        case ExprsTag.CharLit: {
+            cur = DeffHashU32(cur, 118);
+            return DeffHashStr(cur, text.Get(e.Raw));
+        }
+        case ExprsTag.InterpStr: {
+            cur = DeffHashU32(cur, 119);
+            cur = DeffHashStr(cur, text.Get(e.Raw));
+            u32 curI = e.ArgFirst;
+            u32 iG = 0;
+            while (curI != u32.MaxValue && iG < 128) {
+                if (!args.TryGetAt(curI, out var il)) {
+                    break;
+                }
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, il.ExprSlot, nextD);
+                curI = il.NextArg;
+                iG = AddU32(iG, 1);
+            }
+            return cur;
+        }
+        case ExprsTag.SwitchExpr: {
+            cur = DeffHashU32(cur, 120);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.ScrutineeExpr, nextD);
+            u32 curA = e.ArgFirst;
+            u32 aG = 0;
+            while (curA != u32.MaxValue && aG < 128) {
+                if (!arms.TryGetAt(curA, out var arm)) {
+                    break;
+                }
+                cur = DeffHashU32(cur, arm.PatKind);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, arm.PatExpr, nextD);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, arm.BodyFirst, nextD);
+                curA = arm.NextArm;
+                aG = AddU32(aG, 1);
+            }
+            return cur;
+        }
+        case ExprsTag.LambdaExpr: {
+            cur = DeffHashU32(cur, 121);
+            cur = DeffHashU32(cur, e.ArgCount);
+            return DeffHashU32(cur, e.InnerExpr);
+        }
+        case ExprsTag.AnonStructLit: {
+            cur = DeffHashU32(cur, 122);
+            u32 curAF = e.FieldFirst;
+            u32 afG = 0;
+            while (curAF != u32.MaxValue && afG < 128) {
+                if (!args.TryGetAt(curAF, out var fl)) {
+                    break;
+                }
+                cur = DeffHashStr(cur, text.Get(fl.FieldName));
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, fl.ExprSlot, nextD);
+                curAF = fl.NextArg;
+                afG = AddU32(afG, 1);
+            }
+            return cur;
+        }
+        case ExprsTag.MoveExpr: {
+            cur = DeffHashU32(cur, 123);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.InnerExpr, nextD);
+        }
+        case ExprsTag.IndexExpr: {
+            cur = DeffHashU32(cur, 124);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.LhsExpr, nextD);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.RhsExpr, nextD);
+        }
+        case ExprsTag.BitSliceExpr: {
+            cur = DeffHashU32(cur, 125);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.LhsExpr, nextD);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.RhsExpr, nextD);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.InnerExpr, nextD);
+        }
+        case ExprsTag.MorphExpr: {
+            cur = DeffHashU32(cur, 126);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.BaseExpr, nextD);
+            return DeffHashStr(cur, text.Get(e.FieldName));
+        }
+        case ExprsTag.HoleExpr: {
+            cur = DeffHashU32(cur, 127);
+            return DeffHashStr(cur, text.Get(e.Raw));
+        }
+        case ExprsTag.TryFallbackExpr: {
+            cur = DeffHashU32(cur, 128);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.LhsExpr, nextD);
+            return DeffHashExpr(args, arms, exprs, text, st, cur, e.RhsExpr, nextD);
+        }
+        case ExprsTag.OptField: {
+            cur = DeffHashU32(cur, 129);
+            cur = DeffHashExpr(args, arms, exprs, text, st, cur, e.BaseExpr, nextD);
+            return DeffHashStr(cur, text.Get(e.FieldName));
+        }
+        default: {
+            return DeffHashU32(cur, 199);
+        }
+    }
+}
+
+u64 DeffHashStmtChain(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    DeffState st,
+    u64 h,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (depth >= 64) {
+        return h;
+    }
+    u64 cur = h;
+    u32 nextD = AddU32(depth, 1);
+    u32 sIdx = firstStmt;
+    u32 guard = 0;
+    while (sIdx != u32.MaxValue && guard < 16_384) {
+        if (!DeffHashBudgetConsume(st)) {
+            break;
+        }
+        if (!stmts.TryGetAt(sIdx, out var s)) {
+            break;
+        }
+        cur = DeffHashU32(cur, s.StmtFlags);
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                cur = DeffHashU32(cur, 201);
+                cur = DeffHashStr(cur, text.Get(s.VarName));
+                cur = DeffHashStr(cur, text.Get(s.VarType));
+                cur = DeffHashU32(cur, s.IsUsing);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.InitExpr, 0);
+            }
+            case StmtsTag.Assign: {
+                cur = DeffHashU32(cur, 202);
+                cur = DeffHashU32(cur, DeffTokOpNum(s.AssignOp));
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.TargetExpr, 0);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ValueExpr, 0);
+            }
+            case StmtsTag.ExprStmt: {
+                cur = DeffHashU32(cur, 203);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ExprSlot, 0);
+            }
+            case StmtsTag.IfStmt: {
+                cur = DeffHashU32(cur, 204);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.CondExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
