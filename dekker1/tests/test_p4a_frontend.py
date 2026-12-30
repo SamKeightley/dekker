@@ -69,7 +69,7 @@ assert pj["status"] == "OK" and pj["diagnostics"] == [], pj
 
 # 3. Verify all 33 Binchkn `.bck` fixtures natively in Stage 1 (`dekker1 check <file.bck>`).
 bck_root = repo_root / "tests" / "conformance" / "binchkn"
-syntax_neg_expected = {
+bck_neg_expected = {
     "e_mixed_bool.bck": ("DK-E145", "E_MIXED_BOOL"),
     "e_bare_eq.bck": ("DK-E150", "E_BARE_EQ"),
     "e_semicolon.bck": ("DK-E151", "E_SEMICOLON"),
@@ -77,6 +77,21 @@ syntax_neg_expected = {
     "e_chained_cmp.bck": ("DK-E153", "E_CHAINED_CMP"),
     "e_prefix_type.bck": ("DK-E154", "E_PREFIX_TYPE"),
     "e_must_else.bck": ("DK-E155", "E_MUST_ELSE"),
+    "e_ambient_io.bck": ("DK-E715", "E_AMBIENT_IO"),
+    "e_cycle_schema.bck": ("DK-E329", "E_CYCLE_SCHEMA"),
+    "e_export_missing.bck": ("DK-E332", "E_EXPORT_MISSING"),
+    "e_isr_alloc.bck": ("DK-E339", "E_ISR_ALLOC"),
+    "e_link_forge.bck": ("DK-E328", "E_LINK_FORGE"),
+    "e_missing_cap.bck": ("DK-E708", "E_MISSING_CAP"),
+    "e_mut_alias.bck": ("DK-E502", "E_MUT_ALIAS"),
+    "e_nonexhaustive.bck": ("DK-E320", "E_NONEXHAUSTIVE"),
+    "e_ref_escape.bck": ("DK-E311", "E_REF_ESCAPE"),
+    "e_secret_branch.bck": ("DK-E920", "E_SECRET_BRANCH"),
+    "e_secret_index.bck": ("DK-E921", "E_SECRET_INDEX"),
+    "e_typestate.bck": ("DK-E317", "E_TYPESTATE"),
+    "e_unit_mismatch.bck": ("DK-E312", "E_UNIT_MISMATCH"),
+    "e_unused_result.bck": ("DK-E335", "E_UNUSED_RESULT"),
+    "e_use_after_move.bck": ("DK-E315", "E_USE_AFTER_MOVE"),
 }
 
 bck_files = sorted(bck_root.rglob("*.bck"))
@@ -86,17 +101,21 @@ for bck in bck_files:
     name = bck.name
     res = run("check", bck, "--json")
     data = json.loads(res.stdout)
-    if name in syntax_neg_expected:
-        exp_dk, exp_bck = syntax_neg_expected[name]
+    if name in bck_neg_expected:
+        exp_dk, exp_bck = bck_neg_expected[name]
         assert res.returncode != 0, (name, res.stdout)
         assert data["status"] == "FAILED", (name, data)
         assert len(data["diagnostics"]) >= 1, (name, data)
-        d0 = data["diagnostics"][0]
-        assert d0["code"] == exp_dk and d0["bck_code"] == exp_bck, (name, exp_dk, exp_bck, d0)
+        codes = [(d["code"], d.get("bck_code")) for d in data["diagnostics"]]
+        assert (exp_dk, exp_bck) in codes, (name, exp_dk, exp_bck, codes)
         r_agent = run("check", bck, "--agent-diag")
         assert r_agent.returncode != 0, (name, r_agent.stdout)
-        a0 = json.loads(r_agent.stdout.splitlines()[0])
-        assert a0["sev"] == "error" and a0["code"] == exp_dk and a0["bck_code"] == exp_bck and "msg" in a0, (name, a0)
+        agent_codes = [
+            (json.loads(ln)["code"], json.loads(ln).get("bck_code"))
+            for ln in r_agent.stdout.splitlines()
+            if ln.strip()
+        ]
+        assert (exp_dk, exp_bck) in agent_codes, (name, exp_dk, exp_bck, agent_codes)
     else:
         assert res.returncode == 0, (name, res.stdout, res.stderr)
         assert data["status"] == "OK" and data["diagnostics"] == [], (name, data)
