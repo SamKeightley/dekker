@@ -11397,3 +11397,383 @@ void C23fCollectCapsStmts(
                     paramHead,
                     s.InitExpr,
                     localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fArenaAddLine(localsSeen, text.Get(s.LoopVar));
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.BodyFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.ElseFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.ReturnStmt: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.ValueExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.DeferStmt: {
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.BodyFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            default: {
+                u32 noop = 0;
+                Assert(noop == 0);
+            }
+        }
+        cur = s.NextStmt;
+    }
+}
+
+void C23fEmitLambdaTrampoline(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars outerVars,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 lamExprSlot,
+    u32 expectedFnTypeSlot,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+    C23fHoisted outerHoisted,
+) {
+    if (!exprs.TryGetAt(lamExprSlot, out var le)) {
+        return;
+    }
+    u32 seq = C23fNextSeq(st);
+    using var caps = C23fCaps.Init();
+    using var localsSeen = Arena.Scratch(2.KB);
+    if ((le.ExprFlags & 1) != 0) {
+        C23fCollectCapsStmts(
+            args,
+            arms,
+            stmts,
+            exprs,
+            outerVars,
+            le.ArgFirst,
+            le.InnerExpr,
+            localsSeen,
+            text,
+            caps,
+            0,
+        );
+    } else {
+        C23fCollectCapsExpr(
+            args,
+            arms,
+            stmts,
+            exprs,
+            outerVars,
+            le.ArgFirst,
+            le.InnerExpr,
+            localsSeen,
+            text,
+            caps,
+            0,
+        );
+    }
+
+    u32 fnNode = C23fUnwrapRefinedNode(typeNodes, expectedFnTypeSlot);
+    if (fnNode == u32.MaxValue) {
+        fnNode = C23fUnwrapRefinedNode(typeNodes, le.TypeSlot);
+    }
+    using var fnStructBuf = Arena.Scratch(256);
+    C23fEmitFnStructNameFromNode(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        fnNode,
+        text,
+        fnStructBuf,
+    );
+
+    str fnStructName = fnStructBuf.AsStr();
+    TextId retDkSym = text.Intern("void");
+    u32 retTySlot = u32.MaxValue;
+    if (fnNode != u32.MaxValue) {
+        if (typeNodes.TryGetAt(fnNode, out var ftn)) {
+            if (ftn.InnerSlot != u32.MaxValue) {
+                retTySlot = C23fUnwrapRefinedNode(typeNodes, ftn.InnerSlot);
+                if (typeNodes.TryGetAt(retTySlot, out var rtn)) {
+                    retDkSym = C23fSubstSym(tenv, rtn.Name);
+                }
+            }
+        }
+    }
+
+    // Build trampoline function into local buffer first so nested lambdas flush into trampBuf BEFORE outer!
+    using var myTramp = Arena.Scratch(32.KB);
+    bool hasCaps = (caps.LiveCount > 0);
+    if (hasCaps) {
+        C23hPushStr(myTramp, "typedef struct DkLamEnv_");
+        C23hPushU64(myTramp, seq.ProvenTo<u64>());
+        C23hEmitLn(myTramp, " {");
+        u32 ci = 0;
+        while (ci < caps.LiveCount) {
+            if (caps.TryGetAt(ci, out var c)) {
+                C23hPushStr(myTramp, "    ");
+                if (c.VarKind == 2 || c.VarKind == 3 || c.VarKind == 20) {
+                    if (c.IsConst == 1) {
+                        C23hPushStr(myTramp, "const ");
+                    }
+                    C23hPushStr(myTramp, "DkRegion *");
+                } else if (c.VarKind == 4 || c.VarKind == 5) {
+                    C23hPushStr(myTramp, "DkTextPool *");
+                } else if (c.VarKind == 6 || c.VarKind == 7) {
+                    C23hPushStr(myTramp, "DkScratchArena *");
+                } else if (c.VarKind == 10 || c.VarKind == 11) {
+                    C23hPushStr(myTramp, "DkChunkPool *");
+                } else if (c.VarKind == 13 || c.VarKind == 14) {
+                    C23hPushStr(myTramp, "DkSliceBuilder *");
+                } else if (c.VarKind == 15 || c.VarKind == 16) {
+                    C23hPushStr(myTramp, "DkIdChannel *");
+                } else {
+                    C23fEmitCTypeSpec(
+                        decls,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        tenv,
+                        c.TypeSlot,
+                        c.DkType,
+                        text,
+                        myTramp,
+                    );
+
+                    C23hPushStr(myTramp, " *");
+                }
+                C23hPushStr(myTramp, text.Get(c.VarName));
+                C23hEmitLn(myTramp, ";");
+            }
+            ci = AddU32(ci, 1);
+        }
+        C23hPushStr(myTramp, "} DkLamEnv_");
+        C23hPushU64(myTramp, seq.ProvenTo<u64>());
+        C23hEmitLn(myTramp, ";");
+    }
+
+    C23hPushStr(myTramp, "DK_MAYBE_UNUSED static ");
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        retTySlot,
+        retDkSym,
+        text,
+        myTramp,
+    );
+
+    C23hPushStr(myTramp, " dk_lam_fn_");
+    C23hPushU64(myTramp, seq.ProvenTo<u64>());
+    C23hPushStr(myTramp, "(void *dk_raw_env");
+
+    using var lamVars = C23fVars.Init();
+    using var lamDefers = C23fDefers.Init();
+    using var lamLoops = C23fLoops.Init();
+    using var lamSnaps = C23fSnapshots.Init();
+    using var lamHoist = C23fHoisted.Init();
+
+    u32 curPt = u32.MaxValue;
+    if (fnNode != u32.MaxValue) {
+        if (typeNodes.TryGetAt(fnNode, out var ftn2)) {
+            curPt = ftn2.ArgFirst;
+        }
+    }
+    u32 curPa = le.ArgFirst;
+    u32 pIdx = 0;
+    while (curPa != u32.MaxValue) {
+        if (!args.TryGetAt(curPa, out var pa)) {
+            break;
+        }
+        TextId pDkTy = text.Intern("u32");
+        u32 pTySlot = u32.MaxValue;
+        if (curPt != u32.MaxValue) {
+            if (typeNodes.TryGetAt(curPt, out var ptn)) {
+                pDkTy = C23fSubstSym(tenv, ptn.Name);
+                pTySlot = curPt;
+                curPt = ptn.NextType;
+            }
+        }
+        C23hPushStr(myTramp, ", ");
+        C23fEmitCTypeSpec(
+            decls,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            tenv,
+            pTySlot,
+            pDkTy,
+            text,
+            myTramp,
+        );
+
+        C23hPushByte(myTramp, 32);
+        str pNameStr = text.Get(pa.FieldName);
+        if (StrEq(pNameStr, "_")) {
+            C23hPushStr(myTramp, "dk_wild_");
+            C23hPushU64(myTramp, pIdx.ProvenTo<u64>());
+        } else {
+            C23hPushStr(myTramp, pNameStr);
+            C23fPushVarFull(
+                lamVars,
+                pa.FieldName,
+                1,
+                pDkTy,
+                pTySlot,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        pIdx = AddU32(pIdx, 1);
+        curPa = pa.NextArg;
+    }
+    C23hEmitLn(myTramp, ") {");
+
+    // Silence unused wildcard params
+    u32 curPa2 = le.ArgFirst;
+    u32 wIdx = 0;
+    while (curPa2 != u32.MaxValue) {
+        if (args.TryGetAt(curPa2, out var pa2)) {
+            if (StrEq(text.Get(pa2.FieldName), "_")) {
+                C23hPushStr(myTramp, "    (void)dk_wild_");
+                C23hPushU64(myTramp, wIdx.ProvenTo<u64>());
+                C23hEmitLn(myTramp, ";");
+            }
+            wIdx = AddU32(wIdx, 1);
+            curPa2 = pa2.NextArg;
+        } else {
+            break;
+        }
+    }
+
+    if (!hasCaps) {
+        C23hEmitLn(myTramp, "    (void)dk_raw_env;");
+    } else {
+        C23hPushStr(myTramp, "    DkLamEnv_");
+        C23hPushU64(myTramp, seq.ProvenTo<u64>());
+        C23hPushStr(myTramp, " *dk_env = (DkLamEnv_");
+        C23hPushU64(myTramp, seq.ProvenTo<u64>());
+        C23hEmitLn(myTramp, " *)dk_raw_env;");
+        u32 ci2 = 0;
+        while (ci2 < caps.LiveCount) {
+            if (caps.TryGetAt(ci2, out var c2)) {
+                str cn = text.Get(c2.VarName);
+                if (c2.VarKind == 2 || c2.VarKind == 3 || c2.VarKind == 20) {
+                    C23hPushStr(myTramp, "    ");
+                    if (c2.IsConst == 1) {
+                        C23hPushStr(myTramp, "const ");
+                    }
+                    C23hPushStr(myTramp, "DkRegion *");
+                    C23hPushStr(myTramp, cn);
+                    C23hPushStr(myTramp, " = dk_env->");
+                    C23hPushStr(myTramp, cn);
+                    C23hEmitLn(myTramp, ";");
+                    C23hPushStr(myTramp, "    (void)");
+                    C23hPushStr(myTramp, cn);
+                    C23hEmitLn(myTramp, ";");
+                    C23fPushVarFull(
+                        lamVars,
+                        c2.VarName,
+                        3,
+                        c2.DkType,
+                        c2.TypeSlot,
+                        c2.RegionName,
+                        c2.VarName,
+                        1,
+                        c2.IsConst,
+                        0,
+                        0,
+                        c2.OrigDeclSlot,
+                        c2.MonoIdx,
+                        0,
+                    );
+                } else if (c2.VarKind == 4 || c2.VarKind == 5) {
+                    C23hPushStr(myTramp, "    DkTextPool *");
+                    C23hPushStr(myTramp, cn);
+                    C23hPushStr(myTramp, " = dk_env->");
+                    C23hPushStr(myTramp, cn);
+                    C23hEmitLn(myTramp, ";");
+                    C23fPushVarFull(
+                        lamVars,
+                        c2.VarName,
+                        5,
+                        c2.DkType,
+                        c2.TypeSlot,
+                        0,
+                        c2.VarName,
+                        1,
