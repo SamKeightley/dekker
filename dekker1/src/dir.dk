@@ -60,6 +60,13 @@ region DirFnCtx[16] {
     TextId TypeParam;
     TextId HasSchema;
     TextId ImplTarget;
+    u32 GenericFirst;
+}
+
+struct DirAliasRes {
+    TextId Target;
+    u32 IsOpt;
+    u32 IsCycle;
 }
 
 // Lexical bindings for the function currently being checked
@@ -244,6 +251,30 @@ void CheckExprCapabilities(
         }
         case ExprsTag.Query: {
             CheckExprCapabilities(exprs, args, text, e.SourceExpr, hasCapFs, dc, diags);
+            if (e.JoinTarget != u32.MaxValue) {
+                CheckExprCapabilities(exprs, args, text, e.JoinTarget, hasCapFs, dc, diags);
+            }
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 curAf = e.FieldFirst;
+            while (curAf != u32.MaxValue) {
+                if (args.TryGetAt(curAf, out var afl)) {
+                    CheckExprCapabilities(exprs, args, text, afl.ExprSlot, hasCapFs, dc, diags);
+                    curAf = afl.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.MoveExpr: {
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc, diags);
+        }
+        case ExprsTag.IndexExpr: {
+            CheckExprCapabilities(exprs, args, text, e.LhsExpr, hasCapFs, dc, diags);
+            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc, diags);
+        }
+        case ExprsTag.OptField: {
+            CheckExprCapabilities(exprs, args, text, e.BaseExpr, hasCapFs, dc, diags);
         }
         default: {
             return;
@@ -364,6 +395,23 @@ void CheckStmtChain(
             }
             case StmtsTag.ReturnStmt: {
                 CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc, diags);
+            }
+            case StmtsTag.RangeForStmt: {
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc, diags);
+                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
+            }
+            case StmtsTag.WithStmt: {
+                CheckExprCapabilities(exprs, args, text, s.InitExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.ElseFirst, hasCapFs, dc, diags);
+            }
+            case StmtsTag.DeferStmt: {
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
+            }
+            case StmtsTag.SnapshotStmt: {
+                CheckExprCapabilities(exprs, args, text, s.RegionExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
             }
             default: {
                 u32 noop = 0;
@@ -543,6 +591,55 @@ bool TypeBaseEq(str a, str b) {
     return false;
 }
 
+bool StrQualTailEq(str candidate, str baseTarget) {
+    if (TypeBaseEq(candidate, baseTarget)) {
+        return true;
+    }
+    u32 cLen = StrLen(candidate);
+    u32 lastDot = u32.MaxValue;
+    u32 idx = 0;
+    while (idx < cLen && idx < 256) {
+        u8 ch = StrByteAt(candidate, idx);
+        if (ch == 60 || ch == 63) {
+            break;
+        }
+        if (ch == 46) {
+            lastDot = idx;
+        }
+        idx = AddU32(idx, 1);
+    }
+    if (lastDot == u32.MaxValue) {
+        return false;
+    }
+    u32 start = AddU32(lastDot, 1);
+    u32 bLen = StrLen(baseTarget);
+    u32 i = 0;
+    while (i < 256) {
+        u32 ci = AddU32(start, i);
+        u8 ca = 0;
+        u8 cb = 0;
+        if (ci < cLen) {
+            ca = StrByteAt(candidate, ci);
+        }
+        if (i < bLen) {
+            cb = StrByteAt(baseTarget, i);
+        }
+        bool aEnd = ci >= cLen || ca == 60 || ca == 63;
+        bool bEnd = i >= bLen || cb == 60 || cb == 63;
+        if (aEnd && bEnd) {
+            return true;
+        }
+        if (aEnd || bEnd) {
+            return false;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
 bool IsPrimTypeName(str s) {
     if (TypeBaseEq(s, "void") || TypeBaseEq(s, "bool") || TypeBaseEq(s, "str")) {
         return true;
@@ -570,10 +667,137 @@ bool IsPrimTypeName(str s) {
     if (TypeBaseEq(s, "Text") || TypeBaseEq(s, "Arena") || TypeBaseEq(s, "TextId")) {
         return true;
     }
-    if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId") || TypeBaseEq(s, "SliceRange")) {
+    if (
+        TypeBaseEq(s, "Id")
+        || TypeBaseEq(s, "OwnedId")
+        || TypeBaseEq(s, "ProvenId")
+        || TypeBaseEq(s, "SliceRange")
+    ) {
+        return true;
+    }
+    if (TypeBaseEq(s, "fn") || TypeBaseEq(s, "Fn") || TypeBaseEq(s, "OwnedRegion")) {
+        return true;
+    }
+    if (
+        TypeBaseEq(s, "Span")
+        || TypeBaseEq(s, "ReadOnlySpan")
+        || TypeBaseEq(s, "ChunkPool")
+        || TypeBaseEq(s, "ChunkRange")
+    ) {
+        return true;
+    }
+    if (TypeBaseEq(s, "SliceBuilder") || TypeBaseEq(s, "Channel") || TypeBaseEq(s, "AutoF64x2")) {
         return true;
     }
     return false;
+}
+
+bool IsStaticBuiltinTypeName(str s) {
+    if (StrEq(s, "Text") || StrEq(s, "Arena") || StrEq(s, "SliceRange")) {
+        return true;
+    }
+    if (
+        StrEq(s, "OwnedRegion")
+        || StrEq(s, "ChunkPool")
+        || StrEq(s, "ChunkRange")
+        || StrEq(s, "SliceBuilder")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(s, "Channel")
+        || StrEq(s, "Span")
+        || StrEq(s, "ReadOnlySpan")
+        || StrEq(s, "AutoF64x2")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool HasGenericTypeParam(in TypeNodes typeNodes, u32 genericFirst, in Text text, str name) {
+    u32 cur = genericFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 64) {
+        if (!typeNodes.TryGetAt(cur, out var tn)) {
+            break;
+        }
+        if ((tn.Flags & 32) == 0 && TypeBaseEq(name, text.Get(tn.Name))) {
+            return true;
+        }
+        cur = tn.NextType;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool HasGenericConstParam(in TypeNodes typeNodes, u32 genericFirst, in Text text, str name) {
+    u32 cur = genericFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 64) {
+        if (!typeNodes.TryGetAt(cur, out var tn)) {
+            break;
+        }
+        if ((tn.Flags & 32) != 0 && StrEq(name, text.Get(tn.Name))) {
+            return true;
+        }
+        cur = tn.NextType;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+u32 FindConstDeclSlot(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ConstDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId FindTypeAliasTargetByBase(in Decls decls, in Text text, str baseName) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl && StrQualTailEq(baseName, text.Get(d.Name))) {
+                if (d.TargetType != 0) {
+                    return d.TargetType;
+                }
+                return d.RetType;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+DirAliasRes ResolveTypeAliasChain(in Decls decls, in Text text, TextId tySym) {
+    u32 isOpt = 0;
+    TextId cur = tySym;
+    u32 hops = 0;
+    while (hops < 16 && cur != 0) {
+        var curStr = text.Get(cur);
+        if (DirTypeEndsOptional(curStr)) {
+            isOpt = 1;
+        }
+        TextId nxt = FindTypeAliasTargetByBase(decls, text, curStr);
+        if (nxt == 0) {
+            return DirAliasRes { Target = cur, IsOpt = isOpt, IsCycle = 0 };
+        }
+        cur = nxt;
+        hops = AddU32(hops, 1);
+    }
+    if (hops >= 16) {
+        return DirAliasRes { Target = cur, IsOpt = isOpt, IsCycle = 1 };
+    }
+    return DirAliasRes { Target = cur, IsOpt = isOpt, IsCycle = 0 };
 }
 
 bool HasUsingsFlag(DirCounters dc) {
@@ -785,7 +1009,7 @@ TextId FindRegionNameByBase(in Decls decls, in Text text, str baseName) {
     while (i < count) {
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.RegionDecl) {
-                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                if (StrQualTailEq(baseName, text.Get(d.Name))) {
                     return d.Name;
                 }
             }
@@ -804,7 +1028,7 @@ TextId FindStructNameByBase(in Decls decls, in Text text, str baseName) {
     while (i < count) {
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.StructDecl) {
-                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                if (StrQualTailEq(baseName, text.Get(d.Name))) {
                     return d.Name;
                 }
             }
@@ -823,7 +1047,7 @@ TextId FindEnumNameByBase(in Decls decls, in Text text, str baseName) {
     while (i < count) {
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.EnumDecl) {
-                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                if (StrQualTailEq(baseName, text.Get(d.Name))) {
                     return d.Name;
                 }
             }
@@ -842,15 +1066,30 @@ TextId FindEnumNameByBase(in Decls decls, in Text text, str baseName) {
     return 0;
 }
 
-bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam, DirCounters dc) {
+bool TypeNameKnown(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId tySym,
+    TextId typeParam,
+    u32 genericFirst,
+    DirCounters dc,
+) {
     if (tySym == 0) {
         return true;
     }
-    var s = text.Get(tySym);
+    var aliasRes = ResolveTypeAliasChain(decls, text, tySym);
+    if (aliasRes.IsCycle == 1) {
+        return false;
+    }
+    var s = text.Get(aliasRes.Target);
     if (IsPrimTypeName(s)) {
         return true;
     }
-    if (typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
+    if (HasGenericTypeParam(typeNodes, genericFirst, text, s)) {
+        return true;
+    }
+    if (genericFirst == u32.MaxValue && typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
         return true;
     }
     if (FindRegionNameByBase(decls, text, s) != 0) {
@@ -869,10 +1108,10 @@ bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam,
     u32 ci = 0;
     while (ci < colCount) {
         if (decls.TryGetAt(ci, out var cd)) {
-            if (cd.Tag == DeclsTag.ColumnsDecl && TypeBaseEq(text.Get(cd.Name), s)) {
+            if (cd.Tag == DeclsTag.ColumnsDecl && StrQualTailEq(s, text.Get(cd.Name))) {
                 return true;
             }
-            if (cd.Tag == DeclsTag.InterfaceDecl && TypeBaseEq(text.Get(cd.Name), s)) {
+            if (cd.Tag == DeclsTag.InterfaceDecl && StrQualTailEq(s, text.Get(cd.Name))) {
                 return true;
             }
         }
@@ -886,45 +1125,83 @@ bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam,
     return false;
 }
 
-DirTy ResolveTypeSym(in Decls decls, in Text text, TextId tySym, TextId typeParam) {
+DirTy ResolveTypeSym(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId tySym,
+    TextId typeParam,
+    u32 genericFirst,
+) {
     if (tySym == 0) {
         return MakeUnknownTy();
     }
-    var s = text.Get(tySym);
-    bool opt = DirTypeEndsOptional(s);
+    var aliasRes = ResolveTypeAliasChain(decls, text, tySym);
+    bool opt = aliasRes.IsOpt == 1;
+    if (aliasRes.IsCycle == 1) {
+        return MakeUnknownTy();
+    }
+    TextId effSym = aliasRes.Target;
+    var s = text.Get(effSym);
     DirTy base = MakeUnknownTy();
     if (TypeBaseEq(s, "void")) {
-        base = MakeTy(1, tySym);
+        base = MakeTy(1, effSym);
     } else if (TypeBaseEq(s, "bool")) {
-        base = MakeTy(2, tySym);
+        base = MakeTy(2, effSym);
     } else if (TypeBaseEq(s, "str")) {
-        base = MakeTy(5, tySym);
+        base = MakeTy(5, effSym);
     } else if (TypeBaseEq(s, "Text")) {
-        base = MakeTy(6, tySym);
+        base = MakeTy(6, effSym);
     } else if (TypeBaseEq(s, "Arena")) {
-        base = MakeTy(7, tySym);
+        base = MakeTy(7, effSym);
     } else if (TypeBaseEq(s, "TextId")) {
-        base = MakeTy(8, tySym);
-    } else if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId")) {
-        base = MakeTy(9, tySym);
+        base = MakeTy(8, effSym);
+    } else if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId") || TypeBaseEq(s, "ProvenId")) {
+        base = MakeTy(9, effSym);
     } else if (TypeBaseEq(s, "SliceRange")) {
-        base = MakeTy(10, tySym);
+        base = MakeTy(10, effSym);
+    } else if (TypeBaseEq(s, "OwnedRegion")) {
+        base = MakeTy(13, effSym);
+    } else if (TypeBaseEq(s, "fn") || TypeBaseEq(s, "Fn")) {
+        base = MakeUnknownTy();
+    } else if (
+        TypeBaseEq(s, "Span")
+        || TypeBaseEq(s, "ReadOnlySpan")
+        || TypeBaseEq(s, "ChunkPool")
+        || TypeBaseEq(s, "ChunkRange")
+    ) {
+        base = MakeUnknownTy();
+    } else if (
+        TypeBaseEq(s, "SliceBuilder")
+        || TypeBaseEq(s, "Channel")
+        || TypeBaseEq(s, "AutoF64x2")
+    ) {
+        base = MakeUnknownTy();
     } else if (TypeBaseEq(s, "f32") || TypeBaseEq(s, "f64")) {
-        base = MakeTy(4, tySym);
+        base = MakeTy(4, effSym);
     } else if (
         TypeBaseEq(s, "u8")
         || TypeBaseEq(s, "byte")
         || TypeBaseEq(s, "u16")
         || TypeBaseEq(s, "u32")
         || TypeBaseEq(s, "u64")
-        || TypeBaseEq(s, "i8")
+    ) {
+        base = MakeTy(3, effSym);
+    } else if (
+        TypeBaseEq(s, "i8")
         || TypeBaseEq(s, "i16")
         || TypeBaseEq(s, "i32")
         || TypeBaseEq(s, "i64")
     ) {
-        base = MakeTy(3, tySym);
-    } else if (typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
-        base = MakeTy(13, tySym);
+        base = MakeTy(3, effSym);
+    } else if (HasGenericTypeParam(typeNodes, genericFirst, text, s)) {
+        base = MakeTy(0, effSym);
+    } else if (
+        genericFirst == u32.MaxValue
+        && typeParam != 0
+        && TypeBaseEq(s, text.Get(typeParam))
+    ) {
+        base = MakeTy(13, effSym);
     } else {
         var rName = FindRegionNameByBase(decls, text, s);
         if (rName != 0) {
@@ -936,9 +1213,9 @@ DirTy ResolveTypeSym(in Decls decls, in Text text, TextId tySym, TextId typePara
             } else {
                 var eName = FindEnumNameByBase(decls, text, s);
                 if (eName != 0 || StrEndsWithTag(s)) {
-                    base = MakeTy(11, tySym);
+                    base = MakeTy(11, effSym);
                 } else if (StrStartsUpper(s)) {
-                    base = MakeTy(13, tySym);
+                    base = MakeTy(13, effSym);
                 } else {
                     base = MakeUnknownTy();
                 }
@@ -954,8 +1231,16 @@ DirTy ResolveTypeSym(in Decls decls, in Text text, TextId tySym, TextId typePara
     return base;
 }
 
-DirTy ResolveFnRetTy(in Decls decls, in Text text, TextId retTy, TextId retErr, TextId typeParam) {
-    DirTy okTy = ResolveTypeSym(decls, text, retTy, typeParam);
+DirTy ResolveFnRetTy(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId retTy,
+    TextId retErr,
+    TextId typeParam,
+    u32 genericFirst,
+) {
+    DirTy okTy = ResolveTypeSym(decls, typeNodes, text, retTy, typeParam, genericFirst);
     if (retErr != 0) {
         DirTy r = MakeTy(16, retTy);
         r.InnerKind = okTy.Kind;
@@ -1056,6 +1341,14 @@ u32 CtxScopeDepth(DirFnCtx ctx) {
     }
 
     return 1;
+}
+
+u32 CtxGenericFirst(DirFnCtx ctx) {
+    if (ctx.TryGetAt(0, out var st)) {
+        return st.GenericFirst;
+    }
+
+    return u32.MaxValue;
 }
 
 void PushScope(DirFnCtx ctx) {
@@ -1254,11 +1547,14 @@ u32 CountArgLinks(in ArgLinks args, u32 head) {
 
 bool IsBuiltinName(str name) {
     if (
-        StrEq(name, "PrintStr")
+        StrEq(name, "Print")
+        || StrEq(name, "PrintLn")
+        || StrEq(name, "PrintStr")
         || StrEq(name, "PrintU64")
-        || StrEq(name, "PrintI64")
-        || StrEq(name, "PrintF32")
     ) {
+        return true;
+    }
+    if (StrEq(name, "PrintI64") || StrEq(name, "PrintF32")) {
         return true;
     }
     if (
@@ -1287,6 +1583,12 @@ DirTy BuiltinReturnTy(
     Diagnostics diags,
 ) {
     var name = text.Get(nameSym);
+    if (StrEq(name, "Print") && argc == 1) {
+        return MakeTy(1, 0);
+    }
+    if (StrEq(name, "PrintLn") && (argc == 0 || argc == 1)) {
+        return MakeTy(1, 0);
+    }
     if (StrEq(name, "PrintStr") && argc == 1) {
         return MakeTy(1, 0);
     }
