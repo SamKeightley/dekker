@@ -360,30 +360,347 @@ u32 AppLoadAndVerifyDep(
                 mn.Namespace = summary.Namespace;
             }
         }
-        if (i < u32.MaxValue) {
-            i += 1;
+        return MfstVerifyDepAgainstPkg(
+            callerPkg,
+            callerDeps,
+            depSlot,
+            summary,
+            hexBuf.AsStr(),
+            text,
+            pkgDiags,
+        );
+    }
+
+    // 2. Source dependency directory (`<depRoot>/dekker.toml`) or fallback `<depRoot>/<depName>.dmeta`
+    using var depTomlPath = Arena.Scratch(4.KB);
+    if (AppPathEndsWithToml(depRootBuf.AsStr())) {
+        depTomlPath.AppendStr(depRootBuf.AsStr());
+    } else {
+        AppJoinPath(depRootBuf.AsStr(), "dekker.toml", depTomlPath);
+    }
+
+    using var depTomlBuf = Arena.Scratch(64.KB);
+    if (!ReadSourceFile(depTomlPath.AsStr(), depTomlBuf)) {
+        // Fallback to `<depRoot>/<depName>.dmeta`
+        using var fbName = Arena.Scratch(4.KB);
+        fbName.AppendStr(depName);
+        fbName.AppendStr(".dmeta");
+        using var fbPath = Arena.Scratch(4.KB);
+        AppJoinPath(depRootBuf.AsStr(), fbName.AsStr(), fbPath);
+        using var fbBuf = Arena.Scratch(1.MB);
+        if (!ReadSourceFile(fbPath.AsStr(), fbBuf)) {
+            if (pkgDiags.LiveCount < 256) {
+                EmitDiag(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "dependency",
+                    depLine,
+                    1,
+                    0,
+                    1,
+                    "failed to read dependency manifest or `.dmeta` artifact",
+                    "ensure `<dep>/dekker.toml` or `<dep>/<name>.dmeta` exists",
+                    "fix the dependency path",
+                );
+            }
+
+            return 1;
+        }
+        using var d32Fb = Arena.Scratch(1.KB);
+        using var hexFb = Arena.Scratch(1.KB);
+        using var bckiFb = Arena.Scratch(64.KB);
+        DmtaSha256Arena(fbBuf, fbBuf.UsedBytes, d32Fb);
+        DmtaHexDigest(d32Fb, hexFb);
+        var sumFb = DmtaDecodeBinary(fbBuf, text, bckiFb);
+        if (sumFb.Ok == 0) {
+            if (pkgDiags.LiveCount < 256) {
+                EmitDiag(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "dependency",
+                    depLine,
+                    1,
+                    0,
+                    1,
+                    "failed to decode fallback dependency `.dmeta` artifact",
+                    "rebuild the dependency `.dmeta` artifact",
+                    "regenerate the `.dmeta` file",
+                );
+            }
+
+            return 1;
+        }
+        if (modNs.LiveCount < 256 && sumFb.Namespace != 0) {
+            var nidFb = modNs.Spawn();
+            if (modNs.TryGet(nidFb, out var mnFb)) {
+                mnFb.ModIdx = nidFb.Slot;
+                mnFb.Namespace = sumFb.Namespace;
+            }
+        }
+        return MfstVerifyDepAgainstPkg(
+            callerPkg,
+            callerDeps,
+            depSlot,
+            sumFb,
+            hexFb.AsStr(),
+            text,
+            pkgDiags,
+        );
+    }
+
+    using var depPkg = MfstPackage.Init();
+    using var depMods = MfstModules.Init();
+    using var depSubDeps = MfstDeps.Init();
+    u32 mfstErrs = MfstParseManifest(depTomlBuf, depPkg, depMods, depSubDeps, text, pkgDiags);
+    if (mfstErrs > 0) {
+        return mfstErrs;
+    }
+
+    using var depDirBuf = Arena.Scratch(4.KB);
+    ExtractDirPrefix(depTomlPath.AsStr(), depDirBuf);
+
+    // Compute domain-separated SHA-256 matching Stage 0 `manifest.rs`
+    using var digestInput = Arena.Scratch(2.MB);
+    digestInput.AppendStr("dekker:dmeta:v1");
+    digestInput.AppendByte(0);
+    AppPushLenPrefixedStr(digestInput, "dekker.toml");
+    AppPushLenPrefixedArena(digestInput, depTomlBuf);
+
+    // Parse dependency modules into isolated check AST AND into merged caller AST
+    using var depParams = Params.Init();
+    using var depMembers = Members.Init();
+    using var depArgs = ArgLinks.Init();
+    using var depArms = SwitchArms.Init();
+    using var depDecls = Decls.Init();
+    using var depStmts = Stmts.Init();
+    using var depExprs = Exprs.Init();
+    using var depAttrs = Attrs.Init();
+    using var depTypes = TypeNodes.Init();
+    using var depContracts = Contracts.Init();
+    using var depModPath = Arena.Scratch(4.KB);
+    using var depSrcBuf = Arena.Scratch(1.MB);
+
+    u32 errCount = 0;
+    TextId depLastNs = text.Intern(depName);
+    u32 depDet = 0;
+    u32 depCt = 0;
+    u32 depNoDyn = 0;
+    if (depPkg.TryGetAt(0, out var dp0)) {
+        depDet = dp0.Deterministic;
+        depCt = dp0.ConstantTime;
+        depNoDyn = dp0.NoDynamicGrowth;
+    }
+
+    u32 mi = 0;
+    while (mi < depMods.LiveCount) {
+        if (depMods.TryGetAt(mi, out var dm)) {
+            str modRel = text.Get(dm.Path);
+            AppJoinPath(depDirBuf.AsStr(), modRel, depModPath);
+            if (!ReadSourceFile(depModPath.AsStr(), depSrcBuf)) {
+                if (pkgDiags.LiveCount < 256) {
+                    EmitDiag(
+                        pkgDiags,
+                        text,
+                        "DK-E709",
+                        "dependency",
+                        depLine,
+                        1,
+                        0,
+                        1,
+                        "failed to read dependency module source file",
+                        "verify all `modules` listed in dependency `dekker.toml` exist",
+                        "fix the missing module path",
+                    );
+                }
+
+                return AddU32(errCount, 1);
+            }
+            AppPushLenPrefixedStr(digestInput, modRel);
+            AppPushLenPrefixedArena(digestInput, depSrcBuf);
+
+            using var depToks = Tokens.Init();
+            var dLex = LexArena(depSrcBuf, text, depToks, pkgDiags);
+            var dAst = ParseTokensFull(
+                depToks,
+                dLex.TokenCount,
+                text,
+                depParams,
+                depMembers,
+                depArgs,
+                depArms,
+                depDecls,
+                depStmts,
+                depExprs,
+                depAttrs,
+                depTypes,
+                depContracts,
+                pkgDiags,
+            );
+
+            if (dLex.UnknownCount > 0 || dAst.ErrorCount > 0) {
+                errCount = AddU32(errCount, 1);
+            }
+            if (dAst.Namespace != 0) {
+                depLastNs = dAst.Namespace;
+            }
+            if (dAst.PolicyDeterministic != 0) {
+                depDet = 1;
+            }
+            if (dAst.PolicyConstantTime != 0) {
+                depCt = 1;
+            }
+            if (dAst.PolicyNoDynGrowth != 0) {
+                depNoDyn = 1;
+            }
+
+            // Also parse into caller's merged AST so downstream caller code resolves symbols
+            u32 prevDecl = decls.LiveCount;
+            var mergedAst = ParseTokensFull(
+                depToks,
+                dLex.TokenCount,
+                text,
+                params,
+                members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                pkgDiags,
+            );
+
+            u32 modIdxVal = modNs.LiveCount;
+            AppRegisterModUsings(decls, prevDecl, modIdxVal, mergedAst.Namespace, modNs, edges);
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    errCount = AddU32(errCount, MfstCheckDepNoMain(depDecls, depName, depLine, text, pkgDiags));
+    errCount = AddU32(
+        errCount,
+        MfstEnforcePackagePolicy(depPkg, depDecls, depAttrs, text, pkgDiags),
+    );
+
+    using var depEffects = DeffFnEffects.Init();
+    using var depHashes = DeffFnHashes.Init();
+    using var depReach = DeffReachable.Init();
+    using var depWaves = DeffWaves.Init();
+    using var depHoles = BchkHoles.Init();
+    var depDir = AnalyzeModuleDirFull(
+        depDecls,
+        depParams,
+        depMembers,
+        depArgs,
+        depArms,
+        depStmts,
+        depExprs,
+        depAttrs,
+        depTypes,
+        depContracts,
+        0,
+        0,
+        depNoDyn,
+        depDet,
+        depEffects,
+        depHashes,
+        depReach,
+        depWaves,
+        depHoles,
+        text,
+        pkgDiags,
+    );
+
+    errCount = AddU32(errCount, depDir.ErrorCount);
+
+    // Encode in-memory DKMETA01 summary for uniform ceiling verification
+    using var d32Src = Arena.Scratch(1.KB);
+    using var hexSrc = Arena.Scratch(1.KB);
+    DmtaSha256Arena(digestInput, digestInput.UsedBytes, d32Src);
+    DmtaHexDigest(d32Src, hexSrc);
+
+    str depPkgName = depName;
+    str depPkgVer = "0.0.0";
+    if (depPkg.TryGetAt(0, out var dp1)) {
+        if (dp1.Name != 0) {
+            depPkgName = text.Get(dp1.Name);
+        }
+        if (dp1.Version != 0) {
+            depPkgVer = text.Get(dp1.Version);
         }
     }
-    return u32.MaxValue;
+    u32 depFlags = AppComputeDmetaFlags(depDet, depCt, depNoDyn, text, 0);
+    using var depBin = Arena.Scratch(256.KB);
+    using var depBcki = Arena.Scratch(64.KB);
+    if (DmtaEncodeBinary(
+        depDecls,
+        depParams,
+        depMembers,
+        depAttrs,
+        depTypes,
+        depContracts,
+        depEffects,
+        text,
+        depPkgName,
+        depPkgVer,
+        depLastNs,
+        depFlags,
+        depBin,
+    )) {
+        var depSummary = DmtaDecodeBinary(depBin, text, depBcki);
+        errCount = AddU32(
+            errCount,
+            MfstVerifyDepAgainstPkg(
+                callerPkg,
+                callerDeps,
+                depSlot,
+                depSummary,
+                hexSrc.AsStr(),
+                text,
+                pkgDiags,
+            ),
+        );
+    }
+
+    return errCount;
 }
 
-i32 BuildPackage(str manifestPath, str outPath) {
-    using var manifestBuf = Arena.Scratch(32.KB);
+// Unified multi-module package pipeline:
+// mode: 0 = check, 1 = build-pkg (C23), 2 = build --emit=dmeta (DKMETA01)
+[Capability(Fs)]
+i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
+    using var manifestBuf = Arena.Scratch(64.KB);
     if (!ReadSourceFile(manifestPath, manifestBuf)) {
         PrintStr("[ERROR] Failed to read dekker.toml manifest");
         return 1;
     }
-    var tomlStr = manifestBuf.AsStr();
-    u32 mPos = FindModulesArrayStart(tomlStr);
-    if (mPos == u32.MaxValue) {
-        PrintStr("[ERROR] No `modules = [...]` list found in manifest");
+    using var text = Text.Init(4_194_304);
+    using var pkg = MfstPackage.Init();
+    using var mods = MfstModules.Init();
+    using var deps = MfstDeps.Init();
+    using var pkgDiags = Diagnostics.Init();
+
+    u32 mfstErrs = MfstParseManifest(manifestBuf, pkg, mods, deps, text, pkgDiags);
+    if (mfstErrs > 0 || mods.LiveCount == 0) {
+        EmitRenderedDiags(pkgDiags, text, manifestPath, manifestBuf.AsStr(), diagFormat);
+        if (diagFormat == 0) {
+            PrintStr("[ERROR] Manifest parsing failed");
+        }
         return 1;
     }
+
+    // C2 deterministic front-end batch planning
+    MfstPlanBatches(mods, 4);
+
     using var dirPrefix = Arena.Scratch(4.KB);
     using var modPathBuf = Arena.Scratch(4.KB);
     using var srcBuf = Arena.Scratch(1.MB);
     ExtractDirPrefix(manifestPath, dirPrefix);
-    using var text = Text.Init(2_097_152);
+
     using var params = Params.Init();
     using var members = Members.Init();
     using var args = ArgLinks.Init();
@@ -391,7 +708,41 @@ i32 BuildPackage(str manifestPath, str outPath) {
     using var decls = Decls.Init();
     using var stmts = Stmts.Init();
     using var exprs = Exprs.Init();
-    u32 tomlLen = StrLen(tomlStr);
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var modNs = MfstModNamespaces.Init();
+    using var usingEdges = MfstUsingEdges.Init();
+
+    // Load & verify declared `[dependencies]` first
+    u32 depErrs = 0;
+    u32 di = 0;
+    while (di < deps.LiveCount) {
+        u32 oneDepErr = AppLoadAndVerifyDep(
+            dirPrefix.AsStr(),
+            pkg,
+            deps,
+            di,
+            text,
+            params,
+            members,
+            args,
+            arms,
+            decls,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            modNs,
+            usingEdges,
+            pkgDiags,
+        );
+
+        depErrs = AddU32(depErrs, oneDepErr);
+        di = AddU32(di, 1);
+    }
+
     u32 modCount = 0;
     u32 totalLines = 0;
     u32 totalTokens = 0;
