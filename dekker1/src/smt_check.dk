@@ -4795,6 +4795,386 @@ TextId SchkInferExprScalarType(
     if (e.Tag == ExprsTag.Ident) {
         u32 vIdx = SchkFindVar(vars, e.Sym);
         if (vIdx != u32.MaxValue) {
+            if (vars.TryGetAt(vIdx, out var vr)) {
+                return vr.BaseType;
+            }
+        }
+        u32 cDecl = SchkFindDeclByTag(decls, e.Sym, DeclsTag.ConstDecl);
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                SchkTypeWrap ctw = SchkInspectTypeWrap(
+                    decls,
+                    typeNodes,
+                    text,
+                    cd.RetType,
+                    cd.RetTypeSlot,
+                );
+
+                return ctw.BaseName;
+            }
+        }
+        return 0;
+    }
+    if (e.Tag == ExprsTag.NumericConversion && e.ConversionKind != 2) {
+        return e.ConversionTarget;
+    }
+    if (e.Tag == ExprsTag.Call) {
+        u32 cIdx = SchkUnwrapMoveExpr(exprs, e.CalleeExpr);
+        if (exprs.TryGetAt(cIdx, out var ce)) {
+            if (ce.Tag == ExprsTag.Ident) {
+                u32 fDecl = SchkFindFreeFnDecl(decls, ce.Sym);
+                if (fDecl != u32.MaxValue) {
+                    if (decls.TryGetAt(fDecl, out var fd)) {
+                        SchkTypeWrap ftw = SchkInspectTypeWrap(
+                            decls,
+                            typeNodes,
+                            text,
+                            fd.RetType,
+                            fd.RetTypeSlot,
+                        );
+
+                        if (ftw.IsOpt == 0 && ftw.IsRes == 0) {
+                            return ftw.BaseName;
+                        }
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+    if (e.Tag == ExprsTag.Field) {
+        SchkColResolve cr = SchkResolveColumnTarget(cur, decls, members, exprs, vars);
+        if (cr.Found == 1) {
+            if (members.TryGetAt(cr.MemIdx, out var cm)) {
+                SchkTypeWrap mtw = SchkInspectTypeWrap(
+                    decls,
+                    typeNodes,
+                    text,
+                    cm.TypeName,
+                    cm.TypeSlot,
+                );
+
+                if (mtw.IsOpt == 0 && mtw.IsRes == 0) {
+                    return mtw.BaseName;
+                }
+            }
+        }
+        return 0;
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        if (e.OpKind == TokenKind.Bang) {
+            return text.Intern("bool");
+        }
+        return SchkInferExprScalarType(
+            e.RhsExpr,
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            vars,
+            text,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (e.Tag == ExprsTag.Binary) {
+        if (
+            e.OpKind == TokenKind.AndAnd
+            || e.OpKind == TokenKind.OrOr
+            || e.OpKind == TokenKind.EqEq
+            || e.OpKind == TokenKind.NotEq
+            || e.OpKind == TokenKind.LAngle
+            || e.OpKind == TokenKind.Le
+            || e.OpKind == TokenKind.RAngle
+            || e.OpKind == TokenKind.Ge
+        ) {
+            return text.Intern("bool");
+        }
+        TextId lTy = SchkInferExprScalarType(
+            e.LhsExpr,
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            vars,
+            text,
+            AddU32(depth, 1),
+        );
+
+        if (lTy != 0) {
+            return lTy;
+        }
+        return SchkInferExprScalarType(
+            e.RhsExpr,
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            vars,
+            text,
+            AddU32(depth, 1),
+        );
+    }
+
+    return 0;
+}
+
+TextId SchkResolveRegionFromExpr(in Exprs exprs, in SchkVars vars, u32 exprIdx) {
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return 0;
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 vIdx = SchkFindVar(vars, e.Sym);
+        if (vIdx != u32.MaxValue) {
+            if (vars.TryGetAt(vIdx, out var vr)) {
+                if (vr.IsRegion == 1) {
+                    return vr.RegionName;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+void SchkCheckExpr(
+    u32 exprIdx,
+    u32 stmtSlot,
+    u32 fnDeclSlot,
+    TextId subjectSym,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SchkVars vars,
+    SchkPremises prems,
+    SchkPremVars premVars,
+    SchkUndoLog undoLog,
+    SchkEmitTmp tmpState,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 36) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.MoveExpr: {
+            SchkCheckExpr(
+                e.InnerExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.Unary: {
+            SchkCheckExpr(
+                e.RhsExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.Binary: {
+            SchkCheckExpr(
+                e.LhsExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+
+            SchkCheckExpr(
+                e.RhsExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.Field: {
+            SchkCheckExpr(
+                e.BaseExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.OptField: {
+            SchkCheckExpr(
+                e.BaseExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.IndexExpr: {
+            SchkCheckExpr(
+                e.LhsExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+
+            SchkCheckExpr(
+                e.RhsExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
     }
 }
 
