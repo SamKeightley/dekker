@@ -3655,3 +3655,383 @@ u32 CastParseLambdaExpr(
     }
     return eslot;
 }
+
+u32 CastParsePrefix(
+    CastState st,
+    in Arena srcBuf,
+    in Tokens tokens,
+    Text text,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+    Arena scratch,
+) {
+    u32 so = CastPeekStart(st, tokens);
+    u32 eo = CastPeekEnd(st, tokens);
+    var k = CastPeekKind(st, tokens);
+    if (k == TokenKind.IntLit) {
+        var sym = CastPeekLex(st, tokens);
+        CastAdvance(st);
+        u32 e0 = CastAllocExpr(st, exprs, 0, so, eo);
+        if (exprs.TryGetAt(e0, out var r0)) {
+            r0.Sym = sym;
+        }
+        return e0;
+    }
+    if (k == TokenKind.FloatLit) {
+        var rawSym = CastPeekLex(st, tokens);
+        CastAdvance(st);
+        if (CastPeekKind(st, tokens) == TokenKind.LAngle) {
+            u32 off = 1;
+            u32 pdepth = 0;
+            bool valid = false;
+            bool sawAtom = false;
+            while (off < 64) {
+                var fk = CastPeekKindRel(st, tokens, off);
+                if (fk == TokenKind.RAngle && pdepth == 0 && sawAtom) {
+                    valid = true;
+                    break;
+                }
+                if (CastIsIdentRel(st, tokens, text, off) || fk == TokenKind.IntLit) {
+                    sawAtom = true;
+                    off = AddU32(off, 1);
+                } else if (
+                    fk == TokenKind.Star
+                    || fk == TokenKind.Slash
+                    || fk == TokenKind.Caret
+                    || fk == TokenKind.Minus
+                    || fk == TokenKind.Dot
+                ) {
+                    off = AddU32(off, 1);
+                } else if (fk == TokenKind.LParen) {
+                    pdepth = AddU32(pdepth, 1);
+                    off = AddU32(off, 1);
+                } else if (fk == TokenKind.RParen && pdepth > 0) {
+                    pdepth = SubU32(pdepth, 1);
+                    off = AddU32(off, 1);
+                } else {
+                    break;
+                }
+            }
+            if (valid) {
+                CastAdvance(st);
+
+                // `<`
+                u32 uMark = scratch.Mark();
+                scratch.AppendStr(text.Get(rawSym));
+                scratch.AppendByte(60);
+                u32 j = 1;
+                bool hp = false;
+                TextId psym = 0;
+                while (j < off) {
+                    var ulex = text.Get(CastPeekLex(st, tokens));
+                    CastAdvance(st);
+                    psym = CastJoinTokAppend(scratch, hp, psym, ulex, text);
+                    hp = true;
+                    j = AddU32(j, 1);
+                }
+                CastAdvance(st);
+
+                // `>`
+                scratch.AppendByte(62);
+                rawSym = CastInternMark(scratch, uMark, text);
+            }
+        }
+        u32 e1 = CastAllocExpr(st, exprs, 1, so, eo);
+        if (exprs.TryGetAt(e1, out var r1)) {
+            r1.Sym = rawSym;
+        }
+        return e1;
+    }
+    if (k == TokenKind.StrLit) {
+        var lex = text.Get(CastPeekLex(st, tokens));
+        CastAdvance(st);
+        TextId unesc = CastUnescapeStrLex(lex, scratch, text);
+        u32 e2 = CastAllocExpr(st, exprs, 2, so, eo);
+        if (exprs.TryGetAt(e2, out var r2)) {
+            r2.Sym = unesc;
+        }
+        return e2;
+    }
+    if (k == TokenKind.InterpStr) {
+        return CastParseInterpStr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            scratch,
+        );
+    }
+
+    if (k == TokenKind.CharLit) {
+        var csym = CastPeekLex(st, tokens);
+        CastAdvance(st);
+        u32 e4 = CastAllocExpr(st, exprs, 4, so, eo);
+        if (exprs.TryGetAt(e4, out var r4)) {
+            r4.Sym = csym;
+        }
+        return e4;
+    }
+    if (CastEatKw(st, tokens, text, "true")) {
+        u32 e5t = CastAllocExpr(st, exprs, 5, so, eo);
+        if (exprs.TryGetAt(e5t, out var r5t)) {
+            r5t.Op = 1;
+        }
+        return e5t;
+    }
+    if (CastEatKw(st, tokens, text, "false")) {
+        u32 e5f = CastAllocExpr(st, exprs, 5, so, eo);
+        if (exprs.TryGetAt(e5f, out var r5f)) {
+            r5f.Op = 0;
+        }
+        return e5f;
+    }
+    if (CastEatKw(st, tokens, text, "none")) {
+        return CastAllocExpr(st, exprs, 6, so, eo);
+    }
+    if (CastEatKw(st, tokens, text, "out")) {
+        CastExpectKw(st, tokens, text, "var");
+        var onm = CastExpectIdent(st, tokens, text);
+        u32 e21 = CastAllocExpr(st, exprs, 21, so, eo);
+        if (exprs.TryGetAt(e21, out var r21)) {
+            r21.Sym = onm.Sym;
+        }
+        return e21;
+    }
+    if (CastEatKw(st, tokens, text, "move")) {
+        u32 minner = CastParseExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            13,
+            scratch,
+        );
+
+        u32 meo = eo;
+        if (exprs.TryGetAt(minner, out var mir)) {
+            meo = mir.EndOff;
+        }
+        u32 e23 = CastAllocExpr(st, exprs, 23, so, meo);
+        if (exprs.TryGetAt(e23, out var r23)) {
+            r23.A = minner;
+        }
+        return e23;
+    }
+    if (CastEatKw(st, tokens, text, "ok")) {
+        var nk = CastPeekKind(st, tokens);
+        bool bare = nk == TokenKind.Semi || nk == TokenKind.RParen || nk == TokenKind.Comma;
+        if (
+            !bare
+            && CastInContract(st)
+            && (nk == TokenKind.FatArrow || nk == TokenKind.AndAnd || nk == TokenKind.OrOr || nk == TokenKind.EqEq || nk == TokenKind.NotEq)
+        ) {
+            bare = true;
+        }
+        u32 okVal = u32.MaxValue;
+        u32 hasVal = 0;
+        if (!bare) {
+            okVal = CastParseExpr(
+                st,
+                srcBuf,
+                tokens,
+                text,
+                types,
+                meta,
+                contracts,
+                stmts,
+                exprs,
+                eaux,
+                0,
+                scratch,
+            );
+
+            if (okVal != u32.MaxValue) {
+                hasVal = 1;
+            }
+        }
+        u32 e27 = CastAllocExpr(st, exprs, 27, so, eo);
+        if (exprs.TryGetAt(e27, out var r27)) {
+            r27.Flags = hasVal;
+            r27.A = okVal;
+        }
+        return e27;
+    }
+    if (CastEatKw(st, tokens, text, "err")) {
+        u32 eval = CastParseExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            0,
+            scratch,
+        );
+
+        u32 e28 = CastAllocExpr(st, exprs, 28, so, eo);
+        if (exprs.TryGetAt(e28, out var r28)) {
+            r28.A = eval;
+        }
+        return e28;
+    }
+    if (CastIsKw(st, tokens, text, "switch")) {
+        return CastParseSwitchExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            so,
+            scratch,
+        );
+    }
+
+    if (CastIsKw(st, tokens, text, "query")) {
+        return CastParseQueryExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            so,
+            eo,
+            scratch,
+        );
+    }
+
+    if (CastLooksLikeStructLitAt(st, tokens, text, 0)) {
+        return CastParseStructLitBody(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            0,
+            0,
+            u32.MaxValue,
+            so,
+            scratch,
+        );
+    }
+
+    if (CastIsIdent(st, tokens, text)) {
+        var sym = CastPeekLex(st, tokens);
+        CastAdvance(st);
+        if (!CastInContract(st) && CastEatKind(st, tokens, TokenKind.FatArrow)) {
+            u32 px = CastAllocAux(st, eaux, 0, so, eo);
+            if (eaux.TryGetAt(px, out var pr)) {
+                pr.Sym1 = sym;
+                pr.TyOrPatKind = u32.MaxValue;
+            }
+            u32 isBlk = 0;
+            u32 bRef = u32.MaxValue;
+            if (CastPeekKind(st, tokens) == TokenKind.LBrace) {
+                isBlk = 1;
+                bRef = CastParseBlock(
+                    st,
+                    srcBuf,
+                    tokens,
+                    text,
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    scratch,
+                );
+            } else {
+                bRef = CastParseExpr(
+                    st,
+                    srcBuf,
+                    tokens,
+                    text,
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    0,
+                    scratch,
+                );
+            }
+
+            u32 e26 = CastAllocExpr(st, exprs, 26, so, eo);
+            if (exprs.TryGetAt(e26, out var r26)) {
+                r26.Flags = isBlk;
+                r26.A = px;
+                r26.B = bRef;
+            }
+            return e26;
+        }
+
+        // Qualified struct literal or qualified generic instantiation
+        if (CastPeekKind(st, tokens) == TokenKind.Dot) {
+            u32 qoff = 0;
+            TextId lastSegSym = 0;
+            while (CastPeekKindRel(st, tokens, qoff) == TokenKind.Dot) {
+                if (CastIsIdentRel(st, tokens, text, AddU32(qoff, 1))) {
+                    lastSegSym = CastPeekLexRel(st, tokens, AddU32(qoff, 1));
+                    qoff = AddU32(qoff, 2);
+                } else {
+                    break;
+                }
+            }
+            if (qoff > 0) {
+                var lastStr = text.Get(lastSegSym);
+                bool isConv = StrEq(lastStr, "ClampTo") || StrEq(lastStr, "TryTo") || StrEq(lastStr, "ProvenTo") || StrEq(lastStr, "WrapTo") || StrEq(lastStr, "SaturateTo");
+                bool qSl = CastLooksLikeStructLitAt(st, tokens, text, qoff);
+                u32 qGenMode = 0;
+
+                // 0=none, 1=call/member, 2=struct_lit
+                if (!isConv) {
+                    u32 afterQ = CastScanGenericArgsEnd(st, tokens, text, qoff);
+                    if (afterQ != u32.MaxValue) {
+                        if (CastLooksLikeStructLitAt(st, tokens, text, afterQ)) {
+                            qGenMode = 2;
+                        } else if (
+                            CastPeekKindRel(st, tokens, afterQ) == TokenKind.LParen
+                            || (CastPeekKindRel(st, tokens, afterQ) == TokenKind.Dot && CastIsIdentRel(st, tokens, text, AddU32(afterQ, 1)))
+                        ) {
+                            qGenMode = 1;
+                        }
+                    }
+                }
+                if (qSl || qGenMode != 0) {
+                    u32 qMark = scratch.Mark();
