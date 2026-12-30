@@ -2108,7 +2108,8 @@ void DocRenderMdChunk(
         }
         DocBufPushRange(paraBuf, buf, ts, te);
     }
-    DocFlushPara(paraBuf, links, text, outBuf);
+    DocFlushPara(paraBuf, links, text, outBuf, docSt);
+    DocCheckBuf(paraBuf, docSt);
     if (inIndented) {
         DocBufPushStr(outBuf, "</code></pre>\n");
     }
@@ -2127,6 +2128,7 @@ void DocRenderDocHtml(
     in DocLinks links,
     Text text,
     Arena outBuf,
+    DocStatus docSt,
 ) {
     if (range.Len == 0) {
         return;
@@ -2205,6 +2207,7 @@ void DocRenderDocHtml(
                 DocBufPushByte(sidBuf, 45);
                 DocAppendU32Dec(sidBuf, cnt);
             }
+            DocCheckBuf(sidBuf, docSt);
             DocBufPushStr(outBuf, "<section class=\"doc-rustdoc\" id=\"");
             DocAppendHtmlEscRange(outBuf, sidBuf, 0, sidBuf.UsedBytes);
             DocBufPushStr(outBuf, "\">\n<h4 class=\"doc-section-title\" id=\"");
@@ -2212,7 +2215,7 @@ void DocRenderDocHtml(
             DocBufPushStr(outBuf, "-title\">");
             DocAppendHtmlEscStr(outBuf, DocRustdocSectionName(secKind));
             DocBufPushStr(outBuf, "</h4>\n");
-            DocRenderMdChunk(buf, bodyStart, scan, links, text, outBuf);
+            DocRenderMdChunk(buf, bodyStart, scan, links, text, outBuf, docSt);
             DocBufPushStr(outBuf, "</section>\n");
             pos = scan;
         } else {
@@ -2235,7 +2238,7 @@ void DocRenderDocHtml(
                     scan2 = AddU32(scan2, 1);
                 }
             }
-            DocRenderMdChunk(buf, chunkStart, scan2, links, text, outBuf);
+            DocRenderMdChunk(buf, chunkStart, scan2, links, text, outBuf, docSt);
             pos = scan2;
         }
     }
@@ -2345,12 +2348,14 @@ u32 DocEmitSearchEntry(
     str anchor,
     in Arena docTextBuf,
     DocRange docRange,
+    DocStatus docSt,
 ) {
     if (itemCount > 0) {
         DocBufPushStr(searchBuf, ",\n");
     }
     using var blurb = Arena.Scratch(4.KB);
     DocAppendSearchBlurb(docTextBuf, docRange, blurb);
+    DocCheckBuf(blurb, docSt);
     DocBufPushStr(searchBuf, "  {\"name\":\"");
     DocAppendJsonEscStr(searchBuf, name);
     DocBufPushStr(searchBuf, "\",\"kind\":\"");
@@ -2368,7 +2373,7 @@ u32 DocEmitSearchEntry(
 // ============================================================================
 // Section 4A: Classic DocDir — Policy, Consts, Types, Regions & Silicon Layout
 // ============================================================================
-void DocStrSetInsertSorted(DocForbidCaps tbl, TextId sym, in Text text) {
+void DocStrSetInsertSorted(DocForbidCaps tbl, TextId sym, in Text text, DocStatus docSt) {
     var s = text.Get(sym);
     u32 count = tbl.LiveCount;
     u32 i = 0;
@@ -2385,6 +2390,7 @@ void DocStrSetInsertSorted(DocForbidCaps tbl, TextId sym, in Text text) {
         i = AddU32(i, 1);
     }
     if (count >= 256) {
+        DocMarkOverflow(docSt);
         return;
     }
     var nid = tbl.Spawn();
@@ -2413,6 +2419,7 @@ DocPolicy DocParsePolicy(
     in CastAttrArgs aargs,
     Text text,
     DocForbidCaps forbidCaps,
+    DocStatus docSt,
 ) {
     DocPolicy pol = DocPolicy {
         EnvSym = text.Intern("Std.Env.Sys"),
@@ -2484,6 +2491,7 @@ DocPolicy DocParsePolicy(
             } else if (StrEq(k, "ForbidCapabilities")) {
                 using var fb = Arena.Scratch(4.KB);
                 DocBufPushStr(fb, v);
+                DocCheckBuf(fb, docSt);
                 u32 s = 0;
                 u32 e = fb.UsedBytes;
                 while (s < e && DocIsAsciiSpace(fb.ByteAt(s))) {
@@ -2518,8 +2526,8 @@ DocPolicy DocParsePolicy(
                         itemStart = AddU32(itemStart, 11);
                     }
                     if (itemStart < itemEnd) {
-                        TextId capSym = DocInternRange(fb, itemStart, itemEnd, text);
-                        DocStrSetInsertSorted(forbidCaps, capSym, text);
+                        TextId capSym = DocInternRange(fb, itemStart, itemEnd, text, docSt);
+                        DocStrSetInsertSorted(forbidCaps, capSym, text, docSt);
                     }
                 }
             }
@@ -2733,7 +2741,13 @@ DocEvalRes DocEvalConstExpr(
     return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
 }
 
-void DocEvalModuleConsts(in CastDecls decls, in CastExprs exprs, in Text text, DocConsts consts) {
+void DocEvalModuleConsts(
+    in CastDecls decls,
+    in CastExprs exprs,
+    in Text text,
+    DocConsts consts,
+    DocStatus docSt,
+) {
     u32 dCount = decls.LiveCount;
     u32 pass = 0;
     while (pass < 8) {
@@ -2753,6 +2767,8 @@ void DocEvalModuleConsts(in CastDecls decls, in CastExprs exprs, in Text text, D
                                 cr.Val = res.Val;
                                 added = true;
                             }
+                        } else if (res.Ok) {
+                            DocMarkOverflow(docSt);
                         }
                     }
                 }
@@ -2820,9 +2836,10 @@ u32 DocAttrArgCount(in CastAttrArgs aargs, u32 argFirst) {
     return n;
 }
 
-u32 DocParseU32AttrVal(str raw, in DocConsts consts, Text text) {
+u32 DocParseU32AttrVal(str raw, in DocConsts consts, Text text, DocStatus docSt) {
     using var tb = Arena.Scratch(1.KB);
     DocBufPushStr(tb, raw);
+    DocCheckBuf(tb, docSt);
     u32 s = 0;
     u32 e = tb.UsedBytes;
     while (s < e && DocIsAsciiSpace(tb.ByteAt(s))) {
@@ -2834,7 +2851,7 @@ u32 DocParseU32AttrVal(str raw, in DocConsts consts, Text text) {
     if (s >= e) {
         return 0;
     }
-    TextId sym = DocInternRange(tb, s, e, text);
+    TextId sym = DocInternRange(tb, s, e, text, docSt);
     var cv = DocLookupConst(consts, sym);
     if (cv.Ok && cv.Kind == 0 && cv.Val > 0 && cv.Val <= 4_294_967_295) {
         return cv.Val.ClampTo<u32>();
@@ -2867,6 +2884,7 @@ u32 DocParseKeyedCapAttr(
     str attrName,
     str key1,
     str key2,
+    DocStatus docSt,
 ) {
     u32 aIdx = DocFindAttr(attrs, text, attrFirst, attrName);
     if (aIdx == u32.MaxValue) {
@@ -2885,7 +2903,7 @@ u32 DocParseKeyedCapAttr(
                 return 0;
             }
         }
-        return DocParseU32AttrVal(text.Get(arg.Value), consts, text);
+        return DocParseU32AttrVal(text.Get(arg.Value), consts, text, docSt);
     }
     return 0;
 }
@@ -3211,7 +3229,13 @@ u64 DocEstimateTypeSizeBytes(
 }
 
 // Resolves `Id<R>` / `ProvenId<R>` / `OwnedId<R, ...>` (through aliases) to target region sym
-TextId DocFkTargetRegion(in CastDecls decls, in CastTypes types, Text text, u32 tySlot) {
+TextId DocFkTargetRegion(
+    in CastDecls decls,
+    in CastTypes types,
+    Text text,
+    u32 tySlot,
+    DocStatus docSt,
+) {
     if (tySlot == u32.MaxValue) {
         return 0;
     }
@@ -3231,6 +3255,7 @@ TextId DocFkTargetRegion(in CastDecls decls, in CastTypes types, Text text, u32 
     }
     using var ub = Arena.Scratch(1.KB);
     DocBufPushStr(ub, text.Get(t.Unit));
+    DocCheckBuf(ub, docSt);
     u32 s = 0;
     u32 e = ub.UsedBytes;
     if (StrEq(nm, "OwnedId")) {
@@ -3252,7 +3277,7 @@ TextId DocFkTargetRegion(in CastDecls decls, in CastTypes types, Text text, u32 
     if (s >= e) {
         return 0;
     }
-    TextId regSym = DocInternRange(ub, s, e, text);
+    TextId regSym = DocInternRange(ub, s, e, text, docSt);
     return DocResolveRegionAliasSym(decls, types, regSym);
 }
 
@@ -3283,6 +3308,7 @@ u32 DocEnumVariantCount(
     in DocRegExtra regExtra,
     in Text text,
     TextId tySym,
+    DocStatus docSt,
 ) {
     u32 enIdx = DocFindEnumDecl(decls, tySym);
     if (enIdx != u32.MaxValue) {
@@ -3308,6 +3334,7 @@ u32 DocEnumVariantCount(
                 using var tb = Arena.Scratch(1.KB);
                 DocBufPushStr(tb, text.Get(r.Name));
                 DocBufPushStr(tb, "Tag");
+                DocCheckBuf(tb, docSt);
                 if (DocArenaEqStr(tb, 0, tb.UsedBytes, text.Get(tySym))) {
                     u32 vc = 0;
                     u32 ei = 0;
@@ -3348,6 +3375,7 @@ void DocCollectExprIdentsForDerived(
     u32 exprSlot,
     DocStrTmp outIds,
     u32 depth,
+    DocStatus docSt,
 ) {
     if (exprSlot == u32.MaxValue || depth >= 48) {
         return;
@@ -3370,6 +3398,8 @@ void DocCollectExprIdentsForDerived(
             if (outIds.TryGet(id, out var nr)) {
                 nr.Val = e.Sym;
             }
+        } else {
+            DocMarkOverflow(docSt);
         }
         return;
     }
@@ -3384,30 +3414,30 @@ void DocCollectExprIdentsForDerived(
         || e.Kind == 22
         || e.Kind == 23
     ) {
-        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd, docSt);
         return;
     }
     if (e.Kind == 24 || e.Kind == 28 || (e.Kind == 27 && (e.Flags & 1) != 0)) {
-        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd, docSt);
         return;
     }
     if (e.Kind == 12 || e.Kind == 16) {
-        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
-        DocCollectExprIdentsForDerived(exprs, eaux, e.B, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd, docSt);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.B, outIds, nd, docSt);
         return;
     }
     if (e.Kind == 13) {
-        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
-        DocCollectExprIdentsForDerived(exprs, eaux, e.B, outIds, nd);
-        DocCollectExprIdentsForDerived(exprs, eaux, e.C, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd, docSt);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.B, outIds, nd, docSt);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.C, outIds, nd, docSt);
         return;
     }
     if (e.Kind == 17) {
-        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd, docSt);
         u32 curA = e.B;
         while (curA != u32.MaxValue) {
             if (eaux.TryGetAt(curA, out var ax)) {
-                DocCollectExprIdentsForDerived(exprs, eaux, ax.Expr1, outIds, nd);
+                DocCollectExprIdentsForDerived(exprs, eaux, ax.Expr1, outIds, nd, docSt);
                 curA = ax.NextAux;
             } else {
                 break;
@@ -3419,7 +3449,7 @@ void DocCollectExprIdentsForDerived(
         u32 curF = e.B;
         while (curF != u32.MaxValue) {
             if (eaux.TryGetAt(curF, out var fx)) {
-                DocCollectExprIdentsForDerived(exprs, eaux, fx.Expr1, outIds, nd);
+                DocCollectExprIdentsForDerived(exprs, eaux, fx.Expr1, outIds, nd, docSt);
                 curF = fx.NextAux;
             } else {
                 break;
@@ -3428,14 +3458,14 @@ void DocCollectExprIdentsForDerived(
         return;
     }
     if (e.Kind == 19) {
-        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd);
+        DocCollectExprIdentsForDerived(exprs, eaux, e.A, outIds, nd, docSt);
         u32 curSw = e.B;
         while (curSw != u32.MaxValue) {
             if (eaux.TryGetAt(curSw, out var sw)) {
                 if (sw.TyOrPatKind == 0) {
-                    DocCollectExprIdentsForDerived(exprs, eaux, sw.Expr1, outIds, nd);
+                    DocCollectExprIdentsForDerived(exprs, eaux, sw.Expr1, outIds, nd, docSt);
                 }
-                DocCollectExprIdentsForDerived(exprs, eaux, sw.Expr2, outIds, nd);
+                DocCollectExprIdentsForDerived(exprs, eaux, sw.Expr2, outIds, nd, docSt);
                 curSw = sw.NextAux;
             } else {
                 break;
@@ -3452,6 +3482,7 @@ void DocPopulateDerivedDepsForRegion(
     DocColDeps colDeps,
     u32 colStart,
     u32 colCount,
+    DocStatus docSt,
 ) {
     u32 ci = 0;
     while (ci < colCount) {
@@ -3462,7 +3493,7 @@ void DocPopulateDerivedDepsForRegion(
         }
         if (dexpr != u32.MaxValue) {
             using var work = DocStrTmp.Init();
-            DocCollectExprIdentsForDerived(exprs, eaux, dexpr, work, 0);
+            DocCollectExprIdentsForDerived(exprs, eaux, dexpr, work, 0, docSt);
             u32 wi = 0;
             u32 depHead = u32.MaxValue;
             while (wi < work.LiveCount && wi < 512) {
@@ -3501,6 +3532,8 @@ void DocPopulateDerivedDepsForRegion(
                                     dnr.NextDep = depHead;
                                     depHead = did.Slot;
                                 }
+                            } else if (!exists) {
+                                DocMarkOverflow(docSt);
                             }
                         } else {
                             u32 subExpr = u32.MaxValue;
@@ -3508,9 +3541,17 @@ void DocPopulateDerivedDepsForRegion(
                                 subExpr = jca.DerivedExpr;
                             }
                             if (subExpr != u32.MaxValue) {
-                                DocCollectExprIdentsForDerived(exprs, eaux, subExpr, work, 0);
+                                DocCollectExprIdentsForDerived(
+                                    exprs,
+                                    eaux,
+                                    subExpr,
+                                    work,
+                                    0,
+                                    docSt,
+                                );
                             }
                         }
+
                         break;
                     }
                     cj = AddU32(cj, 1);
@@ -3545,6 +3586,7 @@ void DocAddRegExtra(
     TextId nameSym,
     u32 physIdx,
     u32 totalBits,
+    DocStatus docSt,
 ) {
     u32 i = 0;
     while (i < extra.LiveCount) {
@@ -3556,6 +3598,7 @@ void DocAddRegExtra(
         i = AddU32(i, 1);
     }
     if (extra.LiveCount >= 2_048) {
+        DocMarkOverflow(docSt);
         return;
     }
     var eid = extra.Spawn();
@@ -3582,6 +3625,7 @@ u32 DocAppendColDeclToRegion(
     bool regIsTmr,
     u32 memSlot,
     TextId fromSchemaSym,
+    DocStatus docSt,
 ) {
     if (!members.TryGetAt(memSlot, out var cm)) {
         return curCount;
@@ -3590,6 +3634,7 @@ u32 DocAppendColDeclToRegion(
         return curCount;
     }
     if (cols.LiveCount >= 8_192 || colAux.LiveCount >= 8_192) {
+        DocMarkOverflow(docSt);
         return curCount;
     }
     bool isGhost = (cm.Flags & 1) != 0;
@@ -3685,6 +3730,7 @@ u32 DocFlattenMemberList(
     u32 curCount,
     bool regIsTmr,
     u32 memFirst,
+    DocStatus docSt,
 ) {
     u32 count = curCount;
     u32 cur = memFirst;
@@ -3695,7 +3741,7 @@ u32 DocFlattenMemberList(
         if (m.Kind == 2) {
             u32 sDecl = DocFindColumnsDecl(decls, m.Name);
             if (sDecl != u32.MaxValue) {
-                DocAddRegExtra(regExtra, 1, regIdx, m.Name, 0, 0);
+                DocAddRegExtra(regExtra, 1, regIdx, m.Name, 0, 0, docSt);
                 if (decls.TryGetAt(sDecl, out var sd)) {
                     u32 sc = sd.MemberFirst;
                     while (sc != u32.MaxValue) {
@@ -3723,6 +3769,7 @@ u32 DocFlattenMemberList(
                             regIsTmr,
                             sc,
                             m.Name,
+                            docSt,
                         );
 
                         if (members.TryGetAt(sc, out var sm)) {
@@ -3758,6 +3805,7 @@ u32 DocFlattenMemberList(
                 regIsTmr,
                 cur,
                 0,
+                docSt,
             );
         }
 
@@ -3774,12 +3822,13 @@ u64 DocComputeRegionSchemaHash(
     in DocCols cols,
     in Text text,
     u32 regIdx,
+    DocStatus docSt,
 ) {
     if (!regs.TryGetAt(regIdx, out var r)) {
         return 0;
     }
     u64 h = DocFnvInit();
-    h = DocFnvStr(h, "dekker-region-schema-v1");
+    h = DocFnvStr(h, "dekker-region-schema-v1", docSt);
     h = DocFnvU32(h, r.Capacity);
     u8 bVar = 0;
     if ((r.Flags1 & 1) != 0) {
@@ -3812,7 +3861,7 @@ u64 DocComputeRegionSchemaHash(
     while (ci < r.ColCount) {
         if (cols.TryGetAt(AddU32(r.ColStart, ci), out var c)) {
             if (c.PhysIdx != u32.MaxValue) {
-                tyBuf.Reset();
+                DocResetBuf(tyBuf, docSt);
                 u64 elemBytes = 32;
                 if (c.TySlot == u32.MaxValue) {
                     var stn = text.Get(c.SynthTyName);
@@ -3837,7 +3886,8 @@ u64 DocComputeRegionSchemaHash(
                     );
                 }
 
-                h = DocFnvStr(h, text.Get(c.Name));
+                h = DocFnvStr(h, text.Get(c.Name), docSt);
+                DocCheckBuf(tyBuf, docSt);
                 h = DocFnvRange(h, tyBuf, 0, tyBuf.UsedBytes);
                 h = DocFnvU64(h, elemBytes);
                 h = DocFnvU32(h, c.Align);
@@ -3868,7 +3918,7 @@ u64 DocComputeRegionSchemaHash(
                 h = DocFnvU32(h, cAo);
                 if ((c.ColFlags & 64) != 0) {
                     h = DocFnvByte(h, 1);
-                    h = DocFnvStr(h, text.Get(c.FuseGroup));
+                    h = DocFnvStr(h, text.Get(c.FuseGroup), docSt);
                     h = DocFnvU64(h, c.FuseWordPhys.ProvenTo<u64>());
                     h = DocFnvByte(h, c.FuseBitOff.ClampTo<u8>());
                     h = DocFnvByte(h, c.FuseBitWidth.ClampTo<u8>());
@@ -3897,6 +3947,7 @@ void DocApplySiliconAndDiffToRegion(
     DocColAux colAux,
     Text text,
     u32 regIdx,
+    DocStatus docSt,
 ) {
     u32 dSlot = 0;
     u32 fl = 0;
@@ -3967,7 +4018,7 @@ void DocApplySiliconAndDiffToRegion(
                 tile = 16;
             } else if (acnt == 1) {
                 if (aargs.TryGetAt(aa.ArgFirst, out var a0)) {
-                    u32 w = DocParseU32AttrVal(text.Get(a0.Value), consts, text);
+                    u32 w = DocParseU32AttrVal(text.Get(a0.Value), consts, text, docSt);
                     if (w >= 2 && w <= 64 && DocIsPow2U32(w)) {
                         tile = w;
                     }
@@ -4009,7 +4060,7 @@ void DocApplySiliconAndDiffToRegion(
                         isCacheCol = false;
                         ccStride = 0;
                     } else {
-                        u32 sv = DocParseU32AttrVal(text.Get(cc0.Value), consts, text);
+                        u32 sv = DocParseU32AttrVal(text.Get(cc0.Value), consts, text, docSt);
                         if (sv > 0) {
                             isCacheCol = true;
                             ccStride = sv;
@@ -4133,7 +4184,7 @@ void DocApplySiliconAndDiffToRegion(
                 if (attrs.TryGetAt(pbAttr, out var pba)) {
                     if (DocAttrArgCount(aargs, pba.ArgFirst) == 1) {
                         if (aargs.TryGetAt(pba.ArgFirst, out var pb0)) {
-                            u32 w = DocParseU32AttrVal(text.Get(pb0.Value), consts, text);
+                            u32 w = DocParseU32AttrVal(text.Get(pb0.Value), consts, text, docSt);
                             u32 tb = DocIntBitWidth(uTyName);
                             if (
                                 w >= 1
@@ -4239,6 +4290,7 @@ void DocApplySiliconAndDiffToRegion(
                                         regExtra,
                                         text,
                                         uTyNameSym,
+                                        docSt,
                                     );
 
                                     if (evCnt != u32.MaxValue) {
@@ -4283,6 +4335,8 @@ void DocApplySiliconAndDiffToRegion(
                                     if (fuseGroups.TryGetAt(gi, out var fins)) {
                                         fins.Val = fb0.Value;
                                     }
+                                } else if (!foundG) {
+                                    DocMarkOverflow(docSt);
                                 }
                                 if (fuseWork.LiveCount < 512) {
                                     var fwid = fuseWork.Spawn();
@@ -4293,6 +4347,8 @@ void DocApplySiliconAndDiffToRegion(
                                         fwr.BitOff = 0;
                                         fwr.GroupIdx = u32.MaxValue;
                                     }
+                                } else {
+                                    DocMarkOverflow(docSt);
                                 }
                             }
                         }
@@ -4400,7 +4456,7 @@ void DocApplySiliconAndDiffToRegion(
                                 }
                                 wi4 = AddU32(wi4, 1);
                             }
-                            DocAddRegExtra(regExtra, 2, regIdx, gSym2, wPhys, gTot);
+                            DocAddRegExtra(regExtra, 2, regIdx, gSym2, wPhys, gTot, docSt);
                         }
                         if (cols.TryGetAt(abs2, out var cf)) {
                             cf.PhysIdx = wPhys;
@@ -4441,7 +4497,7 @@ void DocApplySiliconAndDiffToRegion(
     }
 
     // Compute FNV-1a schema hash BEFORE synthesizing [Diff] shadow adjoint columns
-    u64 shash = DocComputeRegionSchemaHash(decls, members, types, regs, cols, text, regIdx);
+    u64 shash = DocComputeRegionSchemaHash(decls, members, types, regs, cols, text, regIdx, docSt);
     if (regs.TryGetAt(regIdx, out var rHash)) {
         rHash.SchemaHash = shash;
     }
@@ -4498,6 +4554,7 @@ void DocApplySiliconAndDiffToRegion(
                 using var gb = Arena.Scratch(1.KB);
                 DocBufPushStr(gb, "Grad");
                 DocBufPushStr(gb, text.Get(dName));
+                DocCheckBuf(gb, docSt);
                 TextId gradSym = text.Intern(gb.AsStr());
                 if (DocRegionHasColName(cols, colStart, colCount, gradSym)) {
                     if (cols.TryGetAt(absD, out var clr2)) {
@@ -4563,6 +4620,8 @@ void DocApplySiliconAndDiffToRegion(
                             gca.DepFirst = u32.MaxValue;
                         }
                         colCount = AddU32(colCount, 1);
+                    } else if (maxPhys < 64) {
+                        DocMarkOverflow(docSt);
                     }
                 }
             }
@@ -4592,6 +4651,7 @@ void DocLowerRegions(
     DocColAux colAux,
     DocColDeps colDeps,
     Text text,
+    DocStatus docSt,
 ) {
     // Pass A: register all region headers and variant case names first
     u32 dCount = decls.LiveCount;
@@ -4624,6 +4684,7 @@ void DocLowerRegions(
                     "AppendDelta",
                     "Capacity",
                     "Max",
+                    docSt,
                 );
 
                 bool isTmr = DocHasAttr(attrs, text, d.AttrFirst, "Tmr");
@@ -4640,6 +4701,7 @@ void DocLowerRegions(
                     "Resizable",
                     "Max",
                     "Max",
+                    docSt,
                 );
 
                 bool isRes = hasResAttr;
@@ -4744,13 +4806,15 @@ void DocLowerRegions(
                     u32 vc = d.BodyFirst;
                     while (vc != u32.MaxValue) {
                         if (members.TryGetAt(vc, out var vm)) {
-                            DocAddRegExtra(regExtra, 0, regIdx, vm.Name, 0, 0);
+                            DocAddRegExtra(regExtra, 0, regIdx, vm.Name, 0, 0, docSt);
                             vc = vm.NextMember;
                         } else {
                             break;
                         }
                     }
                 }
+            } else if (d.Kind == 10) {
+                DocMarkOverflow(docSt);
             }
         }
         di = AddU32(di, 1);
@@ -4776,6 +4840,7 @@ void DocLowerRegions(
             using var tagBuf = Arena.Scratch(1.KB);
             DocBufPushStr(tagBuf, text.Get(rName));
             DocBufPushStr(tagBuf, "Tag");
+            DocCheckBuf(tagBuf, docSt);
             TextId tagTySym = text.Intern(tagBuf.AsStr());
             u32 tFl = 0;
             if (isTmr2) {
@@ -4809,6 +4874,8 @@ void DocLowerRegions(
                 tca.DepFirst = u32.MaxValue;
             }
             colCount = 1;
+        } else if (isVar2) {
+            DocMarkOverflow(docSt);
         }
         if (decls.TryGetAt(dSlot, out var rd)) {
             colCount = DocFlattenMemberList(
@@ -4825,6 +4892,7 @@ void DocLowerRegions(
                 colCount,
                 isTmr2,
                 rd.MemberFirst,
+                docSt,
             );
 
             if (isVar2) {
@@ -4845,6 +4913,7 @@ void DocLowerRegions(
                             colCount,
                             isTmr2,
                             vm2.SubFirst,
+                            docSt,
                         );
 
                         vc2 = vm2.NextMember;
@@ -4854,7 +4923,17 @@ void DocLowerRegions(
                 }
             }
         }
-        DocPopulateDerivedDepsForRegion(exprs, eaux, cols, colAux, colDeps, colStart, colCount);
+        DocPopulateDerivedDepsForRegion(
+            exprs,
+            eaux,
+            cols,
+            colAux,
+            colDeps,
+            colStart,
+            colCount,
+            docSt,
+        );
+
         bool hasCasc = false;
         u32 ck = 0;
         while (ck < colCount) {
@@ -4888,6 +4967,7 @@ void DocLowerRegions(
             colAux,
             text,
             ri,
+            docSt,
         );
 
         ri = AddU32(ri, 1);
@@ -4910,7 +4990,7 @@ TextId DocVarGet(in DocVarMap vm, u32 kind, TextId varSym) {
     return 0;
 }
 
-TextId DocVarSet(DocVarMap vm, u32 kind, TextId varSym, TextId regSym) {
+TextId DocVarSet(DocVarMap vm, u32 kind, TextId varSym, TextId regSym, DocStatus docSt) {
     u32 i = 0;
     while (i < vm.LiveCount) {
         if (vm.TryGetAt(i, out var v)) {
@@ -4922,7 +5002,11 @@ TextId DocVarSet(DocVarMap vm, u32 kind, TextId varSym, TextId regSym) {
         }
         i = AddU32(i, 1);
     }
-    if (regSym == 0 || vm.LiveCount >= 512) {
+    if (regSym == 0) {
+        return 0;
+    }
+    if (vm.LiveCount >= 512) {
+        DocMarkOverflow(docSt);
         return 0;
     }
     var id = vm.Spawn();
@@ -4934,7 +5018,14 @@ TextId DocVarSet(DocVarMap vm, u32 kind, TextId varSym, TextId regSym) {
     return 0;
 }
 
-bool DocAddEffect(DocEffects effs, u32 ownerIdx, TextId regSym, TextId colSym, u32 access) {
+bool DocAddEffect(
+    DocEffects effs,
+    u32 ownerIdx,
+    TextId regSym,
+    TextId colSym,
+    u32 access,
+    DocStatus docSt,
+) {
     u32 i = 0;
     while (i < effs.LiveCount) {
         if (effs.TryGetAt(i, out var e)) {
@@ -4950,6 +5041,7 @@ bool DocAddEffect(DocEffects effs, u32 ownerIdx, TextId regSym, TextId colSym, u
         i = AddU32(i, 1);
     }
     if (effs.LiveCount >= 32_768) {
+        DocMarkOverflow(docSt);
         return false;
     }
     var id = effs.Spawn();
@@ -4972,6 +5064,7 @@ void DocEmitFuseGroupEffect(
     TextId regSym,
     TextId colSym,
     u32 access,
+    DocStatus docSt,
 ) {
     if (access != 0 && access != 1) {
         return;
@@ -4990,8 +5083,9 @@ void DocEmitFuseGroupEffect(
                 using var fb = Arena.Scratch(1.KB);
                 DocBufPushStr(fb, "@fuse:");
                 DocBufPushStr(fb, text.Get(c.FuseGroup));
+                DocCheckBuf(fb, docSt);
                 TextId fSym = text.Intern(fb.AsStr());
-                DocAddEffect(effs, ownerIdx, regSym, fSym, access);
+                DocAddEffect(effs, ownerIdx, regSym, fSym, access, docSt);
                 return;
             }
         }
@@ -5008,9 +5102,10 @@ void DocExpandMappedEffect(
     TextId regSym,
     TextId colSym,
     u32 access,
+    DocStatus docSt,
 ) {
-    DocEmitFuseGroupEffect(regs, cols, text, effs, ownerIdx, regSym, colSym, access);
-    DocAddEffect(effs, ownerIdx, regSym, colSym, access);
+    DocEmitFuseGroupEffect(regs, cols, text, effs, ownerIdx, regSym, colSym, access, docSt);
+    DocAddEffect(effs, ownerIdx, regSym, colSym, access, docSt);
 }
 
 void DocRecordColRead(
@@ -5023,6 +5118,7 @@ void DocRecordColRead(
     u32 ownerIdx,
     TextId regSym,
     TextId colSym,
+    DocStatus docSt,
 ) {
     u32 rIdx = DocFindRegionIdx(regs, regSym);
     if (rIdx != u32.MaxValue) {
@@ -5037,7 +5133,7 @@ void DocRecordColRead(
                                 u32 dc = ca.DepFirst;
                                 while (dc != u32.MaxValue) {
                                     if (colDeps.TryGetAt(dc, out var dr)) {
-                                        DocAddEffect(effs, ownerIdx, regSym, dr.ColName, 0);
+                                        DocAddEffect(effs, ownerIdx, regSym, dr.ColName, 0, docSt);
                                         DocEmitFuseGroupEffect(
                                             regs,
                                             cols,
@@ -5047,6 +5143,7 @@ void DocRecordColRead(
                                             regSym,
                                             dr.ColName,
                                             0,
+                                            docSt,
                                         );
 
                                         dc = dr.NextDep;
@@ -5067,6 +5164,7 @@ void DocRecordColRead(
                                 regSym,
                                 colSym,
                                 0,
+                                docSt,
                             );
                         }
 
@@ -5077,7 +5175,7 @@ void DocRecordColRead(
             }
         }
     }
-    DocAddEffect(effs, ownerIdx, regSym, colSym, 0);
+    DocAddEffect(effs, ownerIdx, regSym, colSym, 0, docSt);
 }
 
 void DocRecordColWrite(
@@ -5088,9 +5186,10 @@ void DocRecordColWrite(
     u32 ownerIdx,
     TextId regSym,
     TextId colSym,
+    DocStatus docSt,
 ) {
-    DocEmitFuseGroupEffect(regs, cols, text, effs, ownerIdx, regSym, colSym, 1);
-    DocAddEffect(effs, ownerIdx, regSym, colSym, 1);
+    DocEmitFuseGroupEffect(regs, cols, text, effs, ownerIdx, regSym, colSym, 1, docSt);
+    DocAddEffect(effs, ownerIdx, regSym, colSym, 1, docSt);
 }
 
 bool DocIsKnownBuiltinFn(str nm) {
@@ -5436,12 +5535,13 @@ void DocRecordCallEdgeWithRemaps(
     u32 argsHead,
     DocCallEdges callEdges,
     DocCallRemaps callRemaps,
+    DocStatus docSt,
 ) {
-    if (
-        callerFnIdx == u32.MaxValue
-        || calleeFnIdx == u32.MaxValue
-        || callEdges.LiveCount >= 8_192
-    ) {
+    if (callerFnIdx == u32.MaxValue || calleeFnIdx == u32.MaxValue) {
+        return;
+    }
+    if (callEdges.LiveCount >= 8_192) {
+        DocMarkOverflow(docSt);
         return;
     }
     u32 pFirst = u32.MaxValue;
@@ -5496,6 +5596,8 @@ void DocRecordCallEdgeWithRemaps(
                                         rm.ToReg = callerPl;
                                         rCount = AddU32(rCount, 1);
                                     }
+                                } else {
+                                    DocMarkOverflow(docSt);
                                 }
                                 break;
                             }
@@ -5542,6 +5644,7 @@ void DocCollectExprEffects(
     u32 callerFnIdx,
     u32 exprSlot,
     u32 depth,
+    DocStatus docSt,
 ) {
     if (exprSlot == u32.MaxValue || depth >= 48) {
         return;
@@ -5568,6 +5671,7 @@ void DocCollectExprEffects(
                             ownerIdx,
                             pl,
                             e.Sym,
+                            docSt,
                         );
 
                         return;
@@ -5585,6 +5689,7 @@ void DocCollectExprEffects(
                             ownerIdx,
                             pl2,
                             e.Sym,
+                            docSt,
                         );
 
                         DocCollectExprEffects(
@@ -5610,6 +5715,7 @@ void DocCollectExprEffects(
                             callerFnIdx,
                             be.B,
                             nd,
+                            docSt,
                         );
 
                         return;
@@ -5640,6 +5746,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         return;
@@ -5647,7 +5754,7 @@ void DocCollectExprEffects(
     if (e.Kind == 10) {
         TextId gpl = DocExtractRegionGetCall(exprs, vm, text, e.A);
         if (gpl != 0) {
-            DocRecordColRead(regs, cols, colAux, colDeps, text, effs, ownerIdx, gpl, e.Sym);
+            DocRecordColRead(regs, cols, colAux, colDeps, text, effs, ownerIdx, gpl, e.Sym, docSt);
         }
         DocCollectExprEffects(
             decls,
@@ -5672,6 +5779,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         return;
@@ -5689,9 +5797,10 @@ void DocCollectExprEffects(
                 ownerIdx,
                 fa.RegSym,
                 fa.ColSym,
+                docSt,
             );
 
-            DocRecordColWrite(regs, cols, text, effs, ownerIdx, fa.RegSym, fa.ColSym);
+            DocRecordColWrite(regs, cols, text, effs, ownerIdx, fa.RegSym, fa.ColSym, docSt);
             return;
         }
         var ifa = DocResolveIndexedFieldAccess(exprs, vm, e.A);
@@ -5706,9 +5815,10 @@ void DocCollectExprEffects(
                 ownerIdx,
                 ifa.RegSym,
                 ifa.ColSym,
+                docSt,
             );
 
-            DocRecordColWrite(regs, cols, text, effs, ownerIdx, ifa.RegSym, ifa.ColSym);
+            DocRecordColWrite(regs, cols, text, effs, ownerIdx, ifa.RegSym, ifa.ColSym, docSt);
             DocCollectExprEffects(
                 decls,
                 attrs,
@@ -5732,6 +5842,7 @@ void DocCollectExprEffects(
                 callerFnIdx,
                 ifa.IdExpr,
                 nd,
+                docSt,
             );
 
             return;
@@ -5759,6 +5870,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         return;
@@ -5786,6 +5898,7 @@ void DocCollectExprEffects(
             e.B,
             starSym,
             nd,
+            docSt,
         );
 
         DocCollectExprEffects(
@@ -5811,6 +5924,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         u32 curA = e.B;
@@ -5839,6 +5953,7 @@ void DocCollectExprEffects(
                     callerFnIdx,
                     ax.Expr1,
                     nd,
+                    docSt,
                 );
 
                 curA = ax.NextAux;
@@ -5872,6 +5987,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         TextId tgtReg = DocResolveRegionName(exprs, vm, text, e.A);
@@ -5904,6 +6020,7 @@ void DocCollectExprEffects(
                         callerFnIdx,
                         sg.Expr1,
                         nd,
+                        docSt,
                     );
 
                     stageRhs = DocResolveRegionName(exprs, vm, text, sg.Expr1);
@@ -5911,7 +6028,7 @@ void DocCollectExprEffects(
                         joinedReg = stageRhs;
                     }
                 }
-                TextId prev1 = DocVarSet(vm, 1, sg.Sym2, tgtReg);
+                TextId prev1 = DocVarSet(vm, 1, sg.Sym2, tgtReg, docSt);
                 TextId secReg = joinedReg;
                 if (StrEq(text.Get(sg.Sym1), "semi_join")) {
                     secReg = stageRhs;
@@ -5919,7 +6036,7 @@ void DocCollectExprEffects(
                 TextId prev2 = 0;
                 bool bound2 = false;
                 if ((sg.Flags & 2) != 0 && secReg != 0) {
-                    prev2 = DocVarSet(vm, 1, sg.Sym3, secReg);
+                    prev2 = DocVarSet(vm, 1, sg.Sym3, secReg, docSt);
                     bound2 = true;
                 }
                 DocCollectExprEffects(
@@ -5945,11 +6062,12 @@ void DocCollectExprEffects(
                     callerFnIdx,
                     sg.Expr2,
                     nd,
+                    docSt,
                 );
 
-                DocVarSet(vm, 1, sg.Sym2, prev1);
+                DocVarSet(vm, 1, sg.Sym2, prev1, docSt);
                 if (bound2) {
-                    DocVarSet(vm, 1, sg.Sym3, prev2);
+                    DocVarSet(vm, 1, sg.Sym3, prev2, docSt);
                 }
                 curS = sg.NextAux;
             } else {
@@ -5963,14 +6081,14 @@ void DocCollectExprEffects(
         u32 vi = 0;
         while (vi < vm.LiveCount) {
             if (vm.TryGetAt(vi, out var vr)) {
-                DocVarSet(lamVm, vr.Kind, vr.VarSym, vr.RegSym);
+                DocVarSet(lamVm, vr.Kind, vr.VarSym, vr.RegSym, docSt);
             }
             vi = AddU32(vi, 1);
         }
         u32 lp = e.A;
         while (lp != u32.MaxValue) {
             if (eaux.TryGetAt(lp, out var lpr)) {
-                DocVarSet(lamVm, 1, lpr.Sym1, 0);
+                DocVarSet(lamVm, 1, lpr.Sym1, 0, docSt);
                 TextId bindR = 0;
                 if (lpr.TyOrPatKind != u32.MaxValue) {
                     if (types.TryGetAt(lpr.TyOrPatKind, out var lpt)) {
@@ -5980,7 +6098,7 @@ void DocCollectExprEffects(
                         }
                     }
                 }
-                DocVarSet(lamVm, 0, lpr.Sym1, bindR);
+                DocVarSet(lamVm, 0, lpr.Sym1, bindR, docSt);
                 lp = lpr.NextAux;
             } else {
                 break;
@@ -6010,6 +6128,7 @@ void DocCollectExprEffects(
                 callerFnIdx,
                 e.B,
                 nd,
+                docSt,
             );
         } else {
             DocCollectStmtListEffects(
@@ -6035,6 +6154,7 @@ void DocCollectExprEffects(
                 callerFnIdx,
                 e.B,
                 nd,
+                docSt,
             );
         }
 
@@ -6073,6 +6193,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         return;
@@ -6101,6 +6222,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         DocCollectExprEffects(
@@ -6126,6 +6248,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.B,
             nd,
+            docSt,
         );
 
         return;
@@ -6154,6 +6277,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         DocCollectExprEffects(
@@ -6179,6 +6303,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.B,
             nd,
+            docSt,
         );
 
         DocCollectExprEffects(
@@ -6204,6 +6329,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.C,
             nd,
+            docSt,
         );
 
         return;
@@ -6236,6 +6362,7 @@ void DocCollectExprEffects(
                         callerFnIdx,
                         ipr.Expr1,
                         nd,
+                        docSt,
                     );
                 }
 
@@ -6273,6 +6400,7 @@ void DocCollectExprEffects(
                     callerFnIdx,
                     fx.Expr1,
                     nd,
+                    docSt,
                 );
 
                 cf = fx.NextAux;
@@ -6306,6 +6434,7 @@ void DocCollectExprEffects(
             callerFnIdx,
             e.A,
             nd,
+            docSt,
         );
 
         u32 sw = e.B;
@@ -6335,6 +6464,7 @@ void DocCollectExprEffects(
                         callerFnIdx,
                         swr.Expr1,
                         nd,
+                        docSt,
                     );
                 }
 
@@ -6361,6 +6491,7 @@ void DocCollectExprEffects(
                     callerFnIdx,
                     swr.Expr2,
                     nd,
+                    docSt,
                 );
 
                 sw = swr.NextAux;
@@ -6378,12 +6509,13 @@ void DocAddRegionMergeEffects(
     DocEffects effs,
     u32 ownerIdx,
     TextId regSym,
+    DocStatus docSt,
 ) {
     if (regSym == 0) {
         return;
     }
     TextId starSym = text.Intern("*");
-    DocAddEffect(effs, ownerIdx, regSym, starSym, 2);
+    DocAddEffect(effs, ownerIdx, regSym, starSym, 2, docSt);
     u32 rIdx = DocFindRegionIdx(regs, regSym);
     if (rIdx != u32.MaxValue) {
         if (regs.TryGetAt(rIdx, out var r)) {
@@ -6393,15 +6525,15 @@ void DocAddRegionMergeEffects(
                 if (cols.TryGetAt(AddU32(r.ColStart, ci), out var c)) {
                     if (c.PhysIdx != u32.MaxValue) {
                         anyPhys = true;
-                        DocAddEffect(effs, ownerIdx, regSym, c.Name, 0);
-                        DocAddEffect(effs, ownerIdx, regSym, c.Name, 1);
+                        DocAddEffect(effs, ownerIdx, regSym, c.Name, 0, docSt);
+                        DocAddEffect(effs, ownerIdx, regSym, c.Name, 1, docSt);
                     }
                 }
                 ci = AddU32(ci, 1);
             }
             if (!anyPhys) {
-                DocAddEffect(effs, ownerIdx, regSym, starSym, 0);
-                DocAddEffect(effs, ownerIdx, regSym, starSym, 1);
+                DocAddEffect(effs, ownerIdx, regSym, starSym, 0, docSt);
+                DocAddEffect(effs, ownerIdx, regSym, starSym, 1, docSt);
             }
         }
     }
@@ -6429,6 +6561,7 @@ void DocHandleCallEffects(
     u32 argsHead,
     TextId starSym,
     u32 depth,
+    DocStatus docSt,
 ) {
     if (depth >= 52) {
         return;
@@ -6459,9 +6592,9 @@ void DocHandleCallEffects(
         bool isSpawn = StrEq(m, "Spawn") || StrEq(m, "SpawnDefault") || StrEq(m, "TrySpawn") || StrEq(m, "TrySpawnDefault") || StrEq(m, "AcquireOwned") || StrEq(m, "TryAcquireOwned") || StrEq(m, "Intern") || StrEq(m, "TryIntern");
         if (isSpawn) {
             TextId pl = DocResolveRegionName(exprs, vm, text, ce.A);
-            DocAddEffect(effs, ownerIdx, pl, starSym, 2);
+            DocAddEffect(effs, ownerIdx, pl, starSym, 2, docSt);
             if (StrEq(m, "SpawnDefault") || StrEq(m, "TrySpawnDefault")) {
-                DocAddEffect(effs, ownerIdx, pl, starSym, 1);
+                DocAddEffect(effs, ownerIdx, pl, starSym, 1, docSt);
             }
             return;
         }
@@ -6471,14 +6604,14 @@ void DocHandleCallEffects(
         }
         if (isDestroy) {
             TextId plD = DocResolveRegionName(exprs, vm, text, ce.A);
-            DocAddEffect(effs, ownerIdx, plD, starSym, 3);
+            DocAddEffect(effs, ownerIdx, plD, starSym, 3, docSt);
             if (StrEq(m, "SweepOrphans")) {
                 u32 sa = argsHead;
                 while (sa != u32.MaxValue) {
                     if (eaux.TryGetAt(sa, out var sax)) {
                         u32 au = DocUnwrapGroupedRefMove(exprs, sax.Expr1, true);
                         TextId ppl = DocResolveRegionName(exprs, vm, text, au);
-                        DocAddEffect(effs, ownerIdx, ppl, starSym, 0);
+                        DocAddEffect(effs, ownerIdx, ppl, starSym, 0, docSt);
                         sa = sax.NextAux;
                     } else {
                         break;
@@ -6490,7 +6623,7 @@ void DocHandleCallEffects(
                     if (eaux.TryGetAt(pa, out var pax)) {
                         u32 au2 = DocUnwrapGroupedRefMove(exprs, pax.Expr1, true);
                         TextId spl = DocResolveRegionName(exprs, vm, text, au2);
-                        DocAddEffect(effs, ownerIdx, spl, starSym, 3);
+                        DocAddEffect(effs, ownerIdx, spl, starSym, 3, docSt);
                         pa = pax.NextAux;
                     } else {
                         break;
@@ -6502,7 +6635,7 @@ void DocHandleCallEffects(
         if (StrEq(m, "Find")) {
             TextId plF = DocResolveRegionName(exprs, vm, text, ce.A);
             if (DocFindRegionIdx(regs, plF) != u32.MaxValue) {
-                DocAddEffect(effs, ownerIdx, plF, starSym, 0);
+                DocAddEffect(effs, ownerIdx, plF, starSym, 0, docSt);
             }
             return;
         }
@@ -6514,12 +6647,12 @@ void DocHandleCallEffects(
             || StrEq(m, "Commit")
         ) {
             TextId plW = DocResolveRegionName(exprs, vm, text, ce.A);
-            DocAddEffect(effs, ownerIdx, plW, starSym, 1);
+            DocAddEffect(effs, ownerIdx, plW, starSym, 1, docSt);
             return;
         }
         if (StrEq(m, "DelegateCap")) {
             TextId plC = DocResolveRegionName(exprs, vm, text, ce.A);
-            DocAddEffect(effs, ownerIdx, plC, starSym, 0);
+            DocAddEffect(effs, ownerIdx, plC, starSym, 0, docSt);
             return;
         }
         if (StrEq(m, "AdviseCold") && argCnt == 1) {
@@ -6537,6 +6670,7 @@ void DocHandleCallEffects(
                             ownerIdx,
                             plAc,
                             ace.Sym,
+                            docSt,
                         );
                     }
                 }
@@ -6546,17 +6680,17 @@ void DocHandleCallEffects(
         }
         if (StrEq(m, "MigrateTo") && argCnt == 1) {
             TextId srcPl = DocResolveRegionName(exprs, vm, text, ce.A);
-            DocAddEffect(effs, ownerIdx, srcPl, starSym, 0);
+            DocAddEffect(effs, ownerIdx, srcPl, starSym, 0, docSt);
             u32 dstU = DocUnwrapGroupedRefMove(exprs, a0Expr, false);
             TextId dstPl = DocResolveRegionName(exprs, vm, text, dstU);
-            DocAddEffect(effs, ownerIdx, dstPl, starSym, 2);
-            DocAddEffect(effs, ownerIdx, dstPl, starSym, 1);
+            DocAddEffect(effs, ownerIdx, dstPl, starSym, 2, docSt);
+            DocAddEffect(effs, ownerIdx, dstPl, starSym, 1, docSt);
             return;
         }
         if (StrEq(m, "Compact")) {
             u32 bu = DocUnwrapGroupedRefMove(exprs, ce.A, false);
             TextId plCmp = DocResolveRegionName(exprs, vm, text, bu);
-            DocAddEffect(effs, ownerIdx, plCmp, starSym, 3);
+            DocAddEffect(effs, ownerIdx, plCmp, starSym, 3, docSt);
             u32 ca = argsHead;
             while (ca != u32.MaxValue) {
                 if (eaux.TryGetAt(ca, out var cax)) {
@@ -6574,18 +6708,27 @@ void DocHandleCallEffects(
                                             types,
                                             text,
                                             dcol.TySlot,
+                                            docSt,
                                         );
 
                                         if (fkTgt == plCmp) {
-                                            DocAddEffect(effs, ownerIdx, depPl, dcol.Name, 1);
+                                            DocAddEffect(
+                                                effs,
+                                                ownerIdx,
+                                                depPl,
+                                                dcol.Name,
+                                                1,
+                                                docSt,
+                                            );
                                         }
                                     }
                                 }
+
                                 ci = AddU32(ci, 1);
                             }
                         }
                     } else {
-                        DocAddEffect(effs, ownerIdx, depPl, starSym, 1);
+                        DocAddEffect(effs, ownerIdx, depPl, starSym, 1, docSt);
                     }
                     ca = cax.NextAux;
                 } else {
@@ -6613,9 +6756,21 @@ void DocHandleCallEffects(
                     }
                 }
             }
-            DocRecordColRead(regs, cols, colAux, colDeps, text, effs, ownerIdx, plCs, colSym);
+            DocRecordColRead(
+                regs,
+                cols,
+                colAux,
+                colDeps,
+                text,
+                effs,
+                ownerIdx,
+                plCs,
+                colSym,
+                docSt,
+            );
+
             if (!isInP) {
-                DocRecordColWrite(regs, cols, text, effs, ownerIdx, plCs, colSym);
+                DocRecordColWrite(regs, cols, text, effs, ownerIdx, plCs, colSym, docSt);
             }
             return;
         }
@@ -6635,6 +6790,7 @@ void DocHandleCallEffects(
                             ownerIdx,
                             plSm,
                             sme.Sym,
+                            docSt,
                         );
                     }
                 }
@@ -6645,13 +6801,13 @@ void DocHandleCallEffects(
         if ((StrEq(m, "Merge") || StrEq(m, "MergeFrom")) && argCnt == 1) {
             TextId dstReg = DocResolveKnownRegionVar(exprs, vm, ce.A);
             if (dstReg != 0) {
-                DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, dstReg);
+                DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, dstReg, docSt);
             }
             if (a0Expr != u32.MaxValue) {
                 u32 srcU = DocUnwrapGroupedRefMove(exprs, a0Expr, true);
                 TextId srcReg = DocResolveKnownRegionVar(exprs, vm, srcU);
                 if (srcReg != 0) {
-                    DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, srcReg);
+                    DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, srcReg, docSt);
                 }
             }
             return;
@@ -6666,7 +6822,7 @@ void DocHandleCallEffects(
                     while (zci < zr.ColCount) {
                         if (cols.TryGetAt(AddU32(zr.ColStart, zci), out var zc)) {
                             if ((zc.ColFlags & 131072) != 0) {
-                                DocAddEffect(effs, ownerIdx, plZ, zc.Name, 1);
+                                DocAddEffect(effs, ownerIdx, plZ, zc.Name, 1, docSt);
                             }
                         }
                         zci = AddU32(zci, 1);
@@ -6728,6 +6884,7 @@ void DocHandleCallEffects(
                                     argsHead,
                                     callEdges,
                                     callRemaps,
+                                    docSt,
                                 );
                             }
                         }
@@ -6746,7 +6903,7 @@ void DocHandleCallEffects(
                 u32 a0u = DocUnwrapGroupedRefMove(exprs, a0Expr, true);
                 TextId r0 = DocResolveKnownRegionVar(exprs, vm, a0u);
                 if (r0 != 0) {
-                    DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, r0);
+                    DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, r0, docSt);
                 }
             }
             if (argsHead != u32.MaxValue) {
@@ -6759,7 +6916,7 @@ void DocHandleCallEffects(
                         u32 a1u = DocUnwrapGroupedRefMove(exprs, ax1.Expr1, true);
                         TextId r1 = DocResolveKnownRegionVar(exprs, vm, a1u);
                         if (r1 != 0) {
-                            DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, r1);
+                            DocAddRegionMergeEffects(regs, cols, text, effs, ownerIdx, r1, docSt);
                         }
                     }
                 }
@@ -6785,6 +6942,7 @@ void DocHandleCallEffects(
                 argsHead,
                 callEdges,
                 callRemaps,
+                docSt,
             );
 
             return;
@@ -6820,9 +6978,9 @@ void DocHandleCallEffects(
                                 if (ae.Kind == 7) {
                                     TextId cpl = DocVarGet(vm, 0, ae.Sym);
                                     if (cpl != 0) {
-                                        DocAddEffect(effs, ownerIdx, cpl, starSym, 0);
+                                        DocAddEffect(effs, ownerIdx, cpl, starSym, 0, docSt);
                                         if (pMode != 1) {
-                                            DocAddEffect(effs, ownerIdx, cpl, starSym, 1);
+                                            DocAddEffect(effs, ownerIdx, cpl, starSym, 1, docSt);
                                         }
                                     }
                                 }
@@ -6854,7 +7012,7 @@ void DocHandleCallEffects(
                 if (vm.TryGetAt(vi, out var vr)) {
                     if (vr.Kind == 0 && vr.RegSym != 0) {
                         if (DocVarGet(vm, 2, vr.VarSym) == 0) {
-                            DocAddEffect(effs, ownerIdx, vr.RegSym, starSym, 1);
+                            DocAddEffect(effs, ownerIdx, vr.RegSym, starSym, 1, docSt);
                         }
                         bool isExMono = false;
                         u32 rIdx = DocFindRegionIdx(regs, vr.RegSym);
@@ -6864,7 +7022,7 @@ void DocHandleCallEffects(
                             }
                         }
                         if (!isExMono) {
-                            DocAddEffect(effs, ownerIdx, vr.RegSym, starSym, 3);
+                            DocAddEffect(effs, ownerIdx, vr.RegSym, starSym, 3, docSt);
                         }
                     }
                 }
@@ -6897,6 +7055,7 @@ void DocCollectStmtListEffects(
     u32 callerFnIdx,
     u32 stmtHead,
     u32 depth,
+    DocStatus docSt,
 ) {
     if (depth >= 48) {
         return;
@@ -6926,6 +7085,7 @@ void DocCollectStmtListEffects(
             callerFnIdx,
             cur,
             depth,
+            docSt,
         );
 
         if (stmts.TryGetAt(cur, out var sr)) {
@@ -6959,6 +7119,7 @@ void DocCollectOneStmtEffects(
     u32 callerFnIdx,
     u32 stmtSlot,
     u32 depth,
+    DocStatus docSt,
 ) {
     if (stmtSlot == u32.MaxValue || depth >= 48) {
         return;
@@ -6994,13 +7155,14 @@ void DocCollectOneStmtEffects(
             callerFnIdx,
             s.BodyFirst,
             nd,
+            docSt,
         );
 
         return;
     }
     if (s.Kind == 13) {
         TextId tgt = DocResolveRegionName(exprs, vm, text, s.A);
-        TextId prev = DocVarSet(vm, 1, s.Sym, tgt);
+        TextId prev = DocVarSet(vm, 1, s.Sym, tgt, docSt);
         DocCollectStmtListEffects(
             decls,
             attrs,
@@ -7024,9 +7186,10 @@ void DocCollectOneStmtEffects(
             callerFnIdx,
             s.BodyFirst,
             nd,
+            docSt,
         );
 
-        DocVarSet(vm, 1, s.Sym, prev);
+        DocVarSet(vm, 1, s.Sym, prev, docSt);
         return;
     }
     if (s.Kind == 1) {
@@ -7043,10 +7206,11 @@ void DocCollectOneStmtEffects(
                     ownerIdx,
                     fa.RegSym,
                     fa.ColSym,
+                    docSt,
                 );
             }
 
-            DocRecordColWrite(regs, cols, text, effs, ownerIdx, fa.RegSym, fa.ColSym);
+            DocRecordColWrite(regs, cols, text, effs, ownerIdx, fa.RegSym, fa.ColSym, docSt);
         } else {
             var ifa = DocResolveIndexedFieldAccess(exprs, vm, s.A);
             if (ifa.Found) {
@@ -7061,10 +7225,11 @@ void DocCollectOneStmtEffects(
                         ownerIdx,
                         ifa.RegSym,
                         ifa.ColSym,
+                        docSt,
                     );
                 }
 
-                DocRecordColWrite(regs, cols, text, effs, ownerIdx, ifa.RegSym, ifa.ColSym);
+                DocRecordColWrite(regs, cols, text, effs, ownerIdx, ifa.RegSym, ifa.ColSym, docSt);
                 DocCollectExprEffects(
                     decls,
                     attrs,
@@ -7088,6 +7253,7 @@ void DocCollectOneStmtEffects(
                     callerFnIdx,
                     ifa.IdExpr,
                     nd,
+                    docSt,
                 );
             }
         }
@@ -7115,6 +7281,7 @@ void DocCollectOneStmtEffects(
             callerFnIdx,
             s.B,
             nd,
+            docSt,
         );
 
         return;
@@ -7124,7 +7291,7 @@ void DocCollectOneStmtEffects(
         if (initReg != 0) {
             TextId resR = DocResolveRegionAliasSym(decls, types, initReg);
             if (DocFindRegionIdx(regs, resR) != u32.MaxValue) {
-                DocVarSet(vm, 0, s.Sym, resR);
+                DocVarSet(vm, 0, s.Sym, resR, docSt);
             }
         }
         DocCollectExprEffects(
@@ -7150,6 +7317,7 @@ void DocCollectOneStmtEffects(
             callerFnIdx,
             s.A,
             nd,
+            docSt,
         );
 
         return;
@@ -7178,6 +7346,7 @@ void DocCollectOneStmtEffects(
             callerFnIdx,
             s.A,
             nd,
+            docSt,
         );
 
         return;
@@ -7212,6 +7381,7 @@ void DocCollectOneStmtEffects(
                 callerFnIdx,
                 chosen,
                 nd,
+                docSt,
             );
 
             return;
@@ -7239,6 +7409,7 @@ void DocCollectOneStmtEffects(
             callerFnIdx,
             s.A,
             nd,
+            docSt,
         );
 
         var tg = DocExtractTryGetCursor(exprs, eaux, vm, text, s.A);
@@ -7267,9 +7438,10 @@ void DocCollectOneStmtEffects(
                     callerFnIdx,
                     s.BodyFirst,
                     nd,
+                    docSt,
                 );
 
-                DocVarSet(vm, 1, tg.VarSym, tg.RegSym);
+                DocVarSet(vm, 1, tg.VarSym, tg.RegSym, docSt);
                 DocCollectStmtListEffects(
                     decls,
                     attrs,
@@ -7293,9 +7465,10 @@ void DocCollectOneStmtEffects(
                     callerFnIdx,
                     s.ElseFirst,
                     nd,
+                    docSt,
                 );
             } else {
-                TextId prevT = DocVarSet(vm, 1, tg.VarSym, tg.RegSym);
+                TextId prevT = DocVarSet(vm, 1, tg.VarSym, tg.RegSym, docSt);
                 DocCollectStmtListEffects(
                     decls,
                     attrs,
@@ -7319,9 +7492,10 @@ void DocCollectOneStmtEffects(
                     callerFnIdx,
                     s.BodyFirst,
                     nd,
+                    docSt,
                 );
 
-                DocVarSet(vm, 1, tg.VarSym, prevT);
+                DocVarSet(vm, 1, tg.VarSym, prevT, docSt);
                 DocCollectStmtListEffects(
                     decls,
                     attrs,
@@ -7345,6 +7519,7 @@ void DocCollectOneStmtEffects(
                     callerFnIdx,
                     s.ElseFirst,
                     nd,
+                    docSt,
                 );
             }
 
@@ -7373,6 +7548,7 @@ void DocCollectOneStmtEffects(
             callerFnIdx,
             s.BodyFirst,
             nd,
+            docSt,
         );
 
         DocCollectStmtListEffects(
