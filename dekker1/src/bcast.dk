@@ -9827,57 +9827,90 @@ void BcstLowerOneFn(
                         }
                     }
 
-                        exprNodeB = u32.MaxValue;
-                        if (arm.NextArm != u32.MaxValue) {
-                            exprNodeB = BcstAllocRegion(
-                                regions,
-                                st,
-                                text,
-                                diags,
-                                fnIdx,
-                                regId,
-                                BcastRegGammaArm,
-                                BcastStratumS0,
-                                0,
-                                line,
-                            );
+                    BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpGamma,
+                        BcastPackFlags(BcastStratumS0, 0, false, false, false, false),
+                        BcstTyIdVoid,
+                        exprSlotA,
+                        exprNodeA,
+                        exprNodeB,
+                        line,
+                    );
+                }
+            }
+        } else if (wKind == 7) {
+            u32 ivKeyS = BcstSymKey32(text, lvSym);
+            u32 stpLine = auxVal;
+            if (stpLine == 0) {
+                stpLine = line;
+            }
+            u8 flStepPure = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+            u8 flStepMut = BcastPackFlags(BcastStratumS0, 0, false, false, false, false);
+            u32 ivCurN = BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpSymRef,
+                flStepPure,
+                lvTy,
+                ivKeyS,
+                auxSlot,
+                u32.MaxValue,
+                stpLine,
+            );
 
-                            if (exprNodeB != u32.MaxValue) {
-                                BcstEnqueueWork(
-                                    workQ,
-                                    st,
-                                    text,
-                                    diags,
-                                    exprNodeB,
-                                    wKind,
-                                    arm.NextArm,
-                                    auxSlot,
-                                    0,
-                                    scHead,
-                                    AddU32(depth, 1),
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    line,
-                                );
-                            }
-                        }
+            u32 oneC = BcstPushConst(consts, st, text, diags, BcastConstInt, lvTy, 1, 0, stpLine);
+            u32 oneN = u32.MaxValue;
+            if (oneC != u32.MaxValue) {
+                oneN = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpConst,
+                    flStepPure,
+                    lvTy,
+                    oneC,
+                    BcastConstInt.ProvenTo<u32>(),
+                    stpLine,
+                    stpLine,
+                );
+            }
 
-                        BcstPushNodeChecked(
-                            nodes,
-                            st,
-                            text,
-                            diags,
-                            BcastOpGamma,
-                            BcastPackFlags(BcastStratumS0, 0, false, false, false, false),
-                            BcstTyIdVoid,
-                            exprSlotA,
-                            exprNodeA,
-                            exprNodeB,
-                            line,
-                        );
-                    }
+            if (ivCurN != u32.MaxValue && oneN != u32.MaxValue) {
+                u32 nextN = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpAdd,
+                    flStepPure,
+                    lvTy,
+                    ivCurN,
+                    oneN,
+                    1,
+                    stpLine,
+                );
+
+                if (nextN != u32.MaxValue) {
+                    BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpOp,
+                        flStepMut,
+                        lvTy,
+                        nextN,
+                        ivKeyS,
+                        7,
+                        stpLine,
+                    );
                 }
             }
         }
@@ -9898,6 +9931,21 @@ void BcstLowerOneFn(
             if (scrN != u32.MaxValue) {
                 rFin.Aux = rFin.Aux | 1;
             }
+        }
+    }
+
+    if (st.TryGetAt(0, out var swRem)) {
+        if (swRem.WorkHead < swRem.WorkTail) {
+            BcstEmitErrLeaf(
+                st,
+                diags,
+                text,
+                "DK-E140",
+                "bcast",
+                line,
+                "BCAST region worklist iteration guard exceeded (max 4096)",
+                1,
+            );
         }
     }
 
@@ -10001,6 +10049,10 @@ void BcstSetupModule(
     in Decls decls,
     in Params params,
     in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
     in Attrs attrs,
     in TypeNodes typeNodes,
     in DeffFnEffects fnEffects,
@@ -10068,13 +10120,35 @@ void BcstSetupModule(
         dynImpls,
     );
 
+    if (reachable.LiveCount > 0) {
+        dynErrs = AddU32(
+            dynErrs,
+            BcstScanReachableBodiesForDyn(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                reachable,
+                syntaxKind,
+                text,
+                diags,
+                dynTables,
+                dynImpls,
+            ),
+        );
+    }
+
     if (st.TryGetAt(0, out var sDynErr)) {
         sDynErr.ErrCount = AddU32(sDynErr.ErrCount, dynErrs);
     }
 
     BcstInternCoreTypes(types, st, text, diags);
     BcstInternDeclAndDynTypes(decls, dynTables, types, st, text, diags);
-    BcstBuildDynMethodMeta(decls, members, typeNodes, types, dynTables, text, dynMeta);
+    BcstBuildDynMethodMeta(decls, members, typeNodes, types, dynTables, st, text, diags, dynMeta);
     BcstBuildCols(decls, members, reachCols, typeNodes, types, dynTables, st, text, diags, cols);
     BcstRegisterLiveFns(
         decls,
@@ -10132,6 +10206,10 @@ pub BcastSummary BcastLowerModule(
         decls,
         params,
         members,
+        args,
+        arms,
+        stmts,
+        exprs,
         attrs,
         typeNodes,
         fnEffects,
@@ -10213,7 +10291,7 @@ u32 BcstVerifyFail(Diagnostics diags, Text text, u32 errs, str msg) {
     return AddU32(errs, 1);
 }
 
-pub u32 BcastVerify(
+u32 BcstVerifyNodes(
     in BcastNodes nodes,
     in BcastFns fns,
     in BcastRegions regions,
@@ -10222,15 +10300,15 @@ pub u32 BcastVerify(
     in BcastArgs bArgs,
     in BcastCols cols,
     in BcastDynTables dynTables,
-    in BcastDynImpls dynImpls,
     in BcastDynCalls dynCalls,
     Text text,
     Diagnostics diags,
+    u32 errsIn,
 ) {
-    u32 errs = 0;
-
+    u32 errs = errsIn;
+    u32 nCount = nodes.LiveCount;
     u32 ni = 0;
-    while (ni < nodes.LiveCount) {
+    while (ni < nCount) {
         if (nodes.TryGetAt(ni, out var n)) {
             if (n.Opcode > 31) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastNodes opcode exceeds 31");
@@ -10239,13 +10317,112 @@ pub u32 BcastVerify(
             if (types.LiveCount > 0 && nTy.ProvenTo<u32>() >= types.LiveCount) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastNodes TypeId out of bounds");
             }
-            if (n.Opcode == BcastOpConst && n.InA >= consts.LiveCount) {
-                errs = BcstVerifyFail(
-                    diags,
-                    text,
-                    errs,
-                    "BcastOpConst references out-of-bounds BcastConsts slot",
-                );
+            if (n.Opcode == BcastOpConst) {
+                if (n.InA >= consts.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpConst references out-of-bounds BcastConsts slot",
+                    );
+                }
+
+                if (n.InB > BcastConstChar.ProvenTo<u32>()) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpConst constant kind out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpSymRef) {
+                if (n.InB != u32.MaxValue && n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpSymRef bound node out of bounds",
+                    );
+                }
+            }
+
+            if (
+                n.Opcode == BcastOpAdd
+                || n.Opcode == BcastOpSub
+                || n.Opcode == BcastOpMul
+                || n.Opcode == BcastOpDiv
+                || n.Opcode == BcastOpCmp
+            ) {
+                if (n.InA >= nCount || n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BCAST binary ALU/CMP operand node out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpFma || n.Opcode == BcastOpSelect) {
+                if (n.InA >= nCount || n.InB >= nCount || n.InC >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BCAST ternary FMA/SELECT operand node out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpBitLogic) {
+                if (n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpBitLogic InA operand out of bounds",
+                    );
+                }
+
+                if (n.InC == 6) {
+                    if (n.InB != u32.MaxValue && n.InB >= nCount) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpBitLogic unary InB out of bounds",
+                        );
+                    }
+                } else if (n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpBitLogic InB operand out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpOp) {
+                if (n.InC != 8 && n.InA != u32.MaxValue && n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpOp InA operand node out of bounds",
+                    );
+                }
+
+                if ((n.InC == 10 || n.InC == 18) && n.InB != u32.MaxValue && n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpOp InB operand node out of bounds",
+                    );
+                }
             }
 
             if (n.Opcode == BcastOpLoadCol || n.Opcode == BcastOpStoreCol) {
@@ -10265,6 +10442,82 @@ pub u32 BcastVerify(
                             "BcastOpLoadCol/StoreCol references stripped or ghost column",
                         );
                     }
+                }
+
+                if (n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpLoadCol/StoreCol handle/index operand out of bounds",
+                    );
+                }
+
+                if (n.Opcode == BcastOpStoreCol && n.InC >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpStoreCol value operand out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpPack) {
+                if (n.InA != u32.MaxValue && n.InA >= bArgs.LiveCount) {
+                    errs = BcstVerifyFail(diags, text, errs, "BcastOpPack arg head out of bounds");
+                }
+                if (n.InB > 0 && n.InA == u32.MaxValue) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpPack nonzero arg count with missing arg head",
+                    );
+                }
+
+                if (nTy.ProvenTo<u32>() < types.LiveCount) {
+                    if (types.TryGetAt(nTy.ProvenTo<u32>(), out var pTy)) {
+                        if (pTy.Kind == BcastTyDyn && n.InC >= dynTables.LiveCount) {
+                            errs = BcstVerifyFail(
+                                diags,
+                                text,
+                                errs,
+                                "BcastOpPack Dyn tableId out of bounds",
+                            );
+                        }
+                    }
+                }
+            }
+
+            if (n.Opcode == BcastOpField) {
+                if (n.InA != u32.MaxValue && n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpField base node out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpLinkTrapOp || n.Opcode == BcastOpLinkOptGet) {
+                if (n.InB != u32.MaxValue && n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpLinkTrapOp/OptGet receiver node out of bounds",
+                    );
+                }
+
+                if (n.InC != u32.MaxValue && n.InC >= bArgs.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpLinkTrapOp/OptGet arg head out of bounds",
+                    );
                 }
             }
 
