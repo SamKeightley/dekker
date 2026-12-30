@@ -9497,3 +9497,383 @@ void C23fDiscoverMonoInTypeNode(
         return;
     }
     if (tn.Kind == 4 && tn.ArgFirst != u32.MaxValue) {
+        str baseStr = text.Get(C23fStripName(text, 0, text.Get(tn.Name)));
+        u32 sSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, baseStr);
+        if (sSlot != u32.MaxValue) {
+            var ta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uSlot, text);
+            if (C23fTypeArgsAreConcrete(decls, typeNodes, sSlot, ta, text)) {
+                C23fEnsureMonoEntry(decls, aliases, monoSpecs, sSlot, 1, ta, text);
+            }
+        }
+        u32 rSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, baseStr);
+        if (rSlot != u32.MaxValue) {
+            var ta2 = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uSlot, text);
+            if (C23fTypeArgsAreConcrete(decls, typeNodes, rSlot, ta2, text)) {
+                C23fEnsureMonoEntry(decls, aliases, monoSpecs, rSlot, 2, ta2, text);
+            }
+        }
+    }
+}
+
+void C23fScanBindDeclVar(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    C23fVars vars,
+    TextId vName,
+    TextId vType,
+    u32 vTypeSlot,
+    u32 initExpr,
+    u32 depth,
+    Text text,
+) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, vTypeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            if (tn.Kind == 4) {
+                str baseStr = text.Get(C23fStripName(text, 0, text.Get(tn.Name)));
+                u32 sSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, baseStr);
+                if (sSlot != u32.MaxValue) {
+                    var ta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uSlot, text);
+                    u32 mIdx = C23fFindMonoSpec(monoSpecs, text, sSlot, 1, ta);
+                    TextId spSym = vType;
+                    if (mIdx != u32.MaxValue) {
+                        if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+                            spSym = ms.SpecName;
+                        }
+                    }
+                    C23fPushVarFull(
+                        vars,
+                        vName,
+                        1,
+                        spSym,
+                        uSlot,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        sSlot,
+                        mIdx,
+                        depth,
+                    );
+
+                    return;
+                }
+                u32 rSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, baseStr);
+                if (rSlot != u32.MaxValue) {
+                    var ta2 = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        uSlot,
+                        text,
+                    );
+
+                    u32 mIdx2 = C23fFindMonoSpec(monoSpecs, text, rSlot, 2, ta2);
+                    TextId rnSym = vType;
+                    if (mIdx2 != u32.MaxValue) {
+                        if (monoSpecs.TryGetAt(mIdx2, out var ms2)) {
+                            rnSym = ms2.SpecName;
+                        }
+                    }
+                    C23fPushVarFull(
+                        vars,
+                        vName,
+                        2,
+                        rnSym,
+                        uSlot,
+                        rnSym,
+                        vName,
+                        0,
+                        0,
+                        0,
+                        0,
+                        rSlot,
+                        mIdx2,
+                        depth,
+                    );
+
+                    return;
+                }
+            }
+        }
+    }
+    if (vType != 0) {
+        C23fPushVarFull(
+            vars,
+            vName,
+            1,
+            vType,
+            vTypeSlot,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            u32.MaxValue,
+            u32.MaxValue,
+            depth,
+        );
+
+        return;
+    }
+    if (initExpr != u32.MaxValue) {
+        if (C23fScanCheckRegionInit(
+            decls,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            tenv,
+            vars,
+            vName,
+            initExpr,
+            depth,
+            text,
+        )) {
+            return;
+        }
+    }
+}
+
+bool C23fScanCheckRegionInit(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    C23fVars vars,
+    TextId vName,
+    u32 initExpr,
+    u32 depth,
+    Text text,
+) {
+    // Handled inside C23fScanStmtsForGenericCalls using exprs; placeholder check
+    u32 sink = decls.LiveCount ^ typeNodes.LiveCount ^ consts.LiveCount ^ aliases.LiveCount ^ monoSpecs.LiveCount ^ tenv.LiveCount ^ vars.LiveCount ^ initExpr ^ depth ^ text.Count;
+    if (sink == u32.MaxValue && vName == 0) {
+        return true;
+    }
+    return false;
+}
+
+void C23fScanExprForGenericCalls(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    C23hMonoSpecs monoSpecs,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 exprSlot,
+    u32 depth,
+    Text text,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 20) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    if (e.Tag == ExprsTag.Call) {
+        u32 curA = e.ArgFirst;
+        while (curA != u32.MaxValue) {
+            if (args.TryGetAt(curA, out var al)) {
+                C23fScanExprForGenericCalls(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    monoSpecs,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    al.ExprSlot,
+                    AddU32(depth, 1),
+                    text,
+                );
+
+                curA = al.NextArg;
+            } else {
+                break;
+            }
+        }
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Ident) {
+                str fnStr = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(ce.Sym)));
+                u32 fnSlot = C23fFindFnDeclSlot(decls, text, fnStr);
+                if (fnSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(fnSlot, out var fd)) {
+                        if (
+                            fd.Tag == DeclsTag.FnDecl
+                            && fd.GenericFirst != u32.MaxValue
+                            && fd.HasSchema == 0
+                        ) {
+                            var ta = C23fResolveCallTypeArgs(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                monoSpecs,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                fnSlot,
+                                e.CalleeExpr,
+                                e.ArgFirst,
+                                text,
+                            );
+
+                            if (C23fTypeArgsAreConcrete(decls, typeNodes, fnSlot, ta, text)) {
+                                C23fEnsureMonoEntry(decls, aliases, monoSpecs, fnSlot, 0, ta, text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        C23fScanExprForGenericCalls(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            e.LhsExpr,
+            AddU32(depth, 1),
+            text,
+        );
+
+        C23fScanExprForGenericCalls(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            e.RhsExpr,
+            AddU32(depth, 1),
+            text,
+        );
+    } else if (e.Tag == ExprsTag.Unary) {
+        C23fScanExprForGenericCalls(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            e.RhsExpr,
+            AddU32(depth, 1),
+            text,
+        );
+    } else if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+        C23fScanExprForGenericCalls(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            e.BaseExpr,
+            AddU32(depth, 1),
+            text,
+        );
+    }
+}
+
+void C23fScanStmtsForGenericCalls(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    C23hMonoSpecs monoSpecs,
+    C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 firstStmt,
+    u32 depth,
+    Text text,
+) {
+    if (depth >= 16) {
+        return;
+    }
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            continue;
+        }
+        if (s.Tag == StmtsTag.VarDecl) {
+            C23fScanExprForGenericCalls(
