@@ -7991,6 +7991,386 @@ u32 SsolLiaElabForm(
                 expSet,
                 scopeBase,
                 localLen,
+                expLen,
+                curDepth,
+                firstSexp,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolLiaNodeBin(nodes, nArgs, 6, acc, eqI);
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "distinct") && listLen >= 3) {
+        u32 acc = u32.MaxValue;
+        u32 i = 1;
+        while (i < listLen) {
+            u32 j = AddU32(i, 1);
+            while (j < listLen) {
+                u32 eqPair = SsolLiaElabEqPair(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    ctx,
+                    liaVars,
+                    liaBools,
+                    linExprs,
+                    linTerms,
+                    nodes,
+                    nArgs,
+                    locals,
+                    expSet,
+                    scopeBase,
+                    localLen,
+                    expLen,
+                    curDepth,
+                    SsolSexpChildAt(sexps, sexpIdx, i),
+                    SsolSexpChildAt(sexps, sexpIdx, j),
+                    AddU32(recDepth, 1),
+                );
+
+                if (eqPair == u32.MaxValue) {
+                    return u32.MaxValue;
+                }
+                u32 neq = SsolLiaNodeNew(nodes, 5, eqPair, 0);
+                if (acc == u32.MaxValue) {
+                    acc = neq;
+                } else {
+                    acc = SsolLiaNodeBin(nodes, nArgs, 6, acc, neq);
+                    if (acc == u32.MaxValue) {
+                        return u32.MaxValue;
+                    }
+                }
+                j = AddU32(j, 1);
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (listLen == 3) {
+        u32 cmpK = 99;
+        if (StrEq(op, "<=")) {
+            cmpK = 0;
+        } else if (StrEq(op, "<")) {
+            cmpK = 1;
+        } else if (StrEq(op, ">=")) {
+            cmpK = 2;
+        } else if (StrEq(op, ">")) {
+            cmpK = 3;
+        }
+        if (cmpK < 4) {
+            u32 la = SsolLiaElabLin(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                ctx,
+                liaVars,
+                liaBools,
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, 1),
+                AddU32(recDepth, 1),
+            );
+
+            u32 lb = SsolLiaElabLin(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                ctx,
+                liaVars,
+                liaBools,
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, 2),
+                AddU32(recDepth, 1),
+            );
+
+            return SsolLiaMakeCmp(linExprs, linTerms, nodes, cmpK, la, lb);
+        }
+    }
+    return u32.MaxValue;
+}
+
+// Expand AtomEq -> And(AtomLe(l), AtomLe(-l)) and simplify constants/negations
+u32 SsolLiaNormalizeNode(
+    SsolLinExprs linExprs,
+    SsolLinTerms linTerms,
+    SsolLiaNodes nodes,
+    SsolLiaArgs nArgs,
+    u32 nodeId,
+    u32 depth,
+) {
+    if (nodeId == u32.MaxValue || depth >= 96) {
+        return u32.MaxValue;
+    }
+    u32 k = 0;
+    u32 a = 0;
+    u32 b = 0;
+    if (nodes.TryGetAt(nodeId, out var nd)) {
+        k = nd.Kind;
+        a = nd.A;
+        b = nd.B;
+    } else {
+        return u32.MaxValue;
+    }
+    if (k == 0 || k == 1 || k == 2) {
+        return nodeId;
+    }
+    if (k == 3) {
+        if (SsolLinIsConst(linExprs, a)) {
+            SmtcI128 cv = SsolLinConstVal(linExprs, a);
+            if (SsolIsPos128(cv)) {
+                return SsolLiaNodeNew(nodes, 1, 0, 0);
+            }
+            return SsolLiaNodeNew(nodes, 0, 0, 0);
+        }
+        return nodeId;
+    }
+    if (k == 4) {
+        if (SsolLinIsConst(linExprs, a)) {
+            SmtcI128 cv = SsolLinConstVal(linExprs, a);
+            if (SsolIsZero128(cv)) {
+                return SsolLiaNodeNew(nodes, 0, 0, 0);
+            }
+            return SsolLiaNodeNew(nodes, 1, 0, 0);
+        }
+        u32 negL = SsolLinScale(linExprs, linTerms, a, SmtcI128 { Neg = 1, Hi = 0, Lo = 1 });
+        if (negL == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        u32 le1 = SsolLiaNodeNew(nodes, 3, a, 0);
+        u32 le2 = SsolLiaNodeNew(nodes, 3, negL, 0);
+        return SsolLiaNodeBin(nodes, nArgs, 6, le1, le2);
+    }
+    if (k == 5) {
+        u32 inner = SsolLiaNormalizeNode(linExprs, linTerms, nodes, nArgs, a, AddU32(depth, 1));
+        if (inner == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        u32 ik = 0;
+        u32 ia = 0;
+        if (nodes.TryGetAt(inner, out var ind)) {
+            ik = ind.Kind;
+            ia = ind.A;
+        }
+        if (ik == 0) {
+            return SsolLiaNodeNew(nodes, 1, 0, 0);
+        }
+        if (ik == 1) {
+            return SsolLiaNodeNew(nodes, 0, 0, 0);
+        }
+        if (ik == 5) {
+            return ia;
+        }
+        if (ik == 3) {
+            // not (lin <= 0) <=> -lin + 1 <= 0
+            u32 negL = SsolLinScale(linExprs, linTerms, ia, SmtcI128 { Neg = 1, Hi = 0, Lo = 1 });
+            if (negL == u32.MaxValue) {
+                return u32.MaxValue;
+            }
+            u32 flipped = SsolLinAddConst(linExprs, linTerms, negL, SmtcI128FromU64(1));
+            if (flipped == u32.MaxValue) {
+                return u32.MaxValue;
+            }
+            return SsolLiaNodeNew(nodes, 3, flipped, 0);
+        }
+        return SsolLiaNodeNew(nodes, 5, inner, 0);
+    }
+    if (k == 6 || k == 7) {
+        bool isAnd = k == 6;
+        u32 acc = u32.MaxValue;
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            u32 norm = SsolLiaNormalizeNode(linExprs, linTerms, nodes, nArgs, ch, AddU32(depth, 1));
+            if (norm == u32.MaxValue) {
+                return u32.MaxValue;
+            }
+            u32 nk = 0;
+            if (nodes.TryGetAt(norm, out var nnd)) {
+                nk = nnd.Kind;
+            }
+            if (isAnd) {
+                if (nk == 1) {
+                    return norm;
+                }
+                if (nk == 0) {
+                    i = AddU32(i, 1);
+                    continue;
+                }
+            } else {
+                if (nk == 0) {
+                    return norm;
+                }
+                if (nk == 1) {
+                    i = AddU32(i, 1);
+                    continue;
+                }
+            }
+            if (acc == u32.MaxValue) {
+                acc = norm;
+            } else {
+                acc = SsolLiaNodeBin(nodes, nArgs, k, acc, norm);
+                if (acc == u32.MaxValue) {
+                    return u32.MaxValue;
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        if (acc == u32.MaxValue) {
+            if (isAnd) {
+                return SsolLiaNodeNew(nodes, 0, 0, 0);
+            }
+            return SsolLiaNodeNew(nodes, 1, 0, 0);
+        }
+        return acc;
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolLiaInternAtom(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    SsolLiaAtoms liaAtoms,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfTrail trail,
+    u32 kind,
+    u32 refId,
+) {
+    u32 i = 0;
+    while (i < liaAtoms.LiveCount) {
+        u32 ak = 0;
+        u32 ar = 0;
+        u32 al = 0;
+        if (liaAtoms.TryGetAt(i, out var atm)) {
+            ak = atm.Kind;
+            ar = atm.RefId;
+            al = atm.Lit;
+        }
+        if (ak == kind) {
+            if (kind == 0 && ar == refId) {
+                return al;
+            }
+            if (kind == 1 && SsolLinEqual(linExprs, linTerms, ar, refId)) {
+                return al;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (liaAtoms.LiveCount >= 4_096) {
+        return 4_294_967_293;
+    }
+    u32 vLit = SsolCdclFreshVar(st, vars, heap, wh, trail);
+    if (vLit == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    var aid = liaAtoms.Spawn();
+    if (liaAtoms.TryGet(aid, out var na)) {
+        na.Kind = kind;
+        na.RefId = refId;
+        na.Lit = vLit;
+        na.RelStamp = 0;
+    }
+    return vLit;
+}
+
+u32 SsolLiaEncodeNode(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaNodes nodes,
+    in SsolLiaArgs nArgs,
+    SsolLiaAtoms liaAtoms,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    u32 nodeId,
+    u32 depth,
+) {
+    if (nodeId == u32.MaxValue || depth >= 96) {
+        return 4_294_967_293;
+    }
+    u32 k = 0;
+    u32 a = 0;
+    u32 b = 0;
+    if (nodes.TryGetAt(nodeId, out var nd)) {
+        k = nd.Kind;
+        a = nd.A;
+        b = nd.B;
+    } else {
+        return 4_294_967_293;
+    }
+    if (k == 0) {
+        return 4_294_967_294;
+    }
+    if (k == 1) {
+        return 4_294_967_295;
+    }
+    if (k == 2) {
+        return SsolLiaInternAtom(linExprs, linTerms, liaAtoms, st, vars, heap, wh, trail, 0, a);
+    }
+    if (k == 3) {
+        return SsolLiaInternAtom(linExprs, linTerms, liaAtoms, st, vars, heap, wh, trail, 1, a);
+    }
+    if (k == 5) {
+        return SsolLitNeg(SsolLiaEncodeNode(linExprs, linTerms, nodes, nArgs, liaAtoms, st, vars, heap, wh, wn, clauses, lits, trail, units, buf, a, AddU32(depth, 1)));
+    }
+
+    if (k == 6) {
+        u32 acc = 4_294_967_294;
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            u32 rhs = SsolLiaEncodeNode(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaAtoms,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
