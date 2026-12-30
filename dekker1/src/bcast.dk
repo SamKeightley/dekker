@@ -10533,6 +10533,15 @@ u32 BcstVerifyNodes(
             }
 
             if (n.Opcode == BcastOpGamma) {
+                if (n.InA != u32.MaxValue && n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpGamma condition node out of bounds",
+                    );
+                }
+
                 if (n.InB >= regions.LiveCount) {
                     errs = BcstVerifyFail(
                         diags,
@@ -10553,6 +10562,15 @@ u32 BcstVerifyNodes(
             }
 
             if (n.Opcode == BcastOpTheta) {
+                if (n.InA != u32.MaxValue && n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpTheta condition node out of bounds",
+                    );
+                }
+
                 if (n.InB >= regions.LiveCount) {
                     errs = BcstVerifyFail(
                         diags,
@@ -10572,13 +10590,33 @@ u32 BcstVerifyNodes(
                 }
             }
 
-            if (n.Opcode == BcastOpOmegaSimd && n.InB >= regions.LiveCount) {
-                errs = BcstVerifyFail(
-                    diags,
-                    text,
-                    errs,
-                    "BcastOpOmegaSimd body-region out of bounds",
-                );
+            if (n.Opcode == BcastOpOmegaSimd) {
+                if (n.InA != u32.MaxValue && n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpOmegaSimd region-expr node out of bounds",
+                    );
+                }
+
+                if (n.InB >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpOmegaSimd body-region out of bounds",
+                    );
+                }
+
+                if ((n.InC & 15) == 0) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpOmegaSimd vecStride bits [3:0] must be > 0",
+                    );
+                }
             }
 
             if (n.Opcode == BcastOpStratum && n.InA >= regions.LiveCount) {
@@ -10590,18 +10628,116 @@ u32 BcstVerifyNodes(
                 );
             }
 
-            if (n.Opcode == BcastOpParNursery && n.InB > 0 && n.InA >= bArgs.LiveCount) {
-                errs = BcstVerifyFail(
-                    diags,
-                    text,
-                    errs,
-                    "BcastOpParNursery branch arg list out of bounds",
-                );
+            if (n.Opcode == BcastOpParNursery) {
+                if (n.InB > 0) {
+                    if (n.InA >= bArgs.LiveCount) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpParNursery branch arg list out of bounds",
+                        );
+                    } else {
+                        u32 pCur = n.InA;
+                        u32 pSeen = 0;
+                        while (pCur != u32.MaxValue && pSeen < n.InB && pSeen < 4_096) {
+                            if (pCur >= bArgs.LiveCount) {
+                                errs = BcstVerifyFail(
+                                    diags,
+                                    text,
+                                    errs,
+                                    "BcastOpParNursery branch arg link out of bounds",
+                                );
+
+                                break;
+                            }
+                            if (!bArgs.TryGetAt(pCur, out var pArg)) {
+                                break;
+                            }
+                            if (pArg.NodeId >= regions.LiveCount) {
+                                errs = BcstVerifyFail(
+                                    diags,
+                                    text,
+                                    errs,
+                                    "BcastOpParNursery branch region out of bounds",
+                                );
+                            }
+
+                            pCur = pArg.NextArg;
+                            pSeen = AddU32(pSeen, 1);
+                        }
+                        if (pSeen != n.InB) {
+                            errs = BcstVerifyFail(
+                                diags,
+                                text,
+                                errs,
+                                "BcastOpParNursery branch list count mismatch",
+                            );
+                        }
+                    }
+                } else if (n.InA != u32.MaxValue && n.InA >= bArgs.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpParNursery branch arg head out of bounds",
+                    );
+                }
             }
 
-            if (n.Opcode == BcastOpMust && n.InB != u32.MaxValue && n.InB >= regions.LiveCount) {
-                errs = BcstVerifyFail(diags, text, errs, "BcastOpMust fail-region out of bounds");
+            if (n.Opcode == BcastOpMust) {
+                if (n.InA != u32.MaxValue && n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpMust value node out of bounds",
+                    );
+                }
+
+                if (n.InB != u32.MaxValue && n.InB >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpMust fail-region out of bounds",
+                    );
+                }
             }
+
+            if (n.Opcode == BcastOpReturn) {
+                if (n.InA != u32.MaxValue && n.InA >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpReturn value node out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpContract) {
+                if (n.InB != u32.MaxValue && n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpContract predicate node out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpDpsWrite) {
+                if (n.InA >= nCount || n.InB >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpDpsWrite target or value node out of bounds",
+                    );
+                }
+            }
+
             if (n.Opcode == BcastOpApply) {
                 if (n.InA >= fns.LiveCount) {
                     errs = BcstVerifyFail(
@@ -10615,7 +10751,36 @@ u32 BcstVerifyNodes(
                 if (n.InB != u32.MaxValue && n.InB >= bArgs.LiveCount) {
                     errs = BcstVerifyFail(diags, text, errs, "BcastOpApply arg head out of bounds");
                 }
+                if (n.InC > 0 && n.InB == u32.MaxValue) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpApply nonzero arg count with missing arg head",
+                    );
+                }
             }
+
+            if (n.Opcode == BcastOpEffCall) {
+                if (n.InB != u32.MaxValue && n.InB >= bArgs.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpEffCall arg head out of bounds",
+                    );
+                }
+
+                if (n.InC > 0 && n.InB == u32.MaxValue) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpEffCall nonzero arg count with missing arg head",
+                    );
+                }
+            }
+
             if (n.Opcode == BcastOpDynDispatch) {
                 if (n.InA >= dynCalls.LiveCount) {
                     errs = BcstVerifyFail(
@@ -10643,7 +10808,12 @@ u32 BcstVerifyNodes(
                         "BcastOpDynDispatch tableId out of bounds",
                     );
                 } else if (dynTables.TryGetAt(n.InB, out var dt)) {
-                    if (dt.Valid != 1 || dt.ImplCount == 0 || n.InC >= dt.MethodCount) {
+                    if (
+                        dt.Valid != 1
+                        || dt.ImplCount == 0
+                        || dt.MethodCount == 0
+                        || n.InC >= dt.MethodCount
+                    ) {
                         errs = BcstVerifyFail(
                             diags,
                             text,
@@ -10658,25 +10828,144 @@ u32 BcstVerifyNodes(
         ni = AddU32(ni, 1);
     }
 
+    return errs;
+}
+
+u32 BcstVerifyRegionsAndFns(
+    in BcastNodes nodes,
+    in BcastFns fns,
+    in BcastRegions regions,
+    in BcastTypes types,
+    Text text,
+    Diagnostics diags,
+    u32 errsIn,
+) {
+    u32 errs = errsIn;
+    u32 nCount = nodes.LiveCount;
+    u32 rCount = regions.LiveCount;
+    using var nodeBits = BcstVerifyNodeBits.Init();
+    u32 wordCount = 0;
+    if (nCount > 0) {
+        wordCount = AddU32(SubU32(nCount, 1) / 64, 1);
+        if (wordCount > 16_384) {
+            errs = BcstVerifyFail(
+                diags,
+                text,
+                errs,
+                "BcastNodes exceeds verify occupancy capacity",
+            );
+
+            wordCount = 16_384;
+        }
+    }
+    u32 wi = 0;
+    while (wi < wordCount) {
+        var wid = nodeBits.Spawn();
+        if (nodeBits.TryGet(wid, out var nw)) {
+            nw.Bits = 0;
+        }
+        wi = AddU32(wi, 1);
+    }
+
     u32 ri = 0;
-    while (ri < regions.LiveCount) {
+    while (ri < rCount) {
         if (regions.TryGetAt(ri, out var r)) {
             if (r.OwnerFn >= fns.LiveCount) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastRegions OwnerFn out of bounds");
             }
-            if (r.ParentRegion != u32.MaxValue && r.ParentRegion >= regions.LiveCount) {
-                errs = BcstVerifyFail(diags, text, errs, "BcastRegions ParentRegion out of bounds");
+            if (r.ParentRegion != u32.MaxValue) {
+                if (r.ParentRegion >= rCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastRegions ParentRegion out of bounds",
+                    );
+                } else if (r.ParentRegion == ri) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastRegions self-parent cycle detected",
+                    );
+                } else {
+                    if (regions.TryGetAt(r.ParentRegion, out var par)) {
+                        if (par.OwnerFn != r.OwnerFn) {
+                            errs = BcstVerifyFail(
+                                diags,
+                                text,
+                                errs,
+                                "BcastRegions ParentRegion OwnerFn mismatch",
+                            );
+                        }
+                    }
+
+                    u32 curP = r.ParentRegion;
+                    u32 hops = 0;
+                    while (curP != u32.MaxValue && hops < BcstMaxDepth) {
+                        if (curP == ri) {
+                            errs = BcstVerifyFail(
+                                diags,
+                                text,
+                                errs,
+                                "BcastRegions ParentRegion cycle detected",
+                            );
+
+                            break;
+                        }
+                        if (curP >= rCount) {
+                            break;
+                        }
+                        if (!regions.TryGetAt(curP, out var anc)) {
+                            break;
+                        }
+                        curP = anc.ParentRegion;
+                        hops = AddU32(hops, 1);
+                    }
+                    if (curP != u32.MaxValue && hops >= BcstMaxDepth) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastRegions ParentRegion depth/cycle exceeded",
+                        );
+                    }
+                }
             }
-            if (
-                r.NodeFirst > nodes.LiveCount
-                || r.NodeCount > SubU32(nodes.LiveCount, r.NodeFirst)
-            ) {
+
+            if (r.ResultNode != u32.MaxValue && r.ResultNode >= nCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastRegions ResultNode out of bounds");
+            }
+            if (r.NodeFirst > nCount || r.NodeCount > SubU32(nCount, r.NodeFirst)) {
                 errs = BcstVerifyFail(
                     diags,
                     text,
                     errs,
                     "BcastRegions [NodeFirst..NodeFirst+NodeCount) out of bounds",
                 );
+            } else {
+                u32 k = 0;
+                while (k < r.NodeCount) {
+                    u32 nid = AddU32(r.NodeFirst, k);
+                    u32 wIdx = nid / 64;
+                    u64 mask = BcstBit64(nid);
+                    if (wIdx < nodeBits.LiveCount) {
+                        if (nodeBits.TryGetAt(wIdx, out var nb)) {
+                            if ((nb.Bits & mask) != 0) {
+                                errs = BcstVerifyFail(
+                                    diags,
+                                    text,
+                                    errs,
+                                    "BcastRegions node ranges overlap",
+                                );
+
+                                break;
+                            }
+                            nb.Bits = nb.Bits | mask;
+                        }
+                    }
+                    k = AddU32(k, 1);
+                }
             }
 
             if (r.Kind > 6 || r.Stratum > 3) {
@@ -10698,10 +10987,10 @@ u32 BcstVerifyNodes(
                 );
             }
 
-            if (f.BodyRegion >= regions.LiveCount) {
+            if (f.BodyRegion >= rCount) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastFns BodyRegion out of bounds");
             }
-            if (f.RootNode >= nodes.LiveCount) {
+            if (f.RootNode >= nCount) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastFns RootNode out of bounds");
             }
             u16 fRetTy = f.RetTypeId;
@@ -10715,6 +11004,25 @@ u32 BcstVerifyNodes(
         fi = AddU32(fi, 1);
     }
 
+    return errs;
+}
+
+u32 BcstVerifyDynAndAux(
+    in BcastNodes nodes,
+    in BcastFns fns,
+    in BcastRegions regions,
+    in BcastTypes types,
+    in BcastConsts consts,
+    in BcastArgs bArgs,
+    in BcastCols cols,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in BcastDynCalls dynCalls,
+    Text text,
+    Diagnostics diags,
+    u32 errsIn,
+) {
+    u32 errs = errsIn;
     u32 ti = 0;
     while (ti < types.LiveCount) {
         if (types.TryGetAt(ti, out var t)) {
@@ -10731,6 +11039,9 @@ u32 BcstVerifyNodes(
     u32 ki = 0;
     while (ki < consts.LiveCount) {
         if (consts.TryGetAt(ki, out var c)) {
+            if (c.Kind > BcastConstChar) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastConsts invalid Kind");
+            }
             u16 cTy = c.TypeId;
             if (types.LiveCount > 0 && cTy.ProvenTo<u32>() >= types.LiveCount) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastConsts TypeId out of bounds");
