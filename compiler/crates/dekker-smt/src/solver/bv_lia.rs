@@ -5283,25 +5283,83 @@ fn solve_lia_cdclt(
     vars.sort();
     vars.dedup();
 
+    let (answer, solved_model, rem_fuel) =
+        solve_lia_formula_cdclt(&raw_formula, &vars, max_decisions, deadline);
+    if answer != SmtAnswer::Sat {
+        return (answer, None);
+    }
+    let Some((ints, booleans)) = solved_model else {
+        return (SmtAnswer::Sat, None);
+    };
+    if !script.decls.is_empty() && rem_fuel == 0 {
+        return (SmtAnswer::Sat, None);
+    }
+    let mut model = BTreeMap::new();
+    for (name, sort) in &script.decls {
+        match sort {
+            Sort::Int => {
+                let v = ints.get(name).copied().unwrap_or(0);
+                model.insert(name.clone(), format_smt_int(v));
+            }
+            Sort::Bool => {
+                let bit = booleans.get(name).copied().unwrap_or(false);
+                model.insert(name.clone(), if bit { "true" } else { "false" }.into());
+            }
+            Sort::BitVec(_) => return (SmtAnswer::Unknown, None),
+        }
+    }
+    (SmtAnswer::Sat, Some(model))
+}
+
+#[allow(clippy::type_complexity)]
+fn solve_lia_formula_cdclt(
+    raw_formula: &LiaForm,
+    vars: &[String],
+    max_decisions: usize,
+    deadline: Option<Instant>,
+) -> (
+    SmtAnswer,
+    Option<(BTreeMap<String, i128>, BTreeMap<String, bool>)>,
+    usize,
+) {
+    let simplified = simplify_lia(raw_formula.clone());
+    let Some(expanded) = expand_lia_equalities(simplified) else {
+        return (SmtAnswer::Unknown, None, max_decisions);
+    };
+    let formula = simplify_lia(expanded);
+
+    let mut atom_map: BTreeMap<LiaAtomKey, usize> = BTreeMap::new();
+    let mut atoms: Vec<LiaAtom> = Vec::new();
+    collect_lia_atoms(&formula, &mut atom_map, &mut atoms);
+
+    let mut solver = super::cdcl::CnfSolver::new(atoms.len());
+    if encode_lia_formula(&formula, &atom_map, &mut solver).is_none() {
+        return (SmtAnswer::Unknown, None, max_decisions);
+    }
+
     let mut fuel = max_decisions;
     loop {
         if deadline.is_some_and(|dl| Instant::now() >= dl) {
-            return (SmtAnswer::Unknown, None);
+            return (SmtAnswer::Unknown, None, fuel);
         }
         if fuel == 0 {
-            return (SmtAnswer::Unknown, None);
+            return (SmtAnswer::Unknown, None, fuel);
         }
         let before = fuel;
         match solver.solve_with_deadline(&mut fuel, deadline) {
-            super::cdcl::Result::Unsat => return (SmtAnswer::Unsat, None),
-            super::cdcl::Result::Unknown => return (SmtAnswer::Unknown, None),
+            super::cdcl::Result::Unsat => return (SmtAnswer::Unsat, None, fuel),
+            super::cdcl::Result::Unknown => return (SmtAnswer::Unknown, None, fuel),
             super::cdcl::Result::Sat(assign) => {
                 if fuel == before {
                     fuel = fuel.saturating_sub(1);
                 }
+                let mut relevant = BTreeSet::new();
+                collect_relevant_lia_atoms(&formula, true, &atom_map, &assign, &mut relevant);
                 let mut constraints = Vec::new();
                 let mut lit_for_id: Vec<i32> = Vec::new();
-                for (i, atom) in atoms.iter().enumerate() {
+                let mut active_var_set: BTreeSet<String> = BTreeSet::new();
+                for &i in &relevant {
+                    let atom = &atoms[i];
                     let truth = assign.get(i).copied().unwrap_or(false);
                     let sat_lit = if truth {
                         (i as i32) + 1
@@ -5311,25 +5369,29 @@ fn solve_lia_cdclt(
                     if let LiaAtom::Le(lin) = atom {
                         let cid = constraints.len();
                         let Some(named) = le_atom_constraint(lin, truth, cid) else {
-                            return (SmtAnswer::Unknown, None);
+                            return (SmtAnswer::Unknown, None, fuel);
                         };
+                        for k in named.coeffs.keys() {
+                            active_var_set.insert(k.clone());
+                        }
                         constraints.push(named);
                         lit_for_id.push(sat_lit);
                     }
                 }
+                let active_vars: Vec<String> = active_var_set.into_iter().collect();
 
                 let theory_result = if constraints.is_empty() {
                     let mut zeros = BTreeMap::new();
-                    for v in &vars {
+                    for v in vars {
                         zeros.insert(v.clone(), 0);
                     }
                     LiaSolveResult::Sat(zeros)
                 } else {
                     if fuel == 0 {
-                        return (SmtAnswer::Unknown, None);
+                        return (SmtAnswer::Unknown, None, fuel);
                     }
                     let res = super::simplex::solve_lia_conjunction_with_deadline(
-                        &vars,
+                        &active_vars,
                         &constraints,
                         fuel,
                         deadline,
@@ -5339,7 +5401,10 @@ fn solve_lia_cdclt(
                 };
 
                 match theory_result {
-                    LiaSolveResult::Sat(ints) => {
+                    LiaSolveResult::Sat(mut ints) => {
+                        for v in vars {
+                            ints.entry(v.clone()).or_insert(0);
+                        }
                         let mut integers = BTreeMap::new();
                         for (name, value) in &ints {
                             integers.insert(name.clone(), Rat::int(*value));
@@ -5351,30 +5416,10 @@ fn solve_lia_cdclt(
                                     .insert(name.clone(), assign.get(i).copied().unwrap_or(false));
                             }
                         }
-                        if !eval_lia_form(&raw_formula, &integers, &booleans) {
-                            return (SmtAnswer::Unknown, None);
+                        if !eval_lia_form(raw_formula, &integers, &booleans) {
+                            return (SmtAnswer::Unknown, None, fuel);
                         }
-                        if !script.decls.is_empty() && fuel == 0 {
-                            return (SmtAnswer::Sat, None);
-                        }
-                        let mut model = BTreeMap::new();
-                        for (name, sort) in &script.decls {
-                            match sort {
-                                Sort::Int => {
-                                    let v = ints.get(name).copied().unwrap_or(0);
-                                    model.insert(name.clone(), format_smt_int(v));
-                                }
-                                Sort::Bool => {
-                                    let bit = booleans.get(name).copied().unwrap_or(false);
-                                    model.insert(
-                                        name.clone(),
-                                        if bit { "true" } else { "false" }.into(),
-                                    );
-                                }
-                                Sort::BitVec(_) => return (SmtAnswer::Unknown, None),
-                            }
-                        }
-                        return (SmtAnswer::Sat, Some(model));
+                        return (SmtAnswer::Sat, Some((ints, booleans)), fuel);
                     }
                     LiaSolveResult::Unsat(core) => {
                         let conflict_clause: Vec<i32> =
@@ -5395,10 +5440,10 @@ fn solve_lia_cdclt(
                                 block
                             };
                         if !solver.add_clause(conflict_clause) {
-                            return (SmtAnswer::Unknown, None);
+                            return (SmtAnswer::Unknown, None, fuel);
                         }
                     }
-                    LiaSolveResult::Unknown => return (SmtAnswer::Unknown, None),
+                    LiaSolveResult::Unknown => return (SmtAnswer::Unknown, None, fuel),
                 }
             }
         }
@@ -5424,6 +5469,81 @@ fn expand_lia_equalities(form: LiaForm) -> Option<LiaForm> {
         ),
         other => other,
     })
+}
+
+fn eval_lia_skel(form: &LiaForm, atom_map: &BTreeMap<LiaAtomKey, usize>, assign: &[bool]) -> bool {
+    match form {
+        LiaForm::True => true,
+        LiaForm::False => false,
+        LiaForm::AtomLe(_) | LiaForm::BoolVar(_) => atom_key(form)
+            .and_then(|(k, _)| atom_map.get(&k).copied())
+            .and_then(|idx| assign.get(idx).copied())
+            .unwrap_or(false),
+        LiaForm::AtomEq(_) => false,
+        LiaForm::Not(x) => !eval_lia_skel(x, atom_map, assign),
+        LiaForm::And(xs) => xs.iter().all(|x| eval_lia_skel(x, atom_map, assign)),
+        LiaForm::Or(xs) => xs.iter().any(|x| eval_lia_skel(x, atom_map, assign)),
+    }
+}
+
+fn lia_theory_atom_weight(form: &LiaForm) -> usize {
+    match form {
+        LiaForm::True | LiaForm::False | LiaForm::BoolVar(_) => 0,
+        LiaForm::AtomLe(_) | LiaForm::AtomEq(_) => 1,
+        LiaForm::Not(x) => lia_theory_atom_weight(x),
+        LiaForm::And(xs) | LiaForm::Or(xs) => xs.iter().map(lia_theory_atom_weight).sum(),
+    }
+}
+
+/// DPLL(T) relevancy filter: collects only those `LiaAtom::Le` atoms needed to
+/// justify the propositional assignment `assign` on `form`, avoiding dead
+/// implications whose guards are already falsified by Boolean variables.
+fn collect_relevant_lia_atoms(
+    form: &LiaForm,
+    want_true: bool,
+    atom_map: &BTreeMap<LiaAtomKey, usize>,
+    assign: &[bool],
+    out: &mut BTreeSet<usize>,
+) {
+    match (form, want_true) {
+        (LiaForm::True | LiaForm::False | LiaForm::BoolVar(_) | LiaForm::AtomEq(_), _) => {}
+        (LiaForm::AtomLe(_), _) => {
+            if let Some((k, _)) = atom_key(form) {
+                if let Some(&idx) = atom_map.get(&k) {
+                    out.insert(idx);
+                }
+            }
+        }
+        (LiaForm::Not(x), val) => collect_relevant_lia_atoms(x, !val, atom_map, assign, out),
+        (LiaForm::And(xs), true) => {
+            for x in xs {
+                collect_relevant_lia_atoms(x, true, atom_map, assign, out);
+            }
+        }
+        (LiaForm::Or(xs), false) => {
+            for x in xs {
+                collect_relevant_lia_atoms(x, false, atom_map, assign, out);
+            }
+        }
+        (LiaForm::Or(xs), true) => {
+            let best = xs
+                .iter()
+                .filter(|x| eval_lia_skel(x, atom_map, assign))
+                .min_by_key(|x| lia_theory_atom_weight(x));
+            if let Some(chosen) = best {
+                collect_relevant_lia_atoms(chosen, true, atom_map, assign, out);
+            }
+        }
+        (LiaForm::And(xs), false) => {
+            let best = xs
+                .iter()
+                .filter(|x| !eval_lia_skel(x, atom_map, assign))
+                .min_by_key(|x| lia_theory_atom_weight(x));
+            if let Some(chosen) = best {
+                collect_relevant_lia_atoms(chosen, false, atom_map, assign, out);
+            }
+        }
+    }
 }
 
 fn collect_lia_atoms(
