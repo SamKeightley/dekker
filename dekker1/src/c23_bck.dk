@@ -5330,6 +5330,386 @@ void C23bEmitResultDef(in C23bTypes types, in Text text, u32 resTyId, Arena outB
 }
 
 void C23bEmitColumnarDef(in C23bTypes types, in Text text, u32 colTyId, Arena outBuf) {
+    u32 elemTy = C23bTypeInner(types, colTyId);
+    u32 cap = C23bTypeCap(types, colTyId);
+    if (cap == 0) {
+        cap = 1;
+    }
+    using var cName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, colTyId, cName);
+    str cC = cName.AsStr();
+
+    using var eName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, elemTy, eName);
+    str eC = eName.AsStr();
+
+    using var sName = Arena.Scratch(256);
+    C23hPushStr(sName, "DkBckSlice_");
+    C23bEmitTypeMangle(types, text, elemTy, sName);
+    str sC = sName.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, " {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, eC);
+    C23hPushStr(outBuf, " items[");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "];");
+    C23hEmitLn(outBuf, "    size_t len;");
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, ";");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, "_new(void) {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, " c; memset(&c, 0, sizeof(c)); return c;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void ");
+    C23hPushStr(outBuf, cC);
+    C23hPushStr(outBuf, "_push(");
+    C23hPushStr(outBuf, cC);
+    C23hPushStr(outBuf, " *c, ");
+    C23hPushStr(outBuf, eC);
+    C23hEmitLn(outBuf, " item) {");
+    C23hPushStr(outBuf, "    dk_assert(c != NULL && c->len < ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u, \"");
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, ".push capacity exceeded\");");
+    C23hEmitLn(outBuf, "    c->items[c->len] = item; c->len += 1u;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, sC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, cC);
+    C23hPushStr(outBuf, "_as_slice(const ");
+    C23hPushStr(outBuf, cC);
+    C23hEmitLn(outBuf, " *c) {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, sC);
+    C23hEmitLn(
+        outBuf,
+        " s; s.data = (c != NULL && c->len > 0u) ? c->items : NULL; s.len = c != NULL ? c->len : 0u; return s;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitTopologyDef(in Text text, TextId elemName, u32 capIn, Arena outBuf) {
+    u32 cap = capIn;
+    if (cap == 0) {
+        cap = 1;
+    }
+    using var elPartBuf = Arena.Scratch(256);
+    C23bSanitizeIdentPart(text.Get(elemName), elPartBuf);
+    str elPart = elPartBuf.AsStr();
+
+    using var tNameBuf = Arena.Scratch(256);
+    C23hPushStr(tNameBuf, "DkTopology_");
+    C23hPushStr(tNameBuf, elPart);
+    C23hPushByte(tNameBuf, 95);
+    C23hPushU64(tNameBuf, cap.ProvenTo<u64>());
+    str tC = tNameBuf.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, " {");
+    C23hPushStr(outBuf, "    bck_");
+    C23hPushStr(outBuf, elPart);
+    C23hPushStr(outBuf, " slots[");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "];");
+    C23hPushStr(outBuf, "    uint32_t gens[");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "];");
+    C23hPushStr(outBuf, "    bool alive[");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "];");
+    C23hEmitLn(outBuf, "    uint32_t count;");
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, ";");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void ");
+    C23hPushStr(outBuf, tC);
+    C23hPushStr(outBuf, "_init(");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, " *pool) {");
+    C23hEmitLn(outBuf, "    if (pool == NULL) { return; }");
+    C23hEmitLn(outBuf, "    memset(pool, 0, sizeof(*pool));");
+    C23hPushStr(outBuf, "    for (uint32_t i = 0u; i < ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "u; ++i) { pool->gens[i] = 1u; }");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkLink ");
+    C23hPushStr(outBuf, tC);
+    C23hPushStr(outBuf, "_mint(");
+    C23hPushStr(outBuf, tC);
+    C23hPushStr(outBuf, " *pool, bck_");
+    C23hPushStr(outBuf, elPart);
+    C23hEmitLn(outBuf, " val) {");
+    C23hEmitLn(outBuf, "    dk_assert(pool != NULL, \"topology.mint null pool\");");
+    C23hPushStr(outBuf, "    for (uint32_t i = 0u; i < ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "u; ++i) {");
+    C23hEmitLn(outBuf, "        if (!pool->alive[i] && pool->gens[i] < UINT32_MAX) {");
+    C23hEmitLn(outBuf, "            if (pool->gens[i] == 0u) { pool->gens[i] = 1u; }");
+    C23hEmitLn(
+        outBuf,
+        "            pool->slots[i] = val; pool->alive[i] = true; pool->count += 1u;",
+    );
+
+    C23hEmitLn(outBuf, "            return dk_bck_link_make(i, pool->gens[i]);");
+    C23hEmitLn(outBuf, "        }");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    dk_bck_trap(\"E_POOL_EXHAUSTED\");");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void ");
+    C23hPushStr(outBuf, tC);
+    C23hPushStr(outBuf, "_destroy(");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, " *pool, DkLink link) {");
+    C23hPushStr(outBuf, "    dk_assert(pool != NULL && link.slot < ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(
+        outBuf,
+        "u && pool->alive[link.slot] && link.gen != 0u && link.gen < UINT32_MAX && pool->gens[link.slot] == link.gen, \"E_STALE_LINK: destroy\");",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    pool->alive[link.slot] = false; if (pool->count > 0u) { pool->count -= 1u; } if (pool->gens[link.slot] < UINT32_MAX) { pool->gens[link.slot] += 1u; }",
+    );
+
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkOpt_");
+    C23hPushStr(outBuf, elPart);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, tC);
+    C23hPushStr(outBuf, "_get(const ");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, " *pool, DkLink link) {");
+    C23hPushStr(outBuf, "    if (pool != NULL && link.slot < ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(
+        outBuf,
+        "u && pool->alive[link.slot] && link.gen != 0u && link.gen < UINT32_MAX && pool->gens[link.slot] == link.gen) {",
+    );
+
+    C23hPushStr(outBuf, "        return DkOpt_");
+    C23hPushStr(outBuf, elPart);
+    C23hEmitLn(outBuf, "_some(pool->slots[link.slot]);");
+    C23hEmitLn(outBuf, "    }");
+    C23hPushStr(outBuf, "    return DkOpt_");
+    C23hPushStr(outBuf, elPart);
+    C23hEmitLn(outBuf, "_none();");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bck_");
+    C23hPushStr(outBuf, elPart);
+    C23hPushStr(outBuf, " *");
+    C23hPushStr(outBuf, tC);
+    C23hPushStr(outBuf, "_deref_ptr(");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, " *pool, DkLink link) {");
+    C23hPushStr(outBuf, "    dk_assert(pool != NULL && link.slot < ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(
+        outBuf,
+        "u && pool->alive[link.slot] && link.gen != 0u && link.gen < UINT32_MAX && pool->gens[link.slot] == link.gen, \"E_STALE_LINK: deref\");",
+    );
+
+    C23hEmitLn(outBuf, "    return &pool->slots[link.slot];");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline const bck_");
+    C23hPushStr(outBuf, elPart);
+    C23hPushStr(outBuf, " *");
+    C23hPushStr(outBuf, tC);
+    C23hPushStr(outBuf, "_deref_const(const ");
+    C23hPushStr(outBuf, tC);
+    C23hEmitLn(outBuf, " *pool, DkLink link) {");
+    C23hPushStr(outBuf, "    dk_assert(pool != NULL && link.slot < ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(
+        outBuf,
+        "u && pool->alive[link.slot] && link.gen != 0u && link.gen < UINT32_MAX && pool->gens[link.slot] == link.gen, \"E_STALE_LINK: deref\");",
+    );
+
+    C23hEmitLn(outBuf, "    return &pool->slots[link.slot];");
+    C23hEmitLn(outBuf, "}");
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitSpscRingDef(in C23bTypes types, in Text text, u32 ringTyId, Arena outBuf) {
+    u32 elemTy = C23bTypeInner(types, ringTyId);
+    u32 cap = C23bTypeCap(types, ringTyId);
+    if (cap == 0) {
+        cap = 1;
+    }
+    using var rName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, ringTyId, rName);
+    str rC = rName.AsStr();
+
+    using var eName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, elemTy, eName);
+    str eC = eName.AsStr();
+
+    using var oName = Arena.Scratch(256);
+    C23hPushStr(oName, "DkOpt_");
+    C23bEmitTypeMangle(types, text, elemTy, oName);
+    str oC = oName.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, " {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, eC);
+    C23hPushStr(outBuf, " buf[");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "];");
+    C23hEmitLn(outBuf, "    size_t head;");
+    C23hEmitLn(outBuf, "    size_t tail;");
+    C23hEmitLn(outBuf, "    size_t count;");
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, ";");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool ");
+    C23hPushStr(outBuf, rC);
+    C23hPushStr(outBuf, "_try_push(");
+    C23hPushStr(outBuf, rC);
+    C23hPushStr(outBuf, " *r, ");
+    C23hPushStr(outBuf, eC);
+    C23hEmitLn(outBuf, " val) {");
+    C23hPushStr(outBuf, "    if (r == NULL || r->count >= ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "u) { return false; }");
+    C23hPushStr(outBuf, "    r->buf[r->tail] = val; r->tail = (r->tail + 1u) % ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "u; r->count += 1u; return true;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void ");
+    C23hPushStr(outBuf, rC);
+    C23hPushStr(outBuf, "_push_drop_oldest(");
+    C23hPushStr(outBuf, rC);
+    C23hPushStr(outBuf, " *r, ");
+    C23hPushStr(outBuf, eC);
+    C23hEmitLn(outBuf, " val) {");
+    C23hEmitLn(outBuf, "    if (r == NULL) { return; }");
+    C23hPushStr(outBuf, "    if (r->count >= ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u) { r->head = (r->head + 1u) % ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "u; r->count -= 1u; }");
+    C23hPushStr(outBuf, "    r->buf[r->tail] = val; r->tail = (r->tail + 1u) % ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hEmitLn(outBuf, "u; r->count += 1u;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, oC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, rC);
+    C23hPushStr(outBuf, "_pop(");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, " *r) {");
+    C23hPushStr(outBuf, "    if (r == NULL || r->count == 0u) { return ");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, "_none(); }");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, eC);
+    C23hPushStr(outBuf, " v = r->buf[r->head]; r->head = (r->head + 1u) % ");
+    C23hPushU64(outBuf, cap.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u; r->count -= 1u; return ");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, "_some(v);");
+    C23hEmitLn(outBuf, "}");
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitCompositeDepTy(
+    in C23bTypes types,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    C23bComposites comps,
+    in Text text,
+    u32 depTyId,
+    u32 depth,
+    Arena outBuf,
+) {
+    if (depth >= 24) {
+        return;
+    }
+    if (!types.TryGetAt(depTyId, out var t)) {
+        return;
+    }
+    u32 cKind = 0;
+    if (t.Kind == 9) {
+        cKind = 1;
+    } else if (t.Kind == 10) {
+        cKind = 2;
+    } else if (t.Kind == 13 && C23bTypeKind(types, t.InnerTy) != 3) {
+        cKind = 4;
+    } else if (t.Kind == 14) {
+        cKind = 5;
+    } else if (t.Kind == 15) {
+        cKind = 6;
+    } else if (t.Kind == 16) {
+        cKind = 7;
+    } else if (t.Kind == 17) {
+        cKind = 8;
+    }
+    if (cKind == 0) {
+        return;
+    }
+    u32 idx = C23bFindComposite(comps, cKind, depTyId, t.Name, t.Cap);
+    if (idx != u32.MaxValue) {
+        C23bEmitCompositeTopo(
+            types,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
