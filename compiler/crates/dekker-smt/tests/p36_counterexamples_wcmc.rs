@@ -350,3 +350,337 @@ i32 DivSigned(i32 a, i32 b) { return a / b; }
     assert!(!d.has_errors(), "{}", d.to_human("z3_repro.dk"));
 }
 
+#[test]
+fn wcmc_max_memory_bytes_proves_bounded_resizable_and_dag_scratch_and_refutes_overflow() {
+    // Bounded `[Resizable(256)]` starts at 64 slots (`656` B) but has WCMC bound at 256 slots:
+    //   256 * 8 (col) + 256 * 2 (gen) + ceil(256 / 64) * 16 (live/retired) = 2048 + 512 + 64 = 2624 B.
+    // Call DAG:
+    //   Main (scratch 1024) -> if (c) { BranchA (scratch 2048) } else { BranchB (scratch 4096) }
+    //   Total flat scratch = 7168 B, but peak call-DAG scratch = 1024 + 4096 = 5120 B!
+    // Stack: Main (64+32+4+16-aligned = 112) + BranchB (64+32=96) = 208 B (let's read exact from report).
+    let src_pass = r#"
+[ModulePolicy(MaxMemoryBytes = 16384)]
+namespace Wcmc.BoundedPass;
+
+[Resizable(256)]
+region Items[64] {
+    u64 Value;
+}
+
+void BranchA() {
+    using var s = Arena.Scratch(2048);
+}
+
+void BranchB() {
+    using var s = Arena.Scratch(4096);
+}
+
+void Main(bool c) {
+    using var outer = Arena.Scratch(1024);
+    if (c) {
+        BranchA();
+    } else {
+        BranchB();
+    }
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src_pass);
+    let budget = compute_memory_budget(&module, &dir);
+    assert_eq!(budget.max_memory_limit, Some(16_384));
+    assert!(budget.unbounded_resizable_regions.is_empty());
+    assert_eq!(budget.total_scratch_arena_bytes, 7_168);
+    assert_eq!(budget.peak_scratch_arena_bytes, 5_120);
+
+    let report = verify_module(&module, &dir, SolverBackend::Builtin);
+    let mem_ob = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(mem_ob.status, ProofStatus::Proven, "{mem_ob:?}");
+    assert!(mem_ob.smt2_script.contains("(set-logic QF_LIA)"));
+    assert!(mem_ob
+        .smt2_script
+        .contains("(declare-const peak_stack Int)"));
+    assert!(mem_ob
+        .smt2_script
+        .contains("(declare-const region_bytes Int)"));
+    assert!(mem_ob
+        .smt2_script
+        .contains("(assert (= region_bytes 2624))"));
+    assert!(mem_ob
+        .smt2_script
+        .contains("(assert (= peak_scratch 5120))"));
+    assert!(mem_ob.smt2_script.contains("(assert (= max_mem 16384))"));
+
+    // Now set `MaxMemoryBytes = 6500`: would pass if using initial capacity 64 (656 + 5120 + ~192 = 5968),
+    // but MUST FAIL under WCMC using bounded `resizable_max_capacity = 256` (2624 + 5120 + stack > 6500)!
+    let src_fail = src_pass.replace("MaxMemoryBytes = 16384", "MaxMemoryBytes = 6500");
+    let (fail_mod, fail_dir) = parse_and_lower_dk(&src_fail);
+    let fail_report = verify_module(&fail_mod, &fail_dir, SolverBackend::Builtin);
+    let fail_ob = fail_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(fail_ob.status, ProofStatus::Failed);
+    let cex = fail_ob
+        .counterexample
+        .as_deref()
+        .expect("expected byte breakdown counterexample");
+    assert!(
+        cex.contains("stack=")
+            && cex.contains("regions=2624")
+            && cex.contains("overlay_saved=0")
+            && cex.contains("scratch=5120")
+            && cex.contains("channels=0")
+            && cex.contains("> MaxMemoryBytes=6500"),
+        "expected full component breakdown, got:\n{cex}"
+    );
+
+    // Dev mode downgrades `Failed` to `CheckedTrap`.
+    let dev_report = verify_module_with_mode(
+        &fail_mod,
+        &fail_dir,
+        SolverBackend::Builtin,
+        VerifyMode::Dev,
+    );
+    let dev_ob = dev_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(dev_ob.status, ProofStatus::CheckedTrap);
+}
+
+#[test]
+fn wcmc_max_memory_bytes_fails_closed_on_recursion_and_unbounded_resizable() {
+    // 1. Recursion -> fail closed!
+    let rec_src = r#"
+[ModulePolicy(MaxMemoryBytes = 1048576)]
+namespace Wcmc.Recursive;
+
+void Spin(u64 n) {
+    if (n > 0) {
+        Spin(n - 1);
+    }
+}
+"#;
+    let (rec_mod, rec_dir) = parse_and_lower_dk(rec_src);
+    let rec_report = verify_module(&rec_mod, &rec_dir, SolverBackend::Builtin);
+    let rec_ob = rec_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(rec_ob.status, ProofStatus::Failed);
+    assert!(rec_ob.smt2_script.contains("(set-logic QF_LIA)"));
+    assert!(rec_ob
+        .smt2_script
+        .contains("(declare-const unbounded_memory Bool)"));
+    assert!(rec_ob.smt2_script.contains("(assert unbounded_memory)"));
+    assert!(
+        rec_ob.description.contains("Spin")
+            && rec_ob
+                .counterexample
+                .as_deref()
+                .is_some_and(|c| c.contains("Spin")),
+        "expected recursive function `Spin` named in diagnostic: {rec_ob:?}"
+    );
+
+    // 2. Unbounded `[Resizable]` region (missing Max capacity) -> fail closed!
+    let unb_src = r#"
+[ModulePolicy(MaxMemoryBytes = 1048576)]
+namespace Wcmc.UnboundedResizable;
+
+[Resizable]
+region Growable[64] {
+    u64 Payload;
+}
+
+void Main() {}
+"#;
+    let (unb_mod, unb_dir) = parse_and_lower_dk(unb_src);
+    let unb_budget = compute_memory_budget(&unb_mod, &unb_dir);
+    assert_eq!(unb_budget.unbounded_resizable_regions, vec!["Growable"]);
+
+    let unb_report = verify_module(&unb_mod, &unb_dir, SolverBackend::Builtin);
+    let unb_ob = unb_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(unb_ob.status, ProofStatus::Failed);
+    assert!(unb_ob
+        .smt2_script
+        .contains("(declare-const unbounded_memory Bool)"));
+    assert!(unb_ob.smt2_script.contains("(assert unbounded_memory)"));
+    assert!(
+        unb_ob.description.contains("Growable")
+            && unb_ob
+                .counterexample
+                .as_deref()
+                .is_some_and(|c| c.contains("Growable")),
+        "expected unbounded region `Growable` named in diagnostic: {unb_ob:?}"
+    );
+}
+
+#[test]
+fn max_stack_and_max_memory_emit_qf_lia_and_solve_via_builtin_and_z3_double() {
+    let src = r#"
+[ModulePolicy(MaxStackBytes = 256, MaxMemoryBytes = 32768)]
+namespace Budget.Z3Double;
+
+region Jobs[64] {
+    u64 Cost;
+}
+
+void Leaf(u64 x) {
+    u64 tmp = x;
+}
+
+void Root(u64 x) {
+    using var ch = Channel<OwnedId<Jobs>, 64>.Init();
+    Leaf(x);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let budget = compute_memory_budget(&module, &dir);
+    assert_eq!(budget.total_channel_vm_bytes, 12_288);
+
+    // 1. Builtin solver proves both `stack_budget` and `memory_budget` with genuine QF_LIA scripts.
+    // Note: Root frame = align(64 + 8 + 320, 16) = 400 bytes > 256 -> stack_budget fails, memory_budget proves.
+    let builtin_report = verify_module(&module, &dir, SolverBackend::Builtin);
+    let stack_ob = builtin_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "stack_budget")
+        .expect("expected stack_budget");
+    assert_eq!(stack_ob.status, ProofStatus::Failed);
+    assert!(stack_ob.smt2_script.contains("(set-logic QF_LIA)"));
+    assert!(stack_ob.smt2_script.contains("(declare-const frame_0 Int)"));
+    assert!(stack_ob.smt2_script.contains("(declare-const frame_1 Int)"));
+    assert!(stack_ob
+        .smt2_script
+        .contains("(assert (> (+ frame_0 frame_1) max_stack))"));
+
+    let mem_ob = builtin_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget");
+    assert_eq!(mem_ob.status, ProofStatus::Proven);
+    assert!(mem_ob.smt2_script.contains("(set-logic QF_LIA)"));
+    assert!(mem_ob
+        .smt2_script
+        .contains("(assert (= channel_bytes 12288))"));
+
+    // 2. External Z3 test double receives the QF_LIA scripts and decides them deterministically.
+    let src_fit = src.replace("MaxStackBytes = 256", "MaxStackBytes = 1024");
+    let (fit_mod, fit_dir) = parse_and_lower_dk(&src_fit);
+    let seen_scripts: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_clone = Rc::clone(&seen_scripts);
+    let z3_unsat_double = move |script: &str| -> Option<(bool, Option<String>)> {
+        seen_clone.borrow_mut().push(script.to_string());
+        Some((true, None))
+    };
+    let z3_report = verify_module_with_external_solver(
+        &fit_mod,
+        &fit_dir,
+        SolverBackend::Z3,
+        VerifyMode::Release,
+        Some(&z3_unsat_double),
+    );
+    let z3_stack = z3_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "stack_budget")
+        .unwrap();
+    let z3_mem = z3_report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(z3_stack.status, ProofStatus::Proven);
+    assert_eq!(z3_stack.solver, "z3_smtlib2");
+    assert_eq!(z3_mem.status, ProofStatus::Proven);
+    assert_eq!(z3_mem.solver, "z3_smtlib2");
+    let recorded = seen_scripts.borrow();
+    assert!(
+        recorded
+            .iter()
+            .any(|s| s.contains("MaxStackBytes") && s.contains("(set-logic QF_LIA)")),
+        "external Z3 double should receive stack_budget QF_LIA script"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|s| s.contains("MaxMemoryBytes") && s.contains("(set-logic QF_LIA)")),
+        "external Z3 double should receive memory_budget QF_LIA script"
+    );
+
+    // 3. External Z3 test double returning `sat` fails both obligations and preserves breakdown.
+    let z3_sat_double = |_script: &str| -> Option<(bool, Option<String>)> {
+        Some((
+            false,
+            Some("(model (define-fun max_mem () Int 10))".to_string()),
+        ))
+    };
+    let z3_fail = verify_module_with_external_solver(
+        &fit_mod,
+        &fit_dir,
+        SolverBackend::Z3,
+        VerifyMode::Release,
+        Some(&z3_sat_double),
+    );
+    assert_eq!(
+        z3_fail
+            .obligations
+            .iter()
+            .find(|o| o.kind == "stack_budget")
+            .unwrap()
+            .status,
+        ProofStatus::Failed
+    );
+    let z3_fail_mem = z3_fail
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(z3_fail_mem.status, ProofStatus::Failed);
+    assert!(z3_fail_mem
+        .counterexample
+        .as_deref()
+        .is_some_and(|c| c.contains("MaxMemoryBytes=32768")));
+}
+
+#[test]
+fn clean_bck_fixed_slabs_spsc_ring_and_max_scratch_are_accounted_in_budget() {
+    let src = r#"@profile(systems)
+module budget.bck_slabs exports [Node, run]
+
+schema Node {
+    id : u64
+    weight : u32
+}
+
+@max_scratch 512
+fn run() {
+    var col : Columnar[u64, 32] := columnar_fixed()
+    var ring : SpscRing[u32, 16] := spsc_new()
+    var nodes : topology[Node, 8] @G := topology_new()
+    return
+}
+"#;
+    let (module, dir) = parse_and_lower_bck(src);
+    let rep = compute_memory_budget(&module, &dir);
+    // Columnar[u64, 32]: align(32*8 + 8, 8) = 264 B
+    // topology[Node, 8]: Node = align(8 + 4, 8) = 16 B -> align(8*(16 + 5) + 4, 8) = align(172, 8) = 176 B
+    // Total bck slab bytes = 264 + 176 = 440 B
+    assert_eq!(rep.total_region_bytes, 440);
+    // SpscRing[u32, 16]: align(16*4 + 24, 8) = 88 B
+    assert_eq!(rep.total_channel_vm_bytes, 88);
+    // `@max_scratch 512`
+    assert_eq!(rep.peak_scratch_arena_bytes, 512);
+}
+
