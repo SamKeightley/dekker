@@ -8,6 +8,12 @@
 namespace Dekker1.C23;
 
 using Dekker1.Ast;
+using Dekker1.C23Bck;
+using Dekker1.C23Clib;
+using Dekker1.C23Helpers;
+using Dekker1.C23Mem;
+using Dekker1.C23Par;
+using Dekker1.DirEffects;
 using Dekker1.Token;
 
 // Local variable / cursor / RAII tracking table for C23 emission
@@ -22,6 +28,141 @@ region EmitVars[1_024] {
     TextId SlotVar;
     u32 Depth;
     u32 Active;
+}
+
+// ============================================================================
+// Full Stage 1 Tier-2 C23 Orchestrator Domain Tables (globally unique `C23f*`)
+// VarKind:
+//   1=Scalar/Value, 2=RegionOwned, 3=RegionPtr, 4=TextOwned, 5=TextPtr,
+//   6=ArenaOwned, 7=ArenaPtr, 8=Cursor, 9=RefScalarPtr, 10=ChunkPoolOwned,
+//   11=ChunkPoolPtr, 12=ChunkRange, 13=SliceBuilderOwned, 14=SliceBuilderPtr,
+//   15=ChannelOwned, 16=ChannelPtr, 17=Span, 18=RoSpan, 19=ClosureFn, 20=OwnedRegionVal
+// ============================================================================
+[Static]
+region C23fVars[2_048] {
+    TextId Name;
+    u32 Kind;
+    TextId DkType;
+    u32 TypeSlot;
+    TextId RegionName;
+    TextId RegionVar;
+    u32 RegionIsPtr;
+    u32 IsConst;
+    u32 NeedsFree;
+    TextId SlotVar;
+    u32 OrigDeclSlot;
+    u32 MonoIdx;
+    u32 Depth;
+    u32 Active;
+}
+
+[Static]
+region C23fDefers[512] {
+    u32 BodyFirst;
+    u32 Depth;
+    u32 Active;
+}
+
+[Static]
+region C23fLoops[128] {
+    u32 LoopDepth;
+    u32 Active;
+}
+
+[Static]
+region C23fSnapshots[128] {
+    TextId RegionVar;
+    TextId SnapVar;
+    u32 Depth;
+    u32 Active;
+}
+
+// TempKind: 0=Value, 1=Span, 2=RoSpan, 3=Closure, 4=OptId, 5=EphemArena
+[Static]
+region C23fHoisted[4_096] {
+    u32 ExprSlot;
+    TextId TempName;
+    TextId DkType;
+    u32 TypeSlot;
+    u32 TempKind;
+    TextId RegionName;
+    u32 Active;
+}
+
+[Static]
+region C23fTypeEnv[64] {
+    TextId ParamName;
+    TextId ArgVal;
+    u32 IsConst;
+    u32 Active;
+}
+
+[Static]
+region C23fState[64] {
+    u32 TmpSeq;
+    u32 RetTypeSlot;
+    TextId RetType;
+    TextId RetErrType;
+    u32 ProveElide;
+    u32 LibraryMode;
+    u32 HasMain;
+    u32 InStreamWrite;
+    u32 InClosure;
+    TextId NsSym;
+    u32 HoistDepth;
+    u32 ClosureDepth;
+    u32 DeferRunning;
+}
+
+[Static]
+region C23fCaps[256] {
+    TextId VarName;
+    u32 VarKind;
+    TextId DkType;
+    u32 TypeSlot;
+    TextId RegionName;
+    TextId SlotVar;
+    u32 OrigDeclSlot;
+    u32 MonoIdx;
+    u32 IsAlreadyPtr;
+    u32 IsConst;
+    u32 Active;
+}
+
+[Static]
+region C23fFnSigs[256] {
+    TextId StructName;
+    TextId RetCType;
+    u32 ParamCount;
+    TextId ParamC0;
+    TextId ParamC1;
+    TextId ParamC2;
+    TextId ParamC3;
+}
+
+struct C23fExprInfo {
+    TextId DkType;
+    TextId ErrType;
+    u32 TypeSlot;
+    TextId RegionName;
+    TextId RegionVar;
+    u32 OrigDeclSlot;
+    u32 MonoIdx;
+    u32 Kind;
+}
+
+struct C23fTypeArgs4 {
+    u32 Count;
+    TextId Arg0;
+    TextId Arg1;
+    TextId Arg2;
+    TextId Arg3;
+}
+
+struct C23fIntWidth {
+    u32 Bits;
+    u32 IsSigned;
+    u32 IsFloat;
 }
 
 void EmitLn(Arena outBuf, str line) {
