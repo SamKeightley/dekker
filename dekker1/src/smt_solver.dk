@@ -17871,6 +17871,42 @@ SmtcSolveRes SsolSolveBv(
 // Returns bitmask: bit 0 = saw Int hint, bit 1 = saw BV hint
 u32 SsolScanSexpTheoryHint(in SsolSexps sexps, in Text text, u32 startIdx, u32 endIdx) {
     u32 mask = 0;
+    u32 i = startIdx;
+    while (i < endIdx) {
+        TextId aSym = SsolSexpAtom(sexps, i);
+        if (aSym != 0) {
+            str s = text.Get(aSym);
+            u32 len = StrLen(s);
+            if (len > 0) {
+                u8 b0 = StrByteAt(s, 0);
+                if (
+                    b0 == 35
+                    || SmtcStrStartsWith(s, "bv")
+                    || StrEq(s, "concat")
+                    || StrEq(s, "extract")
+                ) {
+                    mask = mask | 2;
+                } else if (
+                    (b0 >= 48 && b0 <= 57)
+                    || StrEq(s, "+")
+                    || StrEq(s, "-")
+                    || StrEq(s, "*")
+                    || StrEq(s, "<")
+                    || StrEq(s, "<=")
+                    || StrEq(s, ">")
+                    || StrEq(s, ">=")
+                ) {
+                    mask = mask | 1;
+                } else if (StrEq(s, "div") || StrEq(s, "mod") || StrEq(s, "abs")) {
+                    mask = mask | 1;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return mask;
+}
+
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
@@ -17878,14 +17914,98 @@ pub SmtcSolveRes SsolSolveSmt2(
     Text text,
     SmtcModel modelOut,
 ) {
-    u32 keepLen = smt2Len;
-    if (keepLen > smt2Buf.UsedBytes && maxDecisions == 0 && modelOut.LiveCount == 0) {
-        TextId keepSym = text.Intern("");
-        if (keepSym == 0) {
+    // Deterministic fuel cap: 0 immediately returns FuelExhausted (3)
+    if (maxDecisions == 0) {
+        return SmtcSolveRes { Answer = 3, ModelStart = 0, ModelCount = 0 };
+    }
+    using var sexps = SsolSexps.Init();
+    if (!SsolParseSexpBuf(smt2Buf, smt2Len, text, sexps)) {
+        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    }
+    using var decls = SsolDecls.Init();
+    using var funParams = SsolFunParams.Init();
+    using var asserts = SsolAsserts.Init();
+    SsolScriptMeta meta = SsolParseCommands(sexps, text, decls, funParams, asserts);
+    if (meta.Valid == 0 || meta.SawCheckSat == 0) {
+        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    }
+
+    // Dispatch by explicit logic or inferred sorts/operators (strictly fail-closed)
+    if (meta.LogicKind == 1) {
+        if (meta.HasBv != 0 || meta.HasInt != 0 || meta.HasUf != 0) {
             return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
         }
+        return SsolSolveBool(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
     }
-    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    if (meta.LogicKind == 2) {
+        if (meta.HasBv != 0 || meta.HasInt != 0) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        if (meta.HasUf == 0) {
+            return SsolSolveBool(
+                sexps,
+                decls,
+                funParams,
+                asserts,
+                meta,
+                maxDecisions,
+                text,
+                modelOut,
+            );
+        }
+
+        return SsolSolveUf(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+    if (meta.LogicKind == 3) {
+        if (meta.HasBv != 0 || meta.HasUf != 0) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        return SsolSolveLia(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+    if (meta.LogicKind == 4) {
+        if (meta.HasInt != 0 || meta.HasUf != 0) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        return SsolSolveBv(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+
+    // ALL or omitted set-logic: infer theory cleanly, fail-closed on mixed theories
+    if (meta.HasBv != 0 && meta.HasInt != 0) {
+        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    }
+    if (meta.HasUf != 0 && (meta.HasBv != 0 || meta.HasInt != 0)) {
+        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    }
+    if (meta.HasBv != 0) {
+        return SsolSolveBv(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+    if (meta.HasInt != 0) {
+        return SsolSolveLia(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+    if (meta.HasUf != 0) {
+        return SsolSolveUf(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+
+    // No non-Bool declarations: inspect assertion tokens for closed Int/BV expressions
+    u32 hint = SsolScanSexpTheoryHint(sexps, text, 0, sexps.LiveCount);
+    if ((hint & 2) != 0 && (hint & 1) == 0) {
+        return SsolSolveBv(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+    if ((hint & 1) != 0 && (hint & 2) == 0) {
+        return SsolSolveLia(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+    if ((hint & 2) != 0) {
+        return SsolSolveBv(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+    }
+    return SsolSolveBool(sexps, decls, funParams, asserts, meta, maxDecisions, text, modelOut);
+}
+
+TextId SsolFmtFuelExhaustedMsg(u32 maxSolverMs, Text text) {
+    using var msgBuf = Arena.Scratch(1.KB);
+    SmtcPushStr(msgBuf, "solver fuel exhausted (MaxSolverMs = ");
+    SmtcPushU64(msgBuf, maxSolverMs.ClampTo<u64>());
+    SmtcPushByte(msgBuf, 41);
+    return text.Intern(msgBuf.AsStr());
 }
 
 pub u32 SsolCheckVc(
@@ -17913,39 +18033,52 @@ pub u32 SsolCheckVc(
     using var hashHex = Arena.Scratch(1.KB);
     DmtaSha256Arena(smt2Buf, smt2Buf.UsedBytes, hash32);
     DmtaHexDigest(hash32, hashHex);
-    SmtcSolveRes sr = SsolSolveSmt2(
-        smt2Buf,
-        smt2Buf.UsedBytes,
-        opts.MaxDecisions,
-        text,
-        scratchModel,
-    );
+
+    u32 effMaxDec = opts.MaxDecisions;
+    if (opts.HasMaxSolverMs == 1 && opts.MaxSolverMs == 0) {
+        effMaxDec = 0;
+    }
+    SmtcSolveRes sr = SsolSolveSmt2(smt2Buf, smt2Buf.UsedBytes, effMaxDec, text, scratchModel);
 
     u32 status = 2;
     TextId cexSym = text.Intern(fallbackCex);
     if (sr.Answer == 0) {
         status = 0;
         cexSym = 0;
+    } else if (sr.Answer == 3) {
+        cexSym = SsolFmtFuelExhaustedMsg(opts.MaxSolverMs, text);
+        if (opts.Mode == 1 && devTrappable == 1) {
+            status = 1;
+        } else {
+            status = 2;
+        }
+    } else if (sr.Answer == 1) {
+        if (opts.Mode == 1 && devTrappable == 1) {
+            status = 1;
+        } else {
+            status = 2;
+        }
+        if (sr.ModelCount > 0) {
+            using var cexBuf = Arena.Scratch(4.KB);
+            SmtcFormatCounterexample(
+                decls,
+                params,
+                members,
+                typeNodes,
+                fnDeclSlot,
+                descStr,
+                scratchModel,
+                sr.ModelStart,
+                sr.ModelCount,
+                opts.SyntaxKind,
+                text,
+                cexBuf,
+            );
+
+            cexSym = text.Intern(cexBuf.AsStr());
+        }
     } else if (opts.Mode == 1 && devTrappable == 1) {
         status = 1;
-    } else if (sr.Answer == 1 && sr.ModelCount > 0) {
-        using var cexBuf = Arena.Scratch(4.KB);
-        SmtcFormatCounterexample(
-            decls,
-            params,
-            members,
-            typeNodes,
-            fnDeclSlot,
-            descStr,
-            scratchModel,
-            sr.ModelStart,
-            sr.ModelCount,
-            opts.SyntaxKind,
-            text,
-            cexBuf,
-        );
-
-        cexSym = text.Intern(cexBuf.AsStr());
     }
     return SmtcAddObligation(
         obs,
@@ -17980,19 +18113,20 @@ pub u32 SsolCheckSatNonVacuous(
     using var hashHex = Arena.Scratch(1.KB);
     DmtaSha256Arena(smt2Buf, smt2Buf.UsedBytes, hash32);
     DmtaHexDigest(hash32, hashHex);
-    SmtcSolveRes sr = SsolSolveSmt2(
-        smt2Buf,
-        smt2Buf.UsedBytes,
-        opts.MaxDecisions,
-        text,
-        scratchModel,
-    );
+
+    u32 effMaxDec = opts.MaxDecisions;
+    if (opts.HasMaxSolverMs == 1 && opts.MaxSolverMs == 0) {
+        effMaxDec = 0;
+    }
+    SmtcSolveRes sr = SsolSolveSmt2(smt2Buf, smt2Buf.UsedBytes, effMaxDec, text, scratchModel);
 
     u32 status = 2;
     TextId cexSym = text.Intern("vacuous or unproven satisfiability obligation");
     if (sr.Answer == 1) {
         status = 0;
         cexSym = 0;
+    } else if (sr.Answer == 3) {
+        cexSym = SsolFmtFuelExhaustedMsg(opts.MaxSolverMs, text);
     }
     return SmtcAddObligation(
         obs,
