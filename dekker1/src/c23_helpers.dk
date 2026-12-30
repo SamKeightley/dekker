@@ -92,6 +92,27 @@ pub region C23hSizeClass[1_024] {
     TextId CanonicalCName;
 }
 
+// Comptime evaluation result returned by C23hTryEvalIntExpr (Kind: 0=none, 1=int, 2=bool, 3=char, 4=str)
+pub struct C23hEvalRes {
+    u32 Valid;
+    u32 Kind;
+    i64 IntVal;
+    u32 BoolVal;
+}
+
+struct C23hIntParse {
+    u32 Valid;
+    u32 OverflowU64;
+    u64 Mag;
+}
+
+struct C23hHeaderFlags {
+    u32 NeedPar;
+    u32 NeedInterned;
+    u32 NeedCompress;
+    u32 NeedSilicon;
+}
+
 pub void C23hInitOpts(
     C23hOpts opts,
     u32 libraryMode,
@@ -121,15 +142,90 @@ pub void C23hInitOpts(
     }
 }
 
+// ============================================================================
+// 1. Safe Arena Appends & Text Helpers
+// ============================================================================
+pub void C23hPushByte(Arena outBuf, u8 b) {
+    u32 cap = outBuf.CapacityBytes;
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (outBuf.UsedBytes < limit) {
+        outBuf.AppendByte(b);
+    }
+}
+
+pub void C23hPushStr(Arena outBuf, str s) {
+    u32 cap = outBuf.CapacityBytes;
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (outBuf.UsedBytes >= limit) {
+        return;
+    }
+    u32 rem = SubU32(limit, outBuf.UsedBytes);
+    u32 sLen = StrLen(s);
+    if (sLen <= rem) {
+        outBuf.AppendStr(s);
+        return;
+    }
+    u32 i = 0;
+    while (i < rem) {
+        outBuf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hPushSlice(Arena outBuf, str s, u32 startIdx, u32 endIdx) {
+    u32 sLen = StrLen(s);
+    u32 stop = endIdx;
+    if (stop > sLen) {
+        stop = sLen;
+    }
+    u32 i = startIdx;
+    while (i < stop) {
+        C23hPushByte(outBuf, StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hPushU64(Arena outBuf, u64 val) {
+    u32 cap = outBuf.CapacityBytes;
+    if (cap <= 22) {
+        return;
+    }
+    u32 limit = SubU32(cap, 22);
+    if (outBuf.UsedBytes < limit) {
+        outBuf.AppendU64(val);
+    }
+}
+
+pub void C23hPushI64(Arena outBuf, i64 val) {
+    i64 minI64 = -9223372036854775807 - 1;
+    if (val == minI64) {
+        C23hPushStr(outBuf, "(-9223372036854775807LL - 1LL)");
+        return;
+    }
+    if (val < 0) {
+        C23hPushByte(outBuf, 45);
+        i64 posVal = 0 - val;
+        C23hPushU64(outBuf, posVal.ProvenTo<u64>());
+        return;
+    }
+    C23hPushU64(outBuf, val.ProvenTo<u64>());
+}
+
 pub void C23hEmitLn(Arena outBuf, str line) {
-    outBuf.AppendStr(line);
-    outBuf.AppendByte(10);
+    C23hPushStr(outBuf, line);
+    C23hPushByte(outBuf, 10);
 }
 
 pub void C23hEmitIndent(Arena outBuf, u32 level) {
     u32 i = 0;
     while (i < level) {
-        outBuf.AppendStr("    ");
+        C23hPushStr(outBuf, "    ");
         i = AddU32(i, 1);
     }
 }
