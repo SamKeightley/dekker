@@ -16351,6 +16351,386 @@ SsolBvVal SsolBvEvalTerm(
         u32 fBody = u32.MaxValue;
         if (decls.TryGetAt(fnDecl, out var fd)) {
             fk = fd.Kind;
+            frk = fd.RetSortKind;
+            fps = fd.ParamStart;
+            fpc = fd.ParamCount;
+            fBody = fd.BodySexp;
+        }
+        if (fk == 2 && frk == 2 && fpc > 0 && AddU32(fpc, 1) == listLen) {
+            u32 callEnv = u32.MaxValue;
+            u32 pi = 0;
+            while (pi < fpc) {
+                TextId pn = 0;
+                u32 pk = 99;
+                if (funParams.TryGetAt(AddU32(fps, pi), out var fp)) {
+                    pn = fp.ParamName;
+                    pk = fp.SortKind;
+                }
+                u32 aExpr = SsolSexpChildAt(sexps, sexpIdx, AddU32(pi, 1));
+                if (pk == 2) {
+                    SsolBvVal av = SsolBvEvalTerm(
+                        sexps,
+                        decls,
+                        funParams,
+                        declStart,
+                        text,
+                        bvVars,
+                        bvBools,
+                        evLoc,
+                        scopeBase,
+                        locLen,
+                        curDepth,
+                        aExpr,
+                        AddU32(recDepth, 1),
+                    );
+
+                    if (av.Valid == 0) {
+                        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+                    }
+                    callEnv = SsolBvEvalBind(evLoc, callEnv, pn, 1, av.Width, av.Lo, av.Hi);
+                    if (callEnv == 4_294_967_294) {
+                        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+                    }
+                } else if (pk == 0) {
+                    u32 ab = SsolBvEvalBool(
+                        sexps,
+                        decls,
+                        funParams,
+                        declStart,
+                        text,
+                        bvVars,
+                        bvBools,
+                        evLoc,
+                        scopeBase,
+                        locLen,
+                        curDepth,
+                        aExpr,
+                        AddU32(recDepth, 1),
+                    );
+
+                    if (ab == 2) {
+                        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+                    }
+                    callEnv = SsolBvEvalBind(evLoc, callEnv, pn, 0, 0, ab.ClampTo<u64>(), 0);
+                    if (callEnv == 4_294_967_294) {
+                        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+                    }
+                } else {
+                    return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+                }
+                pi = AddU32(pi, 1);
+            }
+            return SsolBvEvalTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                evLoc,
+                0,
+                callEnv,
+                0,
+                fBody,
+                AddU32(recDepth, 1),
+            );
+        }
+    }
+
+    if (StrEq(op, "bvnot") && listLen == 2) {
+        SsolBvVal a = SsolBvEvalTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        if (a.Valid == 0) {
+            return a;
+        }
+        return SsolBvValMask(a.Width, a.Hi ^ u64.MaxValue, a.Lo ^ u64.MaxValue);
+    }
+    if (StrEq(op, "bvneg") && listLen == 2) {
+        SsolBvVal a = SsolBvEvalTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        if (a.Valid == 0) {
+            return a;
+        }
+        return SsolBvValNeg(a);
+    }
+    if (StrEq(op, "ite") && listLen == 4) {
+        u32 c = SsolBvEvalBool(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        if (c == 2) {
+            return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+        }
+        if (c == 1) {
+            return SsolBvEvalTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                evLoc,
+                scopeBase,
+                locLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, 2),
+                AddU32(recDepth, 1),
+            );
+        }
+
+        return SsolBvEvalTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 3),
+            AddU32(recDepth, 1),
+        );
+    }
+
+    if (StrEq(op, "concat") && listLen >= 3) {
+        SsolBvVal acc = SsolBvEvalTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        u32 i = 2;
+        while (i < listLen && acc.Valid == 1) {
+            SsolBvVal rhs = SsolBvEvalTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                evLoc,
+                scopeBase,
+                locLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            if (rhs.Valid == 0) {
+                return rhs;
+            }
+            u32 nw = AddU32(acc.Width, rhs.Width);
+            SsolBvVal hiSh = SsolBvValShlU(SsolBvValMask(nw, acc.Hi, acc.Lo), rhs.Width);
+            acc = SsolBvValMask(nw, hiSh.Hi | rhs.Hi, hiSh.Lo | rhs.Lo);
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+
+    if (listLen >= 3) {
+        SsolBvVal acc = SsolBvEvalTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        if (acc.Valid == 0) {
+            return acc;
+        }
+        if (
+            StrEq(op, "bvand")
+            || StrEq(op, "bvor")
+            || StrEq(op, "bvxor")
+            || StrEq(op, "bvadd")
+            || StrEq(op, "bvmul")
+        ) {
+            u32 i = 2;
+            while (i < listLen) {
+                SsolBvVal rhs = SsolBvEvalTerm(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    bvVars,
+                    bvBools,
+                    evLoc,
+                    scopeBase,
+                    locLen,
+                    curDepth,
+                    SsolSexpChildAt(sexps, sexpIdx, i),
+                    AddU32(recDepth, 1),
+                );
+
+                if (rhs.Valid == 0 || rhs.Width != acc.Width) {
+                    return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+                }
+                if (StrEq(op, "bvand")) {
+                    acc = SsolBvValMask(acc.Width, acc.Hi & rhs.Hi, acc.Lo & rhs.Lo);
+                } else if (StrEq(op, "bvor")) {
+                    acc = SsolBvValMask(acc.Width, acc.Hi | rhs.Hi, acc.Lo | rhs.Lo);
+                } else if (StrEq(op, "bvxor")) {
+                    acc = SsolBvValMask(acc.Width, acc.Hi ^ rhs.Hi, acc.Lo ^ rhs.Lo);
+                } else if (StrEq(op, "bvadd")) {
+                    acc = SsolBvValAdd(acc, rhs);
+                } else {
+                    acc = SsolBvValMul(acc, rhs);
+                }
+                i = AddU32(i, 1);
+            }
+            return acc;
+        }
+        if (listLen == 3) {
+            SsolBvVal b = SsolBvEvalTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                evLoc,
+                scopeBase,
+                locLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, 2),
+                AddU32(recDepth, 1),
+            );
+
+            if (b.Valid == 0 || b.Width != acc.Width) {
+                return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+            }
+            if (StrEq(op, "bvsub")) {
+                return SsolBvValSub(acc, b);
+            }
+            if (StrEq(op, "bvnand")) {
+                return SsolBvValMask(
+                    acc.Width,
+                    (acc.Hi & b.Hi) ^ u64.MaxValue,
+                    (acc.Lo & b.Lo) ^ u64.MaxValue,
+                );
+            }
+
+            if (StrEq(op, "bvnor")) {
+                return SsolBvValMask(
+                    acc.Width,
+                    (acc.Hi | b.Hi) ^ u64.MaxValue,
+                    (acc.Lo | b.Lo) ^ u64.MaxValue,
+                );
+            }
+
+            if (StrEq(op, "bvxnor")) {
+                return SsolBvValMask(
+                    acc.Width,
+                    (acc.Hi ^ b.Hi) ^ u64.MaxValue,
+                    (acc.Lo ^ b.Lo) ^ u64.MaxValue,
+                );
+            }
+
+            if (StrEq(op, "bvcomp")) {
+                if (acc.Hi == b.Hi && acc.Lo == b.Lo) {
+                    return SsolBvValMask(1, 0, 1);
+                }
+                return SsolBvValMask(1, 0, 0);
+            }
+            if (StrEq(op, "bvshl")) {
+                u32 sh = acc.Width;
+                if (b.Hi == 0 && b.Lo < acc.Width.ClampTo<u64>()) {
+                    sh = b.Lo.ClampTo<u32>();
+                }
+                return SsolBvValShlU(acc, sh);
+            }
+            if (StrEq(op, "bvlshr")) {
+                u32 sh = acc.Width;
+                if (b.Hi == 0 && b.Lo < acc.Width.ClampTo<u64>()) {
+                    sh = b.Lo.ClampTo<u32>();
+                }
+                return SsolBvValLshrU(acc, sh);
+            }
+            if (StrEq(op, "bvashr")) {
+                u32 sh = acc.Width;
+                if (b.Hi == 0 && b.Lo < acc.Width.ClampTo<u64>()) {
+                    sh = b.Lo.ClampTo<u32>();
+                }
+                if (!SsolBvValSignBit(acc) || sh == 0) {
+                    return SsolBvValLshrU(acc, sh);
+                }
+                if (sh >= acc.Width) {
+                    return SsolBvValMask(acc.Width, u64.MaxValue, u64.MaxValue);
+                }
+                SsolBvVal lsh = SsolBvValLshrU(acc, sh);
+                SsolBvVal allOnes = SsolBvValMask(acc.Width, u64.MaxValue, u64.MaxValue);
+                SsolBvVal keepOnes = SsolBvValMask(
+                    SubU32(acc.Width, sh),
+                    u64.MaxValue,
+                    u64.MaxValue,
+                );
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
