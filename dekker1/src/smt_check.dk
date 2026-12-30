@@ -2731,6 +2731,386 @@ bool SchkCollectGuardedReturns(
                 return false;
             }
 
+            if (s.ElseFirst != u32.MaxValue) {
+                u32 elseStart = workConds.LiveCount;
+                u32 elseCount = 0;
+                k = 0;
+                while (k < liveCount) {
+                    if (workConds.TryGetAt(AddU32(liveStart, k), out var lc2)) {
+                        if (workConds.LiveCount >= 256) {
+                            return false;
+                        }
+                        var eid = workConds.Spawn();
+                        if (workConds.TryGet(eid, out var ec)) {
+                            ec.ExprIdx = lc2.ExprIdx;
+                            ec.Truth = lc2.Truth;
+                            elseCount = AddU32(elseCount, 1);
+                        }
+                    }
+                    k = AddU32(k, 1);
+                }
+                if (workConds.LiveCount >= 256) {
+                    return false;
+                }
+                var eCondId = workConds.Spawn();
+                if (workConds.TryGet(eCondId, out var eNew)) {
+                    eNew.ExprIdx = s.CondExpr;
+                    eNew.Truth = 0;
+                    elseCount = AddU32(elseCount, 1);
+                }
+                if (!SchkCollectGuardedReturns(
+                    stmts,
+                    arms,
+                    s.ElseFirst,
+                    workConds,
+                    elseStart,
+                    elseCount,
+                    outPaths,
+                    outConds,
+                    AddU32(depth, 1),
+                )) {
+                    return false;
+                }
+            }
+
+            bool thenRet = SchkBlockAlwaysReturns(stmts, arms, s.ThenFirst, 0);
+            bool elseRet = s.ElseFirst != u32.MaxValue && SchkBlockAlwaysReturns(stmts, arms, s.ElseFirst, 0);
+
+            if (thenRet && elseRet) {
+                return true;
+            }
+            if (thenRet || elseRet) {
+                // Re-copy live guards + dominating post-guard cleanly to end of workConds
+                u32 nextStart = workConds.LiveCount;
+                u32 nextCount = 0;
+                k = 0;
+                while (k < liveCount) {
+                    if (workConds.TryGetAt(AddU32(liveStart, k), out var lc3)) {
+                        if (workConds.LiveCount >= 256) {
+                            return false;
+                        }
+                        var nid = workConds.Spawn();
+                        if (workConds.TryGet(nid, out var nc)) {
+                            nc.ExprIdx = lc3.ExprIdx;
+                            nc.Truth = lc3.Truth;
+                            nextCount = AddU32(nextCount, 1);
+                        }
+                    }
+                    k = AddU32(k, 1);
+                }
+                if (workConds.LiveCount >= 256) {
+                    return false;
+                }
+                var postId = workConds.Spawn();
+                if (workConds.TryGet(postId, out var pc)) {
+                    pc.ExprIdx = s.CondExpr;
+                    if (thenRet) {
+                        pc.Truth = 0;
+                    } else {
+                        pc.Truth = 1;
+                    }
+                    nextCount = AddU32(nextCount, 1);
+                }
+                liveStart = nextStart;
+                liveCount = nextCount;
+            }
+        } else if (
+            s.Tag == StmtsTag.VarDecl
+            || s.Tag == StmtsTag.Assign
+            || s.Tag == StmtsTag.ExprStmt
+            || s.Tag == StmtsTag.BreakStmt
+            || s.Tag == StmtsTag.ContinueStmt
+            || s.Tag == StmtsTag.GhostBlock
+        ) {
+            if (
+                s.Tag == StmtsTag.GhostBlock
+                && SchkChainContainsReturn(stmts, arms, s.BodyFirst, 0)
+            ) {
+                return false;
+            }
+        } else if (SchkChainContainsReturn(stmts, arms, cur, 0)) {
+            return false;
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return true;
+}
+
+bool SchkGuardUpperBoundsVar(
+    u32 condExpr,
+    u32 truth,
+    TextId varSym,
+    SmtcI128 limitVal,
+    in Decls decls,
+    in Exprs exprs,
+    in Text text,
+) {
+    u32 cIdx = SchkUnwrapMoveExpr(exprs, condExpr);
+    if (!exprs.TryGetAt(cIdx, out var ce)) {
+        return false;
+    }
+    if (ce.Tag != ExprsTag.Binary) {
+        return false;
+    }
+    if (ce.OpKind == TokenKind.AndAnd && truth == 1) {
+        return SchkGuardUpperBoundsVar(ce.LhsExpr, 1, varSym, limitVal, decls, exprs, text) || SchkGuardUpperBoundsVar(ce.RhsExpr, 1, varSym, limitVal, decls, exprs, text);
+    }
+    u32 lIdx = SchkUnwrapMoveExpr(exprs, ce.LhsExpr);
+    u32 rIdx = SchkUnwrapMoveExpr(exprs, ce.RhsExpr);
+    bool lIsVar = false;
+    bool rIsVar = false;
+    if (exprs.TryGetAt(lIdx, out var le)) {
+        if (le.Tag == ExprsTag.Ident && le.Sym == varSym) {
+            lIsVar = true;
+        }
+    }
+    if (exprs.TryGetAt(rIdx, out var re)) {
+        if (re.Tag == ExprsTag.Ident && re.Sym == varSym) {
+            rIsVar = true;
+        }
+    }
+    SchkIntParse boundP = SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    TokenKind effOp = ce.OpKind;
+    if (lIsVar) {
+        boundP = SchkEvalConstIntExpr(decls, exprs, text, rIdx, 0);
+    } else if (rIsVar) {
+        boundP = SchkEvalConstIntExpr(decls, exprs, text, lIdx, 0);
+        if (effOp == TokenKind.LAngle) {
+            effOp = TokenKind.RAngle;
+        } else if (effOp == TokenKind.Le) {
+            effOp = TokenKind.Ge;
+        } else if (effOp == TokenKind.RAngle) {
+            effOp = TokenKind.LAngle;
+        } else if (effOp == TokenKind.Ge) {
+            effOp = TokenKind.Le;
+        }
+    } else {
+        return false;
+    }
+    if (boundP.Valid == 0) {
+        return false;
+    }
+
+    // Check if `(var effOp bound) == truth` implies `var <= limitVal`
+    if (truth == 1) {
+        if (effOp == TokenKind.Le || effOp == TokenKind.EqEq) {
+            return SmtcI128Cmp(boundP.Val, limitVal) <= 0;
+        }
+        if (effOp == TokenKind.LAngle) {
+            SmtcI128 hiB = SmtcI128Sub(boundP.Val, SmtcI128FromU64(1));
+            return SmtcI128Cmp(hiB, limitVal) <= 0;
+        }
+    } else {
+        if (effOp == TokenKind.RAngle) {
+            return SmtcI128Cmp(boundP.Val, limitVal) <= 0;
+        }
+        if (effOp == TokenKind.Ge) {
+            SmtcI128 hiB2 = SmtcI128Sub(boundP.Val, SmtcI128FromU64(1));
+            return SmtcI128Cmp(hiB2, limitVal) <= 0;
+        }
+    }
+    return false;
+}
+
+bool SchkIsSafeLiquidRetExpr(
+    u32 retExprIdx,
+    u32 condStart,
+    u32 condCount,
+    in SchkRetConds retConds,
+    u32 calleeSlot,
+    in Decls decls,
+    in Params params,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in Text text,
+) {
+    if (SchkEvalConstIntExpr(decls, exprs, text, retExprIdx, 0).Valid == 1) {
+        return true;
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, retExprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return false;
+    }
+    if (!decls.TryGetAt(calleeSlot, out var fd)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 pCur = fd.ParamFirst;
+        u32 pGuard = 0;
+        while (pCur != u32.MaxValue && pGuard < 64) {
+            if (params.TryGetAt(pCur, out var pr)) {
+                if (pr.Name == e.Sym && pr.ParamMode != 3) {
+                    return true;
+                }
+                pCur = pr.NextParam;
+                pGuard = AddU32(pGuard, 1);
+            } else {
+                break;
+            }
+        }
+        return false;
+    }
+
+    // Bounded unsigned increment: `param + delta` where `param` is upper-bounded below `MaxValue - delta`
+    if (e.Tag == ExprsTag.Binary && e.OpKind == TokenKind.Plus) {
+        TextId pSym = 0;
+        SchkIntParse deltaP = SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+        u32 lIdx = SchkUnwrapMoveExpr(exprs, e.LhsExpr);
+        u32 rIdx = SchkUnwrapMoveExpr(exprs, e.RhsExpr);
+        if (exprs.TryGetAt(lIdx, out var le)) {
+            if (le.Tag == ExprsTag.Ident) {
+                SchkIntParse rp = SchkEvalConstIntExpr(decls, exprs, text, rIdx, 0);
+                if (rp.Valid == 1) {
+                    pSym = le.Sym;
+                    deltaP = rp;
+                }
+            }
+        }
+        if (pSym == 0) {
+            if (exprs.TryGetAt(rIdx, out var re)) {
+                if (re.Tag == ExprsTag.Ident) {
+                    SchkIntParse lp = SchkEvalConstIntExpr(decls, exprs, text, lIdx, 0);
+                    if (lp.Valid == 1) {
+                        pSym = re.Sym;
+                        deltaP = lp;
+                    }
+                }
+            }
+        }
+        if (pSym == 0 || deltaP.Valid == 0 || deltaP.Val.Neg != 0) {
+            return false;
+        }
+        if (deltaP.Val.Hi == 0 && deltaP.Val.Lo == 0) {
+            return true;
+        }
+        u32 pCur = fd.ParamFirst;
+        u32 pGuard = 0;
+        while (pCur != u32.MaxValue && pGuard < 64) {
+            if (params.TryGetAt(pCur, out var pr)) {
+                if (pr.Name == pSym && pr.ParamMode != 3) {
+                    SchkTypeWrap ptw = SchkInspectTypeWrap(
+                        decls,
+                        typeNodes,
+                        text,
+                        pr.TypeName,
+                        pr.TypeSlot,
+                    );
+
+                    SmtcIntRange prng = SmtcIntTypeRange(text.Get(ptw.BaseName));
+                    if (prng.Valid == 1 && prng.IsSigned == 0) {
+                        if (SmtcI128Cmp(deltaP.Val, prng.Max) <= 0) {
+                            SmtcI128 lim = SmtcI128Sub(prng.Max, deltaP.Val);
+                            u32 ci = 0;
+                            while (ci < condCount) {
+                                if (retConds.TryGetAt(AddU32(condStart, ci), out var rc)) {
+                                    if (SchkGuardUpperBoundsVar(
+                                        rc.ExprIdx,
+                                        rc.Truth,
+                                        pSym,
+                                        lim,
+                                        decls,
+                                        exprs,
+                                        text,
+                                    )) {
+                                        return true;
+                                    }
+                                }
+                                ci = AddU32(ci, 1);
+                            }
+                            u32 ki = 0;
+                            while (ki < contracts.LiveCount) {
+                                if (contracts.TryGetAt(ki, out var ct)) {
+                                    if (
+                                        ct.OwnerKind == 0
+                                        && ct.OwnerSlot == calleeSlot
+                                        && ct.Kind == 0
+                                        && ct.ExprSlot != u32.MaxValue
+                                    ) {
+                                        if (SchkGuardUpperBoundsVar(
+                                            ct.ExprSlot,
+                                            1,
+                                            pSym,
+                                            lim,
+                                            decls,
+                                            exprs,
+                                            text,
+                                        )) {
+                                            return true;
+                                        }
+                                    }
+                                }
+                                ki = AddU32(ki, 1);
+                            }
+                        }
+                    }
+                    break;
+                }
+                pCur = pr.NextParam;
+                pGuard = AddU32(pGuard, 1);
+            } else {
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+void SchkAssumeCalleeReturnInfo(
+    TextId dstVarName,
+    u32 calleeSlot,
+    u32 argFirst,
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SchkVars vars,
+    SchkPremises prems,
+    SchkPremVars premVars,
+    SchkEmitTmp tmpState,
+    Text text,
+) {
+    if (calleeSlot == u32.MaxValue || dstVarName == 0) {
+        return;
+    }
+    if (!decls.TryGetAt(calleeSlot, out var callee)) {
+        return;
+    }
+    if (callee.Tag != DeclsTag.FnDecl) {
+        return;
+    }
+
+    using var argSubst = SchkSubst.Init();
+    using var argMentioned = SchkMentioned.Init();
+    using var emptySubst = SchkSubst.Init();
+    SchkAddMentionedFromVars(argMentioned, vars, dstVarName);
+
+    // Map each callee parameter to its lowered call argument (or a fresh uncaptured symbol)
+    u32 pCur = callee.ParamFirst;
+    u32 aCur = argFirst;
+    u32 pIdx = 0;
+    while (pCur != u32.MaxValue && pIdx < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        u32 argExpr = u32.MaxValue;
+        if (aCur != u32.MaxValue) {
+            if (args.TryGetAt(aCur, out var al)) {
+                argExpr = al.ExprSlot;
+                aCur = al.NextArg;
+            }
+        }
+        if (pr.ParamMode != 3) {
+            SchkTypeWrap ptw = SchkInspectTypeWrap(
+                decls,
+                typeNodes,
+                text,
+                pr.TypeName,
     if (
         decls.LiveCount == 0
         && members.LiveCount == 0
