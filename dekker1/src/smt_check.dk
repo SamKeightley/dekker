@@ -9116,6 +9116,386 @@ void SchkVerifySingleMigration(
 
                             bool fWiden = StrEq(text.Get(otw.BaseName), "f32") && StrEq(text.Get(ntw.BaseName), "f64") && otw.IsOpt == 0 && ntw.IsOpt == 0 && otw.IsRes == 0 && ntw.IsRes == 0;
 
+                            if (isIdent && (sameTy || fWiden)) {
+                                lossless = true;
+                            }
+                        }
+                    }
+                    using var nSmt = Arena.Scratch(2.KB);
+                    SmtcPushStr(
+                        nSmt,
+                        "; Dekker F17 Migration Lossless (non-int)\n(set-logic QF_BOOL)\n(declare-const lossless Bool)\n(assert (= lossless ",
+                    );
+
+                    if (lossless) {
+                        SmtcPushStr(nSmt, "true");
+                    } else {
+                        SmtcPushStr(nSmt, "false");
+                    }
+                    SmtcPushStr(nSmt, "))\n(assert (not lossless))\n(check-sat)\n");
+                    SsolCheckVc(
+                        nSmt,
+                        decls,
+                        emptyParams,
+                        members,
+                        typeNodes,
+                        migDeclIdx,
+                        subjectSym,
+                        "migrate_lossless",
+                        descB.AsStr(),
+                        xformExpr,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                        0,
+                        "non-integer migration clause is not provably lossless",
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+            }
+        } else if (cl.MemberFlags == 64) {
+            // `add Col = expr;`
+            TextId dstCol = cl.Name;
+            u32 addExpr = cl.ExprSlot;
+            u32 newM = SchkFindMemberInReg(decls, members, newRegDecl, dstCol, 0);
+            using var descB = Arena.Scratch(1.KB);
+            SmtcPushStr(descB, "`add ");
+            SmtcPushStr(descB, text.Get(dstCol));
+            SmtcPushStr(descB, "` fits in target column domain on `");
+            SmtcPushStr(descB, text.Get(toRegSym));
+            SmtcPushByte(descB, 46);
+            SmtcPushStr(descB, text.Get(dstCol));
+            SmtcPushByte(descB, 96);
+
+            if (newM == u32.MaxValue) {
+                using var mSmt = Arena.Scratch(2.KB);
+                SmtcPushStr(
+                    mSmt,
+                    "; Dekker F17 Migration Add: missing target col\n(set-logic QF_BOOL)\n(declare-const col_ok Bool)\n(assert (= col_ok false))\n(assert (not col_ok))\n(check-sat)\n",
+                );
+
+                SsolCheckVc(
+                    mSmt,
+                    decls,
+                    emptyParams,
+                    members,
+                    typeNodes,
+                    migDeclIdx,
+                    subjectSym,
+                    "migrate_add_range",
+                    descB.AsStr(),
+                    addExpr,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    "target column not found for `add` clause",
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                );
+            } else {
+                u32 pbAttr = AstFindMemberAttr(attrs, text, newM, "PackedBits");
+                bool isInvalidPb = false;
+                bool isNarrowPb = false;
+                TextId newBaseTy = 0;
+                if (members.TryGetAt(newM, out var nm)) {
+                    SchkTypeWrap ntw = SchkInspectTypeWrap(
+                        decls,
+                        typeNodes,
+                        text,
+                        nm.TypeName,
+                        nm.TypeSlot,
+                    );
+
+                    newBaseTy = ntw.BaseName;
+                    if (pbAttr != u32.MaxValue) {
+                        u64 pw = AstParseU64Lit(AstAttrRaw(attrs, text, pbAttr));
+                        SmtcIntRange natR = SmtcIntTypeRange(text.Get(newBaseTy));
+                        if (pw == 0 || pw > 64) {
+                            isInvalidPb = true;
+                        } else if (natR.Valid == 1 && pw < SchkU32ToU64(natR.Bits)) {
+                            isNarrowPb = true;
+                        }
+                    }
+                }
+                if (isInvalidPb) {
+                    using var badPbSmt = Arena.Scratch(2.KB);
+                    SmtcPushStr(
+                        badPbSmt,
+                        "; Dekker F17 Migration Add invalid PackedBits\n(set-logic QF_LIA)\n(assert true)\n(check-sat)\n",
+                    );
+
+                    SsolCheckVc(
+                        badPbSmt,
+                        decls,
+                        emptyParams,
+                        members,
+                        typeNodes,
+                        migDeclIdx,
+                        subjectSym,
+                        "packed_bits_range",
+                        descB.AsStr(),
+                        addExpr,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                        0,
+                        "invalid `[PackedBits]` width on added column",
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                } else {
+                    SchkBitRange newRng = SchkColEffectiveRange(
+                        decls,
+                        members,
+                        attrs,
+                        typeNodes,
+                        text,
+                        newM,
+                    );
+
+                    if (newRng.Valid == 1) {
+                        using var usedVars = SchkMentioned.Init();
+                        using var subChecks = SchkMigSubChecks.Init();
+                        SchkMigLowerRes lr = SchkLowerMigIntExpr(
+                            addExpr,
+                            oldRegDecl,
+                            fromRegSym,
+                            0,
+                            newBaseTy,
+                            decls,
+                            members,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            text,
+                            usedVars,
+                            subChecks,
+                            0,
+                        );
+
+                        SchkCollectMigPremiseVars(migPrems, migPremVars, usedVars);
+                        SchkEmitMigSubChecks(
+                            migDeclIdx,
+                            subjectSym,
+                            oldRegDecl,
+                            subChecks,
+                            usedVars,
+                            migPrems,
+                            decls,
+                            emptyParams,
+                            members,
+                            attrs,
+                            typeNodes,
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                        );
+
+                        using var smtBuf = Arena.Scratch(8.KB);
+                        SmtcPushStr(
+                            smtBuf,
+                            "; Dekker F17 Migration Add Range VC\n(set-logic QF_LIA)\n",
+                        );
+
+                        SchkEmitMigDeclsAndDomains(
+                            usedVars,
+                            oldRegDecl,
+                            decls,
+                            members,
+                            attrs,
+                            typeNodes,
+                            text,
+                            smtBuf,
+                        );
+
+                        SchkEmitMigPremises(migPrems, text, smtBuf);
+                        if (lr.Valid == 1) {
+                            SmtcPushStr(smtBuf, "(assert (or (< ");
+                            SmtcPushStr(smtBuf, text.Get(lr.SmtText));
+                            SmtcPushByte(smtBuf, 32);
+                            SmtcFmtSmtInt(newRng.Min, smtBuf);
+                            SmtcPushStr(smtBuf, ") (> ");
+                            SmtcPushStr(smtBuf, text.Get(lr.SmtText));
+                            SmtcPushByte(smtBuf, 32);
+                            SmtcFmtSmtInt(newRng.Max, smtBuf);
+                            SmtcPushStr(smtBuf, ")))\n");
+                        } else {
+                            SmtcPushStr(
+                                smtBuf,
+                                "(assert true) ; fail-closed: unlowerable add expr\n",
+                            );
+                        }
+
+                        SmtcPushStr(smtBuf, "(check-sat)\n");
+
+                        str kindStr = "migrate_add_range";
+                        if (isNarrowPb) {
+                            kindStr = "packed_bits_range";
+                        }
+                        SsolCheckVc(
+                            smtBuf,
+                            decls,
+                            emptyParams,
+                            members,
+                            typeNodes,
+                            migDeclIdx,
+                            subjectSym,
+                            kindStr,
+                            descB.AsStr(),
+                            addExpr,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            0,
+                            0,
+                            "cannot prove `add` initializer fits in target column range",
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                        );
+                    }
+                }
+            }
+        }
+
+        mCur = cl.NextMember;
+        mGuard = AddU32(mGuard, 1);
+    }
+
+    // 3. Verify `ensures(...)` conservation predicates (and fail closed on unrecognized contracts)
+    ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (ct.OwnerKind == 0 && ct.OwnerSlot == migDeclIdx && ct.Kind != 0) {
+                if (ct.Kind == 1 && ct.ExprSlot != u32.MaxValue) {
+                    SchkConservTarget cons = SchkParseMigConservation(
+                        ct.ExprSlot,
+                        fromRegSym,
+                        toRegSym,
+                        args,
+                        exprs,
+                        text,
+                    );
+
+                    if (cons.Valid == 1) {
+                        using var descB = Arena.Scratch(1.KB);
+                        SmtcPushStr(descB, "`");
+                        SmtcPushStr(descB, text.Get(toRegSym));
+                        SmtcPushStr(descB, ".Sum(");
+                        SmtcPushStr(descB, text.Get(cons.NewCol));
+                        SmtcPushStr(descB, ") == ");
+                        SmtcPushStr(descB, text.Get(fromRegSym));
+                        SmtcPushStr(descB, ".Sum(");
+                        SmtcPushStr(descB, text.Get(cons.OldCol));
+                        SmtcPushStr(descB, ")`");
+
+                        u32 oldM = SchkFindMemberInReg(decls, members, oldRegDecl, cons.OldCol, 0);
+                        u32 newM = SchkFindMemberInReg(decls, members, newRegDecl, cons.NewCol, 0);
+                        bool droppedOld = false;
+                        u32 prodCount = 0;
+                        u32 prodSlot = u32.MaxValue;
+                        u32 pmCur = memberFirst;
+                        u32 pmGuard = 0;
+                        while (pmCur != u32.MaxValue && pmGuard < 512) {
+                            if (!members.TryGetAt(pmCur, out var pm)) {
+                                break;
+                            }
+                            if (pm.MemberFlags == 16 && pm.Name == cons.OldCol) {
+                                droppedOld = true;
+                            }
+                            bool producesNew = (pm.MemberFlags == 8 && pm.Name == cons.NewCol) || (pm.MemberFlags == 32 && pm.ExtraSym == cons.NewCol) || (pm.MemberFlags == 64 && pm.Name == cons.NewCol) || (pm.MemberFlags == 128 && pm.ExtraSym == cons.NewCol);
+
+                            if (producesNew) {
+                                prodCount = AddU32(prodCount, 1);
+                                prodSlot = pmCur;
+                            }
+                            pmCur = pm.NextMember;
+                            pmGuard = AddU32(pmGuard, 1);
+                        }
+
+                        bool consReady = !droppedOld && prodCount == 1 && oldM != u32.MaxValue && newM != u32.MaxValue;
+
+                        SchkBitRange oldRng = SchkBitRange {
+                            Valid = 0,
+                            Width = 0,
+                            IsSigned = 0,
+                            Min = SmtcI128Zero(),
+                            Max = SmtcI128Zero(),
+                        };
+                        SchkBitRange newRng = oldRng;
+                        if (consReady) {
+                            oldRng = SchkColEffectiveRange(
+                                decls,
+                                members,
+                                attrs,
+                                typeNodes,
+                                text,
+                                oldM,
+                            );
+
+                            newRng = SchkColEffectiveRange(
+                                decls,
+                                members,
+                                attrs,
+                                typeNodes,
+                                text,
+                                newM,
+                            );
+                        }
+
+                        using var smtBuf = Arena.Scratch(8.KB);
+                        SmtcPushStr(
+                            smtBuf,
+                            "; Dekker F17 Migration Conservation VC\n(set-logic QF_LIA)\n",
+                        );
+
+                        if (consReady && oldRng.Valid == 1 && newRng.Valid == 1) {
+                            using var usedVars = SchkMentioned.Init();
+                            using var subChecks = SchkMigSubChecks.Init();
+                            SchkAddMentioned(usedVars, cons.OldCol, 0, 0, 0);
+                            using var oldVarBuf = Arena.Scratch(1.KB);
+                            SchkPushSmtVarName(oldVarBuf, text.Get(cons.OldCol));
+                            TextId oldVarSym = text.Intern(oldVarBuf.AsStr());
+                            TextId newRowSmt = 0;
+                            bool hasRowSmt = false;
+                            if (members.TryGetAt(prodSlot, out var prm)) {
+                                if (
+                                    (prm.MemberFlags == 8 || prm.MemberFlags == 32)
+                                    && prm.Name == cons.OldCol
+                                ) {
+                                    newRowSmt = oldVarSym;
+                                    hasRowSmt = true;
+                                } else if (prm.MemberFlags == 128 && prm.Name == cons.OldCol) {
+                                    TextId newBaseTy = 0;
+                                    if (members.TryGetAt(newM, out var nm3)) {
+                                        SchkTypeWrap ntw3 = SchkInspectTypeWrap(
+                                            decls,
+                                            typeNodes,
+                                            text,
+                                            nm3.TypeName,
+                                            nm3.TypeSlot,
+                                        );
+
+                                        newBaseTy = ntw3.BaseName;
+                                    }
+                                    SchkMigLowerRes lr = SchkLowerMigIntExpr(
+                                        prm.ExprSlot,
+                                        oldRegDecl,
+                                        fromRegSym,
+                                        cons.OldCol,
+                                        newBaseTy,
+                                        decls,
+                                        members,
+                                        exprs,
     }
 }
 
