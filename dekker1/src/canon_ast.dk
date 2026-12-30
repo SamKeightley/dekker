@@ -3311,12 +3311,30 @@ u32 CastParseInterpStr(
             mark = scratch.Mark();
             continue;
         }
-        if (c == 125 && AddU32(pos, 1) < limit && srcBuf.ByteAt(AddU32(pos, 1)) == 125) {
-            scratch.AppendByte(125);
-            pos = AddU32(pos, 2);
-            continue;
+        if (c == 125) {
+            if (AddU32(pos, 1) < limit && srcBuf.ByteAt(AddU32(pos, 1)) == 125) {
+                if (
+                    SubU32(scratch.CapacityBytes, scratch.UsedBytes) <= 1
+                    || (mark != 0 && SubU32(scratch.UsedBytes, mark) >= 65_535)
+                ) {
+                    CastMarkFail(st);
+                    break;
+                }
+                scratch.AppendByte(125);
+                pos = AddU32(pos, 2);
+                continue;
+            }
+            CastMarkFail(st);
+            break;
         }
         if (c == 92 && AddU32(pos, 1) < limit) {
+            if (
+                SubU32(scratch.CapacityBytes, scratch.UsedBytes) <= 1
+                || (mark != 0 && SubU32(scratch.UsedBytes, mark) >= 65_535)
+            ) {
+                CastMarkFail(st);
+                break;
+            }
             pos = AddU32(pos, 1);
             u8 esc = srcBuf.ByteAt(pos);
             if (esc == 110) {
@@ -3335,22 +3353,35 @@ u32 CastParseInterpStr(
             pos = AddU32(pos, 1);
             continue;
         }
+        if (
+            SubU32(scratch.CapacityBytes, scratch.UsedBytes) <= 1
+            || (mark != 0 && SubU32(scratch.UsedBytes, mark) >= 65_535)
+        ) {
+            CastMarkFail(st);
+            break;
+        }
         scratch.AppendByte(c);
         pos = AddU32(pos, 1);
+    }
+    if (CastHasFailed(st)) {
+        scratch.Restore(mark);
+        return u32.MaxValue;
     }
     if (scratch.UsedBytes > mark) {
         var tailSym = CastInternMark(scratch, mark, text);
         u32 tp = CastAllocAux(st, eaux, 3, pos, pos);
-        if (tp != u32.MaxValue) {
-            if (eaux.TryGetAt(tp, out var tr)) {
-                tr.Flags = 0;
-                tr.Sym1 = tailSym;
-            }
-            if (head == u32.MaxValue) {
-                head = tp;
-            } else if (eaux.TryGetAt(tail, out var pt3)) {
-                pt3.NextAux = tp;
-            }
+        if (tp == u32.MaxValue) {
+            CastMarkFail(st);
+            return u32.MaxValue;
+        }
+        if (eaux.TryGetAt(tp, out var tr)) {
+            tr.Flags = 0;
+            tr.Sym1 = tailSym;
+        }
+        if (head == u32.MaxValue) {
+            head = tp;
+        } else if (eaux.TryGetAt(tail, out var pt3)) {
+            pt3.NextAux = tp;
         }
     } else {
         scratch.Restore(mark);
@@ -3365,7 +3396,7 @@ u32 CastParseInterpStr(
 u32 CastParseSwitchPattern(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -3433,7 +3464,7 @@ u32 CastParseSwitchPattern(
 u32 CastParseStructLitBody(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -3518,7 +3549,7 @@ u32 CastParseStructLitBody(
 u32 CastParseSwitchExpr(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -3629,7 +3660,7 @@ u32 CastParseSwitchExpr(
 u32 CastParseQueryExpr(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -3776,7 +3807,7 @@ u32 CastParseQueryExpr(
 u32 CastParseLambdaExpr(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -3887,7 +3918,7 @@ u32 CastParseLambdaExpr(
 u32 CastParsePrefix(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -4006,6 +4037,7 @@ u32 CastParsePrefix(
         u32 e4 = CastAllocExpr(st, exprs, 4, so, eo);
         if (exprs.TryGetAt(e4, out var r4)) {
             r4.Sym = csym;
+            r4.Op = CastDecodeCharLitByte(text.Get(csym));
         }
         return e4;
     }
@@ -4489,7 +4521,7 @@ u32 CastParsePrefix(
 u32 CastParseExpr(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -4813,7 +4845,7 @@ u32 CastParseExpr(
 u32 CastParseBlock(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -4866,7 +4898,7 @@ u32 CastParseBlock(
 u32 CastParseSimpleStmt(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -5058,7 +5090,7 @@ u32 CastParseSimpleStmt(
 u32 CastParseIfStmt(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -5163,7 +5195,7 @@ u32 CastParseIfStmt(
 u32 CastParseForeachStmt(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -5305,7 +5337,7 @@ u32 CastParseForeachStmt(
 u32 CastParseStmt(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -5996,7 +6028,7 @@ u32 CastParseStmt(
 u32 CastParseColumnDecl(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastAttrArgs aargs,
     CastTypes types,
@@ -6113,7 +6145,7 @@ u32 CastParseColumnDecl(
 u32 CastParseRegionMember(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastAttrs attrs,
     CastAttrArgs aargs,
@@ -6157,7 +6189,7 @@ u32 CastParseRegionMember(
 u32 CastParseFnDecl(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastTypes types,
     CastMeta meta,
@@ -6331,7 +6363,7 @@ u32 CastParseFnDecl(
 void CastParseTopDecl(
     CastState st,
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     Text text,
     CastAttrs attrs,
     CastAttrArgs aargs,
@@ -6808,12 +6840,12 @@ void CastParseTopDecl(
         if (CastEatKind(st, tokens, TokenKind.LBracket)) {
             var ck = CastPeekKind(st, tokens);
             if (ck == TokenKind.IntLit) {
-                u32 parsedCap = CastParseU32Lit(text.Get(CastPeekLex(st, tokens)));
+                var parsedCap = CastParseU32Lit(text.Get(CastPeekLex(st, tokens)));
                 CastAdvance(st);
-                if (parsedCap == u32.MaxValue || parsedCap == 0) {
+                if (!parsedCap.Ok || parsedCap.Val == 0) {
                     CastMarkFail(st);
                 } else {
-                    capVal = parsedCap;
+                    capVal = parsedCap.Val;
                 }
             } else if (CastIsIdent(st, tokens, text)) {
                 var cq = CastParseQualIdent(st, tokens, text, scratch);
@@ -7358,7 +7390,7 @@ void CastParseTopDecl(
 
 pub CastModule CastParseClassic(
     in Arena srcBuf,
-    in Tokens tokens,
+    Tokens tokens,
     u32 tokenCount,
     Text text,
     CastAttrs attrs,
@@ -7540,51 +7572,99 @@ pub u32 CastDeclStart(in CastAttrs attrs, u32 attrFirst, u32 fallbackStart) {
     return fallbackStart;
 }
 
-pub void CastEscapeStr(str s, Arena outBuf) {
-    u32 len = StrLen(s);
+bool CastTryAppendByte(Arena outBuf, u8 b) {
+    if (SubU32(outBuf.CapacityBytes, outBuf.UsedBytes) <= 1) {
+        return false;
+    }
+    outBuf.AppendByte(b);
+    return true;
+}
+
+bool CastTryAppendStr(Arena outBuf, str s) {
+    u32 need = StrLen(s);
+    if (SubU32(outBuf.CapacityBytes, outBuf.UsedBytes) <= need) {
+        return false;
+    }
+    outBuf.AppendStr(s);
+    return true;
+}
+
+void CastEscapeBuf(in Arena src, bool isInterp, Arena outBuf) {
+    u32 len = src.UsedBytes;
     u32 i = 0;
     while (i < len) {
-        u8 b = StrByteAt(s, i);
-        if (b == 34) {
-            outBuf.AppendStr("\\\"");
+        u8 b = src.ByteAt(i);
+        if (isInterp && b == 123) {
+            if (!CastTryAppendStr(outBuf, "{{")) {
+                return;
+            }
+        } else if (isInterp && b == 125) {
+            if (!CastTryAppendStr(outBuf, "}}")) {
+                return;
+            }
+        } else if (b == 34) {
+            if (!CastTryAppendStr(outBuf, "\\\"")) {
+                return;
+            }
         } else if (b == 92) {
-            outBuf.AppendStr("\\\\");
+            if (!CastTryAppendStr(outBuf, "\\\\")) {
+                return;
+            }
         } else if (b == 10) {
-            outBuf.AppendStr("\\n");
+            if (!CastTryAppendStr(outBuf, "\\n")) {
+                return;
+            }
         } else if (b == 13) {
-            outBuf.AppendStr("\\r");
+            if (!CastTryAppendStr(outBuf, "\\r")) {
+                return;
+            }
         } else if (b == 9) {
-            outBuf.AppendStr("\\t");
-        } else {
-            outBuf.AppendByte(b);
+            if (!CastTryAppendStr(outBuf, "\\t")) {
+                return;
+            }
+        } else if (!CastTryAppendByte(outBuf, b)) {
+            return;
         }
+
         i = AddU32(i, 1);
+    }
+}
+
+void CastEscapeLarge(str s, bool isInterp, Arena outBuf) {
+    using var tmp = Arena.Scratch(4.MB);
+    tmp.AppendStr(s);
+    CastEscapeBuf(tmp, isInterp, outBuf);
+}
+
+pub void CastEscapeStr(str s, Arena outBuf) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return;
+    }
+    if (len < 65_536) {
+        using var tmp = Arena.Scratch(64.KB);
+        tmp.AppendStr(s);
+        CastEscapeBuf(tmp, false, outBuf);
+        return;
+    }
+    if (len < 4_194_304) {
+        CastEscapeLarge(s, false, outBuf);
     }
 }
 
 pub void CastEscapeInterpStr(str s, Arena outBuf) {
     u32 len = StrLen(s);
-    u32 i = 0;
-    while (i < len) {
-        u8 b = StrByteAt(s, i);
-        if (b == 123) {
-            outBuf.AppendStr("{{");
-        } else if (b == 125) {
-            outBuf.AppendStr("}}");
-        } else if (b == 34) {
-            outBuf.AppendStr("\\\"");
-        } else if (b == 92) {
-            outBuf.AppendStr("\\\\");
-        } else if (b == 10) {
-            outBuf.AppendStr("\\n");
-        } else if (b == 13) {
-            outBuf.AppendStr("\\r");
-        } else if (b == 9) {
-            outBuf.AppendStr("\\t");
-        } else {
-            outBuf.AppendByte(b);
-        }
-        i = AddU32(i, 1);
+    if (len == 0) {
+        return;
+    }
+    if (len < 65_536) {
+        using var tmp = Arena.Scratch(64.KB);
+        tmp.AppendStr(s);
+        CastEscapeBuf(tmp, true, outBuf);
+        return;
+    }
+    if (len < 4_194_304) {
+        CastEscapeLarge(s, true, outBuf);
     }
 }
 
@@ -7681,7 +7761,7 @@ pub void CastFormatGenericParams(
     outBuf.AppendByte(62);
 }
 
-pub void CastFormatLatticeSpec(
+pub bool CastFormatLatticeSpec(
     in CastAttrArgs aargs,
     in Text text,
     TextId latKind,
@@ -7690,30 +7770,48 @@ pub void CastFormatLatticeSpec(
     bool canonArgs,
     Arena outBuf,
 ) {
-    outBuf.AppendStr("lattice(");
-    outBuf.AppendStr(text.Get(latKind));
+    if (!CastTryAppendStr(outBuf, "lattice(")) {
+        return false;
+    }
+    if (!CastTryAppendStr(outBuf, text.Get(latKind))) {
+        return false;
+    }
     u32 cur = argsFirst;
     while (cur != u32.MaxValue) {
         if (aargs.TryGetAt(cur, out var a)) {
-            outBuf.AppendStr(", ");
+            if (!CastTryAppendStr(outBuf, ", ")) {
+                return false;
+            }
             if (a.HasKey != 0) {
-                outBuf.AppendStr(text.Get(a.Key));
-                outBuf.AppendStr(" = ");
+                if (!CastTryAppendStr(outBuf, text.Get(a.Key))) {
+                    return false;
+                }
+                if (!CastTryAppendStr(outBuf, " = ")) {
+                    return false;
+                }
             }
             if (canonArgs) {
-                CastCanonicalizeFragment(text.Get(a.Value), outBuf);
-            } else {
-                outBuf.AppendStr(text.Get(a.Value));
+                if (!CastCanonicalizeFragment(text.Get(a.Value), outBuf)) {
+                    return false;
+                }
+            } else if (!CastTryAppendStr(outBuf, text.Get(a.Value))) {
+                return false;
             }
+
             cur = a.NextArg;
         } else {
             break;
         }
     }
-    outBuf.AppendByte(41);
-    if (trailingSpace) {
-        outBuf.AppendByte(32);
+    if (!CastTryAppendByte(outBuf, 41)) {
+        return false;
     }
+    if (trailingSpace) {
+        if (!CastTryAppendByte(outBuf, 32)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void CastAppendBinOpStr(u32 op, Arena outBuf) {
@@ -8147,7 +8245,10 @@ void CastFormatContractInline(
             }
         }
     } else {
-        CastCanonicalizeFragment(text.Get(c.RawText), outBuf);
+        bool okFrag = CastCanonicalizeFragment(text.Get(c.RawText), outBuf);
+        if (!okFrag) {
+            return;
+        }
     }
     outBuf.AppendByte(41);
 }
