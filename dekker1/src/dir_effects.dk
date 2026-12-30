@@ -8406,6 +8406,386 @@ void DeffPruneReachable(
                     text,
                     reachable,
                     marks,
+                    queue,
+                    d.RetType,
+                );
+
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.RetErrType,
+                );
+
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.HasSchema,
+                );
+
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.ImplTarget,
+                );
+
+                DeffReachWalkParams(
+                    decls,
+                    params,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.ParamFirst,
+                );
+
+                DeffReachWalkStmtChain(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.BodyFirst,
+                    0,
+                );
+            }
+            case DeclsTag.PipelineDecl: {
+                DeffReachWalkParams(
+                    decls,
+                    params,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.ParamFirst,
+                );
+
+                DeffReachWalkStmtChain(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.BodyFirst,
+                    0,
+                );
+            }
+            case DeclsTag.RegionDecl: {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.TargetType,
+                );
+
+                DeffReachWalkMembers(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.MemberFirst,
+                );
+            }
+            case DeclsTag.StructDecl: {
+                DeffReachWalkMembers(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.MemberFirst,
+                );
+            }
+            case DeclsTag.ColumnsDecl: {
+                DeffReachWalkMembers(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.MemberFirst,
+                );
+            }
+            case DeclsTag.InterfaceDecl: {
+                DeffReachWalkMembers(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.MemberFirst,
+                );
+            }
+            case DeclsTag.SchemaDecl: {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.TargetType,
+                );
+
+                DeffReachWalkMembers(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.MemberFirst,
+                );
+            }
+            case DeclsTag.VariantDecl: {
+                DeffReachWalkMembers(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.MemberFirst,
+                );
+            }
+            case DeclsTag.ImplementDecl: {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.TargetType,
+                );
+
+                DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, d.Name);
+            }
+            case DeclsTag.ConstDecl: {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.RetType,
+                );
+
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.BodyFirst,
+                    0,
+                );
+            }
+            case DeclsTag.TypeAliasDecl: {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.RetType,
+                );
+
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.TargetType,
+                );
+            }
+            case DeclsTag.LatticeDecl: {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.RetType,
+                );
+
+                DeffReachWalkParams(
+                    decls,
+                    params,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.ParamFirst,
+                );
+
+                DeffReachWalkStmtChain(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.BodyFirst,
+                    0,
+                );
+            }
+            case DeclsTag.VerifyDecl: {
+                DeffReachWalkStmtChain(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.BodyFirst,
+                    0,
+                );
+            }
+            case DeclsTag.MigrateDecl: {
+                DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, d.Name);
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    d.TargetType,
+                );
+            }
+            default: {
+                u32 noop = 0;
+                Assert(noop == 0);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Section 7: `C5` Deterministic Function-Hash Table (`DeffFnHashes`)
+// ============================================================================
+u32 DeffTokOpNum(TokenKind k) {
+    switch (k) {
+        case TokenKind.Assign: {
+            return 1;
+        }
+        case TokenKind.PlusEq: {
+            return 2;
+        }
+        case TokenKind.MinusEq: {
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
