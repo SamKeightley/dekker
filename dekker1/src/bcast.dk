@@ -7997,9 +7997,343 @@ pub u32 BcastVerify(
                 );
             }
 
-    u32 t3 = AddU32(AddU32(dynImpls.LiveCount, dynCalls.LiveCount), diags.LiveCount);
-    if (AddU32(AddU32(t1, t2), t3) == u32.MaxValue && StrLen(text.Get(0)) > 0) {
-        return 1;
+            if (n.Opcode == BcastOpLoadCol || n.Opcode == BcastOpStoreCol) {
+                if (n.InA >= cols.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpLoadCol/StoreCol column index out of bounds",
+                    );
+                } else if (cols.TryGetAt(n.InA, out var col)) {
+                    if (col.IsLive != 1 || col.IsGhost != 0) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpLoadCol/StoreCol references stripped or ghost column",
+                        );
+                    }
+                }
+            }
+
+            if (n.Opcode == BcastOpLambda) {
+                if (n.InA >= fns.LiveCount || n.InB >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpLambda references invalid fn or body region",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpGamma) {
+                if (n.InB >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpGamma then-region out of bounds",
+                    );
+                }
+
+                if (n.InC != u32.MaxValue && n.InC >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpGamma else-region out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpTheta) {
+                if (n.InB >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpTheta body-region out of bounds",
+                    );
+                }
+
+                if (n.InC != u32.MaxValue && n.InC >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpTheta step-region out of bounds",
+                    );
+                }
+            }
+
+            if (n.Opcode == BcastOpOmegaSimd && n.InB >= regions.LiveCount) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastOpOmegaSimd body-region out of bounds",
+                );
+            }
+
+            if (n.Opcode == BcastOpStratum && n.InA >= regions.LiveCount) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastOpStratum scope-region out of bounds",
+                );
+            }
+
+            if (n.Opcode == BcastOpParNursery && n.InB > 0 && n.InA >= bArgs.LiveCount) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastOpParNursery branch arg list out of bounds",
+                );
+            }
+
+            if (n.Opcode == BcastOpMust && n.InB != u32.MaxValue && n.InB >= regions.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastOpMust fail-region out of bounds");
+            }
+            if (n.Opcode == BcastOpApply) {
+                if (n.InA >= fns.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpApply target fn index out of bounds",
+                    );
+                }
+
+                if (n.InB != u32.MaxValue && n.InB >= bArgs.LiveCount) {
+                    errs = BcstVerifyFail(diags, text, errs, "BcastOpApply arg head out of bounds");
+                }
+            }
+            if (n.Opcode == BcastOpDynDispatch) {
+                if (n.InA >= dynCalls.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpDynDispatch dynCallIdx out of bounds",
+                    );
+                } else if (dynCalls.TryGetAt(n.InA, out var dc)) {
+                    if (dc.TableId != n.InB || dc.MethodIdx != n.InC) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpDynDispatch mismatches BcastDynCalls entry",
+                        );
+                    }
+                }
+
+                if (n.InB >= dynTables.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastOpDynDispatch tableId out of bounds",
+                    );
+                } else if (dynTables.TryGetAt(n.InB, out var dt)) {
+                    if (dt.Valid != 1 || dt.ImplCount == 0 || n.InC >= dt.MethodCount) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpDynDispatch references invalid Dyn table or method index",
+                        );
+                    }
+                }
+            }
+        }
+
+        ni = AddU32(ni, 1);
     }
-    return 0;
+
+    u32 ri = 0;
+    while (ri < regions.LiveCount) {
+        if (regions.TryGetAt(ri, out var r)) {
+            if (r.OwnerFn >= fns.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastRegions OwnerFn out of bounds");
+            }
+            if (r.ParentRegion != u32.MaxValue && r.ParentRegion >= regions.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastRegions ParentRegion out of bounds");
+            }
+            if (
+                r.NodeFirst > nodes.LiveCount
+                || r.NodeCount > SubU32(nodes.LiveCount, r.NodeFirst)
+            ) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastRegions [NodeFirst..NodeFirst+NodeCount) out of bounds",
+                );
+            }
+
+            if (r.Kind > 6 || r.Stratum > 3) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastRegions invalid Kind or Stratum");
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var f)) {
+            if (f.Reachable != 1) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastFns contains unreachable/stripped function",
+                );
+            }
+
+            if (f.BodyRegion >= regions.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastFns BodyRegion out of bounds");
+            }
+            if (f.RootNode >= nodes.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastFns RootNode out of bounds");
+            }
+            u16 fRetTy = f.RetTypeId;
+            if (types.LiveCount > 0 && fRetTy.ProvenTo<u32>() >= types.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastFns RetTypeId out of bounds");
+            }
+            if (f.Stratum > 3) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastFns invalid Stratum");
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+
+    u32 ti = 0;
+    while (ti < types.LiveCount) {
+        if (types.TryGetAt(ti, out var t)) {
+            if (t.Kind > 12) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastTypes invalid Kind");
+            }
+            if (t.Kind == BcastTyDyn && t.InnerTypeId >= dynTables.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastTyDyn references invalid Dyn table");
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+
+    u32 ki = 0;
+    while (ki < consts.LiveCount) {
+        if (consts.TryGetAt(ki, out var c)) {
+            u16 cTy = c.TypeId;
+            if (types.LiveCount > 0 && cTy.ProvenTo<u32>() >= types.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastConsts TypeId out of bounds");
+            }
+        }
+        ki = AddU32(ki, 1);
+    }
+
+    u32 ai = 0;
+    while (ai < bArgs.LiveCount) {
+        if (bArgs.TryGetAt(ai, out var a)) {
+            if (a.NextArg != u32.MaxValue && a.NextArg >= bArgs.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastArgs NextArg out of bounds");
+            }
+        }
+        ai = AddU32(ai, 1);
+    }
+
+    u32 ci = 0;
+    while (ci < cols.LiveCount) {
+        if (cols.TryGetAt(ci, out var col)) {
+            if (col.IsGhost != 0 && col.IsLive != 0) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastCols ghost column marked live");
+            }
+            if (
+                col.IsStreamWrite != 0
+                && (col.IsLive != 1 || col.IsGhost != 0 || col.IsWrite != 1 || col.IsRead != 0)
+            ) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastCols invalid U1 IsStreamWrite flag");
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    u32 dti = 0;
+    while (dti < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(dti, out var dt)) {
+            if (dt.Valid != 1 || dt.ImplCount == 0 || dt.BrandId == 0) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastDynTables entry invalid, empty impls, or zero BrandId",
+                );
+            }
+
+            if (StrLen(text.Get(dt.ProtoName)) == 0 || StrLen(text.Get(dt.BrandSym)) == 0) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastDynTables empty ProtoName or BrandSym",
+                );
+            }
+        }
+
+        dti = AddU32(dti, 1);
+    }
+
+    u32 dii = 0;
+    while (dii < dynImpls.LiveCount) {
+        if (dynImpls.TryGetAt(dii, out var imp)) {
+            if (imp.TableId >= dynTables.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastDynImpls TableId out of bounds");
+            }
+            if (imp.ImplTag == 0) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastDynImpls ImplTag must be >= 1");
+            }
+            if (imp.TargetBcastFn >= fns.LiveCount) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastDynImpls TargetBcastFn out of bounds",
+                );
+            }
+        }
+
+        dii = AddU32(dii, 1);
+    }
+
+    u32 dci = 0;
+    while (dci < dynCalls.LiveCount) {
+        if (dynCalls.TryGetAt(dci, out var dc)) {
+            if (dc.TableId >= dynTables.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastDynCalls TableId out of bounds");
+            } else if (dynTables.TryGetAt(dc.TableId, out var dtc)) {
+                if (dc.MethodIdx >= dtc.MethodCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastDynCalls MethodIdx out of bounds",
+                    );
+                }
+            }
+
+            if (dc.ArgFirst != u32.MaxValue && dc.ArgFirst >= bArgs.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastDynCalls ArgFirst out of bounds");
+            }
+        }
+        dci = AddU32(dci, 1);
+    }
+
+    return errs;
+}
+
+claim "DEKKER1-BCAST-02: Stage 1 BCAST RVSDG lowerer, B3/C7 stripper & Dyn table builder is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.Bcast, Deterministic && NoDynamicGrowth);
 }
