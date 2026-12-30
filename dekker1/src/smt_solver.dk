@@ -7231,6 +7231,386 @@ u32 SsolLiaElabLin(
     }
     return u32.MaxValue;
 }
+
+u32 SsolLiaElabEqPair(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    Text text,
+    SsolLiaCtx ctx,
+    SsolLiaVars liaVars,
+    in SsolLiaBools liaBools,
+    SsolLinExprs linExprs,
+    SsolLinTerms linTerms,
+    SsolLiaNodes nodes,
+    SsolLiaArgs nArgs,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 scopeBase,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 aSexp,
+    u32 bSexp,
+    u32 recDepth,
+) {
+    u32 snapVar = 0;
+    u32 snapSide = u32.MaxValue;
+    if (ctx.TryGetAt(0, out var cSnap)) {
+        snapVar = cSnap.VarCount;
+        snapSide = cSnap.SideRoot;
+    }
+    u32 la = SsolLiaElabLin(
+        sexps,
+        decls,
+        funParams,
+        declStart,
+        text,
+        ctx,
+        liaVars,
+        liaBools,
+        linExprs,
+        linTerms,
+        nodes,
+        nArgs,
+        locals,
+        expSet,
+        scopeBase,
+        localLen,
+        expLen,
+        curDepth,
+        aSexp,
+        AddU32(recDepth, 1),
+    );
+
+    if (la != u32.MaxValue) {
+        u32 lb = SsolLiaElabLin(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            ctx,
+            liaVars,
+            liaBools,
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            bSexp,
+            AddU32(recDepth, 1),
+        );
+
+        if (lb != u32.MaxValue) {
+            return SsolLiaMakeCmp(linExprs, linTerms, nodes, 4, la, lb);
+        }
+    }
+    if (ctx.TryGetAt(0, out var cRest)) {
+        cRest.VarCount = snapVar;
+        cRest.SideRoot = snapSide;
+    }
+    u32 fa = SsolLiaElabForm(
+        sexps,
+        decls,
+        funParams,
+        declStart,
+        text,
+        ctx,
+        liaVars,
+        liaBools,
+        linExprs,
+        linTerms,
+        nodes,
+        nArgs,
+        locals,
+        expSet,
+        scopeBase,
+        localLen,
+        expLen,
+        curDepth,
+        aSexp,
+        AddU32(recDepth, 1),
+    );
+
+    u32 fb = SsolLiaElabForm(
+        sexps,
+        decls,
+        funParams,
+        declStart,
+        text,
+        ctx,
+        liaVars,
+        liaBools,
+        linExprs,
+        linTerms,
+        nodes,
+        nArgs,
+        locals,
+        expSet,
+        scopeBase,
+        localLen,
+        expLen,
+        curDepth,
+        bSexp,
+        AddU32(recDepth, 1),
+    );
+
+    if (fa == u32.MaxValue || fb == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 bothT = SsolLiaNodeBin(nodes, nArgs, 6, fa, fb);
+    u32 bothF = SsolLiaNodeBin(
+        nodes,
+        nArgs,
+        6,
+        SsolLiaNodeNew(nodes, 5, fa, 0),
+        SsolLiaNodeNew(nodes, 5, fb, 0),
+    );
+
+    return SsolLiaNodeBin(nodes, nArgs, 7, bothT, bothF);
+}
+
+u32 SsolLiaElabForm(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    Text text,
+    SsolLiaCtx ctx,
+    SsolLiaVars liaVars,
+    in SsolLiaBools liaBools,
+    SsolLinExprs linExprs,
+    SsolLinTerms linTerms,
+    SsolLiaNodes nodes,
+    SsolLiaArgs nArgs,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 scopeBase,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 sexpIdx,
+    u32 recDepth,
+) {
+    if (recDepth >= 80) {
+        return u32.MaxValue;
+    }
+    TextId aSym = SsolSexpAtom(sexps, sexpIdx);
+    if (aSym != 0) {
+        str aStr = text.Get(aSym);
+        if (StrEq(aStr, "true")) {
+            return SsolLiaNodeNew(nodes, 0, 0, 0);
+        }
+        if (StrEq(aStr, "false")) {
+            return SsolLiaNodeNew(nodes, 1, 0, 0);
+        }
+        u32 locIdx = SsolScopeFind(locals, localLen, aSym);
+        if (locIdx != u32.MaxValue) {
+            if (locals.TryGetAt(locIdx, out var le)) {
+                if (le.Kind == 0) {
+                    return le.RefA;
+                }
+                return u32.MaxValue;
+            }
+        }
+        u32 dIdx = SsolFindDecl(decls, declStart, aSym);
+        if (dIdx != u32.MaxValue) {
+            u32 dk = 0;
+            u32 drk = 0;
+            u32 dpc = 0;
+            u32 dBody = u32.MaxValue;
+            if (decls.TryGetAt(dIdx, out var dd)) {
+                dk = dd.Kind;
+                drk = dd.RetSortKind;
+                dpc = dd.ParamCount;
+                dBody = dd.BodySexp;
+            }
+            if (dk == 2 && drk == 0 && dpc == 0) {
+                if (SsolExpandContains(expSet, expLen, dIdx)) {
+                    return u32.MaxValue;
+                }
+                if (!SsolExpandPush(expSet, expLen, dIdx)) {
+                    return u32.MaxValue;
+                }
+                return SsolLiaElabForm(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    ctx,
+                    liaVars,
+                    liaBools,
+                    linExprs,
+                    linTerms,
+                    nodes,
+                    nArgs,
+                    locals,
+                    expSet,
+                    0,
+                    u32.MaxValue,
+                    AddU32(expLen, 1),
+                    0,
+                    dBody,
+                    AddU32(recDepth, 1),
+                );
+            }
+        }
+
+        u32 bc = 0;
+        if (ctx.TryGetAt(0, out var c0)) {
+            bc = c0.BoolVarCount;
+        }
+        u32 bid = SsolLiaFindBoolVar(liaBools, bc, aSym);
+        if (bid != u32.MaxValue) {
+            return SsolLiaNodeNew(nodes, 2, bid, 0);
+        }
+        return u32.MaxValue;
+    }
+
+    u32 listLen = SsolSexpListLen(sexps, sexpIdx);
+    if (listLen == u32.MaxValue || listLen == 0) {
+        return u32.MaxValue;
+    }
+    TextId opSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, sexpIdx, 0));
+    if (opSym == 0) {
+        return u32.MaxValue;
+    }
+    str op = text.Get(opSym);
+
+    if (StrEq(op, "let")) {
+        if (listLen != 3) {
+            return u32.MaxValue;
+        }
+        u32 newLen = SsolLiaElabLetBinds(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            ctx,
+            liaVars,
+            liaBools,
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        if (newLen == 4_294_967_294) {
+            return u32.MaxValue;
+        }
+        return SsolLiaElabForm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            ctx,
+            liaVars,
+            liaBools,
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            locals,
+            expSet,
+            0,
+            newLen,
+            expLen,
+            0,
+            SsolSexpChildAt(sexps, sexpIdx, 2),
+            AddU32(recDepth, 1),
+        );
+    }
+
+    u32 fnDecl = SsolFindDecl(decls, declStart, opSym);
+    if (fnDecl != u32.MaxValue) {
+        u32 fk = 0;
+        u32 frk = 0;
+        u32 fps = 0;
+        u32 fpc = 0;
+        u32 fBody = u32.MaxValue;
+        if (decls.TryGetAt(fnDecl, out var fd)) {
+            fk = fd.Kind;
+            frk = fd.RetSortKind;
+            fps = fd.ParamStart;
+            fpc = fd.ParamCount;
+            fBody = fd.BodySexp;
+        }
+        if (fk == 2 && frk == 0 && fpc > 0 && AddU32(fpc, 1) == listLen) {
+            if (SsolExpandContains(expSet, expLen, fnDecl)) {
+                return u32.MaxValue;
+            }
+            u32 callLen = SsolLiaPrepCallLocals(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                ctx,
+                liaVars,
+                liaBools,
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                fps,
+                fpc,
+                sexpIdx,
+                AddU32(recDepth, 1),
+            );
+
+            if (callLen == 4_294_967_294 || !SsolExpandPush(expSet, expLen, fnDecl)) {
+                return u32.MaxValue;
+            }
+            return SsolLiaElabForm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                ctx,
+                liaVars,
+                liaBools,
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                locals,
+                expSet,
+                0,
+                callLen,
+                AddU32(expLen, 1),
+                0,
+                fBody,
+                AddU32(recDepth, 1),
+            );
+        }
+    }
+
+    if (StrEq(op, "not") && listLen == 2) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
