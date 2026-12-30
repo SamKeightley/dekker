@@ -1533,6 +1533,386 @@ u32 SssaMkBin(SssaTerms terms, u32 op, u32 lhsTerm, u32 rhsTerm) {
         ) {
             return lhsTerm;
         }
+        if (
+            SssaTermIsIntConst(terms, lhsTerm)
+            && SssaI128IsZero(SssaTermConstVal(terms, lhsTerm))
+        ) {
+            return rhsTerm;
+        }
+    }
+    if (op == 2) {
+        if (
+            SssaTermIsIntConst(terms, rhsTerm)
+            && SssaI128IsZero(SssaTermConstVal(terms, rhsTerm))
+        ) {
+            return lhsTerm;
+        }
+    }
+    if (op == 3) {
+        if (SssaTermIsIntConst(terms, rhsTerm) && SssaI128IsOne(SssaTermConstVal(terms, rhsTerm))) {
+            return lhsTerm;
+        }
+        if (SssaTermIsIntConst(terms, lhsTerm) && SssaI128IsOne(SssaTermConstVal(terms, lhsTerm))) {
+            return rhsTerm;
+        }
+    }
+    u32 sk = 3;
+    if (op >= 6 && op <= 14) {
+        sk = 2;
+    }
+    return SssaSpawnTerm(terms, 4, op, lhsTerm, rhsTerm, u32.MaxValue, SmtcI128Zero(), sk, 0, 1);
+}
+
+u32 SssaMkNot(SssaTerms terms, u32 termIdx) {
+    if (termIdx == u32.MaxValue) {
+        return SssaMkUnknown(terms, true);
+    }
+    if (!terms.TryGetAt(termIdx, out var t)) {
+        return SssaMkUnknown(terms, true);
+    }
+    u32 tKind = t.Kind;
+    u32 tOp = t.Op;
+    u32 tLhs = t.Lhs;
+    u32 tRhs = t.Rhs;
+    u64 tCLo = t.ConstLo;
+    if (tKind == 1) {
+        return SssaMkBool(terms, tCLo == 0);
+    }
+    if (tKind == 3 && tOp == 1) {
+        return tLhs;
+    }
+    if (tKind == 4) {
+        if (tOp == 6) {
+            return SssaMkBin(terms, 7, tLhs, tRhs);
+        }
+        if (tOp == 7) {
+            return SssaMkBin(terms, 6, tLhs, tRhs);
+        }
+        if (tOp == 8) {
+            return SssaMkBin(terms, 11, tLhs, tRhs);
+        }
+        if (tOp == 9) {
+            return SssaMkBin(terms, 10, tLhs, tRhs);
+        }
+        if (tOp == 10) {
+            return SssaMkBin(terms, 9, tLhs, tRhs);
+        }
+        if (tOp == 11) {
+            return SssaMkBin(terms, 8, tLhs, tRhs);
+        }
+        if (tOp == 13) {
+            u32 nL = SssaMkNot(terms, tLhs);
+            u32 nR = SssaMkNot(terms, tRhs);
+            return SssaMkBin(terms, 12, nL, nR);
+        }
+    }
+    return SssaSpawnTerm(terms, 3, 1, termIdx, u32.MaxValue, u32.MaxValue, SmtcI128Zero(), 2, 1, 0);
+}
+
+u32 SssaMkIte(SssaTerms terms, u32 condTerm, u32 thenTerm, u32 elseTerm) {
+    if (SssaTermIsBoolConst(terms, condTerm)) {
+        if (SssaTermBoolVal(terms, condTerm)) {
+            return thenTerm;
+        }
+        return elseTerm;
+    }
+    if (thenTerm == elseTerm) {
+        return thenTerm;
+    }
+    u32 sk = 3;
+    if (SssaTermIsBoolSort(terms, thenTerm)) {
+        sk = 2;
+    }
+    return SssaSpawnTerm(terms, 5, 0, thenTerm, elseTerm, condTerm, SmtcI128Zero(), sk, 0, 1);
+}
+
+bool SssaTermsEqual(in SssaTerms terms, u32 aIdx, u32 bIdx, u32 depth) {
+    if (aIdx == bIdx) {
+        return true;
+    }
+    if (aIdx == u32.MaxValue || bIdx == u32.MaxValue || depth >= 10) {
+        return false;
+    }
+    if (!terms.TryGetAt(aIdx, out var a)) {
+        return false;
+    }
+    u32 aKind = a.Kind;
+    u32 aOp = a.Op;
+    u32 aLhs = a.Lhs;
+    u32 aRhs = a.Rhs;
+    u32 aNeg = a.ConstNeg;
+    u64 aHi = a.ConstHi;
+    u64 aLo = a.ConstLo;
+    if (!terms.TryGetAt(bIdx, out var b)) {
+        return false;
+    }
+    if (aKind != b.Kind || aOp != b.Op) {
+        return false;
+    }
+    if (aKind == 0 || aKind == 1 || aKind == 6) {
+        return aNeg == b.ConstNeg && aHi == b.ConstHi && aLo == b.ConstLo;
+    }
+    if (aKind == 2) {
+        return aLhs == b.Lhs;
+    }
+    if (aKind == 3) {
+        return SssaTermsEqual(terms, aLhs, b.Lhs, AddU32(depth, 1));
+    }
+    if (aKind == 4) {
+        return SssaTermsEqual(terms, aLhs, b.Lhs, AddU32(depth, 1)) && SssaTermsEqual(terms, aRhs, b.Rhs, AddU32(depth, 1));
+    }
+    return false;
+}
+
+// Allocate a new SSA variable declaration in SssaSsaDecls
+u32 SssaAllocSsaVar(
+    SssaSsaDecls ssaDecls,
+    TextId baseName,
+    u32 ver,
+    u32 isBool,
+    u32 hasBounds,
+    u32 bits,
+    u32 isSigned,
+    u32 defKind,
+    u32 defTerm,
+    u64 defAux,
+) {
+    if (ssaDecls.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var id = ssaDecls.Spawn();
+    if (ssaDecls.TryGet(id, out var d)) {
+        d.BaseName = baseName;
+        d.Version = ver;
+        d.IsBool = isBool;
+        d.HasBounds = hasBounds;
+        d.Bits = bits;
+        d.IsSigned = isSigned;
+        d.HasRange = 0;
+        d.LoNeg = 0;
+        d.LoHi = 0;
+        d.LoLo = 0;
+        d.HiNeg = 0;
+        d.HiHi = 0;
+        d.HiLo = 0;
+        d.DefKind = defKind;
+        d.DefTerm = defTerm;
+        d.DefAux = defAux;
+        d.Marked = 0;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+void SssaSetSsaRange(SssaSsaDecls ssaDecls, u32 ssaId, SmtcI128 lo, SmtcI128 hi) {
+    if (ssaId == u32.MaxValue) {
+        return;
+    }
+    if (ssaDecls.TryGetAt(ssaId, out var d)) {
+        if (d.HasRange == 1) {
+            SmtcI128 curLo = SssaI128Make(d.LoNeg, d.LoHi, d.LoLo);
+            SmtcI128 curHi = SssaI128Make(d.HiNeg, d.HiHi, d.HiLo);
+            SmtcI128 nLo = SssaI128Max(curLo, lo);
+            SmtcI128 nHi = SssaI128Min(curHi, hi);
+            d.LoNeg = nLo.Neg;
+            d.LoHi = nLo.Hi;
+            d.LoLo = nLo.Lo;
+            d.HiNeg = nHi.Neg;
+            d.HiHi = nHi.Hi;
+            d.HiLo = nHi.Lo;
+        } else {
+            d.HasRange = 1;
+            d.LoNeg = lo.Neg;
+            d.LoHi = lo.Hi;
+            d.LoLo = lo.Lo;
+            d.HiNeg = hi.Neg;
+            d.HiHi = hi.Hi;
+            d.HiLo = hi.Lo;
+        }
+    }
+}
+
+TextId SssaMakeFieldSsaName(Text text, TextId baseSym, TextId fieldSym) {
+    if (fieldSym == 0) {
+        return baseSym;
+    }
+    using var buf = Arena.Scratch(1.KB);
+    SmtcPushSanitizedIdent(buf, text.Get(baseSym));
+    SmtcPushByte(buf, 95);
+    SmtcPushSanitizedIdent(buf, text.Get(fieldSym));
+    return text.Intern(buf.AsStr());
+}
+
+u32 SssaPushVar(
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    Text text,
+    TextId baseSym,
+    TextId fieldSym,
+    SssaTypeInfo tInfo,
+    u32 isGhost,
+    u32 isConst,
+    u32 initPlainLit,
+    u32 defTerm,
+) {
+    u32 idx = SssaGetVarCount(st);
+    if (idx >= 2_048) {
+        return u32.MaxValue;
+    }
+    TextId ssaBase = SssaMakeFieldSsaName(text, baseSym, fieldSym);
+    u32 isBool = 0;
+    u32 hasBounds = 0;
+    u32 bits = tInfo.Bits;
+    u32 isSigned = tInfo.IsSigned;
+    if (tInfo.Kind == 2) {
+        isBool = 1;
+    } else if (tInfo.Kind == 1 && isGhost == 0) {
+        hasBounds = 1;
+    }
+    u32 defKind = 0;
+    if (defTerm != u32.MaxValue) {
+        defKind = 1;
+    }
+    u32 ver = SssaNextFresh(st);
+    u32 ssaId = SssaAllocSsaVar(
+        ssaDecls,
+        ssaBase,
+        ver,
+        isBool,
+        hasBounds,
+        bits,
+        isSigned,
+        defKind,
+        defTerm,
+        0,
+    );
+
+    if (idx == vars.LiveCount) {
+        if (vars.LiveCount >= 2_048) {
+            return u32.MaxValue;
+        }
+        var vid = vars.Spawn();
+        if (vid.Slot != idx) {
+            return u32.MaxValue;
+        }
+    }
+    if (vars.TryGetAt(idx, out var v)) {
+        v.BaseSym = baseSym;
+        v.FieldSym = fieldSym;
+        v.TypeSym = tInfo.TypeSym;
+        v.TypeSlot = tInfo.TypeSlot;
+        if (tInfo.Kind == 4) {
+            v.IsRegion = 1;
+        } else {
+            v.IsRegion = 0;
+        }
+        v.CursorRegionSym = 0;
+        v.CursorRegionType = 0;
+        v.IsGhost = isGhost;
+        v.IsConst = isConst;
+        v.InitFromPlainLit = initPlainLit;
+        v.GuardNarrowed = 0;
+        v.CurSsaId = ssaId;
+        v.EntrySsaId = ssaId;
+        v.NextVer = AddU32(ver, 1);
+    }
+    SssaSetVarCount(st, AddU32(idx, 1));
+    return idx;
+}
+
+u32 SssaBumpVar(
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    Text text,
+    u32 varIdx,
+    u32 defTerm,
+) {
+    if (varIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!vars.TryGetAt(varIdx, out var v)) {
+        return u32.MaxValue;
+    }
+    TextId baseSym = v.BaseSym;
+    TextId fieldSym = v.FieldSym;
+    u32 oldSsa = v.CurSsaId;
+    u32 isBool = 0;
+    u32 hasBounds = 0;
+    u32 bits = 0;
+    u32 isSigned = 0;
+    if (ssaDecls.TryGetAt(oldSsa, out var od)) {
+        isBool = od.IsBool;
+        hasBounds = od.HasBounds;
+        bits = od.Bits;
+        isSigned = od.IsSigned;
+    }
+    TextId ssaBase = SssaMakeFieldSsaName(text, baseSym, fieldSym);
+    u32 ver = SssaNextFresh(st);
+    u32 defKind = 0;
+    if (defTerm != u32.MaxValue) {
+        defKind = 1;
+    }
+    u32 newSsa = SssaAllocSsaVar(
+        ssaDecls,
+        ssaBase,
+        ver,
+        isBool,
+        hasBounds,
+        bits,
+        isSigned,
+        defKind,
+        defTerm,
+        0,
+    );
+
+    if (vars.TryGetAt(varIdx, out var v2)) {
+        v2.CurSsaId = newSsa;
+        v2.NextVer = AddU32(ver, 1);
+        v2.InitFromPlainLit = 0;
+        v2.GuardNarrowed = 0;
+    }
+    return newSsa;
+}
+
+// Materialize `base.field` variable on first read so SSA guards & mutations track it
+u32 SssaMaterializeFieldVar(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    Text text,
+    TextId baseSym,
+    TextId fieldSym,
+) {
+    u32 existing = SssaFindVar(st, vars, baseSym, fieldSym);
+    if (existing != u32.MaxValue) {
+        return existing;
+    }
+    TextId ownerType = 0;
+    u32 baseIdx = SssaFindVar(st, vars, baseSym, 0);
+    if (baseIdx != u32.MaxValue) {
+        if (vars.TryGetAt(baseIdx, out var bv)) {
+            if (bv.CursorRegionType != 0) {
+                ownerType = bv.CursorRegionType;
+            } else {
+                ownerType = bv.TypeSym;
+            }
+        }
+    }
+    SssaTypeInfo fTy = SssaLookupFieldType(decls, members, typeNodes, text, ownerType, fieldSym);
+    return SssaPushVar(st, vars, ssaDecls, text, baseSym, fieldSym, fTy, 0, 0, 0, u32.MaxValue);
+}
+
+// Mark plain-lit variable as guard-narrowed when directly constrained by a path guard
+void SssaMarkGuardNarrowed(in SssaTerms terms, in SssaState st, SssaVars vars, u32 termIdx) {
+    if (termIdx == u32.MaxValue) {
+        return;
+    }
+    if (!terms.TryGetAt(termIdx, out var t)) {
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
