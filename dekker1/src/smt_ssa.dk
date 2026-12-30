@@ -393,6 +393,386 @@ SmtcI128Parse SssaI128MulExact(SmtcI128 a, SmtcI128 b) {
             return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
         }
         u64 extra = b.Hi * a.Lo;
+        if (hi > u64.MaxValue - extra) {
+            return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+        }
+        hi = hi + extra;
+    }
+    return SmtcI128Parse { Valid = 1, Val = SssaI128Make(resNeg, hi, lo) };
+}
+
+// Unsigned division of non-negative SmtcI128 (Hi == 0) by positive u64
+SmtcI128 SssaI128DivU64(SmtcI128 a, u64 d) {
+    if (d == 0 || a.Neg != 0 || a.Hi != 0) {
+        return SmtcI128Zero();
+    }
+    return SmtcI128FromU64(a.Lo / d);
+}
+
+SmtcI128 SssaI128ShrU32(SmtcI128 a, u32 sh) {
+    if (a.Neg != 0 || a.Hi != 0) {
+        return SmtcI128Zero();
+    }
+    if (sh >= 64) {
+        return SmtcI128Zero();
+    }
+    return SmtcI128FromU64(a.Lo >> sh.ProvenTo<u64>());
+}
+
+SmtcI128Parse SssaI128ShlU32(SmtcI128 a, u32 sh) {
+    if (a.Neg != 0 || a.Hi != 0 || sh >= 64) {
+        return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (sh == 0) {
+        return SmtcI128Parse { Valid = 1, Val = a };
+    }
+    u64 s64 = sh.ProvenTo<u64>();
+    u64 hi = a.Lo >> (64 - s64);
+    u64 lo = (a.Lo & (u64.MaxValue >> s64)) << s64;
+    return SmtcI128Parse { Valid = 1, Val = SssaI128Make(0, hi, lo) };
+}
+
+// Parse integer literal (decimal, 0x hex, 0b bin, 0o oct, with underscores and type suffix)
+SmtcI128Parse SssaParseIntLit(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u32 pos = 0;
+    while (pos < len && (StrByteAt(raw, pos) == 32 || StrByteAt(raw, pos) == 9)) {
+        pos = AddU32(pos, 1);
+    }
+    u32 neg = 0;
+    if (pos < len && StrByteAt(raw, pos) == 45) {
+        neg = 1;
+        pos = AddU32(pos, 1);
+    }
+    u64 base = 10;
+    if (AddU32(pos, 1) < len && StrByteAt(raw, pos) == 48) {
+        u8 p1 = StrByteAt(raw, AddU32(pos, 1));
+        if (p1 == 120 || p1 == 88) {
+            base = 16;
+            pos = AddU32(pos, 2);
+        } else if (p1 == 98 || p1 == 66) {
+            base = 2;
+            pos = AddU32(pos, 2);
+        } else if (p1 == 111 || p1 == 79) {
+            base = 8;
+            pos = AddU32(pos, 2);
+        }
+    }
+    bool sawDigit = false;
+    SmtcI128 acc = SmtcI128Zero();
+    SmtcI128 baseVal = SmtcI128FromU64(base);
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 95) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        u64 d = 255;
+        if (ch >= 48 && ch <= 57) {
+            d = (ch - 48).ProvenTo<u64>();
+        } else if (base == 16 && ch >= 65 && ch <= 70) {
+            d = (ch - 55).ProvenTo<u64>();
+        } else if (base == 16 && ch >= 97 && ch <= 102) {
+            d = (ch - 87).ProvenTo<u64>();
+        }
+        if (d >= base) {
+            break;
+        }
+        sawDigit = true;
+        SmtcI128Parse mulRes = SssaI128MulExact(acc, baseVal);
+        if (mulRes.Valid == 0) {
+            return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+        }
+        acc = SmtcI128Add(mulRes.Val, SmtcI128FromU64(d));
+        pos = AddU32(pos, 1);
+    }
+    if (!sawDigit) {
+        return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    return SmtcI128Parse { Valid = 1, Val = SssaI128Make(neg, acc.Hi, acc.Lo) };
+}
+
+SssaCharParse SssaParseCharLit(str raw) {
+    u32 len = StrLen(raw);
+    if (len < 3) {
+        return SssaCharParse { Valid = 0, Val = 0 };
+    }
+    u32 pos = 0;
+    if (StrByteAt(raw, 0) == 39) {
+        pos = 1;
+    }
+    if (pos >= len) {
+        return SssaCharParse { Valid = 0, Val = 0 };
+    }
+    u8 c0 = StrByteAt(raw, pos);
+    if (c0 == 92 && AddU32(pos, 1) < len) {
+        u8 esc = StrByteAt(raw, AddU32(pos, 1));
+        if (esc == 110) {
+            return SssaCharParse { Valid = 1, Val = 10 };
+        }
+        if (esc == 114) {
+            return SssaCharParse { Valid = 1, Val = 13 };
+        }
+        if (esc == 116) {
+            return SssaCharParse { Valid = 1, Val = 9 };
+        }
+        if (esc == 48) {
+            return SssaCharParse { Valid = 1, Val = 0 };
+        }
+        return SssaCharParse { Valid = 1, Val = esc };
+    }
+    return SssaCharParse { Valid = 1, Val = c0 };
+}
+
+// Parse decimal float literal into exact fixed-point integer scaled by 1_000_000
+SmtcI128Parse SssaParseFloatScaled(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u32 pos = 0;
+    while (pos < len && (StrByteAt(raw, pos) == 32 || StrByteAt(raw, pos) == 9)) {
+        pos = AddU32(pos, 1);
+    }
+    u32 neg = 0;
+    if (pos < len && StrByteAt(raw, pos) == 45) {
+        neg = 1;
+        pos = AddU32(pos, 1);
+    } else if (pos < len && StrByteAt(raw, pos) == 43) {
+        pos = AddU32(pos, 1);
+    }
+    bool sawDigit = false;
+    u64 intPart = 0;
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 95) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        sawDigit = true;
+        u64 d = (ch - 48).ProvenTo<u64>();
+        if (intPart > 1_000_000_000_000) {
+            return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+        }
+        intPart = intPart * 10 + d;
+        pos = AddU32(pos, 1);
+    }
+    u64 fracPart = 0;
+    u32 fracDigits = 0;
+    if (pos < len && StrByteAt(raw, pos) == 46) {
+        pos = AddU32(pos, 1);
+        while (pos < len) {
+            u8 ch = StrByteAt(raw, pos);
+            if (ch == 95) {
+                pos = AddU32(pos, 1);
+                continue;
+            }
+            if (ch < 48 || ch > 57) {
+                break;
+            }
+            sawDigit = true;
+            if (fracDigits < 6) {
+                u64 d = (ch - 48).ProvenTo<u64>();
+                fracPart = fracPart * 10 + d;
+                fracDigits = AddU32(fracDigits, 1);
+            }
+            pos = AddU32(pos, 1);
+        }
+    }
+    if (!sawDigit) {
+        return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    while (fracDigits < 6) {
+        fracPart = fracPart * 10;
+        fracDigits = AddU32(fracDigits, 1);
+    }
+    u64 total = intPart * 1_000_000 + fracPart;
+    return SmtcI128Parse { Valid = 1, Val = SssaI128Make(neg, 0, total) };
+}
+
+str SssaBinOpSymbol(TokenKind op) {
+    if (op == TokenKind.Plus || op == TokenKind.PlusEq) {
+        return "+";
+    }
+    if (op == TokenKind.Minus || op == TokenKind.MinusEq) {
+        return "-";
+    }
+    if (op == TokenKind.Star || op == TokenKind.StarEq) {
+        return "*";
+    }
+    if (op == TokenKind.Slash || op == TokenKind.SlashEq) {
+        return "/";
+    }
+    if (op == TokenKind.Percent || op == TokenKind.PercentEq) {
+        return "%";
+    }
+    if (op == TokenKind.Shl) {
+        return "<<";
+    }
+    if (op == TokenKind.Shr) {
+        return ">>";
+    }
+    if (op == TokenKind.Amp) {
+        return "&";
+    }
+    if (op == TokenKind.Pipe) {
+        return "|";
+    }
+    if (op == TokenKind.Caret) {
+        return "^";
+    }
+    return "?";
+}
+
+void SssaFormatExprBrief(in Exprs exprs, in Text text, u32 exprIdx, u32 depth, Arena outBuf) {
+    if (exprIdx == u32.MaxValue || depth >= 6) {
+        SmtcPushStr(outBuf, "expr");
+        return;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        SmtcPushStr(outBuf, "expr");
+        return;
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        SmtcPushStr(outBuf, text.Get(e.Sym));
+        return;
+    }
+    if (e.Tag == ExprsTag.IntLit || e.Tag == ExprsTag.FloatLit) {
+        SmtcPushStr(outBuf, text.Get(e.Raw));
+        return;
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        if (e.BoolVal != 0) {
+            SmtcPushStr(outBuf, "true");
+        } else {
+            SmtcPushStr(outBuf, "false");
+        }
+        return;
+    }
+    if (e.Tag == ExprsTag.Field) {
+        SssaFormatExprBrief(exprs, text, e.BaseExpr, AddU32(depth, 1), outBuf);
+        SmtcPushByte(outBuf, 46);
+        SmtcPushStr(outBuf, text.Get(e.FieldName));
+        return;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        SssaFormatExprBrief(exprs, text, e.LhsExpr, AddU32(depth, 1), outBuf);
+        SmtcPushByte(outBuf, 32);
+        SmtcPushStr(outBuf, SssaBinOpSymbol(e.OpKind));
+        SmtcPushByte(outBuf, 32);
+        SssaFormatExprBrief(exprs, text, e.RhsExpr, AddU32(depth, 1), outBuf);
+        return;
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        if (e.OpKind == TokenKind.Minus) {
+            SmtcPushByte(outBuf, 45);
+        } else if (e.OpKind == TokenKind.Bang) {
+            SmtcPushByte(outBuf, 33);
+        }
+        SssaFormatExprBrief(exprs, text, e.RhsExpr, AddU32(depth, 1), outBuf);
+        return;
+    }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        SssaFormatExprBrief(exprs, text, e.ConversionSource, AddU32(depth, 1), outBuf);
+        if (e.ConversionKind == 3) {
+            SmtcPushStr(outBuf, ".ProvenTo<");
+        } else if (e.ConversionKind == 2) {
+            SmtcPushStr(outBuf, ".TryTo<");
+        } else {
+            SmtcPushStr(outBuf, ".ClampTo<");
+        }
+        SmtcPushStr(outBuf, text.Get(e.ConversionTarget));
+        SmtcPushStr(outBuf, ">()");
+        return;
+    }
+    if (e.Tag == ExprsTag.Call) {
+        SssaFormatExprBrief(exprs, text, e.CalleeExpr, AddU32(depth, 1), outBuf);
+        SmtcPushStr(outBuf, "(...)");
+        return;
+    }
+    SmtcPushStr(outBuf, "expr");
+}
+
+// ============================================================================
+// Section 2: AST Declaration, Member & Type Inference Helpers
+// ============================================================================
+u32 SssaFindDeclByTag(in Decls decls, TextId nameSym, DeclsTag wantTag) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == wantTag && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SssaFindFreeFn(in Decls decls, TextId nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.Name == nameSym && d.ImplTarget == 0) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SssaFindImplFn(in Decls decls, TextId targetSym, TextId nameSym) {
+    if (targetSym == 0 || nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.Name == nameSym && d.ImplTarget == targetSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+SssaTypeInfo SssaUnknownType() {
+    return SssaTypeInfo {
+        Kind = 0,
+        TypeSym = 0,
+        TypeSlot = u32.MaxValue,
+        Bits = 0,
+        IsSigned = 0,
+        Min = SmtcI128Zero(),
+        Max = SmtcI128Zero(),
+    };
+}
+
+SssaTypeInfo SssaBoolType(Text text) {
+    return SssaTypeInfo {
+        Kind = 2,
+        TypeSym = text.Intern("bool"),
+        TypeSlot = u32.MaxValue,
+        Bits = 1,
+        IsSigned = 0,
+        Min = SmtcI128Zero(),
+        Max = SmtcI128FromU64(1),
+    };
+}
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
