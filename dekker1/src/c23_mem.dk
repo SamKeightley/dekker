@@ -672,6 +672,320 @@ void C23mEmitCTypeSubst(
         C23hEmitCType(decls, aliases, text, text.Get(subSym), outBuf);
         return;
     }
+    C23hEmitCTypeFromNode(decls, typeNodes, aliases, text, typeSlot, text.Get(typeSym), outBuf);
+}
+
+// ============================================================================
+// 2. Span<T> / ReadOnlySpan<T> Typedef & Bounds-Checked Helper Emitter
+// ============================================================================
+void C23mRecordSpanElem(C23mSpanSet spanSet, in C23hAliases aliases, Text text, str elemRaw) {
+    using var trimBuf = Arena.Scratch(512);
+    C23mTrimToArena(elemRaw, trimBuf);
+    str clean = trimBuf.AsStr();
+    if (StrLen(clean) == 0) {
+        clean = "u8";
+    }
+    using var mangledBuf = Arena.Scratch(512);
+    C23hMangleTypeAtom(aliases, text, clean, mangledBuf);
+    str mangled = mangledBuf.AsStr();
+    if (StrLen(mangled) == 0) {
+        return;
+    }
+    TextId mSym = text.Intern(mangled);
+    u32 count = spanSet.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (spanSet.TryGetAt(i, out var cur)) {
+            if (cur.MangleSym == mSym) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (spanSet.LiveCount >= 256) {
+        return;
+    }
+    var id = spanSet.Spawn();
+    if (spanSet.TryGet(id, out var entry)) {
+        entry.MangleSym = mSym;
+        entry.ElemTypeSym = text.Intern(clean);
+    }
+}
+
+void C23mMaybeRecordSpanStr(C23mSpanSet spanSet, in C23hAliases aliases, Text text, str rawTy) {
+    if (StrLen(rawTy) == 0) {
+        return;
+    }
+    using var elemBuf = Arena.Scratch(512);
+    if (C23mExtractSpanElemFromStr(rawTy, elemBuf)) {
+        C23mRecordSpanElem(spanSet, aliases, text, elemBuf.AsStr());
+    }
+}
+
+void C23mEmitOneSpanBlock(
+    in Decls decls,
+    in C23hAliases aliases,
+    in Text text,
+    str mangled,
+    str elemRaw,
+    Arena outBuf,
+) {
+    using var ctyBuf = Arena.Scratch(512);
+    C23hEmitCType(decls, aliases, text, elemRaw, ctyBuf);
+    str cty = ctyBuf.AsStr();
+
+    using var cptrBuf = Arena.Scratch(512);
+    C23mEmitConstPtrDecl(cty, cptrBuf);
+    str cptr = cptrBuf.AsStr();
+    bool isPtrElem = C23mStrEndsWithByte(cty, 42);
+
+    C23hPushStr(outBuf, "#ifndef DK_SPAN_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_SPAN_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "typedef struct DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " { ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " *ptr; uint32_t len; } DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, ";");
+    C23hEmitLn(outBuf, "#endif");
+
+    C23hPushStr(outBuf, "#ifndef DK_ROSPAN_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_ROSPAN_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "typedef struct DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " { ");
+    C23hPushStr(outBuf, cptr);
+    C23hPushStr(outBuf, "ptr; uint32_t len; } DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, ";");
+    C23hEmitLn(outBuf, "#endif");
+
+    C23hPushStr(outBuf, "#ifndef DK_SPAN_HELPERS_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_SPAN_HELPERS_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    // dk_span_to_ro_<M>
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " dk_span_to_ro_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s) {");
+    C23hPushStr(outBuf, "    return (DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "){ ");
+    if (isPtrElem) {
+        C23hPushStr(outBuf, "(");
+        C23hPushStr(outBuf, cptr);
+        C23hPushStr(outBuf, ")s.ptr");
+    } else {
+        C23hPushStr(outBuf, "s.ptr");
+    }
+    C23hEmitLn(outBuf, ", s.len };");
+    C23hEmitLn(outBuf, "}");
+
+    // dk_span_as_ro_<M> (alias expected by c23.dk)
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " dk_span_as_ro_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " s) { return dk_span_to_ro_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "(s); }");
+
+    // dk_span_slice_<M>
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " dk_span_slice_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t start, uint32_t len) {");
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(start <= s.len && len <= s.len - start, \"span slice out of bounds\");",
+    );
+
+    C23hPushStr(outBuf, "    return (DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "){ s.ptr ? s.ptr + start : NULL, len };");
+    C23hEmitLn(outBuf, "}");
+
+    // dk_rospan_slice_<M>
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " dk_rospan_slice_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t start, uint32_t len) {");
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(start <= s.len && len <= s.len - start, \"span slice out of bounds\");",
+    );
+
+    C23hPushStr(outBuf, "    return (DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "){ s.ptr ? s.ptr + start : NULL, len };");
+    C23hEmitLn(outBuf, "}");
+
+    // dk_span_get_<M>
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " dk_span_get_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t idx) {");
+    C23hEmitLn(outBuf, "    dk_assert(idx < s.len, \"span index out of bounds\");");
+    C23hEmitLn(outBuf, "    return s.ptr[idx];");
+    C23hEmitLn(outBuf, "}");
+
+    // dk_rospan_get_<M>
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " dk_rospan_get_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t idx) {");
+    C23hEmitLn(outBuf, "    dk_assert(idx < s.len, \"span index out of bounds\");");
+    C23hEmitLn(outBuf, "    return s.ptr[idx];");
+    C23hEmitLn(outBuf, "}");
+
+    // dk_span_set_<M>
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_span_set_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " s, uint32_t idx, ");
+    C23hPushStr(outBuf, cty);
+    C23hEmitLn(outBuf, " val) {");
+    C23hEmitLn(outBuf, "    dk_assert(idx < s.len, \"span index out of bounds\");");
+    C23hEmitLn(outBuf, "    s.ptr[idx] = val;");
+    C23hEmitLn(outBuf, "}");
+
+    // dk_span_elem_ptr_<M>
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " *dk_span_elem_ptr_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t idx) {");
+    C23hEmitLn(outBuf, "    dk_assert(idx < s.len, \"span index out of bounds\");");
+    C23hEmitLn(outBuf, "    return &s.ptr[idx];");
+    C23hEmitLn(outBuf, "}");
+
+    // Proven-elided unchecked span variants
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " dk_span_slice_unchecked_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t start, uint32_t len) {");
+    C23hPushStr(outBuf, "    return (DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "){ s.ptr ? s.ptr + start : NULL, len };");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " dk_rospan_slice_unchecked_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t start, uint32_t len) {");
+    C23hPushStr(outBuf, "    return (DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, "){ s.ptr ? s.ptr + start : NULL, len };");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " dk_span_get_unchecked_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t idx) { return s.ptr[idx]; }");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " dk_rospan_get_unchecked_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkRoSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t idx) { return s.ptr[idx]; }");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_span_set_unchecked_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, " s, uint32_t idx, ");
+    C23hPushStr(outBuf, cty);
+    C23hEmitLn(outBuf, " val) { s.ptr[idx] = val; }");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " *dk_span_elem_ptr_unchecked_");
+    C23hPushStr(outBuf, mangled);
+    C23hPushStr(outBuf, "(DkSpan_");
+    C23hPushStr(outBuf, mangled);
+    C23hEmitLn(outBuf, " s, uint32_t idx) { return &s.ptr[idx]; }");
+
+    C23hEmitLn(outBuf, "#endif");
+
+    if (StrEq(mangled, "u8")) {
+        C23hEmitLn(outBuf, "#ifndef DK_SPAN_U8_EXTRAS_DEFINED");
+        C23hEmitLn(outBuf, "#define DK_SPAN_U8_EXTRAS_DEFINED");
+        C23hEmitLn(
+            outBuf,
+            "DK_MAYBE_UNUSED static inline DkRoSpan_u8 dk_str_as_rospan(const char *s) {",
+        );
+
+        C23hEmitLn(outBuf, "    return (DkRoSpan_u8){ (const uint8_t *)s, dk_str_len(s) };");
+        C23hEmitLn(outBuf, "}");
+        C23hEmitLn(
+            outBuf,
+            "DK_MAYBE_UNUSED static inline DkSpan_u8 dk_arena_as_bytes(DkScratchArena *a) {",
+        );
+
+        C23hEmitLn(
+            outBuf,
+            "    return (DkSpan_u8){ (a && a->data) ? a->data : NULL, a ? a->used : 0u };",
+        );
+
+        C23hEmitLn(outBuf, "}");
+        C23hEmitLn(
+            outBuf,
+            "DK_MAYBE_UNUSED static inline DkRoSpan_u8 dk_arena_as_ro_bytes(const DkScratchArena *a) {",
+        );
+
+        C23hEmitLn(
+            outBuf,
+            "    return (DkRoSpan_u8){ (a && a->data) ? (const uint8_t *)a->data : NULL, a ? a->used : 0u };",
+        );
+
+        C23hEmitLn(outBuf, "}");
+        C23hEmitLn(outBuf, "#endif");
+    }
+    C23hEmitLn(outBuf, "");
 }
 
 pub void C23mEmitSpanTypedefs(
