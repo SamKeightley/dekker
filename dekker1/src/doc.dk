@@ -4054,6 +4054,386 @@ void DocApplySiliconAndDiffToRegion(
                             gFl = gFl | 1;
                         }
                         if (aosoaW > 0) {
+                            gFl = gFl | 32;
+                        }
+                        if ((fl & 524288) != 0) {
+                            gFl = gFl | 256;
+                        }
+                        if ((fl & 1_048_576) != 0) {
+                            gFl = gFl | 512;
+                        }
+                        if ((fl & 65536) != 0) {
+                            gFl = gFl | 1024;
+                        }
+                        TextId fSym = text.Intern("f64");
+                        if (fBits == 32) {
+                            fSym = text.Intern("f32");
+                        }
+                        var gid = cols.Spawn();
+                        if (cols.TryGet(gid, out var gc)) {
+                            gc.RegIdx = regIdx;
+                            gc.Name = gradSym;
+                            gc.TySlot = u32.MaxValue;
+                            gc.SynthTyName = fSym;
+                            gc.Align = dAlign;
+                            gc.PhysIdx = maxPhys;
+                            gc.ColFlags = gFl;
+                            gc.PackedBits = 0;
+                            gc.CompressMode = 0;
+                            gc.AoSoATile = aosoaW;
+                            gc.FuseWordPhys = 0;
+                            gc.FuseBitOff = 0;
+                            gc.FuseBitWidth = 0;
+                            gc.FuseGroup = 0;
+                            gc.FromSchema = 0;
+                            gc.CascadeFrom = 0;
+                        }
+                        var gaid = colAux.Spawn();
+                        if (colAux.TryGet(gaid, out var gca)) {
+                            gca.DerivedExpr = u32.MaxValue;
+                            gca.LatKind = 0;
+                            gca.LatArgsFirst = u32.MaxValue;
+                            gca.AttrFirst = u32.MaxValue;
+                            gca.DepFirst = u32.MaxValue;
+                        }
+                        colCount = AddU32(colCount, 1);
+                    }
+                }
+            }
+        }
+        dcIdx = AddU32(dcIdx, 1);
+    }
+
+    if (regs.TryGetAt(regIdx, out var rFin)) {
+        rFin.ColCount = colCount;
+    }
+}
+
+void DocLowerRegions(
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocConsts consts,
+    DocPolicy pol,
+    DocRegions regs,
+    DocRegExtra regExtra,
+    DocCols cols,
+    DocColAux colAux,
+    DocColDeps colDeps,
+    Text text,
+) {
+    // Pass A: register all region headers and variant case names first
+    u32 dCount = decls.LiveCount;
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 10 && regs.LiveCount < 512) {
+                u32 cap = d.CapVal;
+                if ((d.Flags & 2) != 0) {
+                    var cv = DocLookupConst(consts, d.AuxSym);
+                    if (cv.Ok && cv.Kind == 0 && cv.Val > 0 && cv.Val <= 4_294_967_295) {
+                        cap = cv.Val.ClampTo<u32>();
+                    } else {
+                        cap = 0;
+                    }
+                }
+                bool isVar = (d.Flags & 1) != 0;
+                bool isSt = DocHasAttr(attrs, text, d.AttrFirst, "Static");
+                bool isExMono = DocHasAttr(attrs, text, d.AttrFirst, "Monotonic");
+                bool isFrm = DocHasAttr(attrs, text, d.AttrFirst, "Frame");
+                bool isSnap = DocHasAttr(attrs, text, d.AttrFirst, "Snapshot");
+                bool isInt = DocHasAttr(attrs, text, d.AttrFirst, "Interned");
+                bool isAppD = DocHasAttr(attrs, text, d.AttrFirst, "AppendDelta");
+                u32 deltaCap = DocParseKeyedCapAttr(
+                    attrs,
+                    aargs,
+                    consts,
+                    text,
+                    d.AttrFirst,
+                    "AppendDelta",
+                    "Capacity",
+                    "Max",
+                );
+
+                bool isTmr = DocHasAttr(attrs, text, d.AttrFirst, "Tmr");
+                bool isSE = DocHasAttr(attrs, text, d.AttrFirst, "StrictEpoch");
+                bool isPF = DocHasAttr(attrs, text, d.AttrFirst, "PageFlip");
+                bool isOI = DocHasAttr(attrs, text, d.AttrFirst, "OwnedIsland");
+                bool hasResAttr = DocHasAttr(attrs, text, d.AttrFirst, "Resizable");
+                u32 resMax = DocParseKeyedCapAttr(
+                    attrs,
+                    aargs,
+                    consts,
+                    text,
+                    d.AttrFirst,
+                    "Resizable",
+                    "Max",
+                    "Max",
+                );
+
+                bool isRes = hasResAttr;
+                if (
+                    !isRes
+                    && StrEq(text.Get(pol.EnvSym), "Std.Env.App")
+                    && pol.NoDynamicGrowth == 0
+                    && !isSt
+                    && !isFrm
+                    && !isPF
+                    && !isSnap
+                    && !isInt
+                    && !isAppD
+                ) {
+                    isRes = true;
+                }
+                bool isGpu = DocHasAttr(attrs, text, d.AttrFirst, "Gpu");
+                bool isScr = DocHasAttr(attrs, text, d.AttrFirst, "Scrambled");
+                bool isRep = DocHasAttr(attrs, text, d.AttrFirst, "Replicated");
+                TextId scrubSym = DocAttrFirstVal(attrs, aargs, text, d.AttrFirst, "Scrub");
+
+                u32 fl = 0;
+                if (isVar) {
+                    fl = fl | 1;
+                }
+                if (isSt) {
+                    fl = fl | 2;
+                }
+                if (isExMono || isInt) {
+                    fl = fl | 4;
+                }
+                if (isExMono) {
+                    fl = fl | 8;
+                }
+                if (isFrm) {
+                    fl = fl | 32;
+                }
+                if (isSE) {
+                    fl = fl | 64;
+                }
+                if (isPF) {
+                    fl = fl | 128;
+                }
+                if (isOI) {
+                    fl = fl | 256;
+                }
+                if (isSnap) {
+                    fl = fl | 512;
+                }
+                if (isInt) {
+                    fl = fl | 1024;
+                }
+                if (isAppD) {
+                    fl = fl | 2048;
+                }
+                if (isRes) {
+                    fl = fl | 4_194_304;
+                }
+                if (isTmr) {
+                    fl = fl | 8_388_608;
+                }
+                if (isGpu) {
+                    fl = fl | 16_777_216;
+                }
+                if (isScr) {
+                    fl = fl | 33_554_432;
+                }
+                if (isRep) {
+                    fl = fl | 67_108_864;
+                }
+                if (deltaCap > 0) {
+                    fl = fl | 134_217_728;
+                }
+                if (resMax > 0) {
+                    fl = fl | 268_435_456;
+                }
+                if (scrubSym != 0) {
+                    fl = fl | 1_073_741_824;
+                }
+
+                u32 regIdx = regs.LiveCount;
+                var rid = regs.Spawn();
+                if (regs.TryGet(rid, out var r)) {
+                    r.DeclSlot = di;
+                    r.Name = d.Name;
+                    r.Capacity = cap;
+                    r.Flags1 = fl;
+                    r.GuardMode = 0;
+                    r.DeltaCap = deltaCap;
+                    r.ResMaxCap = resMax;
+                    r.AoSoATile = 0;
+                    r.CacheColorStride = 3;
+                    r.PhaseOrder = 0;
+                    r.PhaseDecl = 0;
+                    r.PhaseStage = 0;
+                    r.ScrubPeriod = scrubSym;
+                    r.SchemaHash = 0;
+                    r.ColStart = 0;
+                    r.ColCount = 0;
+                }
+                if (isVar) {
+                    u32 vc = d.BodyFirst;
+                    while (vc != u32.MaxValue) {
+                        if (members.TryGetAt(vc, out var vm)) {
+                            DocAddRegExtra(regExtra, 0, regIdx, vm.Name, 0, 0);
+                            vc = vm.NextMember;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // Pass B: flatten columns, compute derived deps, apply silicon attrs, schema hash, & [Diff] grad cols
+    u32 rCount = regs.LiveCount;
+    u32 ri = 0;
+    while (ri < rCount) {
+        u32 dSlot = 0;
+        TextId rName = 0;
+        bool isVar2 = false;
+        bool isTmr2 = false;
+        if (regs.TryGetAt(ri, out var rr)) {
+            dSlot = rr.DeclSlot;
+            rName = rr.Name;
+            isVar2 = (rr.Flags1 & 1) != 0;
+            isTmr2 = (rr.Flags1 & 8_388_608) != 0;
+        }
+        u32 colStart = cols.LiveCount;
+        u32 colCount = 0;
+        if (isVar2 && cols.LiveCount < 8_192 && colAux.LiveCount < 8_192) {
+            using var tagBuf = Arena.Scratch(1.KB);
+            DocBufPushStr(tagBuf, text.Get(rName));
+            DocBufPushStr(tagBuf, "Tag");
+            TextId tagTySym = text.Intern(tagBuf.AsStr());
+            u32 tFl = 0;
+            if (isTmr2) {
+                tFl = 1;
+            }
+            var tid = cols.Spawn();
+            if (cols.TryGet(tid, out var tc)) {
+                tc.RegIdx = ri;
+                tc.Name = text.Intern("Tag");
+                tc.TySlot = u32.MaxValue;
+                tc.SynthTyName = tagTySym;
+                tc.Align = 64;
+                tc.PhysIdx = 0;
+                tc.ColFlags = tFl;
+                tc.PackedBits = 0;
+                tc.CompressMode = 0;
+                tc.AoSoATile = 0;
+                tc.FuseWordPhys = 0;
+                tc.FuseBitOff = 0;
+                tc.FuseBitWidth = 0;
+                tc.FuseGroup = 0;
+                tc.FromSchema = 0;
+                tc.CascadeFrom = 0;
+            }
+            var taid = colAux.Spawn();
+            if (colAux.TryGet(taid, out var tca)) {
+                tca.DerivedExpr = u32.MaxValue;
+                tca.LatKind = 0;
+                tca.LatArgsFirst = u32.MaxValue;
+                tca.AttrFirst = u32.MaxValue;
+                tca.DepFirst = u32.MaxValue;
+            }
+            colCount = 1;
+        }
+        if (decls.TryGetAt(dSlot, out var rd)) {
+            colCount = DocFlattenMemberList(
+                decls,
+                members,
+                attrs,
+                aargs,
+                text,
+                cols,
+                colAux,
+                regExtra,
+                ri,
+                colStart,
+                colCount,
+                isTmr2,
+                rd.MemberFirst,
+            );
+
+            if (isVar2) {
+                u32 vc2 = rd.BodyFirst;
+                while (vc2 != u32.MaxValue) {
+                    if (members.TryGetAt(vc2, out var vm2)) {
+                        colCount = DocFlattenMemberList(
+                            decls,
+                            members,
+                            attrs,
+                            aargs,
+                            text,
+                            cols,
+                            colAux,
+                            regExtra,
+                            ri,
+                            colStart,
+                            colCount,
+                            isTmr2,
+                            vm2.SubFirst,
+                        );
+
+                        vc2 = vm2.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        DocPopulateDerivedDepsForRegion(exprs, eaux, cols, colAux, colDeps, colStart, colCount);
+        bool hasCasc = false;
+        u32 ck = 0;
+        while (ck < colCount) {
+            if (cols.TryGetAt(AddU32(colStart, ck), out var cc)) {
+                if ((cc.ColFlags & 16384) != 0) {
+                    hasCasc = true;
+                    break;
+                }
+            }
+            ck = AddU32(ck, 1);
+        }
+        if (regs.TryGetAt(ri, out var rSet)) {
+            rSet.ColStart = colStart;
+            rSet.ColCount = colCount;
+            if (hasCasc) {
+                rSet.Flags1 = rSet.Flags1 | 4096;
+            }
+        }
+        DocApplySiliconAndDiffToRegion(
+            decls,
+            members,
+            attrs,
+            aargs,
+            types,
+            meta,
+            consts,
+            pol,
+            regs,
+            regExtra,
+            cols,
+            colAux,
+            text,
+            ri,
+        );
+
+        ri = AddU32(ri, 1);
+    }
+}
+
+// ============================================================================
+// Section 4B: Effects, Call-Graph Fixed Point, Pipelines, Overlays & U1 Stream
+// ============================================================================
+TextId DocVarGet(in DocVarMap vm, u32 kind, TextId varSym) {
+    u32 i = 0;
+    while (i < vm.LiveCount) {
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
