@@ -17870,6 +17870,386 @@ void C23bEmitFnBody(
     in C23bVariants variants,
     in C23bVArms varms,
     in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bCapSub capSub,
+    Text text,
+    u32 specIdx,
+    u32 linkageMode,
+    Arena outBuf,
+) {
+    if (!fnSpecs.TryGetAt(specIdx, out var sp)) {
+        return;
+    }
+    if (!decls.TryGetAt(sp.DeclSlot, out var fd)) {
+        return;
+    }
+    if (fd.IsTodo == 1) {
+        return;
+    }
+
+    // Emit `@isr` / `@hot` / `@cold` / `@inline` / `@test` doc comments above function
+    u32 isrAttr = AstFindDeclAttr(attrs, text, sp.DeclSlot, "isr");
+    if (isrAttr != u32.MaxValue) {
+        C23hPushStr(outBuf, "/* @isr(");
+        C23hPushStr(outBuf, AstAttrRaw(attrs, text, isrAttr));
+        C23hEmitLn(outBuf, ") */");
+    }
+    if (AstFindDeclAttr(attrs, text, sp.DeclSlot, "hot") != u32.MaxValue) {
+        C23hEmitLn(outBuf, "/* @hot */");
+    }
+    if (AstFindDeclAttr(attrs, text, sp.DeclSlot, "cold") != u32.MaxValue) {
+        C23hEmitLn(outBuf, "/* @cold */");
+    }
+    if (AstFindDeclAttr(attrs, text, sp.DeclSlot, "inline") != u32.MaxValue) {
+        C23hEmitLn(outBuf, "/* @inline */");
+    }
+    if (AstFindDeclAttr(attrs, text, sp.DeclSlot, "test") != u32.MaxValue) {
+        C23hEmitLn(outBuf, "/* @test */");
+    }
+
+    using var locals = C23bLocals.Init();
+    using var secrets = C23bSecrets.Init();
+    using var defers = C23bDefers.Init();
+    using var loopBase = C23bLoopBase.Init();
+
+    C23bClearCapSub(capSub);
+    if (sp.CapParam0 != 0) {
+        C23bSetCapSub(capSub, sp.CapParam0, sp.CapVal0);
+    }
+    if (sp.CapParam1 != 0) {
+        C23bSetCapSub(capSub, sp.CapParam1, sp.CapVal1);
+    }
+    if (ctx.TryGetAt(0, out var c)) {
+        c.ScopeDepth = 0;
+        c.InDefer = 0;
+        c.HasInterpBuf = 0;
+        c.CurFnDecl = sp.DeclSlot;
+        c.CurRetTy = sp.RetTy;
+        c.CurRetIsSecret = sp.RetIsSecret;
+        c.CurVerifyName = 0;
+        c.LoopDepth = 0;
+    }
+
+    C23bEmitFnPrototype(
+        decls,
+        params,
+        typeNodes,
+        schemas,
+        variants,
+        consts,
+        fnSpecs,
+        capSub,
+        types,
+        text,
+        specIdx,
+        linkageMode,
+        outBuf,
+    );
+
+    C23hEmitLn(outBuf, " {");
+
+    // Register parameters as root-scope locals + zeroize secret by-value params on exit
+    u32 pCur = fd.ParamFirst;
+    u32 pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(pCur, out var prm)) {
+            break;
+        }
+        u32 pTy = C23bResolveTypeNode(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            prm.TypeSlot,
+            prm.TypeName,
+        );
+
+        bool byPtr = C23bParamIsByPtr(params, typeNodes, types, pCur, pTy);
+        bool isMut = C23bParamIsMut(params, typeNodes, pCur);
+        u32 isSec = 0;
+        if (
+            C23bTypeNodeHasSecretDepth(typeNodes, schemas, variants, text, prm.TypeSlot, 0)
+            || C23bTyContainsSecretDepth(types, schemas, variants, text, pTy, 0)
+        ) {
+            isSec = 1;
+        }
+        using var cNameBuf = Arena.Scratch(256);
+        C23bSanitizeLocalToBuf(text.Get(prm.Name), cNameBuf);
+        TextId cName = text.Intern(cNameBuf.AsStr());
+        u32 ptrFlag = 0;
+        if (byPtr) {
+            ptrFlag = 1;
+        }
+        u32 mutFlag = 0;
+        if (isMut) {
+            mutFlag = 1;
+        }
+        C23bPushLocal(locals, prm.Name, cName, pTy, ptrFlag, mutFlag, isSec, 0);
+        if (isSec == 1 && !byPtr) {
+            C23bRegisterSecret(secrets, 0, cName, 0);
+        }
+        C23hPushStr(outBuf, "    (void)");
+        C23hPushStr(outBuf, text.Get(cName));
+        C23hEmitLn(outBuf, ";");
+        pCur = prm.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
+    // Emit `require` runtime contract assertions
+    u32 boolTy = C23bMkScalar(types, 1);
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (
+                ct.OwnerKind == 0
+                && ct.OwnerSlot == sp.DeclSlot
+                && ct.Kind == 0
+                && ct.ExprSlot != u32.MaxValue
+            ) {
+                var ev = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    ct.ExprSlot,
+                    boolTy,
+                    1,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "    dk_assert((bool)(");
+                C23hPushStr(outBuf, text.Get(ev.ExprSym));
+                C23hEmitLn(outBuf, "), \"require failed\");");
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    C23bEmitStmtListDepth(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
+        fd.BodyFirst,
+        1,
+        outBuf,
+        0,
+    );
+
+    if (!C23bStmtListAlwaysReturnsDepth(arms, stmts, exprs, consts, text, fd.BodyFirst, 0)) {
+        C23bEmitDefersAndZeroize(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            0,
+            1,
+            outBuf,
+        );
+
+        if (C23bTypeKind(types, sp.RetTy) != 0) {
+            TextId z = C23bMaterializeZero(
+                ctx,
+                types,
+                schemas,
+                variants,
+                comps,
+                text,
+                sp.RetTy,
+                1,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "    return ");
+            C23hPushStr(outBuf, text.Get(z));
+            C23hEmitLn(outBuf, ";");
+        }
+    }
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitVerifyFn(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bCapSub capSub,
+    Text text,
+    u32 verifyIdx,
+    u32 declSlot,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var vd)) {
+        return;
+    }
+    using var locals = C23bLocals.Init();
+    using var secrets = C23bSecrets.Init();
+    using var defers = C23bDefers.Init();
+    using var loopBase = C23bLoopBase.Init();
+
+    C23bClearCapSub(capSub);
+    if (ctx.TryGetAt(0, out var c)) {
+        c.ScopeDepth = 0;
+        c.InDefer = 0;
+        c.HasInterpBuf = 0;
+        c.CurFnDecl = u32.MaxValue;
+        c.CurRetTy = 0;
+        c.CurRetIsSecret = 0;
+        c.CurVerifyName = vd.Name;
+        c.LoopDepth = 0;
+    }
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static void bck_verify_");
+    C23hPushU64(outBuf, verifyIdx.ProvenTo<u64>());
+    C23hPushByte(outBuf, 95);
+    C23bSanitizeIdentPart(text.Get(vd.Name), outBuf);
+    C23hEmitLn(outBuf, "(void) {");
+
+    C23bEmitStmtListDepth(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
+        vd.BodyFirst,
+        1,
+        outBuf,
+        0,
+    );
+
+    if (!C23bStmtListAlwaysReturnsDepth(arms, stmts, exprs, consts, text, vd.BodyFirst, 0)) {
+        C23bEmitDefersAndZeroize(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            0,
+            1,
+            outBuf,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
