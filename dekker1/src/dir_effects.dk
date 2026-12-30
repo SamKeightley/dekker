@@ -46,6 +46,386 @@ pub region DeffWaves[4_096] {
     TextId StepName;
 }
 
+// ============================================================================
+// Private SoA Tables (globally unique `Deff*` prefix, zero heap, >= 128 slots)
+// ============================================================================
+[Static]
+region DeffState[128] {
+    u32 ErrCount;
+    u32 NextBit;
+    u32 ScopeLen;
+    u64 AccRead;
+    u64 AccWrite;
+    u64 AccLayout;
+    u32 HashNodes;
+}
+
+[Static]
+region DeffDeclBucket[4_096] {
+    u32 HeadDecl;
+}
+
+[Static]
+region DeffDeclNext[16_384] {
+    u32 NextDecl;
+}
+
+[Static]
+region DeffRegTable[1_024] {
+    u32 DeclSlot;
+    TextId Name;
+    u64 AllMask;
+    u64 BaseBit;
+    u32 ColStart;
+    u32 ColCount;
+}
+
+[Static]
+region DeffColTable[4_096] {
+    u32 RegIdx;
+    TextId RegionName;
+    TextId ColName;
+    u32 BitIdx;
+    u64 BitMask;
+    TextId FuseGroup;
+}
+
+[Static]
+region DeffFnMeta[4_096] {
+    u32 DeclSlot;
+    TextId FnName;
+    TextId ImplTarget;
+    TextId ImplInterface;
+    TextId HasSchema;
+    TextId TypeParam;
+    u32 IsGhost;
+}
+
+[Static]
+region DeffDeclToFn[16_384] {
+    u32 FnIdx;
+}
+
+[Static]
+region DeffCallEdges[16_384] {
+    u32 CallerFnIdx;
+    u32 CalleeFnIdx;
+    TextId RemapFromReg;
+    TextId RemapToReg;
+}
+
+// Kind: 1=declared region/schema var, 2=cursor var, 3=region-like container var
+[Static]
+region DeffBindScope[4_096] {
+    TextId VarName;
+    TextId RegionName;
+    u32 Kind;
+    u32 IsIn;
+}
+
+[Static]
+region DeffBranchEffs[128] {
+    u64 ReadMask;
+    u64 WriteMask;
+    u64 LayoutMask;
+    u32 Line;
+}
+
+[Static]
+region DeffPipeSteps[256] {
+    u32 StmtSlot;
+    TextId StepName;
+    u64 ReadMask;
+    u64 WriteMask;
+    u64 LayoutMask;
+    u32 InDegree;
+    u32 Scheduled;
+}
+
+[Static]
+region DeffPipeEdges[4_096] {
+    u32 FromStep;
+    u32 ToStep;
+}
+
+[Static]
+region DeffReachQueue[16_384] {
+    u32 DeclSlot;
+}
+
+[Static]
+region DeffReachMarks[16_384] {
+    u32 Mark;
+}
+
+// ============================================================================
+// Section 1: Safe Bitwise Math, Overflow-Free FNV-1a Hashing & Diagnostics
+// ============================================================================
+u64 DeffBit(u32 idx) {
+    u64 one = 1;
+    u64 shift = (idx % 64).ProvenTo<u64>();
+    return one << shift;
+}
+
+u64 DeffWrapAdd64(u64 a, u64 b) {
+    u64 mask63 = u64.MaxValue >> 1;
+    u64 sum63 = (a & mask63) + (b & mask63);
+    u64 hiBit = (a ^ b) & (u64.MaxValue ^ mask63);
+    return sum63 ^ hiBit;
+}
+
+u64 DeffWrapShl64(u64 a, u64 count) {
+    u64 c = count & 63;
+    u64 keepMask = u64.MaxValue >> c;
+    return (a & keepMask) << c;
+}
+
+u64 DeffFnv1aOffset() {
+    // 14695981039346656037 = 0xCBF29CE4_84222325 (assembled from <= 0x7FFFFFFF literals)
+    u64 one = 1;
+    u64 bit31 = one << 31;
+    u64 hi = bit31 | 1274191076;
+    u64 lo = bit31 | 69346085;
+    return DeffWrapShl64(hi, 32) | lo;
+}
+
+u64 DeffFnv1aMulPrime(u64 h) {
+    // h * 1099511628211 mod 2^64 = h * (2^40 + 2^8 + 2^7 + 2^5 + 2^4 + 2^1 + 1)
+    u64 acc = DeffWrapAdd64(h, DeffWrapShl64(h, 1));
+    acc = DeffWrapAdd64(acc, DeffWrapShl64(h, 4));
+    acc = DeffWrapAdd64(acc, DeffWrapShl64(h, 5));
+    acc = DeffWrapAdd64(acc, DeffWrapShl64(h, 7));
+    acc = DeffWrapAdd64(acc, DeffWrapShl64(h, 8));
+    acc = DeffWrapAdd64(acc, DeffWrapShl64(h, 40));
+    return acc;
+}
+
+u64 DeffHashU8(u64 h, u8 b) {
+    return DeffFnv1aMulPrime(h ^ b.ProvenTo<u64>());
+}
+
+u64 DeffHashU32(u64 h, u32 v) {
+    return DeffFnv1aMulPrime(h ^ v.ProvenTo<u64>());
+}
+
+u64 DeffHashU64(u64 h, u64 v) {
+    u64 loMask = u64.MaxValue >> 32;
+    u64 h1 = DeffFnv1aMulPrime(h ^ (v & loMask));
+    return DeffFnv1aMulPrime(h1 ^ (v >> 32));
+}
+
+u64 DeffHashStr(u64 h, str s) {
+    u32 len = StrLen(s);
+    u64 cur = DeffHashU32(h, len);
+    u32 limit = len;
+    if (limit > 256) {
+        limit = 256;
+    }
+    u32 i = 0;
+    while (i < limit) {
+        cur = DeffHashU8(cur, StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+    return cur;
+}
+
+bool DeffHasConflict(u64 rA, u64 wA, u64 lA, u64 rB, u64 wB, u64 lB) {
+    if ((wA & wB) != 0) {
+        return true;
+    }
+    if ((wA & rB) != 0 || (rA & wB) != 0) {
+        return true;
+    }
+    if ((lA & (rB | wB | lB)) != 0 || (lB & (rA | wA | lA)) != 0) {
+        return true;
+    }
+    return false;
+}
+
+u32 DeffDiagLine(u32 line) {
+    if (line == 0) {
+        return 1;
+    }
+    return line;
+}
+
+void DeffEmitErr(
+    DeffState st,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str message,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount >= 256) {
+        return;
+    }
+    EmitDiag(diags, text, code, category, DeffDiagLine(line), 1, 0, 1, message, hint, repair);
+    if (st.TryGetAt(0, out var s)) {
+        s.ErrCount = AddU32(s.ErrCount, 1);
+    }
+}
+
+void DeffEmitErrSym(
+    DeffState st,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str prefix,
+    TextId sym,
+    str suffix,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount >= 256) {
+        return;
+    }
+    using var msgBuf = Arena.Scratch(1.KB);
+    msgBuf.AppendStr(prefix);
+    if (sym != 0) {
+        msgBuf.AppendStr(text.Get(sym));
+    }
+    msgBuf.AppendStr(suffix);
+    DeffEmitErr(st, diags, text, code, category, line, msgBuf.AsStr(), hint, repair);
+}
+
+// ============================================================================
+// Section 2: O(1) Decl Hash Index & Region/Schema Column Bitmask Table
+// ============================================================================
+u32 DeffNameBucketIdx(in Text text, TextId sym) {
+    str s = text.Get(sym);
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return 0;
+    }
+    u32 h = len;
+    u32 limit = len;
+    if (limit > 16) {
+        limit = 16;
+    }
+    u32 i = 0;
+    while (i < limit) {
+        u32 ch = StrByteAt(s, i).ProvenTo<u32>();
+        u32 shifted = (h & 4095) << 5;
+        h = (shifted ^ h ^ ch) & 4095;
+        i = AddU32(i, 1);
+    }
+    u32 lastCh = StrByteAt(s, SubU32(len, 1)).ProvenTo<u32>();
+    return (h ^ lastCh) & 4095;
+}
+
+void DeffBuildDeclIndex(
+    in Decls decls,
+    in Text text,
+    DeffDeclBucket buckets,
+    DeffDeclNext nextLinks,
+) {
+    u32 b = 0;
+    while (b < 4_096) {
+        var bid = buckets.Spawn();
+        if (buckets.TryGet(bid, out var bkt)) {
+            bkt.HeadDecl = u32.MaxValue;
+        }
+        b = AddU32(b, 1);
+    }
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        var nid = nextLinks.Spawn();
+        if (nextLinks.TryGet(nid, out var nl)) {
+            nl.NextDecl = u32.MaxValue;
+        }
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Name != 0) {
+                u32 idx = DeffNameBucketIdx(text, d.Name);
+                if (buckets.TryGetAt(idx, out var bkt)) {
+                    u32 oldHead = bkt.HeadDecl;
+                    if (nextLinks.TryGetAt(i, out var curNl)) {
+                        curNl.NextDecl = oldHead;
+                    }
+                    bkt.HeadDecl = i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 DeffFindDeclWithTag(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in Text text,
+    TextId nameSym,
+    DeclsTag wantTag,
+) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = DeffNameBucketIdx(text, nameSym);
+    if (!buckets.TryGetAt(idx, out var bkt)) {
+        return u32.MaxValue;
+    }
+    u32 cur = bkt.HeadDecl;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 1024) {
+        if (decls.TryGetAt(cur, out var d)) {
+            if (d.Name == nameSym && d.Tag == wantTag) {
+                return cur;
+            }
+        }
+        if (nextLinks.TryGetAt(cur, out var nl)) {
+            cur = nl.NextDecl;
+        } else {
+            break;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DeffFindFreeFnDecl(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in Text text,
+    TextId nameSym,
+) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = DeffNameBucketIdx(text, nameSym);
+    if (!buckets.TryGetAt(idx, out var bkt)) {
+        return u32.MaxValue;
+    }
+    u32 cur = bkt.HeadDecl;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 1024) {
+        if (decls.TryGetAt(cur, out var d)) {
+            if (d.Name == nameSym && d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0) {
+                return cur;
+            }
+        }
+        if (nextLinks.TryGetAt(cur, out var nl)) {
+            cur = nl.NextDecl;
+        } else {
+            break;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DeffFindImplFnDecl(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in Text text,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
