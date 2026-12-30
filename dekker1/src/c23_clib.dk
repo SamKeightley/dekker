@@ -3804,6 +3804,386 @@ u32 C23lCheckStrucExpr(
             text,
             fnSlot,
             e.RhsExpr,
+            allowEqOnInt,
+            nextD,
+        );
+
+        if (l >= 1 || r >= 1) {
+            return 2;
+        }
+        return 0;
+    } else if (e.Tag == ExprsTag.Call) {
+        bool isPrint = false;
+        if (e.CalleeExpr != u32.MaxValue) {
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Ident && C23lIsPrintLikeName(text.Get(ce.Sym))) {
+                    isPrint = true;
+                }
+                if (ce.Tag == ExprsTag.Field) {
+                    u32 recv = C23lCheckStrucExpr(
+                        decls,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        sLocals,
+                        sCur,
+                        text,
+                        fnSlot,
+                        ce.BaseExpr,
+                        allowEqOnInt,
+                        nextD,
+                    );
+
+                    if (recv >= 1) {
+                        return 2;
+                    }
+                }
+            }
+        }
+        u32 curA = e.ArgFirst;
+        u32 guard = 0;
+        while (curA != u32.MaxValue && guard < 64) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            u32 ar = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                al.ExprSlot,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (ar == 2 || (isPrint && ar == 1)) {
+                return 2;
+            }
+            if (ar == 1) {
+                // Passing T into another call -> conservatively non-structural
+                return 2;
+            }
+            curA = al.NextArg;
+            guard = AddU32(guard, 1);
+        }
+        return 0;
+    } else if (e.Tag == ExprsTag.StructLit || e.Tag == ExprsTag.AnonStructLit) {
+        u32 anyT = 0;
+        if (e.TypeSlot != u32.MaxValue) {
+            if (C23lTypeNodeMentionsGenericParam(
+                decls,
+                typeNodes,
+                text,
+                fnSlot,
+                e.TypeSlot,
+                "",
+                0,
+            )) {
+                anyT = 1;
+            }
+        }
+        u32 curF = e.FieldFirst;
+        u32 guard = 0;
+        while (curF != u32.MaxValue && guard < 128) {
+            if (!args.TryGetAt(curF, out var fl)) {
+                break;
+            }
+            u32 fr = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                fl.ExprSlot,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (fr == 2) {
+                return 2;
+            }
+            if (fr == 1) {
+                anyT = 1;
+            }
+            curF = fl.NextArg;
+            guard = AddU32(guard, 1);
+        }
+        return anyT;
+    } else if (
+        e.Tag == ExprsTag.OkVal
+        || e.Tag == ExprsTag.ErrVal
+        || e.Tag == ExprsTag.TryOp
+        || e.Tag == ExprsTag.MoveExpr
+    ) {
+        return C23lCheckStrucExpr(
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            sLocals,
+            sCur,
+            text,
+            fnSlot,
+            e.InnerExpr,
+            allowEqOnInt,
+            nextD,
+        );
+    } else {
+        return 0;
+    }
+}
+
+bool C23lCheckStrucStmtList(
+    in Decls decls,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    C23lStrucLocal sLocals,
+    C23lCursor sCur,
+    in Text text,
+    u32 fnSlot,
+    u32 firstStmt,
+    u32 allowEqOnInt,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return false;
+    }
+    u32 nextD = AddU32(depth, 1);
+    u32 curS = firstStmt;
+    u32 guard = 0;
+    while (curS != u32.MaxValue && guard < 1024) {
+        if (!stmts.TryGetAt(curS, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.GhostBlock || (s.StmtFlags & 2) != 0) {
+            curS = s.NextStmt;
+            guard = AddU32(guard, 1);
+            continue;
+        }
+        if (s.Tag == StmtsTag.VarDecl) {
+            u32 ir = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.InitExpr,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (ir == 2) {
+                return false;
+            }
+            u32 depT = ir;
+            if (C23lTypeNodeMentionsGenericParam(
+                decls,
+                typeNodes,
+                text,
+                fnSlot,
+                s.TypeSlot,
+                text.Get(s.VarType),
+                0,
+            )) {
+                depT = 1;
+            }
+            C23lPushStrucLocal(sLocals, sCur, s.VarName, depT);
+        } else if (s.Tag == StmtsTag.Assign) {
+            u32 tr = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.TargetExpr,
+                allowEqOnInt,
+                nextD,
+            );
+
+            u32 vr = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.ValueExpr,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (tr == 2 || vr == 2) {
+                return false;
+            }
+            if (s.AssignOp != TokenKind.Assign && (tr == 1 || vr == 1)) {
+                return false;
+            }
+        } else if (s.Tag == StmtsTag.ReturnStmt || s.Tag == StmtsTag.FailStmt) {
+            u32 vr = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.ValueExpr,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (vr == 2) {
+                return false;
+            }
+        } else if (s.Tag == StmtsTag.ExprStmt || s.Tag == StmtsTag.CheckStmt) {
+            u32 er = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.ExprSlot,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (er == 2) {
+                return false;
+            }
+        } else if (s.Tag == StmtsTag.IfStmt || s.Tag == StmtsTag.WhenStmt) {
+            u32 cr = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.CondExpr,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (cr == 2) {
+                return false;
+            }
+            u32 m1 = C23lCurGet(sCur);
+            bool okThen = C23lCheckStrucStmtList(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.ThenFirst,
+                allowEqOnInt,
+                nextD,
+            );
+
+            C23lCurSet(sCur, m1);
+            if (!okThen) {
+                return false;
+            }
+            u32 m2 = C23lCurGet(sCur);
+            bool okElse = C23lCheckStrucStmtList(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.ElseFirst,
+                allowEqOnInt,
+                nextD,
+            );
+
+            C23lCurSet(sCur, m2);
+            if (!okElse) {
+                return false;
+            }
+        } else if (s.Tag == StmtsTag.WhileStmt) {
+            u32 cr = C23lCheckStrucExpr(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
+                s.CondExpr,
+                allowEqOnInt,
+                nextD,
+            );
+
+            if (cr == 2) {
+                return false;
+            }
+            u32 mw = C23lCurGet(sCur);
+            bool okW = C23lCheckStrucStmtList(
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                fnSlot,
     }
 }
 
