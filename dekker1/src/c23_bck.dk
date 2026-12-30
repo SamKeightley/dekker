@@ -1910,6 +1910,386 @@ u32 C23bResolveTypeNodeDepth(
         if (arg0 != u32.MaxValue) {
             elemTy = C23bResolveTypeNodeDepth(
                 decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                arg0,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+
+        u32 cap = 256;
+        if (arg1 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg1, out var a1)) {
+                cap = C23bResolveCapVal(capSub, consts, text, text.Get(a1.Name));
+            }
+        }
+        return C23bMkColumnar(types, elemTy, cap);
+    }
+
+    // SpscRing[T, N]
+    if (StrEq(baseName, "SpscRing")) {
+        u32 elemTy = C23bMkScalar(types, 2);
+        if (arg0 != u32.MaxValue) {
+            elemTy = C23bResolveTypeNodeDepth(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                arg0,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+
+        u32 cap = 256;
+        if (arg1 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg1, out var a1)) {
+                cap = C23bResolveCapVal(capSub, consts, text, text.Get(a1.Name));
+            }
+        }
+        return C23bMkSpscRing(types, elemTy, cap);
+    }
+
+    // Option[T]
+    if (StrEq(baseName, "Option")) {
+        u32 innerO = 0;
+        if (arg0 != u32.MaxValue) {
+            innerO = C23bResolveTypeNodeDepth(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                arg0,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+
+        return C23bMkOption(types, innerO);
+    }
+
+    // Result[T, E]
+    if (StrEq(baseName, "Result")) {
+        u32 okR = 0;
+        if (arg0 != u32.MaxValue) {
+            okR = C23bResolveTypeNodeDepth(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                arg0,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+
+        u32 errR = C23bInternType(types, 8, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+        if (arg1 != u32.MaxValue) {
+            errR = C23bResolveTypeNodeDepth(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                arg1,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+
+        return C23bMkResult(types, okR, errR);
+    }
+
+    // Mmio[Device]
+    if (StrEq(baseName, "Mmio")) {
+        return C23bInternType(types, 4, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+    }
+    return C23bResolveNamedAtom(
+        decls,
+        typeNodes,
+        schemas,
+        variants,
+        consts,
+        capSub,
+        types,
+        text,
+        baseName,
+        AddU32(depth, 1),
+    );
+}
+
+u32 C23bResolveTypeNode(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    Text text,
+    u32 typeSlot,
+    TextId fallbackSym,
+) {
+    return C23bResolveTypeNodeDepth(
+        decls,
+        typeNodes,
+        schemas,
+        variants,
+        consts,
+        capSub,
+        types,
+        text,
+        typeSlot,
+        fallbackSym,
+        0,
+    );
+}
+
+// ============================================================================
+// 4. Module Indexing: Schemas (+pick), Variants, Consts, Secret Closure, Specs
+// ============================================================================
+C23bConstEval C23bEvalConstNone() {
+    return C23bConstEval { Valid = 0, Kind = 0, IntVal = 0, BoolVal = 0 };
+}
+
+C23bConstEval C23bEvalConstExprDepth(
+    in Exprs exprs,
+    in C23bConsts consts,
+    in Text text,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 20) {
+        return C23bEvalConstNone();
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return C23bEvalConstNone();
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            str raw = text.Get(e.Raw);
+            u64 v = C23bParseU64(raw);
+            u64 maxI64 = 9223372036854775807;
+            if (v <= maxI64) {
+                return C23bConstEval {
+                    Valid = 1,
+                    Kind = 1,
+                    IntVal = v.ProvenTo<i64>(),
+                    BoolVal = 0,
+                };
+            }
+            return C23bEvalConstNone();
+        }
+        case ExprsTag.BoolLit: {
+            return C23bConstEval { Valid = 1, Kind = 2, IntVal = 0, BoolVal = e.BoolVal };
+        }
+        case ExprsTag.StrLit: {
+            return C23bConstEval {
+                Valid = 1,
+                Kind = 3,
+                IntVal = exprSlot.ProvenTo<i64>(),
+                BoolVal = 0,
+            };
+        }
+        case ExprsTag.Ident: {
+            u32 cIdx = C23bFindConstByName(consts, text, text.Get(e.Sym));
+            if (cIdx != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx, out var c)) {
+                    if (c.EvalKind != 0) {
+                        return C23bConstEval {
+                            Valid = 1,
+                            Kind = c.EvalKind,
+                            IntVal = c.IntVal,
+                            BoolVal = c.BoolVal,
+                        };
+                    }
+                }
+            }
+            return C23bEvalConstNone();
+        }
+        case ExprsTag.Unary: {
+            var rv = C23bEvalConstExprDepth(exprs, consts, text, e.RhsExpr, AddU32(depth, 1));
+            if (rv.Valid == 0) {
+                return C23bEvalConstNone();
+            }
+            if (e.OpKind == TokenKind.Minus && rv.Kind == 1) {
+                i64 minI64 = -9223372036854775807 - 1;
+                if (rv.IntVal > minI64) {
+                    return C23bConstEval {
+                        Valid = 1,
+                        Kind = 1,
+                        IntVal = 0 - rv.IntVal,
+                        BoolVal = 0,
+                    };
+                }
+                return C23bEvalConstNone();
+            }
+            if (e.OpKind == TokenKind.Bang && rv.Kind == 2) {
+                u32 nb = 1;
+                if (rv.BoolVal != 0) {
+                    nb = 0;
+                }
+                return C23bConstEval { Valid = 1, Kind = 2, IntVal = 0, BoolVal = nb };
+            }
+            return C23bEvalConstNone();
+        }
+        case ExprsTag.Binary: {
+            var lv = C23bEvalConstExprDepth(exprs, consts, text, e.LhsExpr, AddU32(depth, 1));
+            var rv = C23bEvalConstExprDepth(exprs, consts, text, e.RhsExpr, AddU32(depth, 1));
+            if (lv.Valid == 0 || rv.Valid == 0) {
+                return C23bEvalConstNone();
+            }
+            if (lv.Kind == 1 && rv.Kind == 1) {
+                i64 a = lv.IntVal;
+                i64 b = rv.IntVal;
+                i64 maxI64 = 9223372036854775807;
+                i64 minI64 = -9223372036854775807 - 1;
+                if (e.OpKind == TokenKind.Plus) {
+                    if ((b > 0 && a > maxI64 - b) || (b < 0 && a < minI64 - b)) {
+                        return C23bEvalConstNone();
+                    }
+                    return C23bConstEval { Valid = 1, Kind = 1, IntVal = a + b, BoolVal = 0 };
+                }
+                if (e.OpKind == TokenKind.Minus) {
+                    if ((b < 0 && a > maxI64 + b) || (b > 0 && a < minI64 + b)) {
+                        return C23bEvalConstNone();
+                    }
+                    return C23bConstEval { Valid = 1, Kind = 1, IntVal = a - b, BoolVal = 0 };
+                }
+                if (e.OpKind == TokenKind.Star) {
+                    if (a == 0 || b == 0) {
+                        return C23bConstEval { Valid = 1, Kind = 1, IntVal = 0, BoolVal = 0 };
+                    }
+                    if (a > 0 && b > 0 && a <= maxI64 / b) {
+                        return C23bConstEval { Valid = 1, Kind = 1, IntVal = a * b, BoolVal = 0 };
+                    }
+                    return C23bEvalConstNone();
+                }
+                if (e.OpKind == TokenKind.Slash && b != 0 && !(a == minI64 && b == -1)) {
+                    return C23bConstEval { Valid = 1, Kind = 1, IntVal = a / b, BoolVal = 0 };
+                }
+                if (e.OpKind == TokenKind.Percent && b != 0 && !(a == minI64 && b == -1)) {
+                    return C23bConstEval { Valid = 1, Kind = 1, IntVal = a % b, BoolVal = 0 };
+                }
+            }
+            if (lv.Kind == 2 && rv.Kind == 2) {
+                if (e.OpKind == TokenKind.AndAnd) {
+                    u32 bAnd = 0;
+                    if (lv.BoolVal != 0 && rv.BoolVal != 0) {
+                        bAnd = 1;
+                    }
+                    return C23bConstEval { Valid = 1, Kind = 2, IntVal = 0, BoolVal = bAnd };
+                }
+                if (e.OpKind == TokenKind.OrOr) {
+                    u32 bOr = 0;
+                    if (lv.BoolVal != 0 || rv.BoolVal != 0) {
+                        bOr = 1;
+                    }
+                    return C23bConstEval { Valid = 1, Kind = 2, IntVal = 0, BoolVal = bOr };
+                }
+            }
+            return C23bEvalConstNone();
+        }
+        default: {
+            return C23bEvalConstNone();
+        }
+    }
+}
+
+void C23bRegisterSchemaAndVariantHeaders(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    C23bSchemas schemas,
+    C23bVariants variants,
+    in Text text,
+) {
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.SchemaDecl || d.Tag == DeclsTag.StructDecl) {
+                if (schemas.LiveCount < 1_024) {
+                    u32 isGen = 0;
+                    if (C23bDeclHasUnconstrainedTypeParam(typeNodes, text, d.GenericFirst)) {
+                        isGen = 1;
+                    }
+                    var sid = schemas.Spawn();
+                    if (schemas.TryGet(sid, out var sc)) {
+                        sc.Name = d.Name;
+                        sc.DeclSlot = di;
+                        sc.FieldFirst = u32.MaxValue;
+                        sc.FieldCount = 0;
+                        if (d.Tag == DeclsTag.SchemaDecl) {
+                            sc.PickBaseName = d.TargetType;
+                        } else {
+                            sc.PickBaseName = 0;
+                        }
+                        sc.IsGenericTemplate = isGen;
+                        sc.IsSecret = 0;
+                    }
+                }
+            } else if (d.Tag == DeclsTag.VariantDecl) {
+                if (variants.LiveCount < 1_024) {
+                    u32 isGenV = 0;
+                    if (C23bDeclHasUnconstrainedTypeParam(typeNodes, text, d.GenericFirst)) {
+                        isGenV = 1;
+                    }
+                    var vid = variants.Spawn();
+                    if (variants.TryGet(vid, out var vr)) {
+                        vr.Name = d.Name;
+                        vr.DeclSlot = di;
+                        vr.ArmFirst = u32.MaxValue;
+                        vr.ArmCount = 0;
+                        vr.IsGenericTemplate = isGenV;
+                        vr.IsSecret = 0;
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+}
+
+void C23bIndexConsts(
+    in Decls decls,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    C23bConsts consts,
+    Text text,
+    bool hasExprs,
+) {
+    u32 di = 0;
+    while (di < decls.LiveCount && consts.LiveCount < 1_024) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.ConstDecl) {
+                u32 tyId = C23bResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    schemas,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
