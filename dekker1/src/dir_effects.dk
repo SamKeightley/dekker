@@ -3846,6 +3846,386 @@ void DeffInferAndPropagateEffects(
                     }
                 }
             }
+        }
+        var dtId = declToFn.Spawn();
+        if (declToFn.TryGet(dtId, out var dt)) {
+            dt.FnIdx = mappedFn;
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // Direct pass: infer per-function direct masks and populate call graph edges
+    u32 fnCount = fnEffects.LiveCount;
+    u32 fIdx = 0;
+    while (fIdx < fnCount) {
+        u32 fnDecl = u32.MaxValue;
+        u32 isGhostFn = 0;
+        if (fnMeta.TryGetAt(fIdx, out var fm)) {
+            fnDecl = fm.DeclSlot;
+            isGhostFn = fm.IsGhost;
+        }
+        if (fnDecl != u32.MaxValue && isGhostFn == 0) {
+            if (decls.TryGetAt(fnDecl, out var fd)) {
+                if (fd.Tag == DeclsTag.FnDecl && fd.IsTodo == 0) {
+                    DeffBindFnParams(
+                        decls,
+                        params,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        fnDecl,
+                        text,
+                    );
+
+                    DeffAccReset(st);
+                    DeffWalkStmtChainEffects(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        edges,
+                        scope,
+                        tryGetScratch,
+                        st,
+                        text,
+                        fIdx,
+                        fd.BodyFirst,
+                        0,
+                        0,
+                    );
+
+                    if (st.TryGetAt(0, out var acc)) {
+                        if (fnEffects.TryGetAt(fIdx, out var fe)) {
+                            fe.ReadMask = acc.AccRead;
+                            fe.WriteMask = acc.AccWrite;
+                            fe.LayoutMask = acc.AccLayout;
+                        }
+                    }
+                }
+            }
+        }
+        fIdx = AddU32(fIdx, 1);
+    }
+
+    // Bounded fixed-point transitive call-graph propagation (iter < 32)
+    u32 edgeCount = edges.LiveCount;
+    u32 iter = 0;
+    while (iter < 32) {
+        bool changed = false;
+        u32 eIdx = 0;
+        while (eIdx < edgeCount) {
+            if (edges.TryGetAt(eIdx, out var ed)) {
+                u64 cRead = 0;
+                u64 cWrite = 0;
+                u64 cLayout = 0;
+                if (fnEffects.TryGetAt(ed.CalleeFnIdx, out var callee)) {
+                    cRead = DeffRemapMask(
+                        regs,
+                        cols,
+                        callee.ReadMask,
+                        ed.RemapFromReg,
+                        ed.RemapToReg,
+                    );
+
+                    cWrite = DeffRemapMask(
+                        regs,
+                        cols,
+                        callee.WriteMask,
+                        ed.RemapFromReg,
+                        ed.RemapToReg,
+                    );
+
+                    cLayout = DeffRemapMask(
+                        regs,
+                        cols,
+                        callee.LayoutMask,
+                        ed.RemapFromReg,
+                        ed.RemapToReg,
+                    );
+                }
+
+                if (fnEffects.TryGetAt(ed.CallerFnIdx, out var caller)) {
+                    u64 nextR = caller.ReadMask | cRead;
+                    u64 nextW = caller.WriteMask | cWrite;
+                    u64 nextL = caller.LayoutMask | cLayout;
+                    if (
+                        nextR != caller.ReadMask
+                        || nextW != caller.WriteMask
+                        || nextL != caller.LayoutMask
+                    ) {
+                        caller.ReadMask = nextR;
+                        caller.WriteMask = nextW;
+                        caller.LayoutMask = nextL;
+                        changed = true;
+                    }
+                }
+            }
+            eIdx = AddU32(eIdx, 1);
+        }
+        if (!changed) {
+            break;
+        }
+        iter = AddU32(iter, 1);
+    }
+}
+
+// ============================================================================
+// Section 4: Group-C Verifiers (DK-E501, DK-E502, DK-E504)
+// ============================================================================
+void DeffSetBranchEff(DeffBranchEffs branches, u32 idx, u64 rMask, u64 wMask, u64 lMask, u32 line) {
+    if (idx >= 128) {
+        return;
+    }
+    if (idx < branches.LiveCount) {
+        if (branches.TryGetAt(idx, out var b)) {
+            b.ReadMask = rMask;
+            b.WriteMask = wMask;
+            b.LayoutMask = lMask;
+            b.Line = line;
+        }
+    } else {
+        var bid = branches.Spawn();
+        if (branches.TryGet(bid, out var b)) {
+            b.ReadMask = rMask;
+            b.WriteMask = wMask;
+            b.LayoutMask = lMask;
+            b.Line = line;
+        }
+    }
+}
+
+void DeffCheckParallelInStmtChain(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges dummyEdges,
+    DeffBindScope scope,
+    DeffBindScope tryGetScratch,
+    DeffBranchEffs branches,
+    DeffState st,
+    Text text,
+    Diagnostics diags,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (depth >= 64) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 16_384) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) == 0 && s.Tag != StmtsTag.GhostBlock) {
+            switch (s.Tag) {
+                case StmtsTag.VarDecl: {
+                    DeffBindVarDecl(
+                        decls,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        s.VarName,
+                        s.VarType,
+                        s.InitExpr,
+                        text,
+                    );
+                }
+                case StmtsTag.ParallelStmt: {
+                    // First collect all sibling branch footprints in this parallel block
+                    u32 bCount = 0;
+                    u32 curB = s.BodyFirst;
+                    while (curB != u32.MaxValue && bCount < 128) {
+                        u32 bLine = s.Line;
+                        u32 bNext = u32.MaxValue;
+                        if (stmts.TryGetAt(curB, out var bs)) {
+                            bLine = bs.Line;
+                            bNext = bs.NextStmt;
+                        } else {
+                            break;
+                        }
+                        u32 bMark = DeffScopeMark(st);
+                        DeffAccReset(st);
+                        DeffWalkOneStmtEffects(
+                            decls,
+                            params,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            buckets,
+                            nextLinks,
+                            regs,
+                            cols,
+                            fnEffects,
+                            declToFn,
+                            dummyEdges,
+                            scope,
+                            tryGetScratch,
+                            st,
+                            text,
+                            u32.MaxValue,
+                            curB,
+                            1,
+                            0,
+                        );
+
+                        DeffScopeRestore(st, bMark);
+                        u64 bR = 0;
+                        u64 bW = 0;
+                        u64 bL = 0;
+                        if (st.TryGetAt(0, out var acc)) {
+                            bR = acc.AccRead;
+                            bW = acc.AccWrite;
+                            bL = acc.AccLayout;
+                        }
+                        DeffSetBranchEff(branches, bCount, bR, bW, bL, bLine);
+                        bCount = AddU32(bCount, 1);
+                        curB = bNext;
+                    }
+
+                    // Pairwise hazard verification over sibling branches (i < j)
+                    u32 bi = 0;
+                    while (bi < bCount) {
+                        u64 rI = 0;
+                        u64 wI = 0;
+                        u64 lI = 0;
+                        if (branches.TryGetAt(bi, out var bNodeI)) {
+                            rI = bNodeI.ReadMask;
+                            wI = bNodeI.WriteMask;
+                            lI = bNodeI.LayoutMask;
+                        }
+                        u32 bj = AddU32(bi, 1);
+                        while (bj < bCount) {
+                            u64 rJ = 0;
+                            u64 wJ = 0;
+                            u64 lJ = 0;
+                            u32 lineJ = s.Line;
+                            if (branches.TryGetAt(bj, out var bNodeJ)) {
+                                rJ = bNodeJ.ReadMask;
+                                wJ = bNodeJ.WriteMask;
+                                lJ = bNodeJ.LayoutMask;
+                                lineJ = bNodeJ.Line;
+                            }
+                            if (DeffHasConflict(rI, wI, lI, rJ, wJ, lJ)) {
+                                DeffEmitErr(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E501",
+                                    "concurrency",
+                                    lineJ,
+                                    "data race in `parallel` block: sibling branches have conflicting column or layout effects",
+                                    "split conflicting writes onto disjoint columns or execute dependent steps sequentially",
+                                    "separate conflicting statements out of the `parallel` block",
+                                );
+                            }
+
+                            bj = AddU32(bj, 1);
+                        }
+                        bi = AddU32(bi, 1);
+                    }
+
+                    // Recursively inspect nested parallel blocks after outer check finishes
+                    u32 nMark = DeffScopeMark(st);
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, nMark);
+                }
+                case StmtsTag.IfStmt: {
+                    DeffExtractTryGetCursor(
+                        exprs,
+                        args,
+                        scope,
+                        st,
+                        text,
+                        s.CondExpr,
+                        tryGetScratch,
+                    );
+
+                    TextId tgVar = 0;
+                    TextId tgReg = 0;
+                    u32 tgKind = 0;
+                    if (tryGetScratch.TryGetAt(0, out var tg)) {
+                        tgVar = tg.VarName;
+                        tgReg = tg.RegionName;
+                        tgKind = tg.Kind;
+                    }
+                    u32 mT = DeffScopeMark(st);
+                    if (tgKind == 1) {
+                        DeffScopePush(scope, st, tgVar, tgReg, 2, 0);
+                    }
+                    DeffCheckParallelInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        branches,
+                        st,
+                        text,
+                        diags,
+                        s.ThenFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mT);
+                    if (tgKind == 2) {
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
