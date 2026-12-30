@@ -4160,6 +4160,386 @@ void C23mEmitOneColAccessors(
 
         C23hPushStr(outBuf, rName);
         C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "))[slot >> 6];");
+        C23hEmitLn(outBuf, "    uint64_t dk_vals[DK_FOR_BLOCK_ELEMS];");
+        C23hEmitLn(outBuf, "    dk_for64_decode(dk_blk, dk_vals);");
+        C23hEmitLn(outBuf, "    uint64_t dk_raw = dk_vals[slot & 63u];");
+        if (StrEq(baseTy, "bool")) {
+            C23hEmitLn(outBuf, "    return dk_raw != 0ULL;");
+        } else if (StrEq(baseTy, "f32")) {
+            C23hEmitLn(outBuf, "    uint32_t dk_bits = (uint32_t)dk_raw;");
+            C23hEmitLn(
+                outBuf,
+                "    float dk_out = 0.0f; memcpy(&dk_out, &dk_bits, sizeof(dk_out)); return dk_out;",
+            );
+        } else if (StrEq(baseTy, "f64")) {
+            C23hEmitLn(
+                outBuf,
+                "    double dk_out = 0.0; memcpy(&dk_out, &dk_raw, sizeof(dk_out)); return dk_out;",
+            );
+        } else if (C23mIsSignedIntStr(baseTy)) {
+            C23hEmitLn(
+                outBuf,
+                "    uint64_t dk_unzz = (dk_raw >> 1) ^ (uint64_t)(0ULL - (dk_raw & 1ULL));",
+            );
+
+            C23hPushStr(outBuf, "    return (");
+            C23hPushStr(outBuf, cty);
+            C23hEmitLn(outBuf, ")dk_sign_extend_i(dk_unzz, 64u);");
+        } else {
+            C23hPushStr(outBuf, "    return (");
+            C23hPushStr(outBuf, cty);
+            C23hEmitLn(outBuf, ")dk_raw;");
+        }
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " val) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23mEmitMpkWriteEnter(c.ColFlags, rName, "_COL_", cName, outBuf);
+        C23hPushStr(
+            outBuf,
+            "    DkForBlock64 *dk_blk = &((DkForBlock64 *)dk_region_col_ptr(p, DK_",
+        );
+
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "))[slot >> 6];");
+        C23hEmitLn(outBuf, "    uint64_t dk_vals[DK_FOR_BLOCK_ELEMS];");
+        C23hEmitLn(outBuf, "    dk_for64_decode(dk_blk, dk_vals);");
+        if (StrEq(baseTy, "bool")) {
+            C23hEmitLn(outBuf, "    dk_vals[slot & 63u] = val ? 1ULL : 0ULL;");
+        } else if (StrEq(baseTy, "f32")) {
+            C23hEmitLn(
+                outBuf,
+                "    uint32_t dk_bits = 0u; memcpy(&dk_bits, &val, sizeof(dk_bits));",
+            );
+
+            C23hEmitLn(outBuf, "    dk_vals[slot & 63u] = (uint64_t)dk_bits;");
+        } else if (StrEq(baseTy, "f64")) {
+            C23hEmitLn(
+                outBuf,
+                "    uint64_t dk_bits = 0ULL; memcpy(&dk_bits, &val, sizeof(dk_bits));",
+            );
+
+            C23hEmitLn(outBuf, "    dk_vals[slot & 63u] = dk_bits;");
+        } else if (C23mIsSignedIntStr(baseTy)) {
+            C23hEmitLn(outBuf, "    uint64_t dk_u = (uint64_t)(int64_t)val;");
+            C23hEmitLn(
+                outBuf,
+                "    dk_vals[slot & 63u] = (dk_u << 1) ^ (uint64_t)(0ULL - (dk_u >> 63));",
+            );
+        } else {
+            C23hEmitLn(outBuf, "    dk_vals[slot & 63u] = (uint64_t)val;");
+        }
+        C23hPushStr(outBuf, "    ");
+        C23hPushStr(outBuf, encFn);
+        C23hEmitLn(outBuf, "(dk_vals, dk_blk);");
+        C23mEmitMpkWriteExit(c.ColFlags, outBuf);
+        C23hEmitLn(outBuf, "}");
+        return;
+    }
+
+    // 4. M9 1-bit [BitPacked]
+    if ((c.ColFlags & 2) != 0) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23hPushStr(outBuf, "    return dk_bitcol_get((const uint64_t *)dk_region_col_ptr(p, DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "), slot);");
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(DkRegion * restrict p, uint32_t slot, bool val) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23mEmitMpkWriteEnter(c.ColFlags, rName, "_COL_", cName, outBuf);
+        C23hPushStr(outBuf, "    dk_bitcol_set((uint64_t *)dk_region_col_ptr(p, DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "), slot, val);");
+        C23mEmitMpkWriteExit(c.ColFlags, outBuf);
+        C23hEmitLn(outBuf, "}");
+        return;
+    }
+
+    // 5. M9 standalone [PackedBits(W)]
+    if ((c.ColFlags & 4) != 0 && c.PackedWidth > 0) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23hPushStr(
+            outBuf,
+            "    uint64_t dk_raw = dk_region_packed_get_u64((const uint64_t *)dk_region_col_ptr(p, DK_",
+        );
+
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "), slot, ");
+        C23mPushU32(outBuf, c.PackedWidth);
+        C23hEmitLn(outBuf, "u);");
+        C23mEmitSubwordReturn(cty, baseTy, c.PackedWidth, outBuf);
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " val) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23mEmitMpkWriteEnter(c.ColFlags, rName, "_COL_", cName, outBuf);
+        C23hPushStr(outBuf, "    dk_region_packed_set_u64((uint64_t *)dk_region_col_ptr(p, DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "), slot, ");
+        C23mPushU32(outBuf, c.PackedWidth);
+        C23hPushStr(outBuf, "u, ");
+        C23mEmitSubwordValToU64(baseTy, outBuf);
+        C23hEmitLn(outBuf, ");");
+        C23mEmitMpkWriteExit(c.ColFlags, outBuf);
+        C23hEmitLn(outBuf, "}");
+        return;
+    }
+
+    // 6. M9 [AoSoA(W)]
+    if ((c.ColFlags & 256) != 0 && c.AosoaTile > 0) {
+        C23hPushStr(outBuf, "typedef struct DkAoSoA_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, " { ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " lanes[");
+        C23mPushU32(outBuf, c.AosoaTile);
+        C23hPushStr(outBuf, "]; } DkAoSoA_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, ";");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23hPushStr(outBuf, "    const DkAoSoA_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, " * restrict dk_tiles = (const DkAoSoA_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, " *)dk_region_col_ptr(p, DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, ");");
+        C23hPushStr(outBuf, "    return dk_tiles[slot / ");
+        C23mPushU32(outBuf, c.AosoaTile);
+        C23hPushStr(outBuf, "u].lanes[slot % ");
+        C23mPushU32(outBuf, c.AosoaTile);
+        C23hEmitLn(outBuf, "u];");
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " val) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23mEmitMpkWriteEnter(c.ColFlags, rName, "_COL_", cName, outBuf);
+        C23hPushStr(outBuf, "    DkAoSoA_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, " * restrict dk_tiles = (DkAoSoA_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, " *)dk_region_col_ptr(p, DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, ");");
+        C23hPushStr(outBuf, "    dk_tiles[slot / ");
+        C23mPushU32(outBuf, c.AosoaTile);
+        C23hPushStr(outBuf, "u].lanes[slot % ");
+        C23mPushU32(outBuf, c.AosoaTile);
+        C23hEmitLn(outBuf, "u] = val;");
+        C23mEmitMpkWriteExit(c.ColFlags, outBuf);
+        C23hEmitLn(outBuf, "}");
+        return;
+    }
+
+    // 7. [Tmr] Triple Modular Redundancy column
+    if ((c.ColFlags & 1) != 0) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23mEmitMteVerify(meta, outBuf);
+        if (StrEq(baseTy, "f32")) {
+            C23hPushStr(
+                outBuf,
+                "    return dk_tmr_read_f32((const uint32_t *)dk_region_tmr_bank(p, DK_",
+            );
+
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 0u), (const uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 1u), (const uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 2u), slot);");
+        } else if (StrEq(baseTy, "u64") || StrEq(baseTy, "i64")) {
+            C23hPushStr(outBuf, "    return (");
+            C23hPushStr(outBuf, cty);
+            C23hPushStr(outBuf, ")dk_tmr_vote_u64(((const uint64_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 0u))[slot], ((const uint64_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 1u))[slot], ((const uint64_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 2u))[slot]);");
+        } else {
+            C23hPushStr(outBuf, "    return (");
+            C23hPushStr(outBuf, cty);
+            C23hPushStr(outBuf, ")dk_tmr_vote_u32(((const uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 0u))[slot], ((const uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 1u))[slot], ((const uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 2u))[slot]);");
+        }
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " val) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23mEmitMpkWriteEnter(c.ColFlags, rName, "_COL_", cName, outBuf);
+        if (StrEq(baseTy, "f32")) {
+            C23hPushStr(outBuf, "    dk_tmr_write_f32((uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 0u), (uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hPushStr(outBuf, ", 1u), (uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 2u), slot, val);");
+        } else if (StrEq(baseTy, "u64") || StrEq(baseTy, "i64")) {
+            C23hEmitLn(outBuf, "    uint64_t b = (uint64_t)val;");
+            C23hPushStr(outBuf, "    ((uint64_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 0u))[slot] = b;");
+            C23hPushStr(outBuf, "    ((uint64_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 1u))[slot] = b;");
+            C23hPushStr(outBuf, "    ((uint64_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 2u))[slot] = b;");
+        } else {
+            C23hEmitLn(outBuf, "    uint32_t b = (uint32_t)val;");
+            C23hPushStr(outBuf, "    ((uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 0u))[slot] = b;");
+            C23hPushStr(outBuf, "    ((uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 1u))[slot] = b;");
+            C23hPushStr(outBuf, "    ((uint32_t *)dk_region_tmr_bank(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ", 2u))[slot] = b;");
+        }
+        C23mEmitMpkWriteExit(c.ColFlags, outBuf);
+        C23hEmitLn(outBuf, "}");
+        return;
+    }
+
+    // 8. Standard flat SoA column accessors + guarded ColumnSpan helpers
+    using var cptrBuf = Arena.Scratch(256);
+    C23mEmitConstPtrDecl(cty, cptrBuf);
+    str cptr = cptrBuf.AsStr();
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_get_");
+    C23hPushStr(outBuf, cName);
+    C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
     }
 }
 
