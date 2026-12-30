@@ -956,7 +956,30 @@ def main():
         # ------------------------------------------------------------------
         # 5. Negative Fail-Closed Dyn & CLI Corpus (.dk + .bck)
         # ------------------------------------------------------------------
+        dk_worker_hdr = (
+            "namespace Neg;\n"
+            "interface Worker { u32 Score(u32 bonus); }\n"
+            "[Static]\n"
+            "region Alpha[8] { u32 Weight; }\n"
+            "implement Worker for Alpha {\n"
+            "    u32 Score(Id<Alpha> id, u32 bonus) {\n"
+            "        if (self.TryGet(id, out var e)) { return e.Weight +% bonus; }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n"
+        )
+        bck_scorer_hdr = (
+            "@profile(systems)\n"
+            "module neg\n"
+            "effect Scorer { fn Score(bonus : u32) -> u32 }\n"
+            "schema Fast { Base : u32 }\n"
+            "schema Heavy { Scale : u32 }\n"
+            "implement Scorer for Fast { fn Score(bonus : u32) -> u32 { return self.Base + bonus } }\n"
+            "implement Scorer for Heavy { fn Score(bonus : u32) -> u32 { return self.Scale + bonus } }\n"
+        )
+
         neg_cases = [
+            # Baseline Wave 1 cases
             (
                 "neg_lower_dyn.dk",
                 "namespace Neg;\nvoid F() { dyn x = 1; }\n",
@@ -1022,15 +1045,246 @@ def main():
                 "module neg\neffect P { fn Run() -> u32 }\nschema S { X : u32 }\nimplement P for S { fn Run() -> u32 { return self.X } }\nfn F() -> u32 {\n    let h : Dyn[P @G] := 42\n    return 0\n}\n",
                 "DK-E328",
             ),
+            # Wave 2: Cross-brand == / != rejected with DK-E330 in BOTH .dk and .bck
+            (
+                "neg_dk_xbrand_eq.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @A> ha, Dyn<Worker, @B> hb) { bool b = (ha == hb); }\n",
+                "DK-E330",
+            ),
+            (
+                "neg_dk_xbrand_ne.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @A> ha, Dyn<Worker, @B> hb) { bool b = (ha != hb); }\n",
+                "DK-E330",
+            ),
+            (
+                "neg_bck_xbrand_eq.bck",
+                bck_scorer_hdr + "fn F(ha : Dyn[Scorer @A], hb : Dyn[Scorer @B]) -> bool {\n    let b : bool := ha == hb\n    return b\n}\n",
+                "DK-E330",
+            ),
+            (
+                "neg_bck_xbrand_ne.bck",
+                bck_scorer_hdr + "fn F(ha : Dyn[Scorer @A], hb : Dyn[Scorer @B]) -> bool {\n    let b : bool := ha != hb\n    return b\n}\n",
+                "DK-E330",
+            ),
+            # Wave 2: DK-E328 unforgeability — field read & write on Dyn (.dk + .bck)
+            (
+                "neg_dk_field_read_slot.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @G> h) { var x = h.slot_id; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_field_write_tag.dk",
+                dk_worker_hdr + "void F(in Alpha a, Id<Alpha> aid) { Dyn<Worker, @G> h = DynPack<Worker, @G>(a, aid); h.tag = 2; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_field_write_brand.dk",
+                dk_worker_hdr + "void F(in Alpha a, Id<Alpha> aid) { Dyn<Worker, @G> h = DynPack<Worker, @G>(a, aid); h.brand_id = 0; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_field_read_slot.bck",
+                bck_scorer_hdr + "fn F(d : Dyn[Scorer @G]) -> u32 {\n    let x := d.slot\n    return 0\n}\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_field_write_tag.bck",
+                bck_scorer_hdr + "fn F(fPool : topology[Fast, 8] @G, fl : Link[Fast @G]) -> u32 {\n    var d : Dyn[Scorer @G] := DynPack[Scorer @G](fPool, fl)\n    d.tag <- 2\n    return 0\n}\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_tilde_arrow.bck",
+                bck_scorer_hdr + "fn F(d : Dyn[Scorer @G]) -> u32 {\n    let x := d ~> slot\n    return 0\n}\n",
+                "DK-E328",
+            ),
+            # Wave 2: DK-E328 unforgeability — numeric casts (.dk + .bck)
+            (
+                "neg_dk_provento_u32.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @G> h) { u32 x = h.ProvenTo<u32>(); }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_provento_dyn.dk",
+                dk_worker_hdr + "void F() { Dyn<Worker, @G> h = 1.ProvenTo<Dyn<Worker, @G>>(); }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_cast_u32.bck",
+                bck_scorer_hdr + "fn F(d : Dyn[Scorer @G]) -> u32 {\n    let x : u32 := u32(d)\n    return x\n}\n",
+                "DK-E328",
+            ),
+            # Wave 2: DK-E328 unforgeability — compound assign, logical ops, bool coerce, struct/ctor forge
+            (
+                "neg_dk_compound_int.dk",
+                dk_worker_hdr + "void F(in Alpha a, Id<Alpha> aid) { Dyn<Worker, @G> h = DynPack<Worker, @G>(a, aid); h += 1; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_compound_dyn.dk",
+                dk_worker_hdr + "void F(in Alpha a, Id<Alpha> aid) { Dyn<Worker, @G> h1 = DynPack<Worker, @G>(a, aid); Dyn<Worker, @G> h2 = DynPack<Worker, @G>(a, aid); h1 += h2; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_compound_int.bck",
+                bck_scorer_hdr + "fn F(fPool : topology[Fast, 8] @G, fl : Link[Fast @G]) -> u32 {\n    var d1 : Dyn[Scorer @G] := DynPack[Scorer @G](fPool, fl)\n    d1 += 1\n    return 0\n}\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_logic_and.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @G> h1) { bool b = (h1 && true); }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_logic_or.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @G> h1) { bool b = (h1 || false); }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_logic_and.bck",
+                bck_scorer_hdr + "fn F(d1 : Dyn[Scorer @G]) -> bool {\n    let b : bool := d1 and true\n    return b\n}\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_logic_or.bck",
+                bck_scorer_hdr + "fn F(d1 : Dyn[Scorer @G]) -> bool {\n    let b : bool := d1 or false\n    return b\n}\n",
+                "DK-E328",
+            ),
+            (
+                "neg_bck_bool_let.bck",
+                bck_scorer_hdr + "fn F(d1 : Dyn[Scorer @G]) -> bool {\n    let b : bool := d1\n    return b\n}\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_struct_lit_forge.dk",
+                dk_worker_hdr + "void F() { Dyn<Worker, @G> h = Dyn { slot_id = 0, tag = 1 }; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_dk_anon_struct_forge.dk",
+                dk_worker_hdr + "void F() { Dyn<Worker, @G> h = { slot_id = 0, tag = 1 }; }\n",
+                ("DK-E328", "DK-E303"),
+            ),
+            (
+                "neg_bck_ctor_forge.bck",
+                bck_scorer_hdr + "fn F() -> u32 {\n    let h : Dyn[Scorer @G] := Dyn(@slot 0, @tag 1)\n    return 0\n}\n",
+                "DK-E328",
+            ),
+            # Wave 2: Bare `Dyn` without `<Proto, @G>` / `[Proto @G]` -> DK-E330
+            (
+                "neg_bare_dyn.dk",
+                "namespace Neg;\nvoid F(Dyn h) { }\n",
+                "DK-E330",
+            ),
+            (
+                "neg_bare_dyn.bck",
+                "module neg\nfn F(h : Dyn) -> u32 {\n    return 0\n}\n",
+                "DK-E330",
+            ),
+            # Wave 2: DK-E306 & DK-E307 & DK-E330 pack/dispatch/mutability guards
+            (
+                "neg_dk_mut_in_region.dk",
+                "namespace Neg;\n"
+                "interface Mutator { void Bump(u32 delta); }\n"
+                "[Static]\n"
+                "region Counter[8] { u32 Val; }\n"
+                "implement Mutator for Counter {\n"
+                "    void Bump(Id<Counter> id, u32 delta) {\n"
+                "        if (self.TryGet(id, out var e)) { e.Val = e.Val +% delta; }\n"
+                "    }\n"
+                "}\n"
+                "void BadMut(Dyn<Mutator, @G> h, in Counter c) { h.Bump(1); }\n",
+                "DK-E306",
+            ),
+            (
+                "neg_bck_pack_schema_mismatch.bck",
+                bck_scorer_hdr
+                + "fn F(fPool : topology[Fast, 8] @G, hl : Link[Heavy @G]) -> u32 {\n"
+                "    let bad : Dyn[Scorer @G] := DynPack[Scorer @G](fPool, hl)\n"
+                "    return 0\n"
+                "}\n",
+                "DK-E307",
+            ),
+            (
+                "neg_bck_pack_brand_mismatch.bck",
+                bck_scorer_hdr
+                + "fn F(fPool : topology[Fast, 8] @A, fl : Link[Fast @A]) -> u32 {\n"
+                "    let bad : Dyn[Scorer @B] := DynPack[Scorer @B](fPool, fl)\n"
+                "    return 0\n"
+                "}\n",
+                "DK-E330",
+            ),
+            (
+                "neg_dk_resizable_pack.dk",
+                "namespace Neg;\n"
+                "interface P { u32 Run(); }\n"
+                "[Resizable]\n"
+                "region Growable[8] { u32 X; }\n"
+                "implement P for Growable {\n"
+                "    u32 Run(Id<Growable> id) {\n"
+                "        if (self.TryGet(id, out var e)) { return e.X; }\n"
+                "        return 0;\n"
+                "    }\n"
+                "}\n"
+                "void F(Growable g, Id<Growable> id) { Dyn<P, @G> h = DynPack<P, @G>(g, id); }\n",
+                "DK-E307",
+            ),
+            (
+                "neg_dk_wrong_argc.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @G> h, in Alpha a) { var r = h.Score(1, 2); }\n",
+                "DK-E307",
+            ),
+            (
+                "neg_dk_wrong_argt.dk",
+                dk_worker_hdr + "void F(Dyn<Worker, @G> h, in Alpha a) { var r = h.Score(\"bad\"); }\n",
+                "DK-E307",
+            ),
+            (
+                "neg_bck_wrong_argc.bck",
+                bck_scorer_hdr
+                + "fn F(h : Dyn[Scorer @G], fPool : topology[Fast, 8] @G) -> u32 {\n"
+                "    return h.Score(1, 2)\n"
+                "}\n",
+                "DK-E307",
+            ),
+            (
+                "neg_bck_wrong_argt.bck",
+                bck_scorer_hdr
+                + "fn F(h : Dyn[Scorer @G], fPool : topology[Fast, 8] @G) -> u32 {\n"
+                "    return h.Score(\"bad\")\n"
+                "}\n",
+                "DK-E307",
+            ),
+            (
+                "neg_bck_missing_brand.bck",
+                bck_scorer_hdr + "fn F(h : Dyn[Scorer]) -> u32 {\n    return 0\n}\n",
+                "DK-E330",
+            ),
+            (
+                "neg_bck_zero_impls.bck",
+                "@profile(systems)\nmodule neg\neffect EmptyP { fn Run() -> u32 }\nfn F(h : Dyn[EmptyP @G]) -> u32 {\n    return 0\n}\n",
+                "DK-E307",
+            ),
+            (
+                "neg_bck_undecl_method.bck",
+                bck_scorer_hdr + "fn F(h : Dyn[Scorer @G]) -> u32 {\n    return h.NoSuch()\n}\n",
+                "DK-E307",
+            ),
         ]
 
         for fname, src, expect_code in neg_cases:
             nf = tmp / fname
-            nf.write_text(src, encoding="utf-8")
+            write_lf(nf, src)
             rn = run_cmd(d1, "check", nf)
             combined = rn.stdout + "\n" + rn.stderr
             assert rn.returncode != 0, f"Negative case {fname} unexpectedly passed!\n{combined}"
-            assert expect_code in combined, f"Negative case {fname} missing expected code {expect_code}:\n{combined}"
+            if isinstance(expect_code, tuple):
+                assert any(c in combined for c in expect_code), (
+                    f"Negative case {fname} missing any expected code {expect_code}:\n{combined}"
+                )
+            else:
+                assert expect_code in combined, (
+                    f"Negative case {fname} missing expected code {expect_code}:\n{combined}"
+                )
 
         # CLI negative guards
         assert run_cmd(d1, "inspect").returncode == 2
@@ -1039,13 +1293,21 @@ def main():
         print(f"[PASS] 5. All {len(neg_cases)} fail-closed Dyn negative tests + CLI guards rejected with exact codes")
 
         # ------------------------------------------------------------------
-        # 6. Full 36-Module dekker1/dekker.toml Self-Lowering (BCAST128 + SSA LIR + LirVerify!)
+        # 6. Full 36-Module dekker1/dekker.toml Self-Lowering
+        #    (BCAST128 + SSA LIR + LirVerify + _Static_assert(sizeof(BcastNode16) == 16u))
         # ------------------------------------------------------------------
         self_bin = tmp / "dekker1_self.bcastbin"
         r_sb = run_cmd(d1, "build", "dekker1/dekker.toml", "--emit=bcast-bin", "-o", self_bin, timeout=240)
         assert r_sb.returncode == 0, f"dekker1 self BCAST128 failed:\n{r_sb.stdout}\n{r_sb.stderr}"
         self_nodes = verify_bcast_binary(self_bin)
         assert self_nodes > 500_000, f"Expected >500k BCAST nodes for 36-module dekker1, got {self_nodes}"
+
+        self_c = tmp / "dekker1_self.c"
+        r_sc = run_cmd(d1, "build", "dekker1/dekker.toml", self_c, timeout=240)
+        assert r_sc.returncode == 0, f"dekker1 self C23 build failed:\n{r_sc.stdout}\n{r_sc.stderr}"
+        assert "_Static_assert(sizeof(BcastNode16) == 16u" in self_c.read_text(encoding="utf-8"), (
+            "Missing _Static_assert(sizeof(BcastNode16) == 16u in emitted dekker1 C23!"
+        )
 
         r_si = run_cmd(d1, "inspect", "dekker1/dekker.toml", "--json", timeout=240)
         assert r_si.returncode == 0, f"dekker1 self inspect failed:\n{r_si.stdout}\n{r_si.stderr}"
@@ -1055,8 +1317,9 @@ def main():
         assert j_self["lir"]["verify"]["errors"] == 0
         print(
             f"[PASS] 6. Full 36-module dekker1 self-lowered & verified "
-            f"(BCAST={self_nodes} x 16B nodes, LIR={j_self['lir']['fns']} fns / "
-            f"{j_self['lir']['blocks']} blocks / {j_self['lir']['insts']} insts, verify.ok=true)"
+            f"(BCAST={self_nodes} x 16B nodes, _Static_assert(sizeof(BcastNode16)==16u), "
+            f"LIR={j_self['lir']['fns']} fns / {j_self['lir']['blocks']} blocks / "
+            f"{j_self['lir']['insts']} insts, verify.ok=true)"
         )
 
     print("\nALL PHASE 5 PR A (P5.1) BCAST / LIR / DYN CHECKS PASSED!")
