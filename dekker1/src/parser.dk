@@ -1317,8 +1317,384 @@ u32 AppendMember(
     return memIdx;
 }
 
-// Parses a primary expression, postfix chain (`.Field`, `(args)`, `[idx]`, `?`), and struct literals
-u32 ParsePrimary(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Exprs exprs) {
+bool ClsLooksLikeStructLitAt(in Tokens tokens, in Text text, u32 braceIdx) {
+    if (PeekKindAt(tokens, braceIdx) != TokenKind.LBrace) {
+        return false;
+    }
+    var k1 = PeekKindAt(tokens, AddU32(braceIdx, 1));
+    if (k1 == TokenKind.RBrace || k1 == TokenKind.DotDot) {
+        return true;
+    }
+    if (ClsIsNameTokenAt(tokens, text, AddU32(braceIdx, 1))) {
+        return PeekKindAt(tokens, AddU32(braceIdx, 2)) == TokenKind.Assign;
+    }
+    return false;
+}
+
+u32 ClsScanGenericArgsEnd(in Tokens tokens, u32 startIdx) {
+    if (PeekKindAt(tokens, startIdx) != TokenKind.LAngle) {
+        return u32.MaxValue;
+    }
+    u32 depth = 1;
+    u32 cur = AddU32(startIdx, 1);
+    u32 steps = 0;
+    while (depth > 0 && steps < 128) {
+        var k = PeekKindAt(tokens, cur);
+        if (k == TokenKind.LAngle) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RAngle) {
+            depth = SubU32(depth, 1);
+        } else if (k == TokenKind.Shr) {
+            if (depth >= 2) {
+                depth = SubU32(depth, 2);
+            } else {
+                return u32.MaxValue;
+            }
+        } else if (
+            k != TokenKind.Ident
+            && k != TokenKind.Keyword
+            && k != TokenKind.IntLit
+            && k != TokenKind.Dot
+            && k != TokenKind.Comma
+            && k != TokenKind.Question
+            && k != TokenKind.Bang
+            && k != TokenKind.Minus
+        ) {
+            return u32.MaxValue;
+        }
+        cur = AddU32(cur, 1);
+        steps = AddU32(steps, 1);
+    }
+    if (depth != 0 || cur <= AddU32(startIdx, 2)) {
+        return u32.MaxValue;
+    }
+    return cur;
+}
+
+bool ClsLooksLikeUnitSuffix(in Tokens tokens, u32 angleIdx) {
+    if (PeekKindAt(tokens, angleIdx) != TokenKind.LAngle) {
+        return false;
+    }
+    u32 cur = AddU32(angleIdx, 1);
+    u32 parenDepth = 0;
+    bool sawAtom = false;
+    u32 steps = 0;
+    while (steps < 64) {
+        var k = PeekKindAt(tokens, cur);
+        if (k == TokenKind.RAngle && parenDepth == 0 && sawAtom) {
+            return true;
+        }
+        if (k == TokenKind.Ident || k == TokenKind.IntLit) {
+            sawAtom = true;
+            cur = AddU32(cur, 1);
+        } else if (
+            k == TokenKind.Star
+            || k == TokenKind.Slash
+            || k == TokenKind.Caret
+            || k == TokenKind.Minus
+            || k == TokenKind.Dot
+        ) {
+            cur = AddU32(cur, 1);
+        } else if (k == TokenKind.LParen) {
+            parenDepth = AddU32(parenDepth, 1);
+            cur = AddU32(cur, 1);
+        } else if (k == TokenKind.RParen && parenDepth > 0) {
+            parenDepth = SubU32(parenDepth, 1);
+            cur = AddU32(cur, 1);
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool ClsLooksLikeLambdaParams(in Tokens tokens, u32 lparenIdx) {
+    if (PeekKindAt(tokens, lparenIdx) != TokenKind.LParen) {
+        return false;
+    }
+    u32 depth = 1;
+    u32 cur = AddU32(lparenIdx, 1);
+    u32 steps = 0;
+    while (depth > 0 && steps < 128) {
+        var k = PeekKindAt(tokens, cur);
+        if (k == TokenKind.LParen) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RParen) {
+            depth = SubU32(depth, 1);
+        } else if (k == TokenKind.Eof || k == TokenKind.Semi || k == TokenKind.LBrace) {
+            return false;
+        }
+        cur = AddU32(cur, 1);
+        steps = AddU32(steps, 1);
+    }
+    if (depth != 0) {
+        return false;
+    }
+    return PeekKindAt(tokens, cur) == TokenKind.FatArrow;
+}
+
+bool ClsIsAdjacentOptDot(in Tokens tokens, u32 qIdx) {
+    if (PeekKindAt(tokens, qIdx) != TokenKind.Question) {
+        return false;
+    }
+    u32 dIdx = AddU32(qIdx, 1);
+    if (PeekKindAt(tokens, dIdx) != TokenKind.Dot) {
+        return false;
+    }
+    if (tokens.TryGetAt(qIdx, out var qt)) {
+        if (tokens.TryGetAt(dIdx, out var dt)) {
+            return qt.Line == dt.Line && AddU32(qt.Offset, qt.Len) == dt.Offset;
+        }
+    }
+    return false;
+}
+
+u32 ClsParseStructLitBody(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+    TextId tyName,
+    bool isAnon,
+    u32 line,
+) {
+    Advance(ps);
+    u32 fieldCount = 0;
+    u32 fHead = u32.MaxValue;
+    u32 fTail = u32.MaxValue;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (EatKind(ps, tokens, TokenKind.DotDot)) {
+            EatKind(ps, tokens, TokenKind.Comma);
+            break;
+        }
+        var fname = PeekLexeme(ps, tokens);
+        if (!ClsIsNameTokenAt(tokens, text, GetPos(ps))) {
+            ClsEmitDiagAt(
+                ps,
+                tokens,
+                text,
+                diags,
+                GetPos(ps),
+                false,
+                "DK-E101",
+                "parse",
+                "expected struct field name",
+                "",
+                "",
+            );
+
+            Advance(ps);
+            continue;
+        }
+        Advance(ps);
+        ExpectKindDiag(ps, tokens, text, diags, TokenKind.Assign, "expected `=` in struct literal");
+        u32 fVal = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        u32 linkSlot = AppendArgLink(args, fHead, fTail, fname, fVal);
+        if (fHead == u32.MaxValue) {
+            fHead = linkSlot;
+        }
+        fTail = linkSlot;
+        fieldCount = AddU32(fieldCount, 1);
+        if (!EatKind(ps, tokens, TokenKind.Comma)) {
+            break;
+        }
+    }
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.RBrace,
+        "expected `}` closing struct literal",
+    );
+
+    if (isAnon) {
+        var aId = exprs.Spawn(ExprsTag.AnonStructLit);
+        if (exprs.TryGet(aId, out var ae)) {
+            ae.Line = line;
+            ae.FieldInitCount = fieldCount;
+            ae.FieldFirst = fHead;
+        }
+        return aId.Slot;
+    }
+    var sId = exprs.Spawn(ExprsTag.StructLit);
+    if (exprs.TryGet(sId, out var se)) {
+        se.Line = line;
+        se.TypeName = tyName;
+        se.FieldInitCount = fieldCount;
+        se.FieldFirst = fHead;
+    }
+    return sId.Slot;
+}
+
+u32 ClsParseSwitchPattern(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+) {
+    u32 line = PeekLine(ps, tokens);
+    var lex = PeekLexeme(ps, tokens);
+    if (EatWord(ps, tokens, text, "ok")) {
+        u32 bindE = u32.MaxValue;
+        if (EatWord(ps, tokens, text, "var")) {
+            var bSym = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            bindE = EmitIdentExpr(exprs, bSym, line);
+        }
+        var oId = exprs.Spawn(ExprsTag.OkVal);
+        if (exprs.TryGet(oId, out var oe)) {
+            oe.Line = line;
+            oe.InnerExpr = bindE;
+        }
+        return oId.Slot;
+    }
+    if (EatWord(ps, tokens, text, "err")) {
+        u32 bindE = u32.MaxValue;
+        if (EatWord(ps, tokens, text, "var")) {
+            var bSym = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            bindE = EmitIdentExpr(exprs, bSym, line);
+        }
+        var eId = exprs.Spawn(ExprsTag.ErrVal);
+        if (exprs.TryGet(eId, out var ee)) {
+            ee.Line = line;
+            ee.InnerExpr = bindE;
+        }
+        return eId.Slot;
+    }
+    if (EatWord(ps, tokens, text, "some")) {
+        var bSym = lex;
+        if (EatWord(ps, tokens, text, "var")) {
+            bSym = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+        }
+        return EmitIdentExpr(exprs, bSym, line);
+    }
+    if (EatWord(ps, tokens, text, "none")) {
+        return EmitIdentExpr(exprs, lex, line);
+    }
+    return ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+}
+
+u32 ClsParseSwitchExpr(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+    u32 line,
+) {
+    Advance(ps);
+    ExpectKindDiag(ps, tokens, text, diags, TokenKind.LParen, "expected `(` after `switch`");
+    u32 scrE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.RParen,
+        "expected `)` after switch scrutinee",
+    );
+
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.LBrace,
+        "expected `{` opening switch expression",
+    );
+
+    u32 armCount = 0;
+    u32 aHead = u32.MaxValue;
+    u32 aTail = u32.MaxValue;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (EatWord(ps, tokens, text, "case")) {
+            ClsParseSwitchPattern(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+            if (!EatKind(ps, tokens, TokenKind.Colon) && !EatKind(ps, tokens, TokenKind.FatArrow)) {
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.Colon,
+                    "expected `:` after switch case pattern",
+                );
+            }
+        } else if (EatWord(ps, tokens, text, "default")) {
+            if (!EatKind(ps, tokens, TokenKind.Colon) && !EatKind(ps, tokens, TokenKind.FatArrow)) {
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.Colon,
+                    "expected `:` after `default`",
+                );
+            }
+        } else {
+            ClsEmitDiagAt(
+                ps,
+                tokens,
+                text,
+                diags,
+                GetPos(ps),
+                false,
+                "DK-E132",
+                "parse",
+                "expected `case` or `default` inside `switch`",
+                "use `case <pattern>:` or `default:` to introduce each switch arm",
+                "",
+            );
+
+            Advance(ps);
+            continue;
+        }
+        u32 valE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        if (!EatKind(ps, tokens, TokenKind.Semi) && !EatKind(ps, tokens, TokenKind.Comma)) {
+            if (PeekKind(ps, tokens) != TokenKind.RBrace) {
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.Semi,
+                    "expected `;` after switch expression arm",
+                );
+            }
+        }
+
+        u32 linkSlot = AppendArgLink(args, aHead, aTail, 0, valE);
+        if (aHead == u32.MaxValue) {
+            aHead = linkSlot;
+        }
+        aTail = linkSlot;
+        armCount = AddU32(armCount, 1);
+    }
+    ExpectKindDiag(
+        ps,
     var k = PeekKind(ps, tokens);
     var lex = PeekLexeme(ps, tokens);
     u32 line = PeekLine(ps, tokens);
