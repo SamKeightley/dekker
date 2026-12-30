@@ -1153,6 +1153,386 @@ SssaTypeInfo SssaInferExprType(
 
         if (lTy.Kind == 1 || lTy.Kind == 3) {
             return lTy;
+        }
+        if (op == TokenKind.Shl || op == TokenKind.Shr) {
+            return lTy;
+        }
+        return SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            e.RhsExpr,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (e.Tag == ExprsTag.Call) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Ident) {
+                str fnStr = text.Get(ce.Sym);
+                if (StrEq(fnStr, "StrLen") || StrEq(fnStr, "CliArgCount")) {
+                    return SssaIntTypeFromName(text, "u32");
+                }
+                if (StrEq(fnStr, "AddU32") || StrEq(fnStr, "SubU32")) {
+                    return SssaIntTypeFromName(text, "u32");
+                }
+                if (StrEq(fnStr, "StrByteAt")) {
+                    return SssaIntTypeFromName(text, "u8");
+                }
+                if (StrEq(fnStr, "StrEq")) {
+                    return SssaBoolType(text);
+                }
+                u32 fDecl = SssaFindFreeFn(decls, ce.Sym);
+                if (fDecl != u32.MaxValue) {
+                    if (decls.TryGetAt(fDecl, out var fd)) {
+                        return SssaResolveTypeInfo(
+                            decls,
+                            typeNodes,
+                            text,
+                            fd.RetType,
+                            fd.RetTypeSlot,
+                        );
+                    }
+                }
+            } else if (ce.Tag == ExprsTag.Field) {
+                str mStr = text.Get(ce.FieldName);
+                if (StrEq(mStr, "ByteAt")) {
+                    return SssaIntTypeFromName(text, "u8");
+                }
+                if (StrEq(mStr, "TryGet") || StrEq(mStr, "TryGetAt")) {
+                    return SssaBoolType(text);
+                }
+                SssaTypeInfo recvTy = SssaInferExprType(
+                    decls,
+                    members,
+                    exprs,
+                    typeNodes,
+                    st,
+                    vars,
+                    text,
+                    ce.BaseExpr,
+                    AddU32(depth, 1),
+                );
+
+                if (recvTy.TypeSym != 0) {
+                    u32 mDecl = SssaFindImplFn(decls, recvTy.TypeSym, ce.FieldName);
+                    if (mDecl != u32.MaxValue) {
+                        if (decls.TryGetAt(mDecl, out var md)) {
+                            return SssaResolveTypeInfo(
+                                decls,
+                                typeNodes,
+                                text,
+                                md.RetType,
+                                md.RetTypeSlot,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        return SssaUnknownType();
+    }
+    if (e.Tag == ExprsTag.OkVal || e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+        return SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            e.InnerExpr,
+            AddU32(depth, 1),
+        );
+    }
+
+    return SssaUnknownType();
+}
+
+// ============================================================================
+// Section 3: Term DAG, SSA Var Allocation, Lexical Scopes & Snapshots
+// ============================================================================
+u32 SssaSpawnTerm(
+    SssaTerms terms,
+    u32 kind,
+    u32 op,
+    u32 lhs,
+    u32 rhs,
+    u32 cond,
+    SmtcI128 cVal,
+    u32 sortKind,
+    u32 bits,
+    u32 isSigned,
+) {
+    if (terms.LiveCount >= 16_384) {
+        return u32.MaxValue;
+    }
+    var tid = terms.Spawn();
+    if (terms.TryGet(tid, out var t)) {
+        t.Kind = kind;
+        t.Op = op;
+        t.Lhs = lhs;
+        t.Rhs = rhs;
+        t.Cond = cond;
+        t.ConstNeg = cVal.Neg;
+        t.ConstHi = cVal.Hi;
+        t.ConstLo = cVal.Lo;
+        t.SortKind = sortKind;
+        t.Bits = bits;
+        t.IsSigned = isSigned;
+        return tid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SssaMkInt(SssaTerms terms, SmtcI128 v) {
+    return SssaSpawnTerm(terms, 0, 0, u32.MaxValue, u32.MaxValue, u32.MaxValue, v, 3, 0, 1);
+}
+
+u32 SssaMkIntU64(SssaTerms terms, u64 v) {
+    return SssaMkInt(terms, SmtcI128FromU64(v));
+}
+
+u32 SssaMkFloatScaled(SssaTerms terms, SmtcI128 v) {
+    return SssaSpawnTerm(terms, 6, 0, u32.MaxValue, u32.MaxValue, u32.MaxValue, v, 4, 0, 1);
+}
+
+u32 SssaMkBool(SssaTerms terms, bool b) {
+    u64 bv = 0;
+    if (b) {
+        bv = 1;
+    }
+    return SssaSpawnTerm(
+        terms,
+        1,
+        0,
+        u32.MaxValue,
+        u32.MaxValue,
+        u32.MaxValue,
+        SmtcI128FromU64(bv),
+        2,
+        1,
+        0,
+    );
+}
+
+u32 SssaMkVar(SssaTerms terms, in SssaSsaDecls ssaDecls, u32 ssaId) {
+    u32 sortKind = 3;
+    u32 bits = 0;
+    u32 isSigned = 1;
+    if (ssaDecls.TryGetAt(ssaId, out var d)) {
+        if (d.IsBool == 1) {
+            sortKind = 2;
+            bits = 1;
+            isSigned = 0;
+        } else if (d.HasBounds == 1) {
+            sortKind = 1;
+            bits = d.Bits;
+            isSigned = d.IsSigned;
+        }
+    }
+    return SssaSpawnTerm(
+        terms,
+        2,
+        0,
+        ssaId,
+        u32.MaxValue,
+        u32.MaxValue,
+        SmtcI128Zero(),
+        sortKind,
+        bits,
+        isSigned,
+    );
+}
+
+u32 SssaMkUnknown(SssaTerms terms, bool isBool) {
+    u32 sk = 0;
+    u64 aux = 0;
+    if (isBool) {
+        sk = 2;
+        aux = 1;
+    }
+    return SssaSpawnTerm(
+        terms,
+        7,
+        0,
+        u32.MaxValue,
+        u32.MaxValue,
+        u32.MaxValue,
+        SmtcI128FromU64(aux),
+        sk,
+        0,
+        0,
+    );
+}
+
+bool SssaTermIsIntConst(in SssaTerms terms, u32 termIdx) {
+    if (termIdx == u32.MaxValue) {
+        return false;
+    }
+    if (terms.TryGetAt(termIdx, out var t)) {
+        return t.Kind == 0;
+    }
+    return false;
+}
+
+bool SssaTermIsNumConst(in SssaTerms terms, u32 termIdx) {
+    if (termIdx == u32.MaxValue) {
+        return false;
+    }
+    if (terms.TryGetAt(termIdx, out var t)) {
+        return t.Kind == 0 || t.Kind == 6;
+    }
+    return false;
+}
+
+SmtcI128 SssaTermConstVal(in SssaTerms terms, u32 termIdx) {
+    if (terms.TryGetAt(termIdx, out var t)) {
+        return SssaI128Make(t.ConstNeg, t.ConstHi, t.ConstLo);
+    }
+    return SmtcI128Zero();
+}
+
+bool SssaTermIsBoolConst(in SssaTerms terms, u32 termIdx) {
+    if (termIdx == u32.MaxValue) {
+        return false;
+    }
+    if (terms.TryGetAt(termIdx, out var t)) {
+        return t.Kind == 1;
+    }
+    return false;
+}
+
+bool SssaTermBoolVal(in SssaTerms terms, u32 termIdx) {
+    if (terms.TryGetAt(termIdx, out var t)) {
+        return t.ConstLo != 0;
+    }
+    return false;
+}
+
+bool SssaTermIsBoolSort(in SssaTerms terms, u32 termIdx) {
+    if (termIdx == u32.MaxValue) {
+        return false;
+    }
+    if (terms.TryGetAt(termIdx, out var t)) {
+        return t.SortKind == 2 || t.Kind == 1;
+    }
+    return false;
+}
+
+// Constant-folding unary/binary/ite constructors
+u32 SssaMkNeg(SssaTerms terms, u32 rhsTerm) {
+    if (SssaTermIsNumConst(terms, rhsTerm)) {
+        SmtcI128 nv = SmtcI128Neg(SssaTermConstVal(terms, rhsTerm));
+        if (terms.TryGetAt(rhsTerm, out var rt)) {
+            if (rt.Kind == 6) {
+                return SssaMkFloatScaled(terms, nv);
+            }
+        }
+        return SssaMkInt(terms, nv);
+    }
+    return SssaSpawnTerm(terms, 3, 2, rhsTerm, u32.MaxValue, u32.MaxValue, SmtcI128Zero(), 3, 0, 1);
+}
+
+u32 SssaMkBin(SssaTerms terms, u32 op, u32 lhsTerm, u32 rhsTerm) {
+    if (lhsTerm == u32.MaxValue || rhsTerm == u32.MaxValue) {
+        bool isBoolOp = op >= 6 && op <= 14;
+        return SssaMkUnknown(terms, isBoolOp);
+    }
+
+    // Constant folding for numeric ops
+    if (SssaTermIsNumConst(terms, lhsTerm) && SssaTermIsNumConst(terms, rhsTerm)) {
+        SmtcI128 a = SssaTermConstVal(terms, lhsTerm);
+        SmtcI128 b = SssaTermConstVal(terms, rhsTerm);
+        if (op == 1) {
+            return SssaMkInt(terms, SmtcI128Add(a, b));
+        }
+        if (op == 2) {
+            return SssaMkInt(terms, SmtcI128Sub(a, b));
+        }
+        if (op == 3) {
+            SmtcI128Parse mp = SssaI128MulExact(a, b);
+            if (mp.Valid == 1) {
+                return SssaMkInt(terms, mp.Val);
+            }
+        }
+        if (op >= 6 && op <= 11) {
+            i32 c = SmtcI128Cmp(a, b);
+            if (op == 6) {
+                return SssaMkBool(terms, c == 0);
+            }
+            if (op == 7) {
+                return SssaMkBool(terms, c != 0);
+            }
+            if (op == 8) {
+                return SssaMkBool(terms, c < 0);
+            }
+            if (op == 9) {
+                return SssaMkBool(terms, c <= 0);
+            }
+            if (op == 10) {
+                return SssaMkBool(terms, c > 0);
+            }
+            return SssaMkBool(terms, c >= 0);
+        }
+    }
+
+    // Boolean simplifications
+    if (op == 12) {
+        if (SssaTermIsBoolConst(terms, lhsTerm)) {
+            if (!SssaTermBoolVal(terms, lhsTerm)) {
+                return SssaMkBool(terms, false);
+            }
+            return rhsTerm;
+        }
+        if (SssaTermIsBoolConst(terms, rhsTerm)) {
+            if (!SssaTermBoolVal(terms, rhsTerm)) {
+                return SssaMkBool(terms, false);
+            }
+            return lhsTerm;
+        }
+    }
+    if (op == 13) {
+        if (SssaTermIsBoolConst(terms, lhsTerm)) {
+            if (SssaTermBoolVal(terms, lhsTerm)) {
+                return SssaMkBool(terms, true);
+            }
+            return rhsTerm;
+        }
+        if (SssaTermIsBoolConst(terms, rhsTerm)) {
+            if (SssaTermBoolVal(terms, rhsTerm)) {
+                return SssaMkBool(terms, true);
+            }
+            return lhsTerm;
+        }
+    }
+    if (op == 14) {
+        if (SssaTermIsBoolConst(terms, lhsTerm)) {
+            if (!SssaTermBoolVal(terms, lhsTerm)) {
+                return SssaMkBool(terms, true);
+            }
+            return rhsTerm;
+        }
+        if (SssaTermIsBoolConst(terms, rhsTerm)) {
+            if (SssaTermBoolVal(terms, rhsTerm)) {
+                return SssaMkBool(terms, true);
+            }
+        }
+    }
+
+    // Simple arithmetic identities (x + 0, 0 + x, x - 0, x * 1, 1 * x)
+    if (op == 1) {
+        if (
+            SssaTermIsIntConst(terms, rhsTerm)
+            && SssaI128IsZero(SssaTermConstVal(terms, rhsTerm))
+        ) {
+            return lhsTerm;
+        }
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
