@@ -1672,3 +1672,265 @@ verify p35_bck_span_fallback {
     }
     let bck_c = emit_c23_with_options(
         &bck_mod,
+        &bck_dir,
+        &C23EmitOptions {
+            proven_ops: Some(bck_proven),
+            ..C23EmitOptions::default()
+        },
+    );
+    let bp_body = extract_c_fn_body(&bck_c, "bck_span_proven");
+    assert!(bp_body.contains("dk_unchecked_add_u"), "{bp_body}");
+    assert!(bp_body.contains("dk_div_magic_add_u32"), "{bp_body}");
+    assert!(!bp_body.contains("_trap_"), "{bp_body}");
+
+    let bo_body = extract_c_fn_body(&bck_c, "bck_span_other");
+    assert!(bo_body.contains("dk_add_trap_u"), "{bo_body}");
+    assert!(bo_body.contains("dk_div_trap_u"), "{bo_body}");
+
+    compile_and_run_strict_c11(&bck_c, "bck_span_keyed_fallback");
+}
+
+#[test]
+fn ubsan_clean_unchecked_helpers_across_narrow_and_wide_signed_unsigned_widths() {
+    let src = r#"
+namespace P35.WidthUbsan;
+
+i8 NarrowSigned(i8 a, i8 b, i8 sh) {
+    i8 s = a + b;
+    i8 d = s - b;
+    i8 m = d * 2;
+    i8 n = -m;
+    i8 l = n << sh;
+    i8 r = l >> sh;
+    i8 q = r / 4;
+    i8 rem = r % 4;
+    return q + rem;
+}
+
+i64 WideSigned(i64 a, i64 sh) {
+    i64 l = a << sh;
+    i64 r = l >> sh;
+    i64 q = r / 4;
+    i64 rem = r % 4;
+    return q + rem;
+}
+
+u8 NarrowUnsigned(u8 a, u8 b) {
+    u8 s = a + b;
+    u8 q = s / 7;
+    u8 rem = s % 7;
+    return q + rem;
+}
+
+i32 Main() {
+    // NarrowSigned(-10, 3, 1): d=-10, m=-20, n=20, l=40, r=20, q=5, rem=0 -> 5
+    if (NarrowSigned(-10, 3, 1) != 5) { return 1; }
+    // NarrowSigned(11, 2, 1): d=11, m=22, n=-22, l=-44, r=-22, q=-5, rem=-2 -> -7
+    if (NarrowSigned(11, 2, 1) != -7) { return 2; }
+    // WideSigned(-7, 2): l=-28, r=-7, q=-1, rem=-3 -> -4
+    if (WideSigned(-7, 2) != -4) { return 3; }
+    // NarrowUnsigned(200, 55): s=255, 255/7=36, 255%7=3 -> 39
+    if (NarrowUnsigned(200, 55) != 39) { return 4; }
+    return 0;
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let mut proven = ProvenOps::default();
+
+    for fname in ["NarrowSigned", "WideSigned", "NarrowUnsigned"] {
+        let (exprs, _) = collect_fn_nodes(&module, fname);
+        for eid in exprs {
+            match module.arena.expr(eid) {
+                Expr::Unary {
+                    op: UnaryOp::Neg, ..
+                }
+                | Expr::Binary {
+                    op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                    ..
+                } => proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow),
+                Expr::Binary {
+                    op: BinaryOp::Shl, ..
+                } => {
+                    proven.record_expr_trap(eid, None, None, ProvenTrapKind::ShiftBounds);
+                    proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow);
+                }
+                Expr::Binary {
+                    op: BinaryOp::Shr, ..
+                } => proven.record_expr_trap(eid, None, None, ProvenTrapKind::ShiftBounds),
+                Expr::Binary {
+                    op: BinaryOp::Div | BinaryOp::Rem,
+                    ..
+                } => {
+                    proven.record_expr_trap(eid, None, None, ProvenTrapKind::DivByZero);
+                    if fname != "NarrowUnsigned" {
+                        proven.record_expr_trap(eid, None, None, ProvenTrapKind::ArithOverflow);
+                        let bits = if fname == "NarrowSigned" { 8 } else { 64 };
+                        proven
+                            .div_plans
+                            .insert(eid, DivStrengthPlan::SignedPow2Branchless { k: 2, bits });
+                    } else {
+                        proven.div_plans.insert(
+                            eid,
+                            DivStrengthPlan::UnsignedMagicMulU32 {
+                                divisor: 7,
+                                magic: 0x2492_4925,
+                                add_indicator: true,
+                                post_shift: 3,
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let c23 = emit_c23_with_options(
+        &module,
+        &dir,
+        &C23EmitOptions {
+            proven_ops: Some(proven),
+            ..C23EmitOptions::default()
+        },
+    );
+
+    for c_fn in ["dk_NarrowSigned", "dk_WideSigned", "dk_NarrowUnsigned"] {
+        let body = extract_c_fn_body(&c23, c_fn);
+        assert!(
+            !body.contains("_trap_"),
+            "unexpected trap in {c_fn}:\n{body}"
+        );
+    }
+
+    compile_and_run_strict_c11(&c23, "ubsan_widths");
+}
+
+#[test]
+fn dmeta_verified_extern_emits_extern_prototype_in_dk_and_bck() {
+    use dekker_dir::dmeta::{decode_dmeta, encode_dmeta};
+    use dekker_dir::sha256::sha256;
+
+    // 1. Classic `.dk` library stub decoded from proof-verified vs unverified `.dmeta`
+    let dk_lib_src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Demo.ExternLib;
+pub u32 DoubleIt(u32 x) requires(x < 1000) ensures(result == x + x) {
+    return x + x;
+}
+"#;
+    let (dk_mod, dk_dir) = parse_and_lower_dk(dk_lib_src);
+    let verified_dk_bytes = encode_dmeta(
+        &dk_mod,
+        &dk_dir,
+        "demo.externlib",
+        "0.1.0",
+        sha256(b"own"),
+        sha256(b"pkg"),
+        1,
+        true,
+        &[],
+    );
+    let verified_dk_art = decode_dmeta(&verified_dk_bytes).expect("decode verified dk .dmeta");
+    let mut diags = DiagnosticBag::new();
+    let stub_dk_dir = lower_to_dir(&verified_dk_art.stub_module, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("stub.dk"));
+    let c_verified_dk = emit_c23(&verified_dk_art.stub_module, &stub_dk_dir);
+    assert!(
+        c_verified_dk.contains("extern uint32_t dk_DoubleIt(uint32_t x);"),
+        "verified .dmeta stub must emit extern C prototype in Classic .dk:\n{c_verified_dk}"
+    );
+    assert!(
+        c_verified_dk.contains("external proof-verified .dmeta symbol"),
+        "verified .dmeta stub comment expected:\n{c_verified_dk}"
+    );
+
+    let unverified_dk_bytes = encode_dmeta(
+        &dk_mod,
+        &dk_dir,
+        "demo.externlib",
+        "0.1.0",
+        sha256(b"own"),
+        sha256(b"pkg"),
+        1,
+        false,
+        &[],
+    );
+    let unverified_dk_art =
+        decode_dmeta(&unverified_dk_bytes).expect("decode unverified dk .dmeta");
+    let mut diags_u = DiagnosticBag::new();
+    let stub_u_dir = lower_to_dir(&unverified_dk_art.stub_module, &mut diags_u);
+    assert!(!diags_u.has_errors(), "{}", diags_u.to_human("stub_u.dk"));
+    let c_unverified_dk = emit_c23(&unverified_dk_art.stub_module, &stub_u_dir);
+    assert!(
+        !c_unverified_dk.contains("extern uint32_t dk_DoubleIt("),
+        "unverified .dmeta stub must not emit extern prototype:\n{c_unverified_dk}"
+    );
+
+    // 2. Clean `.bck` library stub decoded from proof-verified `.dmeta`
+    let bck_lib_src = r#"
+module demo.bcklib exports [double_it]
+
+fn double_it(x : u32) -> u32 {
+    return x + x
+}
+"#;
+    let (bck_mod, bck_dir) = parse_and_lower_bck(bck_lib_src);
+    let verified_bck_bytes = encode_dmeta(
+        &bck_mod,
+        &bck_dir,
+        "demo.bcklib",
+        "0.1.0",
+        sha256(b"own"),
+        sha256(b"pkg"),
+        1,
+        true,
+        &[],
+    );
+    let verified_bck_art = decode_dmeta(&verified_bck_bytes).expect("decode verified bck .dmeta");
+    let mut diags_b = DiagnosticBag::new();
+    let stub_bck_dir = lower_to_dir(&verified_bck_art.stub_module, &mut diags_b);
+    assert!(!diags_b.has_errors(), "{}", diags_b.to_human("stub.bck"));
+    let c_verified_bck = emit_c23(&verified_bck_art.stub_module, &stub_bck_dir);
+    assert!(
+        c_verified_bck.contains("extern uint32_t ")
+            && c_verified_bck.contains("double_it(uint32_t x);"),
+        "verified .dmeta stub must emit extern C prototype in Clean .bck:\n{c_verified_bck}"
+    );
+    assert!(
+        c_verified_bck.contains("external proof-verified .dmeta symbol"),
+        "verified .dmeta stub comment expected in Clean .bck:\n{c_verified_bck}"
+    );
+}
+
+#[test]
+fn bck_verify_check_equivalence_compiles_and_runs_strict_c11() {
+    let src = r#"
+module p35.bck_equiv_emit exports [ref_mul2, opt_mul2]
+
+fn ref_mul2(x : u32) -> u32 {
+    return x + x
+}
+
+fn opt_mul2(x : u32) -> u32 {
+    return x * 2
+}
+
+verify equiv_check_suite {
+    check equivalence(ref_mul2, opt_mul2)
+    check ref_mul2(21) == opt_mul2(21)
+}
+"#;
+    let (module, dir) = parse_and_lower_bck(src);
+    let c23 = emit_c23(&module, &dir);
+    assert!(
+        c23.contains(
+            "/* check equivalence(ref_mul2, opt_mul2) verified statically by dekker-smt */"
+        ),
+        "expected compile-time comment for check equivalence in .bck C23:\n{c23}"
+    );
+    assert!(
+        !c23.contains("dk_assert((bool)(equivalence("),
+        "must not emit uncompilable runtime equivalence(...) call:\n{c23}"
+    );
+    compile_and_run_strict_c11(&c23, "bck_verify_check_equivalence");
+}
