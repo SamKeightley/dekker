@@ -1,0 +1,155 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.SmtSolver;
+
+using Dekker1.Ast;
+using Dekker1.Dmeta;
+using Dekker1.SmtCore;
+using Dekker1.Token;
+
+// Wave 0 locked stub for W1 (`dekker1/src/smt_solver.dk`, prefix `Ssol*`)
+pub SmtcSolveRes SsolSolveSmt2(
+    in Arena smt2Buf,
+    u32 smt2Len,
+    u32 maxDecisions,
+    Text text,
+    SmtcModel modelOut,
+) {
+    u32 keepLen = smt2Len;
+    if (keepLen > smt2Buf.UsedBytes && maxDecisions == 0 && modelOut.LiveCount == 0) {
+        TextId keepSym = text.Intern("");
+        if (keepSym == 0) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+    }
+    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+}
+
+pub u32 SsolCheckVc(
+    in Arena smt2Buf,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    u32 fnDeclSlot,
+    TextId subjectSym,
+    str kindStr,
+    str descStr,
+    u32 exprSlot,
+    u32 stmtSlot,
+    u32 auxSlot,
+    u32 devTrappable,
+    u32 trapBit,
+    str fallbackCex,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var hash32 = Arena.Scratch(1.KB);
+    using var hashHex = Arena.Scratch(1.KB);
+    DmtaSha256Arena(smt2Buf, smt2Buf.UsedBytes, hash32);
+    DmtaHexDigest(hash32, hashHex);
+    SmtcSolveRes sr = SsolSolveSmt2(
+        smt2Buf,
+        smt2Buf.UsedBytes,
+        opts.MaxDecisions,
+        text,
+        scratchModel,
+    );
+
+    u32 status = 2;
+    TextId cexSym = text.Intern(fallbackCex);
+    if (sr.Answer == 0) {
+        status = 0;
+        cexSym = 0;
+    } else if (opts.Mode == 1 && devTrappable == 1) {
+        status = 1;
+    } else if (sr.Answer == 1 && sr.ModelCount > 0) {
+        using var cexBuf = Arena.Scratch(4.KB);
+        SmtcFormatCounterexample(
+            decls,
+            params,
+            members,
+            typeNodes,
+            fnDeclSlot,
+            descStr,
+            scratchModel,
+            sr.ModelStart,
+            sr.ModelCount,
+            opts.SyntaxKind,
+            text,
+            cexBuf,
+        );
+
+        cexSym = text.Intern(cexBuf.AsStr());
+    }
+    return SmtcAddObligation(
+        obs,
+        subjectSym,
+        text.Intern(kindStr),
+        text.Intern(descStr),
+        status,
+        text.Intern("dekker1_smt_builtin"),
+        text.Intern(hashHex.AsStr()),
+        cexSym,
+        exprSlot,
+        stmtSlot,
+        fnDeclSlot,
+        auxSlot,
+        devTrappable,
+        trapBit,
+    );
+}
+
+pub u32 SsolCheckSatNonVacuous(
+    in Arena smt2Buf,
+    TextId subjectSym,
+    str kindStr,
+    str descStr,
+    u32 declSlot,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var hash32 = Arena.Scratch(1.KB);
+    using var hashHex = Arena.Scratch(1.KB);
+    DmtaSha256Arena(smt2Buf, smt2Buf.UsedBytes, hash32);
+    DmtaHexDigest(hash32, hashHex);
+    SmtcSolveRes sr = SsolSolveSmt2(
+        smt2Buf,
+        smt2Buf.UsedBytes,
+        opts.MaxDecisions,
+        text,
+        scratchModel,
+    );
+
+    u32 status = 2;
+    TextId cexSym = text.Intern("vacuous or unproven satisfiability obligation");
+    if (sr.Answer == 1) {
+        status = 0;
+        cexSym = 0;
+    }
+    return SmtcAddObligation(
+        obs,
+        subjectSym,
+        text.Intern(kindStr),
+        text.Intern(descStr),
+        status,
+        text.Intern("dekker1_smt_builtin"),
+        text.Intern(hashHex.AsStr()),
+        cexSym,
+        u32.MaxValue,
+        u32.MaxValue,
+        declSlot,
+        u32.MaxValue,
+        0,
+        0,
+    );
+}
