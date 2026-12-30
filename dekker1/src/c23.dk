@@ -23435,6 +23435,52 @@ void C23fEmitExprAs(
 ) {
     TextId subExp = C23fSubstSym(tenv, expectedDkTy);
     str expStr = text.Get(subExp);
+    if (C23fIsDynTypeNode(typeNodes, expectedTySlot) && exprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(exprSlot, out var de)) {
+            if (de.Tag == ExprsTag.Call && de.ArgCount == 2) {
+                bool isDynPack = false;
+                u32 packSlot = de.TypeSlot;
+                if (exprs.TryGetAt(de.CalleeExpr, out var dce)) {
+                    if (dce.Tag == ExprsTag.Ident && StrEq(text.Get(dce.Sym), "DynPack")) {
+                        isDynPack = true;
+                        if (packSlot == u32.MaxValue) {
+                            packSlot = dce.TypeSlot;
+                        }
+                    }
+                }
+                if (isDynPack) {
+                    if (packSlot == u32.MaxValue) {
+                        packSlot = expectedTySlot;
+                    }
+                    C23fEmitDynPackExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        packSlot,
+                        de.ArgFirst,
+                        text,
+                        outBuf,
+                    );
+
+                    return;
+                }
+            }
+        }
+    }
     bool expIsOpt = (C23fTypeNodeIsOpt(typeNodes, aliases, text, expectedTySlot) || C23fStrIsOptId(aliases, text, expStr) || C23fStrIsOptNonId(aliases, text, expStr));
     bool expIsOptId = (C23fTypeNodeIsOptId(typeNodes, aliases, text, expectedTySlot) || C23fStrIsOptId(aliases, text, expStr));
 
@@ -24701,6 +24747,10 @@ void C23fEmitVarDeclStmt(
                 needsFree = 1;
                 vRegName = C23fOwnedRegionCName(typeNodes, consts, aliases, tenv, uTySlot, text);
                 vRegVar = s.VarName;
+            } else if (vtn.Kind == 15) {
+                vKind = 1;
+                vRegName = C23fDynProtoSym(typeNodes, uTySlot);
+                vRegVar = C23fDynBrandSym(typeNodes, uTySlot);
             } else if (vtn.Kind == 4 && vtn.ArgFirst != u32.MaxValue) {
                 str bS = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(vtn.Name)));
                 u32 sDecl = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, bS);
@@ -29949,6 +29999,36 @@ void C23fEmitParamAndBind(
                             0,
                         );
                     }
+                }
+
+                return;
+            }
+        }
+    }
+
+    // 2b. Bounded slab-backed `Dyn<Proto, @G>` value parameter (8-byte `DkDynHandle`)
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var dtn)) {
+            if (dtn.Kind == 15) {
+                C23hPushStr(outBuf, "DkDynHandle ");
+                C23hPushStr(outBuf, pName);
+                if (doBind) {
+                    C23fPushVarFull(
+                        vars,
+                        p.Name,
+                        1,
+                        subTySym,
+                        p.TypeSlot,
+                        C23fDynProtoSym(typeNodes, uSlot),
+                        C23fDynBrandSym(typeNodes, uSlot),
+                        0,
+                        isCFlag,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                    );
                 }
 
                 return;
