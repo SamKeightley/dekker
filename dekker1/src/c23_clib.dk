@@ -10260,4 +10260,384 @@ pub void C23lEmitClassicHeader(
             C23hPushStr(outBuf, errM);
             C23hEmitLn(outBuf, ";");
             C23hEmitLn(outBuf, "#endif");
+            C23hEmitLn(outBuf, "");
+        }
+        ri = AddU32(ri, 1);
+    }
+
+    // 9. Emit exported RegionDecls (concrete + monomorphized) & MigrateDecl prototypes
+    dIdx = 0;
+    while (dIdx < dCount) {
+        if (C23lHeaderIsDeclExported(expMarks, dIdx)) {
+            if (decls.TryGetAt(dIdx, out var d)) {
+                if (d.Tag == DeclsTag.RegionDecl && !C23lIsGenericDecl(decls, typeNodes, dIdx)) {
+                    C23lCurSet(envCur, 0);
+                    C23lEmitRegionHeaderDecl(
+                        decls,
+                        members,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        env,
+                        envCur,
+                        text,
+                        dIdx,
+                        text.Get(d.Name),
+                        text.Get(d.CapacityLit),
+                        outBuf,
+                    );
+                }
+            }
+        }
+
+        dIdx = AddU32(dIdx, 1);
+    }
+    msI = 0;
+    while (msI < monoSpecs.LiveCount) {
+        if (monoSpecs.TryGetAt(msI, out var ms)) {
+            if (ms.Kind == 2 && C23lHeaderIsDeclExported(expMarks, ms.DeclSlot)) {
+                C23lSeedEnvForMonoSpec(decls, typeNodes, monoSpecs, env, envCur, msI);
+                str capStr = "0";
+                if (decls.TryGetAt(ms.DeclSlot, out var rd)) {
+                    str rawCap = text.Get(rd.CapacityLit);
+                    TextId capSub = C23lLookupTypeEnv(env, envCur, text, rawCap);
+                    if (capSub != 0) {
+                        capStr = text.Get(capSub);
+                    } else {
+                        capStr = rawCap;
+                    }
+                }
+                C23lEmitRegionHeaderDecl(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    env,
+                    envCur,
+                    text,
+                    ms.DeclSlot,
+                    text.Get(ms.SpecName),
+                    capStr,
+                    outBuf,
+                );
+            }
+        }
+
+        msI = AddU32(msI, 1);
+    }
+
+    // Migrations
+    bool emittedMig = false;
+    dIdx = 0;
+    while (dIdx < dCount) {
+        if (C23lHeaderIsDeclExported(expMarks, dIdx)) {
+            if (decls.TryGetAt(dIdx, out var d)) {
+                if (d.Tag == DeclsTag.MigrateDecl) {
+                    C23hPushStr(outBuf, "bool dk_migrate_");
+                    C23hPushStr(outBuf, text.Get(d.Name));
+                    C23hPushStr(outBuf, "_to_");
+                    C23hPushStr(outBuf, text.Get(d.TargetType));
+                    C23hEmitLn(
+                        outBuf,
+                        "(const DkRegion * DK_RESTRICT src, DkRegion * DK_RESTRICT dst);",
+                    );
+
+                    emittedMig = true;
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+    if (emittedMig) {
+        C23hEmitLn(outBuf, "");
+    }
+
+    // 10. Emit external function, method, schema-mono, monoSpecs, lattice & pipeline prototypes
+    dIdx = 0;
+    while (dIdx < dCount) {
+        if (C23lHeaderIsDeclExported(expMarks, dIdx)) {
+            if (decls.TryGetAt(dIdx, out var d)) {
+                if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0 && (d.DeclFlags & 2) == 0) {
+                    str fnName = text.Get(d.Name);
+                    bool isMain = d.ImplTarget == 0 && StrEq(fnName, "Main") && !C23lIsGenericDecl(decls, typeNodes, dIdx);
+                    if (!isMain) {
+                        if (C23lIsHasSchemaOnlyFn(decls, typeNodes, dIdx)) {
+                            // Schema-driven monomorphized prototypes: dk_<Fn>_<Region>
+                            u32 rIdx = 0;
+                            while (rIdx < dCount) {
+                                if (decls.TryGetAt(rIdx, out var rd)) {
+                                    if (
+                                        rd.Tag == DeclsTag.RegionDecl
+                                        && !C23lIsGenericDecl(decls, typeNodes, rIdx)
+                                        && C23lRegionIncludesSchema(decls, members, text, rIdx, text.Get(d.HasSchema), 0)
+                                    ) {
+                                        C23lCurSet(envCur, 0);
+                                        C23lPushTypeEnv(env, envCur, d.TypeParam, rd.Name, 0);
+                                        C23lEmitHeaderFnReturnCType(
+                                            decls,
+                                            typeNodes,
+                                            consts,
+                                            aliases,
+                                            monoSpecs,
+                                            env,
+                                            envCur,
+                                            text,
+                                            d.RetType,
+                                            d.RetErrType,
+                                            d.RetTypeSlot,
+                                            outBuf,
+                                        );
+
+                                        C23hPushStr(outBuf, " dk_");
+                                        C23hPushStr(outBuf, fnName);
+                                        C23hPushByte(outBuf, 95);
+                                        C23hPushStr(outBuf, text.Get(rd.Name));
+                                        C23hPushByte(outBuf, 40);
+                                        u32 curP = d.ParamFirst;
+                                        u32 pCount = 0;
+                                        while (curP != u32.MaxValue && pCount < 128) {
+                                            if (!params.TryGetAt(curP, out var p)) {
+                                                break;
+                                            }
+                                            if (pCount > 0) {
+                                                C23hPushStr(outBuf, ", ");
+                                            }
+                                            C23lEmitHeaderParamSig(
+                                                decls,
+                                                typeNodes,
+                                                consts,
+                                                aliases,
+                                                monoSpecs,
+                                                env,
+                                                envCur,
+                                                text,
+                                                p.Name,
+                                                p.TypeName,
+                                                p.TypeSlot,
+                                                p.IsIn,
+                                                p.ParamMode,
+                                                outBuf,
+                                            );
+
+                                            pCount = AddU32(pCount, 1);
+                                            curP = p.NextParam;
+                                        }
+                                        if (pCount == 0) {
+                                            C23hPushStr(outBuf, "void");
+                                        }
+                                        C23hEmitLn(outBuf, ");");
+                                    }
+                                }
+                                rIdx = AddU32(rIdx, 1);
+                            }
+                        } else if (!C23lIsGenericDecl(decls, typeNodes, dIdx)) {
+                            C23lCurSet(envCur, 0);
+                            C23lEmitHeaderFnReturnCType(
+                                decls,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                monoSpecs,
+                                env,
+                                envCur,
+                                text,
+                                d.RetType,
+                                d.RetErrType,
+                                d.RetTypeSlot,
+                                outBuf,
+                            );
+
+                            C23hPushStr(outBuf, " dk_");
+                            if (d.ImplTarget != 0) {
+                                C23hPushStr(outBuf, text.Get(d.ImplTarget));
+                                C23hPushByte(outBuf, 95);
+                            }
+                            C23hPushStr(outBuf, fnName);
+                            C23hPushByte(outBuf, 40);
+                            u32 pCount = 0;
+                            if (
+                                d.ImplTarget != 0
+                                && C23lIsRegionOrMonoRegionName(decls, monoSpecs, text, text.Get(d.ImplTarget))
+                            ) {
+                                C23hPushStr(outBuf, "DkRegion * DK_RESTRICT self");
+                                pCount = 1;
+                            }
+                            u32 curP = d.ParamFirst;
+                            while (curP != u32.MaxValue && pCount < 128) {
+                                if (!params.TryGetAt(curP, out var p)) {
+                                    break;
+                                }
+                                if (pCount > 0) {
+                                    C23hPushStr(outBuf, ", ");
+                                }
+                                C23lEmitHeaderParamSig(
+                                    decls,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    monoSpecs,
+                                    env,
+                                    envCur,
+                                    text,
+                                    p.Name,
+                                    p.TypeName,
+                                    p.TypeSlot,
+                                    p.IsIn,
+                                    p.ParamMode,
+                                    outBuf,
+                                );
+
+                                pCount = AddU32(pCount, 1);
+                                curP = p.NextParam;
+                            }
+                            if (pCount == 0) {
+                                C23hPushStr(outBuf, "void");
+                            }
+                            C23hEmitLn(outBuf, ");");
+                        }
+                    }
+                } else if (d.Tag == DeclsTag.LatticeDecl && (d.DeclFlags & 2) == 0) {
+                    C23lCurSet(envCur, 0);
+                    C23lEmitHeaderFnReturnCType(
+                        decls,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        env,
+                        envCur,
+                        text,
+                        d.RetType,
+                        0,
+                        d.RetTypeSlot,
+                        outBuf,
+                    );
+
+                    C23hPushStr(outBuf, " dk_");
+                    C23hPushStr(outBuf, text.Get(d.Name));
+                    C23hPushByte(outBuf, 40);
+                    u32 curP = d.ParamFirst;
+                    u32 pCount = 0;
+                    while (curP != u32.MaxValue && pCount < 128) {
+                        if (!params.TryGetAt(curP, out var p)) {
+                            break;
+                        }
+                        if (pCount > 0) {
+                            C23hPushStr(outBuf, ", ");
+                        }
+                        C23lEmitHeaderParamSig(
+                            decls,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            env,
+                            envCur,
+                            text,
+                            p.Name,
+                            p.TypeName,
+                            p.TypeSlot,
+                            p.IsIn,
+                            p.ParamMode,
+                            outBuf,
+                        );
+
+                        pCount = AddU32(pCount, 1);
+                        curP = p.NextParam;
+                    }
+                    if (pCount == 0) {
+                        C23hPushStr(outBuf, "void");
+                    }
+                    C23hEmitLn(outBuf, ");");
+                } else if (d.Tag == DeclsTag.PipelineDecl) {
+                    C23lCurSet(envCur, 0);
+                    C23hPushStr(outBuf, "void dk_");
+                    C23hPushStr(outBuf, text.Get(d.Name));
+                    C23hPushByte(outBuf, 40);
+                    u32 curP = d.ParamFirst;
+                    u32 pCount = 0;
+                    while (curP != u32.MaxValue && pCount < 128) {
+                        if (!params.TryGetAt(curP, out var p)) {
+                            break;
+                        }
+                        if (pCount > 0) {
+                            C23hPushStr(outBuf, ", ");
+                        }
+                        C23lEmitHeaderParamSig(
+                            decls,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            env,
+                            envCur,
+                            text,
+                            p.Name,
+                            p.TypeName,
+                            p.TypeSlot,
+                            p.IsIn,
+                            p.ParamMode,
+                            outBuf,
+                        );
+
+                        pCount = AddU32(pCount, 1);
+                        curP = p.NextParam;
+                    }
+                    if (pCount == 0) {
+                        C23hPushStr(outBuf, "void");
+                    }
+                    C23hEmitLn(outBuf, ");");
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // Exported monomorphized generic function prototypes from monoSpecs (Kind == 0)
+    msI = 0;
+    while (msI < monoSpecs.LiveCount) {
+        if (monoSpecs.TryGetAt(msI, out var ms)) {
+            if (ms.Kind == 0 && C23lHeaderIsDeclExported(expMarks, ms.DeclSlot)) {
+                if (decls.TryGetAt(ms.DeclSlot, out var fd)) {
+                    if (fd.Tag == DeclsTag.FnDecl && fd.IsTodo == 0 && (fd.DeclFlags & 2) == 0) {
+                        C23lSeedEnvForMonoSpec(decls, typeNodes, monoSpecs, env, envCur, msI);
+                        if (
+                            ms.SizeClassId != u32.MaxValue
+                            && ms.SizeClassId < sizeClasses.LiveCount
+                        ) {
+                            if (sizeClasses.TryGetAt(ms.SizeClassId, out var sc)) {
+                                C23hPushStr(outBuf, "/* size-class ");
+                                C23hPushStr(outBuf, text.Get(sc.LayoutSig));
+                                C23hPushStr(outBuf, " -> ");
+                                C23hPushStr(outBuf, text.Get(sc.CanonicalCName));
+                                C23hEmitLn(outBuf, " */");
+                            }
+                        }
+                        C23lEmitHeaderFnReturnCType(
+                            decls,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            env,
+                            envCur,
+                            text,
+                            fd.RetType,
+                            fd.RetErrType,
+                            fd.RetTypeSlot,
+                            outBuf,
+                        );
+
+                        C23hPushStr(outBuf, " dk_");
+                        C23hPushStr(outBuf, text.Get(ms.SpecName));
+                        C23hPushByte(outBuf, 40);
+                        u32 curP = fd.ParamFirst;
+                        u32 pCount = 0;
 }
