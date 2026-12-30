@@ -3820,6 +3820,255 @@ bool LirvVerifyDynHandle(
                 if (lInsts.TryGetAt(defIdx, out var in2)) {
                     if (in2.DstVReg == handleVReg) {
                         foundInst = true;
+                        defLocalIdx = SubU32(defIdx, defBlk.InstFirst);
+                    }
+                }
+            }
+        }
+        if (!foundInst) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    if (v4Ok == 1 && LirvIsBlockReachable(lBlocks, fnBlockFirst, useLocal)) {
+        if (defBlock == useBid) {
+            if (defKind == LirDefInst && defLocalIdx >= instLocalIdx) {
+                return false;
+            }
+        } else {
+            u32 defLocal = SubU32(defBlock, fnBlockFirst);
+            if (
+                !LirvIsBlockReachable(lBlocks, fnBlockFirst, defLocal)
+                || !LirvDominates(lBlocks, fnBlockFirst, defLocal, useLocal)
+            ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void LirvPassV8(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirPhis lPhis,
+    in LirVRegs lVRegs,
+    in LirDynTables lDynTables,
+    in LirDynImpls lDynImpls,
+    in LirvFnFlags fnFlags,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 dti = 0;
+    while (dti < lDynTables.LiveCount) {
+        if (st.TryGetAt(0, out var sd)) {
+            sd.CheckedDynTables = AddU32(sd.CheckedDynTables, 1);
+        }
+        if (lDynTables.TryGetAt(dti, out var dt)) {
+            if (dt.ImplCount == 0) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has zero implementations (ImplCount == 0)",
+                );
+            }
+
+            if (dt.MethodCount == 0) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has zero methods (MethodCount == 0)",
+                );
+            }
+        }
+
+        dti = AddU32(dti, 1);
+    }
+
+    u32 dii = 0;
+    while (dii < lDynImpls.LiveCount) {
+        if (lDynImpls.TryGetAt(dii, out var imp)) {
+            if (imp.TableId >= lDynTables.LiveCount) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynImpls TableId out of LirDynTables bounds",
+                );
+            } else if (lDynTables.TryGetAt(imp.TableId, out var dt)) {
+                u16 rawTag = imp.ImplTag;
+                u32 tagU32 = rawTag.ProvenTo<u32>();
+                if (tagU32 < 1 || tagU32 > dt.ImplCount) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynImpls ImplTag outside 1..ImplCount",
+                    );
+                }
+
+                if (imp.MethodIdx >= dt.MethodCount) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynImpls MethodIdx out of MethodCount bounds",
+                    );
+                }
+            }
+
+            if (imp.TargetLirFn >= lFns.LiveCount) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynImpls TargetLirFn out of LirFns bounds",
+                );
+            } else if (lFns.TryGetAt(imp.TargetLirFn, out var targetFn)) {
+                if (targetFn.Reachable != 1) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        imp.TargetLirFn,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynImpls TargetLirFn points to unreachable function",
+                    );
+                }
+            }
+        }
+
+        dii = AddU32(dii, 1);
+    }
+
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        u8 v4Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+            v4Ok = ff.V4Ok;
+        }
+        if (v1Ok == 1) {
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                u32 bi = 0;
+                while (bi < fnRec.BlockCount) {
+                    u32 bid = AddU32(fnRec.BlockFirst, bi);
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        u32 ii = 0;
+                        while (ii < blk.InstCount) {
+                            u32 iid = AddU32(blk.InstFirst, ii);
+                            if (lInsts.TryGetAt(iid, out var ins)) {
+                                if (ins.Op == LirOpDynDispatch) {
+                                    if (ins.SrcA >= lDynTables.LiveCount) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            8,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V8: DynDispatch tableId SrcA out of LirDynTables bounds",
+                                        );
+                                    } else if (lDynTables.TryGetAt(ins.SrcA, out var dt)) {
+                                        if (ins.SrcB >= dt.MethodCount) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                8,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V8: DynDispatch methodIdx SrcB out of MethodCount bounds",
+                                            );
+                                        }
+                                    }
+
+                                    if (!LirvVerifyDynHandle(
+                                        lFns,
+                                        lBlocks,
+                                        lInsts,
+                                        lPhis,
+                                        lVRegs,
+                                        fi,
+                                        bid,
+                                        bi,
+                                        ii,
+                                        v4Ok,
+                                        ins.Extra,
+                                    )) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            8,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V8: DynDispatch handleVReg Extra is not a valid dominating VReg",
+                                        );
+                                    }
+                                }
+                            }
+
+                            ii = AddU32(ii, 1);
+                        }
+                    }
+                    bi = AddU32(bi, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 10: Public Fail-Closed Module Verifier Entrypoint
+// ============================================================================
 pub LirVerifyReport LirVerifyModule(
     in LirFns lFns,
     LirBlocks lBlocks,
@@ -3837,20 +4086,53 @@ pub LirVerifyReport LirVerifyModule(
     Text text,
     Diagnostics diags,
 ) {
-    u32 t1 = AddU32(
-        AddU32(lFns.LiveCount, lBlocks.LiveCount),
-        AddU32(lInsts.LiveCount, lOps.LiveCount),
-    );
+    using var st = LirvState.Init();
+    using var pDiags = LirvPendingDiags.Init();
+    using var fnFlags = LirvFnFlags.Init();
+    using var predBits = LirvPredBits.Init();
+    using var succBits = LirvSuccBits.Init();
+    using var opBits = LirvOpBits.Init();
+    using var dfsStack = LirvDfsStack.Init();
+    using var blkMeta = LirvBlkMeta.Init();
+    using var vregMeta = LirvVRegMeta.Init();
 
-    u32 t2 = AddU32(
-        AddU32(lPhis.LiveCount, lPhiArgs.LiveCount),
-        AddU32(lVRegs.LiveCount, lCols.LiveCount),
-    );
+    bool slabInitOk = LirvInitState(st);
+    if (slabInitOk) {
+        if (!LirvPrepareFnFlags(fnFlags, lFns.LiveCount)) {
+            LirvMarkOverflow(st);
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: LirFns count exceeds verifier capacity (8192)",
+            );
 
-    u32 t3 = AddU32(
-        AddU32(lDynTables.LiveCount, lDynImpls.LiveCount),
-        AddU32(lPreds.LiveCount, lSuccs.LiveCount),
-    );
+            slabInitOk = false;
+        }
+    }
+    if (slabInitOk) {
+        if (
+            !LirvPreparePredBits(predBits, lPreds.LiveCount)
+            || !LirvPrepareSuccBits(succBits, lSuccs.LiveCount)
+            || !LirvPrepareOpBits(opBits, lOps.LiveCount)
+        ) {
+            LirvMarkOverflow(st);
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: Preds/Succs/Ops region exceeds verifier bitset slab capacity",
+            );
 
     u32 t4 = AddU32(lConsts.LiveCount, diags.LiveCount);
     bool isOk = AddU32(AddU32(t1, t2), AddU32(t3, t4)) >= 0 && StrLen(text.Get(0)) == 0;
