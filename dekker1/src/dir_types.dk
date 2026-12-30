@@ -390,6 +390,386 @@ bool DtypStrTrimEq(str s, str target) {
         lo = AddU32(lo, 1);
     }
     u32 hi = len;
+    while (hi > lo && DtypIsSpaceByte(StrByteAt(s, SubU32(hi, 1)))) {
+        hi = SubU32(hi, 1);
+    }
+    return DtypSliceEq(s, lo, hi, target);
+}
+
+TextId DtypStripQualSym(Text text, TextId sym) {
+    if (sym == 0) {
+        return 0;
+    }
+    str raw = text.Get(sym);
+    u32 len = StrLen(raw);
+    u32 lastDot = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(raw, i) == 46) {
+            lastDot = i;
+        }
+        i = AddU32(i, 1);
+    }
+    if (lastDot == u32.MaxValue) {
+        return sym;
+    }
+    u32 segStart = AddU32(lastDot, 1);
+    if (segStart >= len) {
+        return sym;
+    }
+    using var buf = Arena.Scratch(1.KB);
+    u32 j = segStart;
+    while (j < len) {
+        buf.AppendByte(StrByteAt(raw, j));
+        j = AddU32(j, 1);
+    }
+    return text.Intern(buf.AsStr());
+}
+
+TextId DtypInternSlice(Text text, str s, u32 startIdx, u32 endIdx) {
+    if (endIdx <= startIdx) {
+        return 0;
+    }
+    using var buf = Arena.Scratch(1.KB);
+    u32 i = startIdx;
+    while (i < endIdx) {
+        buf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(buf.AsStr());
+}
+
+bool DtypStrEqTag(str candidate, str baseName) {
+    u32 cLen = StrLen(candidate);
+    u32 bLen = StrLen(baseName);
+    if (cLen != AddU32(bLen, 3)) {
+        return false;
+    }
+    if (
+        StrByteAt(candidate, bLen) != 84
+        || StrByteAt(candidate, AddU32(bLen, 1)) != 97
+        || StrByteAt(candidate, AddU32(bLen, 2)) != 103
+    ) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < bLen) {
+        if (StrByteAt(candidate, i) != StrByteAt(baseName, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+TextId DtypMakeTagSym(Text text, TextId regionSym) {
+    using var buf = Arena.Scratch(1.KB);
+    buf.AppendStr(text.Get(regionSym));
+    buf.AppendStr("Tag");
+    return text.Intern(buf.AsStr());
+}
+
+DtypIntParse DtypParseIntInfo(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return DtypIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    u32 base = 10;
+    u32 pos = 0;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 120 || p == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p == 98 || p == 66) {
+            base = 2;
+            pos = 2;
+        }
+    }
+    u64 acc = 0;
+    u32 sawDigit = 0;
+    u32 overflow = 0;
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch != 95) {
+            u64 d = 0;
+            bool good = false;
+            if (ch >= 48 && ch <= 57) {
+                d = (ch - 48).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 65 && ch <= 70) {
+                d = (ch - 55).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 97 && ch <= 102) {
+                d = (ch - 87).ProvenTo<u64>();
+                good = true;
+            }
+            u64 b64 = base.ProvenTo<u64>();
+            if (!good || d >= b64) {
+                return DtypIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+            }
+            sawDigit = 1;
+            if (overflow == 0) {
+                if (acc <= (u64.MaxValue - d) / b64) {
+                    acc = acc * b64 + d;
+                } else {
+                    overflow = 1;
+                }
+            }
+        }
+        pos = AddU32(pos, 1);
+    }
+    if (sawDigit == 0) {
+        return DtypIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    return DtypIntParse { Valid = 1, OverflowU64 = overflow, Mag = acc };
+}
+
+u32 DtypHexVal(u8 ch) {
+    if (ch >= 48 && ch <= 57) {
+        return (ch - 48).ProvenTo<u32>();
+    }
+    if (ch >= 65 && ch <= 70) {
+        return (ch - 55).ProvenTo<u32>();
+    }
+    if (ch >= 97 && ch <= 102) {
+        return (ch - 87).ProvenTo<u32>();
+    }
+    return 255;
+}
+
+DtypIntParse DtypParseCharLit(str raw) {
+    u32 len = StrLen(raw);
+    if (len < 3) {
+        return DtypIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    if (StrByteAt(raw, 0) != 39 || StrByteAt(raw, SubU32(len, 1)) != 39) {
+        return DtypIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    u8 c1 = StrByteAt(raw, 1);
+    if (c1 != 92) {
+        return DtypIntParse { Valid = 1, OverflowU64 = 0, Mag = c1.ProvenTo<u64>() };
+    }
+    if (len < 4) {
+        return DtypIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    u8 esc = StrByteAt(raw, 2);
+    if (esc == 110) {
+        return DtypIntParse { Valid = 1, OverflowU64 = 0, Mag = 10 };
+    }
+    if (esc == 114) {
+        return DtypIntParse { Valid = 1, OverflowU64 = 0, Mag = 13 };
+    }
+    if (esc == 116) {
+        return DtypIntParse { Valid = 1, OverflowU64 = 0, Mag = 9 };
+    }
+    if (esc == 48) {
+        return DtypIntParse { Valid = 1, OverflowU64 = 0, Mag = 0 };
+    }
+    if (esc == 92 || esc == 39 || esc == 34) {
+        return DtypIntParse { Valid = 1, OverflowU64 = 0, Mag = esc.ProvenTo<u64>() };
+    }
+    if (esc == 120 && len >= 6) {
+        u32 hi = DtypHexVal(StrByteAt(raw, 3));
+        u32 lo = DtypHexVal(StrByteAt(raw, 4));
+        if (hi < 16 && lo < 16) {
+            u64 val = (hi * 16 + lo).ProvenTo<u64>();
+            return DtypIntParse { Valid = 1, OverflowU64 = 0, Mag = val };
+        }
+    }
+    return DtypIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+}
+
+bool DtypIntLitFits(u64 mag, bool isNeg, u32 overflowU64, u32 signedFlag, u32 bits) {
+    if (overflowU64 != 0) {
+        return false;
+    }
+    if (signedFlag == 0) {
+        if (isNeg) {
+            return false;
+        }
+        if (bits == 8) {
+            return mag <= 255;
+        }
+        if (bits == 16) {
+            return mag <= 65535;
+        }
+        if (bits == 32) {
+            return mag <= 4294967295;
+        }
+        return bits == 64;
+    }
+    if (bits == 8) {
+        if (isNeg) {
+            return mag <= 128;
+        }
+        return mag <= 127;
+    }
+    if (bits == 16) {
+        if (isNeg) {
+            return mag <= 32768;
+        }
+        return mag <= 32767;
+    }
+    if (bits == 32) {
+        if (isNeg) {
+            return mag <= 2147483648;
+        }
+        return mag <= 2147483647;
+    }
+    if (bits == 64) {
+        u64 maxI64 = 9223372036854775807;
+        if (isNeg) {
+            return mag <= maxI64 + 1;
+        }
+        return mag <= maxI64;
+    }
+    return false;
+}
+
+bool DtypCheckIntLitExprFits(in Exprs exprs, in Text text, u32 exprSlot, u32 signedFlag, u32 bits) {
+    if (exprSlot == u32.MaxValue) {
+        return true;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return true;
+    }
+    bool isNeg = false;
+    u32 innerSlot = exprSlot;
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        isNeg = true;
+        innerSlot = e.RhsExpr;
+    }
+    if (!exprs.TryGetAt(innerSlot, out var litE)) {
+        return true;
+    }
+    if (litE.Tag == ExprsTag.IntLit) {
+        var parsed = DtypParseIntInfo(text.Get(litE.Raw));
+        if (parsed.Valid == 0) {
+            return true;
+        }
+        return DtypIntLitFits(parsed.Mag, isNeg, parsed.OverflowU64, signedFlag, bits);
+    }
+    if (litE.Tag == ExprsTag.CharLit) {
+        var cp = DtypParseCharLit(text.Get(litE.Raw));
+        if (cp.Valid == 0) {
+            return true;
+        }
+        return DtypIntLitFits(cp.Mag, isNeg, cp.OverflowU64, signedFlag, bits);
+    }
+    if (isNeg && signedFlag == 0) {
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 2. AST Declaration & Member Lookup Helpers
+// ---------------------------------------------------------------------------
+u32 DtypFindStructDecl(in Decls decls, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.StructDecl && (d.Name == nameSym || d.Name == baseSym)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindRegionDecl(in Decls decls, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && (d.Name == nameSym || d.Name == baseSym)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindColumnsDecl(in Decls decls, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ColumnsDecl && (d.Name == nameSym || d.Name == baseSym)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindEnumDecl(in Decls decls, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && (d.Name == nameSym || d.Name == baseSym)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindVariantRegionByTag(in Decls decls, in Text text, TextId tagSym) {
+    str tagStr = text.Get(tagSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && d.IsVariant == 1) {
+                if (DtypStrEqTag(tagStr, text.Get(d.Name))) {
+                    return i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindInterfaceDecl(in Decls decls, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.InterfaceDecl && (d.Name == nameSym || d.Name == baseSym)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindFnDecl(in Decls decls, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.FnDecl
+                && d.ImplTarget == 0
+                && (d.Name == nameSym || d.Name == baseSym)
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
