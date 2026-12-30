@@ -4931,3 +4931,145 @@ u32 CastParseIfStmt(
     CastLeaveDepth(st);
     return sid;
 }
+
+u32 CastParseForeachStmt(
+    CastState st,
+    in Arena srcBuf,
+    in Tokens tokens,
+    Text text,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+    bool isParallel,
+    u32 startOff,
+    u32 endOff,
+    Arena scratch,
+) {
+    CastExpectKw(st, tokens, text, "foreach");
+    CastExpectKind(st, tokens, TokenKind.LParen);
+    CastExpectKw(st, tokens, text, "var");
+    var vnm = CastExpectIdent(st, tokens, text);
+    CastExpectKw(st, tokens, text, "in");
+    u32 regExpr = CastParseExpr(
+        st,
+        srcBuf,
+        tokens,
+        text,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        0,
+        scratch,
+    );
+
+    CastExpectKind(st, tokens, TokenKind.RParen);
+    u32 rHead = u32.MaxValue;
+    u32 rTail = u32.MaxValue;
+    while (CastIsKw(st, tokens, text, "reduce")) {
+        CastAdvance(st);
+        if (CastExpectKind(st, tokens, TokenKind.LParen)) {
+            while (CastPeekKind(st, tokens) != TokenKind.RParen && !CastIsEof(st, tokens)) {
+                var acc = CastExpectIdent(st, tokens, text);
+                if (!acc.Ok) {
+                    break;
+                }
+                if (!CastExpectKind(st, tokens, TokenKind.Colon)) {
+                    break;
+                }
+                var okind = CastPeekKind(st, tokens);
+                var olex = text.Get(CastPeekLex(st, tokens));
+                u32 oeo = CastPeekEnd(st, tokens);
+                CastAdvance(st);
+                u32 rop = 99;
+                if (okind == TokenKind.Plus) {
+                    rop = 0;
+                } else if (okind == TokenKind.Star) {
+                    rop = 1;
+                } else if (StrEq(olex, "min")) {
+                    rop = 2;
+                } else if (StrEq(olex, "max")) {
+                    rop = 3;
+                } else if (okind == TokenKind.Amp) {
+                    rop = 4;
+                } else if (okind == TokenKind.Pipe) {
+                    rop = 5;
+                } else {
+                    CastMarkFail(st);
+                }
+                if (rop != 99) {
+                    u32 rnode = CastAllocMeta(
+                        st,
+                        meta,
+                        5,
+                        rop,
+                        u32.MaxValue,
+                        acc.Sym,
+                        0,
+                        acc.StartOff,
+                        oeo,
+                    );
+
+                    if (rnode != u32.MaxValue) {
+                        if (rHead == u32.MaxValue) {
+                            rHead = rnode;
+                        } else if (meta.TryGetAt(rTail, out var pr)) {
+                            pr.NextNode = rnode;
+                        }
+                        rTail = rnode;
+                    }
+                }
+                if (!CastEatKind(st, tokens, TokenKind.Comma)) {
+                    break;
+                }
+            }
+            CastExpectKind(st, tokens, TokenKind.RParen);
+        }
+    }
+    u32 lcs = CastParseContractClauses(
+        st,
+        srcBuf,
+        tokens,
+        text,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        true,
+        scratch,
+    );
+
+    u32 body = CastParseBlock(
+        st,
+        srcBuf,
+        tokens,
+        text,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        scratch,
+    );
+
+    u32 sid = CastAllocStmt(st, stmts, 13, startOff, endOff);
+    if (stmts.TryGetAt(sid, out var s)) {
+        if (isParallel) {
+            s.Flags = 1;
+        }
+        s.Sym = vnm.Sym;
+        s.A = regExpr;
+        s.AuxFirst = rHead;
+        s.BodyFirst = body;
+        s.ContractFirst = lcs;
+    }
+    return sid;
+}
