@@ -9498,6 +9498,386 @@ SspcEqExecState SspcEqExecStmts(
                         snapRets,
                         declBuf,
                         assertBuf,
+                        text,
+                        s.ElseFirst,
+                        st,
+                        retTy,
+                        AddU32(depth, 1),
+                    );
+                }
+
+                if (meta.TryGetAt(0, out var mTrim)) {
+                    mTrim.LocalLen = outerLocLen;
+                }
+            } else {
+                u32 preLocBase = 0;
+                u32 preColBase = 0;
+                u32 preRetBase = 0;
+                u32 preColLen = 0;
+                u32 preRetLen = 0;
+                if (meta.TryGetAt(0, out var mPre)) {
+                    preLocBase = mPre.SnapLocalLen;
+                    preColBase = mPre.SnapColLen;
+                    preRetBase = mPre.SnapRetLen;
+                    preColLen = mPre.ColLen;
+                    preRetLen = mPre.RetLocalLen;
+                }
+                SspcEqSaveBranchSnap(
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    outerLocLen,
+                    preLocBase,
+                    preColBase,
+                    preRetBase,
+                    preColLen,
+                    preRetLen,
+                );
+
+                SspcEqExecState thenSt = SspcEqExecStmts(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    s.ThenFirst,
+                    st,
+                    retTy,
+                    AddU32(depth, 1),
+                );
+
+                if (thenSt.Valid == 0) {
+                    return thenSt;
+                }
+
+                u32 thenLocBase = 0;
+                u32 thenColBase = 0;
+                u32 thenRetBase = 0;
+                u32 thenColLen = 0;
+                if (meta.TryGetAt(0, out var mTh)) {
+                    thenLocBase = mTh.SnapLocalLen;
+                    thenColBase = mTh.SnapColLen;
+                    thenRetBase = mTh.SnapRetLen;
+                    thenColLen = mTh.ColLen;
+                }
+                SspcEqSwapThenToElse(
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    outerLocLen,
+                    preLocBase,
+                    preColBase,
+                    preRetBase,
+                    preColLen,
+                    preRetLen,
+                    thenLocBase,
+                    thenColBase,
+                    thenRetBase,
+                    thenColLen,
+                );
+
+                SspcEqExecState elseSt = SspcEqExecStmts(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    s.ElseFirst,
+                    st,
+                    retTy,
+                    AddU32(depth, 1),
+                );
+
+                if (elseSt.Valid == 0) {
+                    return elseSt;
+                }
+
+                st = SspcEqMergeIfBranches(
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    condB,
+                    st,
+                    thenSt,
+                    elseSt,
+                    outerLocLen,
+                    preLocBase,
+                    preColBase,
+                    preRetBase,
+                    preRetLen,
+                    thenLocBase,
+                    thenColBase,
+                    thenRetBase,
+                    thenColLen,
+                );
+            }
+        } else if (s.Tag == StmtsTag.RangeForStmt) {
+            SspcEqExprRes sr = SspcEqEvalExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                meta,
+                locals,
+                retLocals,
+                cols,
+                cursors,
+                handles,
+                snapLocals,
+                snapCols,
+                snapRets,
+                declBuf,
+                assertBuf,
+                text,
+                s.CondExpr,
+                st,
+                64,
+                1,
+                AddU32(depth, 1),
+            );
+
+            st = sr.St;
+            SspcEqExprRes er = SspcEqEvalExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                meta,
+                locals,
+                retLocals,
+                cols,
+                cursors,
+                handles,
+                snapLocals,
+                snapCols,
+                snapRets,
+                declBuf,
+                assertBuf,
+                text,
+                s.ValueExpr,
+                st,
+                64,
+                1,
+                AddU32(depth, 1),
+            );
+
+            st = er.St;
+            if (
+                sr.Val.Valid == 0
+                || er.Val.Valid == 0
+                || sr.Val.HasConst == 0
+                || er.Val.HasConst == 0
+            ) {
+                st.Valid = 0;
+                st.IsUnsupported = 1;
+                st.ErrMsg = text.Intern("range-for requires constant bounds in equivalence check");
+                return st;
+            }
+            i64 sInt = sr.Val.ConstVal;
+            i64 eInt = er.Val.ConstVal;
+            if (sInt < -1_000_000 || sInt > 1_000_000 || eInt < -1_000_000 || eInt > 1_000_000) {
+                st.Valid = 0;
+                st.IsUnsupported = 1;
+                st.ErrMsg = text.Intern("range-for bounds out of supported range in equivalence check");
+                return st;
+            }
+            if ((s.StmtFlags & 16) != 0) {
+                eInt = SspcAddBoundedI64(eInt, 1);
+            }
+            if (eInt > sInt && SspcSubBoundedI64(eInt, sInt) > 64) {
+                st.Valid = 0;
+                st.IsUnsupported = 1;
+                st.ErrMsg = text.Intern("range-for exceeds 64 iterations in equivalence check");
+                return st;
+            }
+            u32 loopLocLen = SspcEqGetLocalLen(meta);
+            SspcEqBool savedBrk = st.Broken;
+            SspcEqBool savedCnt = st.Continued;
+            st.Broken = SspcEqBoolConst(text, 0);
+            st.Continued = SspcEqBoolConst(text, 0);
+            i64 idx = sInt;
+            u32 trips = 0;
+            while (idx < eInt && trips < 64) {
+                if (SspcEqIsInactive(st)) {
+                    break;
+                }
+                st.Continued = SspcEqBoolConst(text, 0);
+                SspcEqVal iv = SspcEqBindBv(meta, declBuf, assertBuf, text, "", 1, 64, 1, idx);
+                SspcEqSetLocal(meta, locals, s.LoopVar, iv, 0, u32.MaxValue);
+                st = SspcEqExecStmts(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    s.BodyFirst,
+                    st,
+                    retTy,
+                    AddU32(depth, 1),
+                );
+
+                if (st.Valid == 0) {
+                    return st;
+                }
+                if (idx >= 1_000_002 || idx < -1_000_001) {
+                    break;
+                }
+                idx = SspcAddBoundedI64(idx, 1);
+                trips = AddU32(trips, 1);
+            }
+            st.Broken = savedBrk;
+            st.Continued = savedCnt;
+            if (meta.TryGetAt(0, out var mRf)) {
+                mRf.LocalLen = loopLocLen;
+            }
+        } else {
+            st.Valid = 0;
+            st.IsUnsupported = 1;
+            st.ErrMsg = text.Intern("unsupported statement in equivalence check");
+            return st;
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return st;
+}
+
+bool SspcEqTypesMatch(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId nameA,
+    u32 slotA,
+    TextId nameB,
+    u32 slotB,
+) {
+    SmtcAliasUnwrap uA = SmtcUnwrapAliasType(decls, typeNodes, text, nameA, slotA);
+    SmtcAliasUnwrap uB = SmtcUnwrapAliasType(decls, typeNodes, text, nameB, slotB);
+    str sA = text.Get(uA.BaseTypeName);
+    str sB = text.Get(uB.BaseTypeName);
+    if (StrEq(sA, "byte")) {
+        sA = "u8";
+    } else if (StrEq(sA, "void")) {
+        sA = "unit";
+    }
+    if (StrEq(sB, "byte")) {
+        sB = "u8";
+    } else if (StrEq(sB, "void")) {
+        sB = "unit";
+    }
+    return StrEq(sA, sB);
+}
+
+bool SspcFnHasAmbientCaps(in Decls decls, in Attrs attrs, in Text text, u32 fnDeclIdx) {
+    if (decls.TryGetAt(fnDeclIdx, out var d)) {
+        if (d.HasCapFs == 1) {
+            return true;
+        }
+    }
+    if (
+        AstFindDeclAttr(attrs, text, fnDeclIdx, "Capability") != u32.MaxValue
+        || AstFindDeclAttr(attrs, text, fnDeclIdx, "Uses") != u32.MaxValue
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool SspcFnCallsSelfOrCycle(
+    in Decls decls,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    u32 rootFnDecl,
+    u32 curFnDecl,
+    u32 depth,
+) {
+    if (depth >= 12) {
+        return true;
+    }
+    if (!decls.TryGetAt(curFnDecl, out var fd)) {
+        return false;
+    }
+    if (fd.Tag != DeclsTag.FnDecl || fd.IsTodo == 1) {
+        return false;
+    }
+    TextId rootName = 0;
+    if (decls.TryGetAt(rootFnDecl, out var rd)) {
+        rootName = rd.Name;
+    }
+
+    // Simple scan of direct calls inside statements (depth-bounded)
+    u32 cur = fd.BodyFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 512) {
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
