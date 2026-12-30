@@ -7657,6 +7657,386 @@ void FmtCleanFnFromCast(
             if (
                 FmtStrEqAsciiIgnoreCase(aname, "hot", scratch)
                 || FmtStrEqAsciiIgnoreCase(aname, "vectorize", scratch)
+            ) {
+                if (!sawHot) {
+                    rawBuf.AppendStr("@hot\n");
+                    sawHot = true;
+                }
+            } else if (FmtStrEqAsciiIgnoreCase(aname, "tail", scratch)) {
+                if (!sawTail) {
+                    rawBuf.AppendStr("@tail\n");
+                    sawTail = true;
+                }
+            } else if (FmtStrEqAsciiIgnoreCase(aname, "isr", scratch)) {
+                if (!sawIsr) {
+                    FmtRenderCleanAttrFromCast(attrs, aargs, text, curA, scratch, rawBuf);
+                    rawBuf.AppendByte(10);
+                    sawIsr = true;
+                }
+            } else if (
+                FmtStrEqAsciiIgnoreCase(aname, "max_scratch", scratch)
+                || FmtStrEqAsciiIgnoreCase(aname, "maxscratch", scratch)
+            ) {
+                if (!sawScratch) {
+                    if (a.ArgFirst != u32.MaxValue) {
+                        if (aargs.TryGetAt(a.ArgFirst, out var msArg)) {
+                            rawBuf.AppendStr("@max_scratch(");
+                            rawBuf.AppendStr(text.Get(msArg.Value));
+                            rawBuf.AppendStr(")\n");
+                        } else {
+                            rawBuf.AppendStr("@max_scratch\n");
+                        }
+                    } else {
+                        rawBuf.AppendStr("@max_scratch\n");
+                    }
+                    sawScratch = true;
+                }
+            } else {
+                FmtRenderCleanAttrFromCast(attrs, aargs, text, curA, scratch, rawBuf);
+                rawBuf.AppendByte(10);
+            }
+        }
+        curA = a.NextAttr;
+    }
+
+    rawBuf.AppendStr("fn ");
+    if (StrLen(overridePrefix) > 0) {
+        rawBuf.AppendStr(overridePrefix);
+        rawBuf.AppendByte(95);
+    }
+    rawBuf.AppendStr(text.Get(f.Name));
+    FmtCleanGenParamsFromCast(meta, types, text, f.GenFirst, scratch, rawBuf);
+    rawBuf.AppendByte(40);
+    u32 curP = f.ParamFirst;
+    u32 pIdx = 0;
+    while (curP != u32.MaxValue) {
+        if (!meta.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (pIdx > 0) {
+            rawBuf.AppendStr(", ");
+        }
+        FmtCleanParamFromCast(decls, types, meta, text, curP, scratch, rawBuf);
+        pIdx = AddU32(pIdx, 1);
+        curP = p.NextNode;
+    }
+    rawBuf.AppendByte(41);
+    FmtCleanRetSpecFromCast(types, text, f.RetTySlot, scratch, rawBuf);
+
+    // Declared `[Capability(...)]` -> ` using [...]`
+    u32 capCount = 0;
+    u32 curCa = f.AttrFirst;
+    while (curCa != u32.MaxValue) {
+        if (!attrs.TryGetAt(curCa, out var ca)) {
+            break;
+        }
+        if (StrEq(text.Get(ca.Name), "Capability")) {
+            u32 curArg = ca.ArgFirst;
+            while (curArg != u32.MaxValue) {
+                if (!aargs.TryGetAt(curArg, out var cag)) {
+                    break;
+                }
+                if (StrLen(text.Get(cag.Value)) > 0) {
+                    capCount = AddU32(capCount, 1);
+                }
+                curArg = cag.NextArg;
+            }
+        }
+        curCa = ca.NextAttr;
+    }
+    if (capCount > 0) {
+        rawBuf.AppendStr(" using [");
+        u32 cIdx = 0;
+        u32 curCa2 = f.AttrFirst;
+        while (curCa2 != u32.MaxValue) {
+            if (!attrs.TryGetAt(curCa2, out var ca2)) {
+                break;
+            }
+            if (StrEq(text.Get(ca2.Name), "Capability")) {
+                u32 curArg2 = ca2.ArgFirst;
+                while (curArg2 != u32.MaxValue) {
+                    if (!aargs.TryGetAt(curArg2, out var cag2)) {
+                        break;
+                    }
+                    u32 tMark = scratch.Mark();
+                    scratch.AppendStr(text.Get(cag2.Value));
+                    u32 ts = FmtTrimStartSlice(scratch, tMark, scratch.UsedBytes);
+                    u32 te = FmtTrimEndSlice(scratch, ts, scratch.UsedBytes);
+                    if (
+                        SubU32(te, ts) > 11
+                        && FmtSliceEqStr(scratch, ts, AddU32(ts, 11), "Capability.")
+                    ) {
+                        ts = AddU32(ts, 11);
+                    }
+                    if (ts < te) {
+                        if (cIdx > 0) {
+                            rawBuf.AppendStr(", ");
+                        }
+                        FmtCopyRange(scratch, ts, te, rawBuf);
+                        cIdx = AddU32(cIdx, 1);
+                    }
+                    scratch.Restore(tMark);
+                    curArg2 = cag2.NextArg;
+                }
+            }
+            curCa2 = ca2.NextAttr;
+        }
+        rawBuf.AppendByte(93);
+    }
+
+    if (f.ContractFirst != u32.MaxValue) {
+        rawBuf.AppendByte(10);
+        u32 curC = f.ContractFirst;
+        while (curC != u32.MaxValue) {
+            if (!contracts.TryGetAt(curC, out var ct)) {
+                break;
+            }
+            if (ct.Kind == 0) {
+                rawBuf.AppendStr("require ");
+            } else if (ct.Kind == 2) {
+                rawBuf.AppendStr("invariant ");
+            } else {
+                rawBuf.AppendStr("ensure ");
+            }
+            if (ct.ExprSlot != u32.MaxValue) {
+                FmtCleanExprFromCast(ct.ExprSlot, exprs, eaux, meta, text, scratch, rawBuf, 0);
+                u32 curEx = ct.ExtraFirst;
+                while (curEx != u32.MaxValue) {
+                    if (!eaux.TryGetAt(curEx, out var ex)) {
+                        break;
+                    }
+                    rawBuf.AppendStr(", ");
+                    FmtCleanExprFromCast(ex.Expr1, exprs, eaux, meta, text, scratch, rawBuf, 0);
+                    curEx = ex.NextAux;
+                }
+            } else {
+                rawBuf.AppendStr(text.Get(ct.RawText));
+            }
+            rawBuf.AppendByte(10);
+            curC = ct.NextContract;
+        }
+        rawBuf.AppendStr("{\n");
+    } else {
+        rawBuf.AppendStr(" {\n");
+    }
+
+    if ((f.Flags & 2) != 0) {
+        rawBuf.AppendStr("    ??\n");
+    } else {
+        u32 mutCount = FmtCollectCastMutLocals(f.BodyFirst, stmts, exprs, eaux, text, muts, 0, 0);
+        FmtCleanStmtListFromCast(
+            f.BodyFirst,
+            4,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            text,
+            muts,
+            mutCount,
+            scratch,
+            rawBuf,
+            0,
+        );
+    }
+
+    rawBuf.AppendStr("}\n");
+}
+
+u32 FmtCleanAttrOrSpan(in CastAttrs attrs, u32 attrFirst, u32 fallback) {
+    if (attrFirst != u32.MaxValue) {
+        if (attrs.TryGetAt(attrFirst, out var a)) {
+            if (a.StartOff > 0) {
+                if (fallback > 0 && fallback < a.StartOff) {
+                    return fallback;
+                }
+                return a.StartOff;
+            }
+        }
+    }
+    return fallback;
+}
+
+pub bool FmtConvertClassicToClean(
+    CastModule cmod,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    Arena outBuf,
+) {
+    if (!cmod.Ok) {
+        outBuf.Reset();
+        return false;
+    }
+    using var rawBuf = Arena.Scratch(4.MB);
+    using var scratch = Arena.Scratch(2.MB);
+    using var exps = FmtExportNames.Init();
+    using var muts = FmtMutLocals.Init();
+    using var items = FmtTopItems.Init();
+
+    // 1. Infer `@profile(...)` from `[ModulePolicy(Environment = ...)]`
+    if (cmod.HasPolicy) {
+        u32 curP = cmod.PolicyArgFirst;
+        while (curP != u32.MaxValue) {
+            if (!aargs.TryGetAt(curP, out var pa)) {
+                break;
+            }
+            if (pa.HasKey != 0 && StrEq(text.Get(pa.Key), "Environment")) {
+                var envStr = text.Get(pa.Value);
+                if (StrEq(envStr, "Std.Env.Freestanding")) {
+                    rawBuf.AppendStr("@profile(freestanding)\n");
+                } else if (StrEq(envStr, "Std.Env.Sys")) {
+                    rawBuf.AppendStr("@profile(systems)\n");
+                } else if (StrEq(envStr, "Std.Env.App")) {
+                    rawBuf.AppendStr("@profile(app)\n");
+                } else if (StrEq(envStr, "Std.Env.Script")) {
+                    rawBuf.AppendStr("@profile(script)\n");
+                }
+                break;
+            }
+            curP = pa.NextArg;
+        }
+    }
+
+    // 2. Collect effective exports (all `pub` items in view.rs kind order)
+    u32 expCount = 0;
+    u32 passKind = 0;
+    while (passKind < 12) {
+        u32 wantKind = 2;
+        if (passKind == 1) {
+            wantKind = 3;
+        } else if (passKind == 2) {
+            wantKind = 4;
+        } else if (passKind == 3) {
+            wantKind = 6;
+        } else if (passKind == 4) {
+            wantKind = 5;
+        } else if (passKind == 5) {
+            wantKind = 10;
+        } else if (passKind == 6) {
+            wantKind = 7;
+        } else if (passKind == 7) {
+            wantKind = 8;
+        } else if (passKind == 8) {
+            wantKind = 9;
+        } else if (passKind == 9) {
+            wantKind = 12;
+        } else if (passKind == 10) {
+            wantKind = 13;
+        } else if (passKind == 11) {
+            wantKind = 14;
+        }
+        u32 di0 = 0;
+        while (di0 < decls.LiveCount) {
+            if (decls.TryGetAt(di0, out var ed)) {
+                if (ed.Kind == wantKind && ed.IsPub != 0) {
+                    expCount = FmtPushUniqueExport(exps, expCount, ed.Name, text);
+                }
+            }
+            di0 = AddU32(di0, 1);
+        }
+        passKind = AddU32(passKind, 1);
+    }
+
+    // 3. Emit `module <ns> exports [...] [using [...]]`
+    var nsStr = text.Get(cmod.NamespaceSym);
+    if (StrLen(nsStr) > 0 || cmod.HasNamespace || expCount > 0) {
+        rawBuf.AppendStr("module ");
+        if (StrLen(nsStr) > 0) {
+            rawBuf.AppendStr(nsStr);
+        } else {
+            rawBuf.AppendStr("app");
+        }
+        rawBuf.AppendStr(" exports [");
+        u32 ei = 0;
+        while (ei < expCount) {
+            if (exps.TryGetAt(ei, out var ex)) {
+                if (ei > 0) {
+                    rawBuf.AppendStr(", ");
+                }
+                rawBuf.AppendStr(text.Get(ex.Name));
+            }
+            ei = AddU32(ei, 1);
+        }
+        rawBuf.AppendByte(93);
+
+        // Optional ceiling capabilities from `[ModulePolicy(Using|UsingCaps|ModuleUsing|CeilingCaps = [...])]`
+        if (cmod.HasPolicy) {
+            u32 capMark = scratch.Mark();
+            u32 ceilCount = 0;
+            u32 curP2 = cmod.PolicyArgFirst;
+            while (curP2 != u32.MaxValue) {
+                if (!aargs.TryGetAt(curP2, out var pa2)) {
+                    break;
+                }
+                if (pa2.HasKey != 0) {
+                    var pkStr = text.Get(pa2.Key);
+                    if (
+                        StrEq(pkStr, "Using")
+                        || StrEq(pkStr, "UsingCaps")
+                        || StrEq(pkStr, "ModuleUsing")
+                        || StrEq(pkStr, "CeilingCaps")
+                    ) {
+                        u32 vMark = scratch.Mark();
+                        scratch.AppendStr(text.Get(pa2.Value));
+                        u32 vs = FmtTrimStartSlice(scratch, vMark, scratch.UsedBytes);
+                        u32 ve = FmtTrimEndSlice(scratch, vs, scratch.UsedBytes);
+                        if (vs < ve && vs < scratch.UsedBytes && scratch.ByteAt(vs) == 91) {
+                            vs = AddU32(vs, 1);
+                        }
+                        if (
+                            ve > vs
+                            && SubU32(ve, 1) < scratch.UsedBytes
+                            && scratch.ByteAt(SubU32(ve, 1)) == 93
+                        ) {
+                            ve = SubU32(ve, 1);
+                        }
+                        u32 curItem = vs;
+                        while (curItem < ve) {
+                            u32 cm = FmtFindByteInSlice(scratch, curItem, ve, 44);
+                            u32 segE = ve;
+                            if (cm != u32.MaxValue) {
+                                segE = cm;
+                            }
+                            u32 isS = FmtTrimStartSlice(scratch, curItem, segE);
+                            u32 isE = FmtTrimEndSlice(scratch, isS, segE);
+                            if (
+                                SubU32(isE, isS) > 11
+                                && FmtSliceEqStr(scratch, isS, AddU32(isS, 11), "Capability.")
+                            ) {
+                                isS = AddU32(isS, 11);
+                            }
+                            if (isS < isE) {
+                                if (ceilCount == 0) {
+                                    rawBuf.AppendStr(" using [");
+                                } else {
+                                    rawBuf.AppendStr(", ");
+                                }
+                                FmtCopyRange(scratch, isS, isE, rawBuf);
+                                ceilCount = AddU32(ceilCount, 1);
+                            }
+                            if (cm == u32.MaxValue) {
+                                break;
+                            }
+                            curItem = AddU32(cm, 1);
+                        }
+                        scratch.Restore(vMark);
+                    }
+                }
+                curP2 = pa2.NextArg;
+            }
+            if (ceilCount > 0) {
+                rawBuf.AppendByte(93);
+            }
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
