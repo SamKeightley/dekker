@@ -10650,6 +10650,386 @@ void DtypCheckStmt(
                 members,
                 args,
                 arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypPushScope(st);
+            if (st.TryGetAt(0, out var lInc)) {
+                lInc.LoopDepth = AddU32(lInc.LoopDepth, 1);
+            }
+            DtypCheckExpr(
+                s.CondExpr,
+                DtypBoolTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (st.TryGetAt(0, out var lDec)) {
+                lDec.LoopDepth = SubU32(lDec.LoopDepth, 1);
+            }
+            DtypPopScope(st, locals, lvals);
+        }
+        case StmtsTag.ForStmt: {
+            DtypPushScope(st);
+            if (st.TryGetAt(0, out var flInc)) {
+                flInc.LoopDepth = AddU32(flInc.LoopDepth, 1);
+            }
+            if (s.InitStmt != u32.MaxValue) {
+                DtypCheckStmt(
+                    s.InitStmt,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+            }
+
+            DtypCheckOwnerContracts(
+                2,
+                stmtSlot,
+                DtypVoidTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (s.CondExpr != u32.MaxValue) {
+                DtypCheckExpr(
+                    s.CondExpr,
+                    DtypBoolTy(),
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+            }
+
+            if (s.StepStmt != u32.MaxValue) {
+                DtypCheckStmt(
+                    s.StepStmt,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+            }
+
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (st.TryGetAt(0, out var flDec)) {
+                flDec.LoopDepth = SubU32(flDec.LoopDepth, 1);
+            }
+            DtypPopScope(st, locals, lvals);
+        }
+        case StmtsTag.RangeForStmt: {
+            DtypTy loTy = DtypCheckExpr(
+                s.CondExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypTy hiTy = DtypCheckExpr(
+                s.ValueExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypTy varTy = DtypIntTy(0, 64);
+            if ((loTy.Flags & 4) != 0 || (hiTy.Flags & 4) != 0) {
+                varTy = DtypIntTy(1, 64);
+            }
+            if (loTy.Kind == 10 || hiTy.Kind == 10) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "handle",
+                    s.Line,
+                    "range-for bounds cannot be unforgeable handles",
+                    "use integer bounds for `for (var i in lo..hi)`",
+                    "use integer bounds instead of handles",
+                );
+            } else if (
+                (loTy.Kind != 0 && loTy.Kind != 3 && loTy.Kind != 19 && loTy.Kind != 23)
+                || (hiTy.Kind != 0 && hiTy.Kind != 3 && hiTy.Kind != 19 && hiTy.Kind != 23)
+            ) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    s.Line,
+                    "range-for bounds `lo..hi` must be integer expressions",
+                    "use matching integer expressions for both range endpoints",
+                    "change range bounds to matching integer types",
+                );
+            } else if (loTy.Kind == 3 && hiTy.Kind == 3) {
+                if (loTy.Signed != hiTy.Signed || loTy.Bits != hiTy.Bits) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "range-for start and end bounds have mismatched integer types",
+                        "convert both range endpoints to the same integer width and signedness",
+                        "match the integer types of `lo` and `hi`",
+                    );
+                }
+
+                varTy = loTy;
+            } else if (loTy.Kind == 3 && hiTy.Kind == 19) {
+                if (!DtypCheckIntLitExprFits(exprs, text, s.ValueExpr, loTy.Signed, loTy.Bits)) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "range-for upper bound literal does not fit lower bound integer type",
+                        "ensure the upper bound literal fits the loop variable type",
+                        "adjust the upper bound or integer width",
+                    );
+                }
+
+                varTy = loTy;
+            } else if (loTy.Kind == 19 && hiTy.Kind == 3) {
+                if (!DtypCheckIntLitExprFits(exprs, text, s.CondExpr, hiTy.Signed, hiTy.Bits)) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "range-for lower bound literal does not fit upper bound integer type",
+                        "ensure the lower bound literal fits the loop variable type",
+                        "adjust the lower bound or integer width",
+                    );
+                }
+
+                varTy = hiTy;
+            }
+            DtypPushScope(st);
+            DtypBindLocal(locals, st, s.LoopVar, varTy, 0);
+            DtypCheckOwnerContracts(
+                2,
+                stmtSlot,
+                DtypVoidTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
