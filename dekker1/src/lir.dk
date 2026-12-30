@@ -1545,6 +1545,386 @@ u32 LirlEvalPureCondOp(
         0,
     );
 }
+
+u32 LirlEvalPureCondInHeader(
+    in BcastNodes nodes,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    LirlState st,
+    LirlNodeMap nodeMap,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirlAux aux,
+    LirlFrames frames,
+    LirConsts lConsts,
+    u32 rootCondNode,
+) {
+    u32 curBlk = 0;
+    u32 gen = 0;
+    u8 curStratum = 0;
+    if (st.TryGetAt(0, out var s)) {
+        curBlk = s.CurBlk;
+        gen = s.CurFnGen;
+        curStratum = s.CurStratum;
+    }
+    if (rootCondNode == u32.MaxValue || rootCondNode >= nodes.LiveCount) {
+        return LirlEmitIntConstInBlk(
+            st,
+            stBlks,
+            stInsts,
+            lConsts,
+            curBlk,
+            LirTyI8,
+            1,
+            curStratum,
+            0,
+        );
+    }
+
+    var root16 = BcastReadNode16(nodes, rootCondNode);
+    if (!LirlIsPureCondOp(root16.Opcode)) {
+        if (rootCondNode < nodeMap.LiveCount) {
+            if (nodeMap.TryGetAt(rootCondNode, out var rnm)) {
+                if (rnm.FnGen == gen && rnm.LocalVReg != u32.MaxValue) {
+                    if (
+                        rnm.LocalBlk == curBlk
+                        || LirlStructDominates(stBlks, rnm.LocalBlk, curBlk)
+                    ) {
+                        return rnm.LocalVReg;
+                    }
+                }
+            }
+        }
+        return LirlEmitIntConstInBlk(
+            st,
+            stBlks,
+            stInsts,
+            lConsts,
+            curBlk,
+            LirTyI8,
+            1,
+            curStratum,
+            0,
+        );
+    }
+
+    if (frames.LiveCount == 0) {
+        frames.Spawn();
+    }
+    if (frames.TryGetAt(0, out var cs0)) {
+        cs0.CsNodeId = rootCondNode;
+        cs0.CsStage = 0;
+        cs0.CsResA = u32.MaxValue;
+        cs0.CsResB = u32.MaxValue;
+        cs0.CsResC = u32.MaxValue;
+    }
+    u32 sp = 1;
+    u32 lastVal = u32.MaxValue;
+    u32 guard = 0;
+    while (sp > 0 && guard < 256) {
+        guard = AddU32(guard, 1);
+        u32 topIdx = SubU32(sp, 1);
+        u32 nid = u32.MaxValue;
+        u8 stage = 0;
+        u32 rA = u32.MaxValue;
+        u32 rB = u32.MaxValue;
+        u32 rC = u32.MaxValue;
+        if (frames.TryGetAt(topIdx, out var cur)) {
+            nid = cur.CsNodeId;
+            stage = cur.CsStage;
+            rA = cur.CsResA;
+            rB = cur.CsResB;
+            rC = cur.CsResC;
+        }
+        bool isLeaf = nid == u32.MaxValue || nid >= nodes.LiveCount || sp >= 32;
+        var n16 = BcastReadNode16(nodes, nid);
+        if (!isLeaf) {
+            if (
+                !LirlIsPureCondOp(n16.Opcode)
+                || n16.Opcode == BcastOpConst
+                || n16.Opcode == BcastOpSymRef
+                || (n16.Opcode == BcastOpOp && n16.InC > 7)
+            ) {
+                isLeaf = true;
+            }
+        }
+        if (isLeaf) {
+            u8 tyLeaf = LirlResolveTyNonVoid(bTypes, n16.TypeId, LirTyI32);
+            u32 foundV = u32.MaxValue;
+            if (nid != u32.MaxValue && nid < nodes.LiveCount) {
+                if (n16.Opcode == BcastOpConst) {
+                    foundV = LirlEmitBcastConstInBlk(
+                        bConsts,
+                        bTypes,
+                        st,
+                        stBlks,
+                        stInsts,
+                        lConsts,
+                        curBlk,
+                        n16.InA,
+                        n16.TypeId,
+                        BcastFlagStratum(n16.Flags),
+                        n16.Flags,
+                        n16.InC,
+                    );
+                } else if (n16.Opcode == BcastOpSymRef) {
+                    u32 vi = LirlFindVar(st, aux, n16.InA);
+                    if (vi != u32.MaxValue) {
+                        if (aux.TryGetAt(vi, out var vv)) {
+                            if (vv.VarCurVReg != u32.MaxValue) {
+                                if (
+                                    vv.VarDefBlk == curBlk
+                                    || LirlStructDominates(stBlks, vv.VarDefBlk, curBlk)
+                                ) {
+                                    foundV = vv.VarCurVReg;
+                                }
+                            }
+                        }
+                    }
+                    if (foundV == u32.MaxValue && n16.InB < nodeMap.LiveCount) {
+                        if (nodeMap.TryGetAt(n16.InB, out var bnm)) {
+                            if (bnm.FnGen == gen && bnm.LocalVReg != u32.MaxValue) {
+                                if (
+                                    bnm.LocalBlk == curBlk
+                                    || LirlStructDominates(stBlks, bnm.LocalBlk, curBlk)
+                                ) {
+                                    foundV = bnm.LocalVReg;
+                                }
+                            }
+                        }
+                    }
+                } else if (nid < nodeMap.LiveCount) {
+                    if (nodeMap.TryGetAt(nid, out var nmL)) {
+                        if (nmL.FnGen == gen && nmL.LocalVReg != u32.MaxValue) {
+                            if (
+                                nmL.LocalBlk == curBlk
+                                || LirlStructDominates(stBlks, nmL.LocalBlk, curBlk)
+                            ) {
+                                foundV = nmL.LocalVReg;
+                            }
+                        }
+                    }
+                }
+            }
+            if (foundV != u32.MaxValue) {
+                lastVal = foundV;
+            } else {
+                lastVal = LirlEmitZeroInBlk(
+                    st,
+                    stBlks,
+                    stInsts,
+                    lConsts,
+                    curBlk,
+                    tyLeaf,
+                    curStratum,
+                    0,
+                );
+            }
+
+            sp = SubU32(sp, 1);
+            if (sp > 0) {
+                if (frames.TryGetAt(SubU32(sp, 1), out var parL)) {
+                    if (parL.CsStage == 1) {
+                        parL.CsResA = lastVal;
+                    } else if (parL.CsStage == 2) {
+                        parL.CsResB = lastVal;
+                    } else if (parL.CsStage == 3) {
+                        parL.CsResC = lastVal;
+                    }
+                }
+            }
+            continue;
+        }
+        u8 arity = 2;
+        if (n16.Opcode == BcastOpSelect) {
+            arity = 3;
+        } else if (n16.Opcode == BcastOpOp || (n16.Opcode == BcastOpBitLogic && n16.InC == 6)) {
+            arity = 1;
+        }
+        if (stage < arity) {
+            u32 childNid = n16.InA;
+            if (stage == 1) {
+                childNid = n16.InB;
+            } else if (stage == 2) {
+                childNid = n16.InC;
+            }
+            if (frames.TryGetAt(topIdx, out var upd)) {
+                upd.CsStage = AddU32(stage.ProvenTo<u32>(), 1).ClampTo<u8>();
+            }
+            while (frames.LiveCount <= sp && frames.LiveCount < 512) {
+                frames.Spawn();
+            }
+            if (sp < frames.LiveCount) {
+                if (frames.TryGetAt(sp, out var ch)) {
+                    ch.CsNodeId = childNid;
+                    ch.CsStage = 0;
+                    ch.CsResA = u32.MaxValue;
+                    ch.CsResB = u32.MaxValue;
+                    ch.CsResC = u32.MaxValue;
+                }
+                sp = AddU32(sp, 1);
+            }
+            continue;
+        }
+        lastVal = LirlEvalPureCondOp(bTypes, st, stBlks, stInsts, curBlk, n16, rA, rB, rC);
+        sp = SubU32(sp, 1);
+        if (sp > 0) {
+            if (frames.TryGetAt(SubU32(sp, 1), out var parE)) {
+                if (parE.CsStage == 1) {
+                    parE.CsResA = lastVal;
+                } else if (parE.CsStage == 2) {
+                    parE.CsResB = lastVal;
+                } else if (parE.CsStage == 3) {
+                    parE.CsResC = lastVal;
+                }
+            }
+        }
+    }
+    if (lastVal == u32.MaxValue) {
+        return LirlEmitIntConstInBlk(
+            st,
+            stBlks,
+            stInsts,
+            lConsts,
+            curBlk,
+            LirTyI8,
+            1,
+            curStratum,
+            0,
+        );
+    }
+
+    return lastVal;
+}
+
+// ============================================================================
+// Section 3: Whole-Module Passes (Live Cols, Reachable Fns, Closed DynTables)
+// ============================================================================
+void LirlPassCols(
+    in BcastCols bCols,
+    in BcastTypes bTypes,
+    in Members members,
+    LirlState st,
+    LirlMaps maps,
+    LirCols lCols,
+) {
+    u32 colCnt = bCols.LiveCount;
+    if (!LirlEnsureMapsCap(maps, colCnt)) {
+        LirlMarkFail(st, 1, 0);
+        return;
+    }
+    u32 ci = 0;
+    while (ci < colCnt) {
+        u32 mapped = u32.MaxValue;
+        if (bCols.TryGetAt(ci, out var bc)) {
+            if (bc.IsLive != 0 && bc.IsGhost == 0) {
+                if (lCols.LiveCount >= 8_192) {
+                    LirlMarkFail(st, 1, 0);
+                    return;
+                }
+                u8 eTy = LirlResolveTyNonVoid(bTypes, bc.TypeId, LirTyI32);
+                u32 eBytes = bc.ElemBytes;
+                if (eBytes == 0) {
+                    eBytes = LirlElemBytesForTy(eTy);
+                }
+                var lcid = lCols.Spawn();
+                if (lCols.TryGet(lcid, out var lc)) {
+                    lc.RegDeclSlot = bc.RegDeclSlot;
+                    lc.RegName = bc.RegName;
+                    lc.ColName = bc.ColName;
+                    lc.ColIdx = bc.ColIdx;
+                    lc.BitIdx = bc.BitIdx;
+                    lc.ElemTy = eTy;
+                    lc.ElemBytes = eBytes;
+                    lc.IsLive = 1;
+                    lc.IsGhost = 0;
+                    lc.IsRead = bc.IsRead;
+                    lc.IsWrite = bc.IsWrite;
+                    lc.IsStreamWrite = bc.IsStreamWrite;
+                }
+                mapped = lcid.Slot;
+            } else if (st.TryGetAt(0, out var s)) {
+                s.StrippedColCount = AddU32(s.StrippedColCount, 1);
+            }
+        }
+        if (maps.TryGetAt(ci, out var cm)) {
+            cm.LirColIdx = mapped;
+        }
+        ci = AddU32(ci, 1);
+    }
+    if (members.LiveCount == u32.MaxValue) {
+        return;
+    }
+}
+
+void LirlPassFns(
+    in Decls decls,
+    in BcastFns bFns,
+    in BcastTypes bTypes,
+    LirlState st,
+    LirlMaps maps,
+    LirFns lFns,
+) {
+    u32 fnCnt = bFns.LiveCount;
+    if (!LirlEnsureMapsCap(maps, fnCnt)) {
+        LirlMarkFail(st, 2, 0);
+        return;
+    }
+    u32 fi = 0;
+    while (fi < fnCnt) {
+        u32 mapped = u32.MaxValue;
+        if (bFns.TryGetAt(fi, out var bf)) {
+            if (bf.Reachable != 0) {
+                if (lFns.LiveCount >= 8_192) {
+                    LirlMarkFail(st, 2, 0);
+                    return;
+                }
+                u8 abi = LirAbiDefault;
+                if (bf.DeclSlot < decls.LiveCount) {
+                    if (decls.TryGetAt(bf.DeclSlot, out var decl)) {
+                        if ((decl.DeclFlags & 16) != 0) {
+                            abi = LirAbiC;
+                        }
+                    }
+                }
+                u8 retTy = LirlResolveTy(bTypes, bf.RetTypeId);
+                var lfid = lFns.Spawn();
+                if (lFns.TryGet(lfid, out var lf)) {
+                    lf.DeclSlot = bf.DeclSlot;
+                    lf.Name = bf.Name;
+                    lf.BlockFirst = 0;
+                    lf.BlockCount = 0;
+                    lf.ParamFirst = bf.ParamFirst;
+                    lf.ParamCount = bf.ParamCount;
+                    lf.VRegFirst = 0;
+                    lf.VRegCount = 0;
+                    lf.RetTy = retTy;
+                    lf.FrameBytes = 0;
+                    lf.Stratum = bf.Stratum;
+                    lf.Flags = bf.Flags;
+                    lf.AbiKind = abi;
+                    lf.Reachable = 1;
+                    lf.ReadMask = bf.ReadMask;
+                    lf.WriteMask = bf.WriteMask;
+                    lf.LayoutMask = bf.LayoutMask;
+                }
+                mapped = lfid.Slot;
+            } else if (st.TryGetAt(0, out var s)) {
+                s.StrippedFnCount = AddU32(s.StrippedFnCount, 1);
+            }
+        }
+        if (maps.TryGetAt(fi, out var fm)) {
+            fm.LirFnIdx = mapped;
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+u32 LirlLookupMappedFn(in LirlMaps maps, u32 bFnIdx) {
+    if (bFnIdx != u32.MaxValue && bFnIdx < maps.LiveCount) {
+        if (maps.TryGetAt(bFnIdx, out var fm)) {
+            return fm.LirFnIdx;
+        }
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
