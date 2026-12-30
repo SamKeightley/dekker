@@ -28,6 +28,110 @@ region BckLexState[16] {
     u32 Overflowed;
 }
 
+// Pre-interned punctuation, operator, Newline, and EOF TextIds (stack-allocated, zero syscalls)
+struct BckLexPunctCache {
+    TextId LParen;
+    TextId RParen;
+    TextId LBracket;
+    TextId RBracket;
+    TextId LBrace;
+    TextId RBrace;
+    TextId Comma;
+    TextId Dot;
+    TextId Colon;
+    TextId At;
+    TextId Question;
+    TextId Plus;
+    TextId Minus;
+    TextId Star;
+    TextId Slash;
+    TextId Percent;
+    TextId Caret;
+    TextId LAngle;
+    TextId RAngle;
+    TextId Bang;
+    TextId Pipe;
+    TextId Assign;
+    TextId ColonAssign;
+    TextId LeftArrow;
+    TextId Arrow;
+    TextId FatArrow;
+    TextId TildeArrow;
+    TextId QuestionGt;
+    TextId PipeArrow;
+    TextId Coalesce;
+    TextId DotDot;
+    TextId EqEq;
+    TextId NotEq;
+    TextId Le;
+    TextId Ge;
+    TextId PlusEq;
+    TextId MinusEq;
+    TextId StarEq;
+    TextId Newline;
+    TextId Empty;
+}
+
+BckLexPunctCache BckLexInitPunctCache(Text text) {
+    return BckLexPunctCache {
+        LParen = text.Intern("("),
+        RParen = text.Intern(")"),
+        LBracket = text.Intern("["),
+        RBracket = text.Intern("]"),
+        LBrace = text.Intern("{"),
+        RBrace = text.Intern("}"),
+        Comma = text.Intern(","),
+        Dot = text.Intern("."),
+        Colon = text.Intern(":"),
+        At = text.Intern("@"),
+        Question = text.Intern("?"),
+        Plus = text.Intern("+"),
+        Minus = text.Intern("-"),
+        Star = text.Intern("*"),
+        Slash = text.Intern("/"),
+        Percent = text.Intern("%"),
+        Caret = text.Intern("^"),
+        LAngle = text.Intern("<"),
+        RAngle = text.Intern(">"),
+        Bang = text.Intern("!"),
+        Pipe = text.Intern("|"),
+        Assign = text.Intern("="),
+        ColonAssign = text.Intern(":="),
+        LeftArrow = text.Intern("<-"),
+        Arrow = text.Intern("->"),
+        FatArrow = text.Intern("=>"),
+        TildeArrow = text.Intern("~>"),
+        QuestionGt = text.Intern("?>"),
+        PipeArrow = text.Intern("|>"),
+        Coalesce = text.Intern("??"),
+        DotDot = text.Intern(".."),
+        EqEq = text.Intern("=="),
+        NotEq = text.Intern("!="),
+        Le = text.Intern("<="),
+        Ge = text.Intern(">="),
+        PlusEq = text.Intern("+="),
+        MinusEq = text.Intern("-="),
+        StarEq = text.Intern("*="),
+        Newline = text.Intern("\n"),
+        Empty = text.Intern(""),
+    };
+}
+
+// O(tokLen) arena slice interning using reusable 64 KB scratch buffer (zero prefix memchr)
+TextId BckLexInternRange(in Arena srcBuf, u32 start, u32 tokLen, Arena tokBuf, Text text) {
+    tokBuf.Reset();
+    u32 copyLen = tokLen;
+    if (copyLen > 65534) {
+        copyLen = 65534;
+    }
+    u32 i = 0;
+    while (i < copyLen) {
+        tokBuf.AppendByte(srcBuf.ByteAt(AddU32(start, i)));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(tokBuf.AsStr());
+}
+
 void BckLexInitState(BckLexState ls) {
     var slotId = ls.Spawn();
     if (ls.TryGet(slotId, out var st)) {
@@ -171,17 +275,10 @@ void BckLexSetLine(BckLexState ls, u32 line) {
     }
 }
 
-u8 BckLexPeekByte(str src, u32 srcLen, u32 pos) {
-    if (pos >= srcLen) {
-        return 0;
-    }
-    return StrByteAt(src, pos);
-}
-
-u32 BckLexSkipUtf8Cont(str src, u32 srcLen, u32 pos) {
+u32 BckLexSkipUtf8Cont(in Arena srcBuf, u32 srcLen, u32 pos) {
     u32 cur = pos;
     while (cur < srcLen) {
-        u8 b = BckLexPeekByte(src, srcLen, cur);
+        u8 b = srcBuf.ByteAt(cur);
         if (b >= 128 && b < 192) {
             cur = AddU32(cur, 1);
         } else {
@@ -225,85 +322,191 @@ bool BckLexIsIdentCont(u8 ch) {
 
 // Canonical Freeze 0.2 Clean C-Brace (.bck) keyword set (mirrors BCK_KEYWORDS in bck_lexer.rs)
 bool BckLexIsKeyword(str word) {
-    if (
-        StrEq(word, "module")
-        || StrEq(word, "exports")
-        || StrEq(word, "import")
-        || StrEq(word, "const")
-        || StrEq(word, "type")
-        || StrEq(word, "state")
-        || StrEq(word, "schema")
-        || StrEq(word, "pick")
-    ) {
-        return true;
+    u8 first = StrByteAt(word, 0);
+    if (first < 97 || first > 122) {
+        return false;
     }
-    if (
-        StrEq(word, "invariant")
-        || StrEq(word, "variant")
-        || StrEq(word, "effect")
-        || StrEq(word, "fn")
-        || StrEq(word, "verify")
-        || StrEq(word, "require")
-        || StrEq(word, "ensure")
-        || StrEq(word, "using")
-    ) {
-        return true;
+    u32 wlen = StrLen(word);
+    switch (wlen) {
+        case 2: {
+            if (first == 102) {
+                return StrEq(word, "fn");
+            }
+            if (first == 105) {
+                return StrEq(word, "if") || StrEq(word, "in");
+            }
+            if (first == 111) {
+                return StrEq(word, "or");
+            }
+            return false;
+        }
+        case 3: {
+            switch (first) {
+                case 97: {
+                    return StrEq(word, "and");
+                }
+                case 102: {
+                    return StrEq(word, "for");
+                }
+                case 105: {
+                    return StrEq(word, "iso");
+                }
+                case 108: {
+                    return StrEq(word, "let");
+                }
+                case 109: {
+                    return StrEq(word, "mut");
+                }
+                case 110: {
+                    return StrEq(word, "not");
+                }
+                case 118: {
+                    return StrEq(word, "val") || StrEq(word, "var");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 4: {
+            switch (first) {
+                case 101: {
+                    return StrEq(word, "else");
+                }
+                case 102: {
+                    return StrEq(word, "fail");
+                }
+                case 109: {
+                    return StrEq(word, "must");
+                }
+                case 110: {
+                    return StrEq(word, "none");
+                }
+                case 112: {
+                    return StrEq(word, "pick");
+                }
+                case 115: {
+                    return StrEq(word, "some");
+                }
+                case 116: {
+                    return StrEq(word, "true") || StrEq(word, "type");
+                }
+                case 119: {
+                    return StrEq(word, "when") || StrEq(word, "with");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 5: {
+            switch (first) {
+                case 98: {
+                    return StrEq(word, "break");
+                }
+                case 99: {
+                    return StrEq(word, "check") || StrEq(word, "const");
+                }
+                case 102: {
+                    return StrEq(word, "false");
+                }
+                case 105: {
+                    return StrEq(word, "inout");
+                }
+                case 109: {
+                    return StrEq(word, "match");
+                }
+                case 115: {
+                    return StrEq(word, "state");
+                }
+                case 117: {
+                    return StrEq(word, "using");
+                }
+                case 119: {
+                    return StrEq(word, "while");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 6: {
+            switch (first) {
+                case 101: {
+                    return StrEq(word, "effect") || StrEq(word, "ensure");
+                }
+                case 104: {
+                    return StrEq(word, "handle");
+                }
+                case 105: {
+                    return StrEq(word, "import");
+                }
+                case 109: {
+                    return StrEq(word, "module");
+                }
+                case 114: {
+                    return StrEq(word, "return");
+                }
+                case 115: {
+                    return StrEq(word, "schema") || StrEq(word, "secret");
+                }
+                case 118: {
+                    return StrEq(word, "verify");
+                }
+                default: {
+                    return false;
+                }
+            }
+        }
+        case 7: {
+            if (first == 101) {
+                return StrEq(word, "exports");
+            }
+            if (first == 114) {
+                return StrEq(word, "require");
+            }
+            if (first == 118) {
+                return StrEq(word, "variant");
+            }
+            return false;
+        }
+        case 8: {
+            if (first == 99) {
+                return StrEq(word, "continue");
+            }
+            if (first == 116) {
+                return StrEq(word, "topology");
+            }
+            return false;
+        }
+        case 9: {
+            return first == 105 && StrEq(word, "invariant");
+        }
+        default: {
+            return false;
+        }
     }
-    if (
-        StrEq(word, "let")
-        || StrEq(word, "var")
-        || StrEq(word, "must")
-        || StrEq(word, "else")
-        || StrEq(word, "when")
-        || StrEq(word, "if")
-        || StrEq(word, "match")
-        || StrEq(word, "for")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "in")
-        || StrEq(word, "inout")
-        || StrEq(word, "while")
-        || StrEq(word, "break")
-        || StrEq(word, "continue")
-        || StrEq(word, "return")
-        || StrEq(word, "fail")
-        || StrEq(word, "handle")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "with")
-        || StrEq(word, "check")
-        || StrEq(word, "and")
-        || StrEq(word, "or")
-        || StrEq(word, "not")
-        || StrEq(word, "true")
-        || StrEq(word, "false")
-        || StrEq(word, "none")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(word, "some")
-        || StrEq(word, "iso")
-        || StrEq(word, "mut")
-        || StrEq(word, "val")
-        || StrEq(word, "secret")
-        || StrEq(word, "topology")
-    ) {
-        return true;
-    }
-    return false;
 }
 
 // Tokens that cannot terminate a .bck statement/declaration and suppress a following Newline.
 // Postfix `?` (`Question`) and hole `??` (`Coalesce`) intentionally return false.
 // Mirrors `is_continuation_token` in `compiler/crates/dekker-front/src/bck_lexer.rs`.
 bool BckLexIsContinuation(TokenKind kind, str lexStr) {
-    if (kind == TokenKind.Keyword) {
-        if (StrEq(lexStr, "and") || StrEq(lexStr, "or") || StrEq(lexStr, "not")) {
+    switch (kind) {
+        case TokenKind.Keyword: {
+            u8 first = StrByteAt(lexStr, 0);
+            if (first == 97) {
+                return StrEq(lexStr, "and");
+            }
+            if (first == 111) {
+                return StrEq(lexStr, "or");
+            }
+            if (first == 110) {
+                return StrEq(lexStr, "not");
+            }
+            return false;
+        }
+        case TokenKind.ColonAssign: {
             return true;
         }
         return false;
