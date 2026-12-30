@@ -7595,6 +7595,386 @@ pub void C23lPlanMonoAndSizeClass(
                                 args,
                                 arms,
                                 stmts,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                opts,
+                                monoSpecs,
+                                sizeClasses,
+                                work,
+                                env,
+                                envCur,
+                                sLocals,
+                                sCur,
+                                text,
+                                p.TypeSlot,
+                                text.Get(p.TypeName),
+                                AddU32(wDepth, 1),
+                            );
+
+                            C23lPushLocalTy(locals, localCur, p.Name, pTy, p.TypeSlot);
+                            curP = p.NextParam;
+                            pGuard = AddU32(pGuard, 1);
+                        }
+                        C23lScanStmtListForMono(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            opts,
+                            monoSpecs,
+                            sizeClasses,
+                            work,
+                            env,
+                            envCur,
+                            locals,
+                            localCur,
+                            sLocals,
+                            sCur,
+                            text,
+                            md.BodyFirst,
+                            AddU32(wDepth, 1),
+                            0,
+                        );
+                    }
+                }
+            }
+        }
+
+        wIdx = AddU32(wIdx, 1);
+    }
+}
+
+// ============================================================================
+// Section 4: Stage-0-Compatible Classic `--emit=c-lib` Public Header Generator
+// ============================================================================
+bool C23lHeaderIsDeclExported(in C23lExportMark expMarks, u32 declSlot) {
+    if (declSlot == u32.MaxValue || declSlot >= expMarks.LiveCount) {
+        return false;
+    }
+    if (expMarks.TryGetAt(declSlot, out var m)) {
+        return m.Exported != 0;
+    }
+    return false;
+}
+
+void C23lHeaderMarkExported(C23lExportMark expMarks, u32 declSlot) {
+    if (declSlot == u32.MaxValue || declSlot >= expMarks.LiveCount) {
+        return;
+    }
+    if (expMarks.TryGetAt(declSlot, out var m)) {
+        m.Exported = 1;
+    }
+}
+
+void C23lHeaderMarkTypeDeclByName(
+    in Decls decls,
+    in Text text,
+    C23lExportMark expMarks,
+    str rawName,
+) {
+    if (StrLen(rawName) == 0) {
+        return;
+    }
+    using var tailBuf = Arena.Scratch(256);
+    C23hStripLastDotSegment(rawName, tailBuf);
+    str tail = tailBuf.AsStr();
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.StructDecl
+                || d.Tag == DeclsTag.EnumDecl
+                || d.Tag == DeclsTag.RegionDecl
+            ) {
+                str dn = text.Get(d.Name);
+                if (C23lStrEqOrTail(dn, tail)) {
+                    C23lHeaderMarkExported(expMarks, i);
+                } else if (
+                    d.Tag == DeclsTag.RegionDecl
+                    && d.IsVariant == 1
+                    && C23lStrEqTagSuffix(tail, dn)
+                ) {
+                    C23lHeaderMarkExported(expMarks, i);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23lHeaderMarkTypeNodeRefs(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in Text text,
+    C23lExportMark expMarks,
+    u32 typeSlot,
+    str fallbackName,
+    u32 depth,
+) {
+    if (depth >= 10) {
+        return;
+    }
+    if (StrLen(fallbackName) > 0) {
+        using var resBuf = Arena.Scratch(256);
+        C23hResolveAliasToArena(aliases, text, fallbackName, resBuf);
+        str rStr = resBuf.AsStr();
+        if (C23lStrEndsWithByte(rStr, 63)) {
+            using var inBuf = Arena.Scratch(256);
+            C23hPushSlice(inBuf, rStr, 0, SubU32(StrLen(rStr), 1));
+            C23lHeaderMarkTypeDeclByName(decls, text, expMarks, inBuf.AsStr());
+        } else {
+            C23lHeaderMarkTypeDeclByName(decls, text, expMarks, rStr);
+        }
+    }
+    u32 slotIdx = C23lUnwrapRefined(typeNodes, typeSlot);
+    if (slotIdx == u32.MaxValue) {
+        return;
+    }
+    if (!typeNodes.TryGetAt(slotIdx, out var tn)) {
+        return;
+    }
+    C23lHeaderMarkTypeDeclByName(decls, text, expMarks, text.Get(tn.Name));
+    if (tn.InnerSlot != u32.MaxValue) {
+        C23lHeaderMarkTypeNodeRefs(
+            decls,
+            typeNodes,
+            aliases,
+            text,
+            expMarks,
+            tn.InnerSlot,
+            "",
+            AddU32(depth, 1),
+        );
+    }
+
+    if (tn.ErrSlot != u32.MaxValue) {
+        C23lHeaderMarkTypeNodeRefs(
+            decls,
+            typeNodes,
+            aliases,
+            text,
+            expMarks,
+            tn.ErrSlot,
+            "",
+            AddU32(depth, 1),
+        );
+    }
+
+    u32 curA = tn.ArgFirst;
+    u32 guard = 0;
+    while (curA != u32.MaxValue && guard < 16) {
+        C23lHeaderMarkTypeNodeRefs(
+            decls,
+            typeNodes,
+            aliases,
+            text,
+            expMarks,
+            curA,
+            "",
+            AddU32(depth, 1),
+        );
+
+        if (typeNodes.TryGetAt(curA, out var atn)) {
+            curA = atn.NextType;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+}
+
+void C23lComputeHeaderExports(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in Text text,
+    C23lExportMark expMarks,
+) {
+    u32 dCount = decls.LiveCount;
+    bool hasAnyPub = false;
+    u32 i = 0;
+    while (i < dCount && i < 16_384) {
+        var mid = expMarks.Spawn();
+        if (expMarks.TryGet(mid, out var em)) {
+            em.Exported = 0;
+        }
+        if (decls.TryGetAt(i, out var d)) {
+            if ((d.DeclFlags & 1) != 0 && (d.DeclFlags & 2) == 0) {
+                hasAnyPub = true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Seed exported decls: `pub` decls if module uses `pub`, else all non-ghost decls
+    i = 0;
+    while (i < dCount && i < 16_384) {
+        if (decls.TryGetAt(i, out var d)) {
+            if ((d.DeclFlags & 2) == 0) {
+                bool isPub = (d.DeclFlags & 1) != 0;
+                if (!hasAnyPub || isPub) {
+                    if (
+                        d.Tag == DeclsTag.ConstDecl
+                        || d.Tag == DeclsTag.EnumDecl
+                        || d.Tag == DeclsTag.StructDecl
+                        || d.Tag == DeclsTag.RegionDecl
+                    ) {
+                        C23lHeaderMarkExported(expMarks, i);
+                    } else if (
+                        d.Tag == DeclsTag.FnDecl
+                        || d.Tag == DeclsTag.PipelineDecl
+                        || d.Tag == DeclsTag.LatticeDecl
+                        || d.Tag == DeclsTag.MigrateDecl
+                    ) {
+                        C23lHeaderMarkExported(expMarks, i);
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Propagate type dependencies of exported signatures & structs/regions (bounded fixpoint)
+    u32 passIdx = 0;
+    while (passIdx < 6) {
+        i = 0;
+        while (i < dCount && i < 16_384) {
+            if (C23lHeaderIsDeclExported(expMarks, i)) {
+                if (decls.TryGetAt(i, out var d)) {
+                    if (d.Tag == DeclsTag.StructDecl || d.Tag == DeclsTag.RegionDecl) {
+                        u32 curM = d.MemberFirst;
+                        u32 guard = 0;
+                        while (curM != u32.MaxValue && guard < 512) {
+                            if (!members.TryGetAt(curM, out var m)) {
+                                break;
+                            }
+                            if (m.IsCase == 0 && m.IsInclude == 0 && (m.MemberFlags & 2) == 0) {
+                                C23lHeaderMarkTypeNodeRefs(
+                                    decls,
+                                    typeNodes,
+                                    aliases,
+                                    text,
+                                    expMarks,
+                                    m.TypeSlot,
+                                    text.Get(m.TypeName),
+                                    0,
+                                );
+                            }
+
+                            curM = m.NextMember;
+                            guard = AddU32(guard, 1);
+                        }
+                    } else if (
+                        d.Tag == DeclsTag.FnDecl
+                        || d.Tag == DeclsTag.PipelineDecl
+                        || d.Tag == DeclsTag.LatticeDecl
+                    ) {
+                        if (d.Tag == DeclsTag.FnDecl) {
+                            C23lHeaderMarkTypeNodeRefs(
+                                decls,
+                                typeNodes,
+                                aliases,
+                                text,
+                                expMarks,
+                                d.RetTypeSlot,
+                                text.Get(d.RetType),
+                                0,
+                            );
+
+                            if (d.RetErrType != 0) {
+                                C23lHeaderMarkTypeDeclByName(
+                                    decls,
+                                    text,
+                                    expMarks,
+                                    text.Get(d.RetErrType),
+                                );
+                            }
+
+                            if (d.ImplTarget != 0) {
+                                C23lHeaderMarkTypeDeclByName(
+                                    decls,
+                                    text,
+                                    expMarks,
+                                    text.Get(d.ImplTarget),
+                                );
+                            }
+                        } else if (d.Tag == DeclsTag.LatticeDecl) {
+                            C23lHeaderMarkTypeNodeRefs(
+                                decls,
+                                typeNodes,
+                                aliases,
+                                text,
+                                expMarks,
+                                d.RetTypeSlot,
+                                text.Get(d.RetType),
+                                0,
+                            );
+                        }
+
+                        u32 curP = d.ParamFirst;
+                        u32 pGuard = 0;
+                        while (curP != u32.MaxValue && pGuard < 128) {
+                            if (!params.TryGetAt(curP, out var p)) {
+                                break;
+                            }
+                            C23lHeaderMarkTypeNodeRefs(
+                                decls,
+                                typeNodes,
+                                aliases,
+                                text,
+                                expMarks,
+                                p.TypeSlot,
+                                text.Get(p.TypeName),
+                                0,
+                            );
+
+                            curP = p.NextParam;
+                            pGuard = AddU32(pGuard, 1);
+                        }
+                    } else if (d.Tag == DeclsTag.MigrateDecl) {
+                        C23lHeaderMarkTypeDeclByName(decls, text, expMarks, text.Get(d.Name));
+                        C23lHeaderMarkTypeDeclByName(decls, text, expMarks, text.Get(d.TargetType));
+                    }
+                }
+            }
+            i = AddU32(i, 1);
+        }
+
+        // Mark referenced type args of exported monoSpecs
+        u32 msIdx = 0;
+        while (msIdx < monoSpecs.LiveCount) {
+            if (monoSpecs.TryGetAt(msIdx, out var ms)) {
+                if (C23lHeaderIsDeclExported(expMarks, ms.DeclSlot)) {
+                    if (ms.TypeArg0 != 0) {
+                        C23lHeaderMarkTypeDeclByName(decls, text, expMarks, text.Get(ms.TypeArg0));
+                    }
+                    if (ms.TypeArg1 != 0) {
+                        C23lHeaderMarkTypeDeclByName(decls, text, expMarks, text.Get(ms.TypeArg1));
+                    }
+                    if (ms.TypeArg2 != 0) {
+                        C23lHeaderMarkTypeDeclByName(decls, text, expMarks, text.Get(ms.TypeArg2));
+                    }
+                    if (ms.TypeArg3 != 0) {
+                        C23lHeaderMarkTypeDeclByName(decls, text, expMarks, text.Get(ms.TypeArg3));
+                    }
+                }
+            }
+            msIdx = AddU32(msIdx, 1);
 }
 
 pub void C23lEmitClassicHeader(
