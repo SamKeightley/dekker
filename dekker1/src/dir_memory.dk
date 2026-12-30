@@ -6470,6 +6470,386 @@ DmemExprVal DmemCheckExpr(
                     protoStates,
                     fnCtx,
                     locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    ar.BodyFirst,
+                    AddU32(depth, 1),
+                );
+
+                armCur = ar.NextArm;
+                steps4 = AddU32(steps4, 1);
+            }
+            return DmemEmptyExprVal();
+        }
+        default: {
+            return DmemEmptyExprVal();
+        }
+    }
+}
+
+// ============================================================================
+// Pass B: Pure Pattern & Out-Var Binding for `if (...)` Conditions
+// ============================================================================
+DmemExprVal DmemPeekScrutinee(
+    in Decls decls,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemLocals locals,
+    Text text,
+    u32 exprSlot,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return DmemEmptyExprVal();
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return DmemEmptyExprVal();
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 idx = DmemFindLocal(locals, e.Sym);
+        if (idx != u32.MaxValue) {
+            if (locals.TryGetAt(idx, out var loc)) {
+                var r = DmemEmptyExprVal();
+                r.VarKind = loc.VarKind;
+                r.RegName = loc.RegName;
+                r.SourceVar = loc.Name;
+                r.LocalIdx = idx;
+                r.IsReadOnly = loc.IsReadOnly;
+                r.HandleFlags = loc.HandleFlags;
+                r.AffineKind = loc.AffineKind;
+                r.ProtoName = loc.ProtoName;
+                r.ProtoState = loc.ProtoState;
+                return r;
+            }
+        }
+        return DmemEmptyExprVal();
+    }
+    if (e.Tag == ExprsTag.Call) {
+        if (!exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            return DmemEmptyExprVal();
+        }
+        if (ce.Tag == ExprsTag.Field) {
+            var method = text.Get(ce.FieldName);
+            var recv = DmemPeekScrutinee(
+                decls,
+                exprs,
+                typeNodes,
+                regInfo,
+                locals,
+                text,
+                ce.BaseExpr,
+            );
+
+            if (recv.VarKind == 1) {
+                u32 rf = DmemRegFlags(regInfo, recv.RegName);
+                var outV = DmemEmptyExprVal();
+                outV.VarKind = 2;
+                outV.RegName = recv.RegName;
+                outV.SourceVar = recv.SourceVar;
+                u32 fBit = 0;
+                if ((rf & 2) != 0) {
+                    fBit = 64;
+                }
+                if (
+                    StrEq(method, "TrySpawn")
+                    || StrEq(method, "TrySpawnDefault")
+                    || StrEq(method, "TryProve")
+                    || StrEq(method, "IsAlive")
+                ) {
+                    outV.HandleFlags = 2 | 1024 | fBit;
+                    return outV;
+                }
+                if (StrEq(method, "TryAcquireOwned")) {
+                    outV.AffineKind = 1;
+                    outV.HandleFlags = 1 | 2 | 8 | 1024 | fBit;
+                    return outV;
+                }
+                if (StrEq(method, "TryIntern") || StrEq(method, "Find")) {
+                    outV.HandleFlags = 2 | 1024;
+                    return outV;
+                }
+            }
+            if (recv.VarKind == 5 && StrEq(method, "TryRecv")) {
+                var chV = DmemEmptyExprVal();
+                chV.VarKind = 2;
+                chV.RegName = recv.RegName;
+                chV.AffineKind = 1;
+                chV.HandleFlags = 1 | 2 | 8 | 1024;
+                return chV;
+            }
+            if (recv.VarKind == 7 && StrEq(method, "Get")) {
+                var pV = DmemEmptyExprVal();
+                pV.VarKind = 2;
+                pV.RegName = recv.RegName;
+                u32 prf = DmemRegFlags(regInfo, recv.RegName);
+                if ((prf & 1) != 0) {
+                    pV.HandleFlags = 2 | 1024;
+                } else {
+                    pV.HandleFlags = 2;
+                }
+                return pV;
+            }
+        } else if (ce.Tag == ExprsTag.Ident) {
+            u32 fnSlot = DmemFindCallableDecl(decls, ce.Sym);
+            if (fnSlot != u32.MaxValue) {
+                if (decls.TryGetAt(fnSlot, out var fd)) {
+                    if (fd.Tag == DeclsTag.FnDecl) {
+                        return DmemExprValFromType(
+                            decls,
+                            typeNodes,
+                            regInfo,
+                            text,
+                            fd.RetTypeSlot,
+                            fd.RetType,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    return DmemEmptyExprVal();
+}
+
+void DmemBindCondPatterns(
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    DmemLocals locals,
+    Text text,
+    u32 condSlot,
+    u32 scopeDepth,
+    u32 depth,
+) {
+    if (condSlot == u32.MaxValue || depth >= 32) {
+        return;
+    }
+    if (!exprs.TryGetAt(condSlot, out var e)) {
+        return;
+    }
+    if (e.Tag == ExprsTag.Binary && e.OpKind == TokenKind.AndAnd) {
+        DmemBindCondPatterns(
+            decls,
+            args,
+            exprs,
+            typeNodes,
+            regInfo,
+            locals,
+            text,
+            e.LhsExpr,
+            scopeDepth,
+            AddU32(depth, 1),
+        );
+
+        DmemBindCondPatterns(
+            decls,
+            args,
+            exprs,
+            typeNodes,
+            regInfo,
+            locals,
+            text,
+            e.RhsExpr,
+            scopeDepth,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if (e.Tag == ExprsTag.IsPat && e.BindVar != 0 && (e.PatKind == 1 || e.PatKind == 3)) {
+        var sv = DmemPeekScrutinee(decls, exprs, typeNodes, regInfo, locals, text, e.ScrutineeExpr);
+
+        u32 bindFlags = sv.HandleFlags;
+
+        // Unwrap Optional/Result -> promote OptWasProven (1024) to Proven (1)
+        bool wasProven = (bindFlags & 1024) != 0 || (bindFlags & 1) != 0;
+        u32 cleanFlags = bindFlags & (8 | 16 | 64 | 128 | 256 | 512);
+        if (wasProven && (cleanFlags & (128 | 256 | 512)) == 0) {
+            cleanFlags = cleanFlags | 1;
+        }
+        u32 msVal = 0;
+        u32 autoD = 0;
+        if (sv.AffineKind == 1 || sv.AffineKind == 2 || sv.AffineKind == 4) {
+            msVal = 1;
+
+            // Mark outer optional/result local as unwrapped (Empty)
+            if (sv.LocalIdx != u32.MaxValue) {
+                if (locals.TryGetAt(sv.LocalIdx, out var srcLoc)) {
+                    if (srcLoc.MoveState == 1) {
+                        srcLoc.MoveState = 3;
+                    }
+                }
+            }
+        } else if (sv.AffineKind == 3) {
+            msVal = 1;
+            autoD = 1;
+        }
+        DmemBindLocal(
+            locals,
+            e.BindVar,
+            scopeDepth,
+            e.Line,
+            sv.VarKind,
+            sv.RegName,
+            sv.IsReadOnly,
+            cleanFlags,
+            msVal,
+            sv.AffineKind,
+            sv.ProtoName,
+            sv.ProtoState,
+            autoD,
+            sv.SpanOwnerDepth,
+            sv.SpanOwnerVar,
+            sv.SpanInvalidated,
+            sv.SourceVar,
+        );
+
+        return;
+    }
+
+    // Bind `r.TryGet(id, out var cur)` / `r.TryGetAt(i, out var cur)` cursor
+    if (e.Tag == ExprsTag.Call) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Field) {
+                var mName = text.Get(ce.FieldName);
+                if (StrEq(mName, "TryGet") || StrEq(mName, "TryGetAt")) {
+                    var recv = DmemPeekScrutinee(
+                        decls,
+                        exprs,
+                        typeNodes,
+                        regInfo,
+                        locals,
+                        text,
+                        ce.BaseExpr,
+                    );
+
+                    if (recv.VarKind == 1 && e.ArgFirst != u32.MaxValue) {
+                        if (args.TryGetAt(e.ArgFirst, out var a0)) {
+                            if (a0.NextArg != u32.MaxValue) {
+                                if (args.TryGetAt(a0.NextArg, out var a1)) {
+                                    if (exprs.TryGetAt(a1.ExprSlot, out var ov)) {
+                                        if (ov.Tag == ExprsTag.OutVar && ov.Sym != 0) {
+                                            DmemBindLocal(
+                                                locals,
+                                                ov.Sym,
+                                                scopeDepth,
+                                                ov.Line,
+                                                6,
+                                                recv.RegName,
+                                                recv.IsReadOnly,
+                                                0,
+                                                0,
+                                                0,
+                                                0,
+                                                0,
+                                                1,
+                                                0,
+                                                0,
+                                                0,
+                                                recv.SourceVar,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Pass B: Statement & Block Checking
+// ============================================================================
+void DmemRunScopeDefers(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 targetDepth,
+    u32 depth,
+) {
+    if (depth >= 60) {
+        return;
+    }
+    u32 dn = defers.LiveCount;
+    u32 idx = dn;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        u32 bodyFirst = u32.MaxValue;
+        bool runIt = false;
+        if (defers.TryGetAt(idx, out var df)) {
+            if (df.Active == 1 && df.ScopeDepth == targetDepth) {
+                df.Active = 0;
+                bodyFirst = df.BodyFirst;
+                runIt = true;
+            }
+        }
+        if (runIt) {
+            DmemCheckStmtChain(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                bodyFirst,
+                AddU32(depth, 1),
+            );
+        }
+    }
+}
+
+void DmemCheckAssignTarget(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
