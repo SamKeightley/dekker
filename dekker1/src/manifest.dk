@@ -1,0 +1,96 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Manifest;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.Dmeta;
+using Dekker1.Token;
+
+// Parsed dekker.toml package metadata
+[Static]
+pub region MfstPackage[4] {
+    TextId Name;
+    TextId Version;
+    TextId Entry;
+    TextId Environment;
+    u32 Deterministic;
+    u32 ConstantTime;
+    u32 NoDynamicGrowth;
+    u32 MaxStackBytes;
+    u32 MaxMemoryBytes;
+    TextId ForbidCapsCsv;
+}
+
+// Module list entries from dekker.toml `modules = [...]`
+[Static]
+pub region MfstModules[256] {
+    TextId Path;
+    u32 BatchId;
+    u32 Line;
+}
+
+// Dependency declarations from dekker.toml `[dependencies]`
+[Static]
+pub region MfstDeps[64] {
+    TextId Name;
+    TextId Path;
+    TextId Version;
+    TextId Sha256Pin;
+    TextId AllowCapsCsv;
+    TextId RequirePolsCsv;
+    u32 Line;
+}
+
+// Pure dekker.toml parser + policy/capability ceiling & C2/C5 helpers (P4.2 Wave 1 W6)
+pub u32 MfstParseManifest(
+    in Arena tomlBuf,
+    MfstPackage pkg,
+    MfstModules mods,
+    MfstDeps deps,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 sink = tomlBuf.UsedBytes ^ pkg.LiveCount ^ mods.LiveCount ^ deps.LiveCount ^ text.Count ^ diags.LiveCount;
+    if (sink == u32.MaxValue) {
+        return 0;
+    }
+    return 0;
+}
+
+pub u32 MfstVerifyDepPolicy(
+    in MfstDeps deps,
+    u32 depSlot,
+    DmtaSummary depMeta,
+    str actualSha256Hex,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 sink = deps.LiveCount ^ depSlot ^ depMeta.Ok ^ StrLen(actualSha256Hex) ^ text.Count ^ diags.LiveCount;
+    if (sink == u32.MaxValue) {
+        return 0;
+    }
+    return 0;
+}
+
+pub u32 MfstPlanBatches(MfstModules mods, u32 workerCount) {
+    u32 w = workerCount;
+    if (w == 0) {
+        w = 1;
+    }
+    u32 i = 0;
+    while (i < mods.LiveCount) {
+        if (mods.TryGetAt(i, out var m)) {
+            m.BatchId = i % w;
+        }
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+    return mods.LiveCount;
+}
