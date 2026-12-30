@@ -4855,3 +4855,251 @@ fn collect_modified(
     }
     collect_ref_out_targets_stmts(stmts, arena, out);
 }
+
+fn collect_modified_field_targets(
+    stmts: &[StmtId],
+    arena: &dekker_front::ast::AstArena,
+    out: &mut Vec<(String, ExprId)>,
+    has_call: &mut bool,
+) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => {
+                if expr_contains_call(*init, arena) {
+                    *has_call = true;
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if ident_name(*target, arena).is_none() {
+                    if let Some(key) = field_ssa_key(*target, arena) {
+                        out.push((key, *target));
+                    }
+                }
+                if expr_contains_call(*target, arena) || expr_contains_call(*value, arena) {
+                    *has_call = true;
+                }
+            }
+            Stmt::ExprStmt(eid) | Stmt::Return(Some(eid)) => {
+                if expr_contains_call(*eid, arena) {
+                    *has_call = true;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if expr_contains_call(*cond, arena) {
+                    *has_call = true;
+                }
+                collect_modified_field_targets(then_body, arena, out, has_call);
+                collect_modified_field_targets(else_body, arena, out, has_call);
+            }
+            Stmt::While { cond, body } => {
+                if expr_contains_call(*cond, arena) {
+                    *has_call = true;
+                }
+                collect_modified_field_targets(body, arena, out, has_call);
+            }
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::GhostBlock(body)
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Foreach { body, .. } => {
+                collect_modified_field_targets(body, arena, out, has_call);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                if expr_contains_call(*start, arena) || expr_contains_call(*end, arena) {
+                    *has_call = true;
+                }
+                collect_modified_field_targets(body, arena, out, has_call);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                if expr_contains_call(*init, arena) {
+                    *has_call = true;
+                }
+                collect_modified_field_targets(body, arena, out, has_call);
+                collect_modified_field_targets(else_body, arena, out, has_call);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                if expr_contains_call(*scrutinee, arena) {
+                    *has_call = true;
+                }
+                for arm in arms {
+                    collect_modified_field_targets(&arm.body, arena, out, has_call);
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_modified_field_targets(&[*i], arena, out, has_call);
+                }
+                if let Some(c) = cond {
+                    if expr_contains_call(*c, arena) {
+                        *has_call = true;
+                    }
+                }
+                if let Some(s) = step {
+                    collect_modified_field_targets(&[*s], arena, out, has_call);
+                }
+                collect_modified_field_targets(body, arena, out, has_call);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expr_contains_call(eid: ExprId, arena: &dekker_front::ast::AstArena) -> bool {
+    match arena.expr(eid) {
+        Expr::Call { .. } => true,
+        Expr::Grouped(inner)
+        | Expr::Field { base: inner, .. }
+        | Expr::OptionalField { base: inner, .. }
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::Ref(inner)
+        | Expr::Move(inner)
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner)
+        | Expr::NumericConversion {
+            receiver: inner, ..
+        }
+        | Expr::IsPattern {
+            scrutinee: inner, ..
+        } => expr_contains_call(*inner, arena),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => expr_contains_call(*lhs, arena) || expr_contains_call(*rhs, arena),
+        Expr::BitSlice { base, hi, lo } => {
+            expr_contains_call(*base, arena)
+                || expr_contains_call(*hi, arena)
+                || expr_contains_call(*lo, arena)
+        }
+        Expr::StructLit { fields, .. } => {
+            fields.iter().any(|&(_, fe)| expr_contains_call(fe, arena))
+        }
+        Expr::Switch { scrutinee, arms } => {
+            expr_contains_call(*scrutinee, arena)
+                || arms.iter().any(|arm| expr_contains_call(arm.value, arena))
+        }
+        _ => false,
+    }
+}
+
+fn eval_const_f64_expr(
+    eid: ExprId,
+    arena: &dekker_front::ast::AstArena,
+    float_args: &BTreeMap<String, f64>,
+) -> Option<(f64, bool)> {
+    let (v, has_f64) = match arena.expr(eid) {
+        Expr::FloatLit(s) => (s.replace('_', "").parse::<f64>().ok()?, true),
+        Expr::IntLit(s) => {
+            let iv = parse_int_lit(s)?;
+            if iv.unsigned_abs() > (1u128 << 53) {
+                return None;
+            }
+            (iv as f64, false)
+        }
+        Expr::Ident(sym) => (*float_args.get(arena.text.resolve(*sym))?, true),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            eval_const_f64_expr(*inner, arena, float_args)?
+        }
+        Expr::Unary {
+            op: dekker_front::ast::UnaryOp::Neg,
+            rhs,
+        } => {
+            let (v, hf) = eval_const_f64_expr(*rhs, arena, float_args)?;
+            (-v, hf)
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let (l, lf) = eval_const_f64_expr(*lhs, arena, float_args)?;
+            let (r, rf) = eval_const_f64_expr(*rhs, arena, float_args)?;
+            if !(lf || rf) {
+                return None;
+            }
+            let out = match op {
+                dekker_front::ast::BinaryOp::Add => l + r,
+                dekker_front::ast::BinaryOp::Sub => l - r,
+                dekker_front::ast::BinaryOp::Mul => l * r,
+                dekker_front::ast::BinaryOp::Div => {
+                    if r == 0.0 {
+                        return None;
+                    }
+                    l / r
+                }
+                _ => return None,
+            };
+            (out, true)
+        }
+        _ => return None,
+    };
+    v.is_finite().then_some((v, has_f64))
+}
+
+fn eval_const_float_subst_bool(
+    eid: ExprId,
+    arena: &dekker_front::ast::AstArena,
+    float_args: &BTreeMap<String, f64>,
+) -> Option<bool> {
+    match arena.expr(eid) {
+        Expr::BoolLit(b) => Some(*b),
+        Expr::Grouped(inner) => eval_const_float_subst_bool(*inner, arena, float_args),
+        Expr::Unary {
+            op: dekker_front::ast::UnaryOp::Not,
+            rhs,
+        } => Some(!eval_const_float_subst_bool(*rhs, arena, float_args)?),
+        Expr::Binary { op, lhs, rhs } => match op {
+            dekker_front::ast::BinaryOp::And => {
+                let l = eval_const_float_subst_bool(*lhs, arena, float_args)?;
+                let r = eval_const_float_subst_bool(*rhs, arena, float_args)?;
+                Some(l && r)
+            }
+            dekker_front::ast::BinaryOp::Or => {
+                let l = eval_const_float_subst_bool(*lhs, arena, float_args)?;
+                let r = eval_const_float_subst_bool(*rhs, arena, float_args)?;
+                Some(l || r)
+            }
+            dekker_front::ast::BinaryOp::Implies => {
+                let l = eval_const_float_subst_bool(*lhs, arena, float_args)?;
+                let r = eval_const_float_subst_bool(*rhs, arena, float_args)?;
+                Some(!l || r)
+            }
+            dekker_front::ast::BinaryOp::Eq
+            | dekker_front::ast::BinaryOp::Ne
+            | dekker_front::ast::BinaryOp::Lt
+            | dekker_front::ast::BinaryOp::Le
+            | dekker_front::ast::BinaryOp::Gt
+            | dekker_front::ast::BinaryOp::Ge => {
+                let (l, lf) = eval_const_f64_expr(*lhs, arena, float_args)?;
+                let (r, rf) = eval_const_f64_expr(*rhs, arena, float_args)?;
+                if !(lf || rf) {
+                    return None;
+                }
+                Some(match op {
+                    dekker_front::ast::BinaryOp::Eq => l == r,
+                    dekker_front::ast::BinaryOp::Ne => l != r,
+                    dekker_front::ast::BinaryOp::Lt => l < r,
+                    dekker_front::ast::BinaryOp::Le => l <= r,
+                    dekker_front::ast::BinaryOp::Gt => l > r,
+                    dekker_front::ast::BinaryOp::Ge => l >= r,
+                    _ => unreachable!(),
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
