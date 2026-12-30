@@ -16,11 +16,13 @@ mod bck_emit;
 mod crdt_emit;
 mod par_fusion_emit;
 mod par_reduce_chan_emit;
+mod proven_emit;
 mod relational_emit;
 mod silicon_emit;
 mod wire_emit;
 
 use dekker_dir::comptime::{evaluate_expr, ConstValue};
+use dekker_dir::proven_ops::ProvenTrapKind;
 use dekker_dir::refinement::unwrap_alias_type_ref;
 use dekker_dir::{DirColumn, DirFn, DirModule, DirPipeline, DirRegion, StackPromotionKind};
 use dekker_front::ast::{
@@ -41,6 +43,8 @@ pub struct C23EmitOptions {
     /// When `true` (`--single-thread-deterministic`), defines `DK_SINGLE_THREAD_DETERMINISTIC 1`
     /// before `#include "dekker_region.h"` so parallel dispatches execute deterministically on one thread.
     pub single_thread_deterministic: bool,
+    /// Optional SMT-proven trap elisions, division strength-reduction plans, and superopt rewrites (`P3.5`).
+    pub proven_ops: Option<dekker_dir::proven_ops::ProvenOps>,
 }
 
 /// Emits standalone, warning-free C23 targeting `poc/dekker_region.h`.
@@ -53,6 +57,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     if module.syntax_style == SyntaxStyle::Clean {
         return bck_emit::emit_bck_c23(module, dir, options);
     }
+    let _proven_scope = proven_emit::ProvenOpsScope::enter(options.proven_ops.as_ref());
     let base_module = dir.mono_module.as_ref().unwrap_or(module);
     let erased = erase_type_aliases_for_c23(base_module, dir);
     let (module, dir) = match &erased {
@@ -134,6 +139,9 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
     out.push_str("}\n\n");
 
     emit_arith_helpers(&mut out);
+    if options.proven_ops.is_some() {
+        proven_emit::emit_proven_unchecked_helpers(&mut out);
+    }
     if module_uses_auto_f64x2(module) {
         emit_auto_f64x2_helpers(&mut out);
     }
@@ -211,7 +219,7 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
 
     // 2b. Emit non-escaping `Span<T>` / `ReadOnlySpan<T>` typedefs, bounds-checked helpers, and wire span codecs
     let span_types = collect_span_types(module, dir);
-    emit_span_typedefs(&span_types, &mut out);
+    emit_span_typedefs(&span_types, options.proven_ops.is_some(), &mut out);
     emit_wire_span_codecs(dir, &span_types, &mut out);
 
     // 3. Emit distinct Result union structs (`T ! E`) and non-escaping closure fat-pointer structs (`fn(...) -> R`)
@@ -273,14 +281,17 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             continue;
         }
         let f = &module.functions[dfn.ast_index];
+        let is_dmeta_extern = dekker_dir::dmeta::is_dmeta_verified_extern(f);
         if f.is_ghost
-            || matches!(f.body, FnBody::Todo)
+            || (matches!(f.body, FnBody::Todo) && !is_dmeta_extern)
             || (f.name == "Main" && f.type_params.is_empty())
         {
             continue;
         }
         let ret_c = c_return_type(&f.ret_ty, module);
-        let linkage = if options.library_mode {
+        let linkage = if is_dmeta_extern {
+            "extern "
+        } else if options.library_mode {
             ""
         } else {
             "DK_MAYBE_UNUSED static inline "
@@ -381,11 +392,19 @@ pub fn emit_c23_with_options(module: &Module, dir: &DirModule, options: &C23Emit
             continue;
         }
         if matches!(f.body, FnBody::Todo) {
-            let _ = writeln!(
-                out,
-                "/* {} : unimplemented contract hole (todo;) */\n",
-                f.name
-            );
+            if dekker_dir::dmeta::is_dmeta_verified_extern(f) {
+                let _ = writeln!(
+                    out,
+                    "/* {} : external proof-verified .dmeta symbol */\n",
+                    f.name
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "/* {} : unimplemented contract hole (todo;) */\n",
+                    f.name
+                );
+            }
             continue;
         }
 
@@ -2489,7 +2508,11 @@ fn emit_span_header_typedefs(span_types: &BTreeSet<(String, String)>, out: &mut 
     }
 }
 
-fn emit_span_typedefs(span_types: &BTreeSet<(String, String)>, out: &mut String) {
+fn emit_span_typedefs(
+    span_types: &BTreeSet<(String, String)>,
+    emit_unchecked: bool,
+    out: &mut String,
+) {
     if span_types.is_empty() {
         return;
     }
@@ -2565,6 +2588,50 @@ fn emit_span_typedefs(span_types: &BTreeSet<(String, String)>, out: &mut String)
         );
         out.push_str("    dk_assert(idx < s.len, \"span index out of bounds\");\n");
         out.push_str("    return &s.ptr[idx];\n");
+        if emit_unchecked {
+            out.push_str("}\n");
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline DkSpan_{tag} dk_span_slice_unchecked_{tag}(DkSpan_{tag} s, uint32_t start, uint32_t len) {{"
+            );
+            let _ = writeln!(
+                out,
+                "    return (DkSpan_{tag}){{ s.ptr ? s.ptr + start : NULL, len }};"
+            );
+            out.push_str("}\n");
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline DkROSpan_{tag} dk_rospan_slice_unchecked_{tag}(DkROSpan_{tag} s, uint32_t start, uint32_t len) {{"
+            );
+            let _ = writeln!(
+                out,
+                "    return (DkROSpan_{tag}){{ s.ptr ? s.ptr + start : NULL, len }};"
+            );
+            out.push_str("}\n");
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline {c_elem} dk_span_get_unchecked_{tag}(DkSpan_{tag} s, uint32_t idx) {{"
+            );
+            out.push_str("    return s.ptr[idx];\n");
+            out.push_str("}\n");
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline {c_elem} dk_rospan_get_unchecked_{tag}(DkROSpan_{tag} s, uint32_t idx) {{"
+            );
+            out.push_str("    return s.ptr[idx];\n");
+            out.push_str("}\n");
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline void dk_span_set_unchecked_{tag}(DkSpan_{tag} s, uint32_t idx, {c_elem} val) {{"
+            );
+            out.push_str("    s.ptr[idx] = val;\n");
+            out.push_str("}\n");
+            let _ = writeln!(
+                out,
+                "DK_MAYBE_UNUSED static inline {c_elem} *dk_span_elem_ptr_unchecked_{tag}(DkSpan_{tag} s, uint32_t idx) {{"
+            );
+            out.push_str("    return &s.ptr[idx];\n");
+        }
         out.push_str("}\n\n");
     }
     if span_types.contains(&("uint8_t".to_string(), "uint8_t".to_string())) {
@@ -4753,6 +4820,8 @@ fn emit_implement_method(
     par_helpers: &mut String,
     out: &mut String,
 ) {
+    let subject_name = format!("{}.{}", target_ty, method.name);
+    let _subject_scope = proven_emit::SubjectFnScope::enter(Some(&subject_name));
     let norm_src = options.source_file.as_deref().map(normalize_line_path);
     if let Some(ref src) = norm_src {
         if method.span.line > 0 {
@@ -5042,6 +5111,7 @@ fn emit_pipeline_fn(
     out: &mut String,
 ) {
     let p_ast = &module.pipelines[pipe.ast_index];
+    let _subject_scope = proven_emit::SubjectFnScope::enter(Some(&pipe.name));
     let norm_src = options.source_file.as_deref().map(normalize_line_path);
     if let Some(ref src) = norm_src {
         if p_ast.span.line > 0 {
@@ -5360,6 +5430,7 @@ fn emit_concrete_fn(
     par_helpers: &mut String,
     out: &mut String,
 ) {
+    let _subject_scope = proven_emit::SubjectFnScope::enter(Some(&f.name));
     let norm_src = options.source_file.as_deref().map(normalize_line_path);
     if let Some(ref src) = norm_src {
         if f.span.line > 0 {
@@ -6989,7 +7060,7 @@ fn emit_parallel_foreach(
 fn decompose_span_lvalue(
     target: ExprId,
     ctx: &FnGenCtx<'_>,
-) -> Option<(ExprId, ExprId, String, Vec<String>)> {
+) -> Option<(ExprId, ExprId, ExprId, String, Vec<String>)> {
     let arena = &ctx.module.arena;
     let mut cur = unwrap_grouped_expr_arena(target, arena);
     let mut fields = Vec::new();
@@ -7005,7 +7076,7 @@ fn decompose_span_lvalue(
         return None;
     };
     fields.reverse();
-    Some((*base, *bit, tag_str.to_string(), fields))
+    Some((cur, *base, *bit, tag_str.to_string(), fields))
 }
 
 fn resolve_field_chain_ty(
@@ -7025,8 +7096,10 @@ fn resolve_field_chain_ty(
     last_ty
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn try_emit_span_index_assign(
+    stmt_id: StmtId,
     target: ExprId,
     op: AssignOp,
     value: ExprId,
@@ -7035,9 +7108,18 @@ fn try_emit_span_index_assign(
     indent: &str,
     out: &mut String,
 ) -> bool {
-    let Some((base, bit, tag, fields)) = decompose_span_lvalue(target, ctx) else {
+    let Some((index_expr_id, base, bit, tag, fields)) = decompose_span_lvalue(target, ctx) else {
         return false;
     };
+    let slice_proven = proven_emit::active_has_expr_trap(
+        index_expr_id,
+        expr_span_pair(index_expr_id, ctx),
+        ProvenTrapKind::SliceBounds,
+    ) || proven_emit::active_has_stmt_trap(
+        stmt_id,
+        stmt_span_pair(stmt_id, ctx),
+        ProvenTrapKind::SliceBounds,
+    );
     let elem_ty = span_tag_to_elem_c_type(&tag);
     hoist_switch_exprs(base, None, ctx, indent, out);
     hoist_switch_exprs(bit, None, ctx, indent, out);
@@ -7055,25 +7137,33 @@ fn try_emit_span_index_assign(
             }
         };
         if matches!(op, AssignOp::Assign) {
+            let set_fn = if slice_proven {
+                "dk_span_set_unchecked"
+            } else {
+                "dk_span_set"
+            };
             let _ = writeln!(
                 out,
-                "{}dk_span_set_{}({}, (uint32_t)({}), {});",
-                indent, tag, span_c, idx_c, rhs_c
+                "{}{}_{}({}, (uint32_t)({}), {});",
+                indent, set_fn, tag, span_c, idx_c, rhs_c
             );
         } else {
             let sp_tmp = ctx.next_tmp("sp");
             let si_tmp = ctx.next_tmp("si");
             let cur_val = format!("{}.ptr[{}]", sp_tmp, si_tmp);
-            let combined = apply_assign_op(op, &cur_val, &rhs_c, &elem_ty);
+            let combined =
+                apply_assign_op_for_stmt(stmt_id, op, &cur_val, &rhs_c, value, &elem_ty, ctx);
             let _ = writeln!(out, "{}{{", indent);
             let inner = format!("{}    ", indent);
             let _ = writeln!(out, "{}DkSpan_{} {} = {};", inner, tag, sp_tmp, span_c);
             let _ = writeln!(out, "{}uint32_t {} = (uint32_t)({});", inner, si_tmp, idx_c);
-            let _ = writeln!(
-                out,
-                "{}dk_assert({} < {}.len, \"span index out of bounds\");",
-                inner, si_tmp, sp_tmp
-            );
+            if !slice_proven {
+                let _ = writeln!(
+                    out,
+                    "{}dk_assert({} < {}.len, \"span index out of bounds\");",
+                    inner, si_tmp, sp_tmp
+                );
+            }
             let _ = writeln!(out, "{}{} = {};", inner, cur_val, combined);
             let _ = writeln!(out, "{}}}", indent);
         }
@@ -7089,11 +7179,16 @@ fn try_emit_span_index_assign(
         emit_expr(value, ctx)
     };
     let field_chain = fields.join(".");
+    let ptr_fn = if slice_proven {
+        "dk_span_elem_ptr_unchecked"
+    } else {
+        "dk_span_elem_ptr"
+    };
     if matches!(op, AssignOp::Assign) {
         let _ = writeln!(
             out,
-            "{}dk_span_elem_ptr_{}({}, (uint32_t)({}))->{} = {};",
-            indent, tag, span_c, idx_c, field_chain, rhs_c
+            "{}{}_{}({}, (uint32_t)({}))->{} = {};",
+            indent, ptr_fn, tag, span_c, idx_c, field_chain, rhs_c
         );
     } else {
         let ep_tmp = ctx.next_tmp("ep");
@@ -7102,13 +7197,14 @@ fn try_emit_span_index_assign(
             .map(|t| c_type_of(t, ctx.module))
             .unwrap_or_else(|| infer_expr_c_type(target, ctx));
         let cur_val = format!("{}->{}", ep_tmp, field_chain);
-        let combined = apply_assign_op(op, &cur_val, &rhs_c, &dest_ty);
+        let combined =
+            apply_assign_op_for_stmt(stmt_id, op, &cur_val, &rhs_c, value, &dest_ty, ctx);
         let _ = writeln!(out, "{}{{", indent);
         let inner = format!("{}    ", indent);
         let _ = writeln!(
             out,
-            "{}{} *{} = dk_span_elem_ptr_{}({}, (uint32_t)({}));",
-            inner, elem_ty, ep_tmp, tag, span_c, idx_c
+            "{}{} *{} = {}_{}({}, (uint32_t)({}));",
+            inner, elem_ty, ep_tmp, ptr_fn, tag, span_c, idx_c
         );
         let _ = writeln!(out, "{}{} = {};", inner, cur_val, combined);
         let _ = writeln!(out, "{}}}", indent);
@@ -7475,19 +7571,24 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 let dest_ty = c_scalar_type(&col.ty.name, Some(ctx.module));
                 if let Some(ref sa_prefix) = cursor.stack_array_access {
                     emit_stack_array_col_write(
+                        stmt_id,
                         sa_prefix,
                         col,
                         &cursor.slot_var,
                         op,
                         &rhs_c,
+                        value,
                         &dest_ty,
+                        ctx,
                         indent,
                         out,
                     );
                 } else if cursor.hoisted_foreach && cursor.hoisted_cols.contains(&col.name) {
                     if col.is_tmr {
                         let lhs_read = emit_hoisted_col_read(col, &cursor.slot_var);
-                        let combined = apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty);
+                        let combined = apply_assign_op_for_stmt(
+                            stmt_id, op, &lhs_read, &rhs_c, value, &dest_ty, ctx,
+                        );
                         emit_hoisted_col_tmr_write(col, &cursor.slot_var, &combined, indent, out);
                     } else if matches!(op, AssignOp::Assign) {
                         if cursor.stream_write_cols.contains(&col.name) {
@@ -7508,7 +7609,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         }
                     } else {
                         let lhs_read = format!("col_{}[{}]", col.name, cursor.slot_var);
-                        let combined = apply_assign_op(op, &lhs_read, &rhs_c, &dest_ty);
+                        let combined = apply_assign_op_for_stmt(
+                            stmt_id, op, &lhs_read, &rhs_c, value, &dest_ty, ctx,
+                        );
                         let _ = writeln!(
                             out,
                             "{}col_{}[{}] = {};",
@@ -7523,7 +7626,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                             "dk_{}_get_{}({}, {})",
                             cursor.plane.name, col.name, cursor.region_ptr_expr, cursor.slot_var
                         );
-                        apply_assign_op(op, &cur_val, &rhs_c, &dest_ty)
+                        apply_assign_op_for_stmt(
+                            stmt_id, op, &cur_val, &rhs_c, value, &dest_ty, ctx,
+                        )
                     };
                     let _ = writeln!(
                         out,
@@ -7551,7 +7656,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                         if matches!(op, AssignOp::Assign) {
                             let slot_expr = format!("dk_id_slot_monotonic({})", id_c);
                             emit_stack_array_col_write(
-                                &sa_prefix, col, &slot_expr, op, &rhs_c, &dest_ty, indent, out,
+                                stmt_id, &sa_prefix, col, &slot_expr, op, &rhs_c, value, &dest_ty,
+                                ctx, indent, out,
                             );
                         } else {
                             let idx_tmp = ctx.next_tmp("idx");
@@ -7561,7 +7667,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                                 indent, idx_tmp, id_c
                             );
                             emit_stack_array_col_write(
-                                &sa_prefix, col, &idx_tmp, op, &rhs_c, &dest_ty, indent, out,
+                                stmt_id, &sa_prefix, col, &idx_tmp, op, &rhs_c, value, &dest_ty,
+                                ctx, indent, out,
                             );
                         }
                         return;
@@ -7588,7 +7695,9 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                             "dk_{}_get_{}({}, {})",
                             plane.name, col.name, region_ptr_expr, idx_tmp
                         );
-                        let combined = apply_assign_op(op, &cur_val, &rhs_c, &dest_ty);
+                        let combined = apply_assign_op_for_stmt(
+                            stmt_id, op, &cur_val, &rhs_c, value, &dest_ty, ctx,
+                        );
                         let _ = writeln!(
                             out,
                             "{}dk_{}_set_{}({}, {}, {});",
@@ -7600,7 +7709,16 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
             }
 
             // Span element assignment: `span[i] = val` / `span[i] += val`
-            if try_emit_span_index_assign(target, op, value, assign_expected, ctx, indent, out) {
+            if try_emit_span_index_assign(
+                stmt_id,
+                target,
+                op,
+                value,
+                assign_expected,
+                ctx,
+                indent,
+                out,
+            ) {
                 return;
             }
 
@@ -7686,7 +7804,8 @@ fn emit_stmt(stmt_id: StmtId, ctx: &mut FnGenCtx<'_>, indent: &str, out: &mut St
                 } else {
                     rhs_c
                 };
-                let combined = apply_assign_op(op, &lhs_c, &rhs_adj, &target_ty);
+                let combined =
+                    apply_assign_op_for_stmt(stmt_id, op, &lhs_c, &rhs_adj, value, &target_ty, ctx);
                 let _ = writeln!(out, "{}{} = {};", indent, lhs_c, combined);
             }
         }
@@ -11923,12 +12042,15 @@ fn emit_stack_array_col_read(sa_prefix: &str, col: &DirColumn, idx_expr: &str) -
 
 #[allow(clippy::too_many_arguments)]
 fn emit_stack_array_col_write(
+    stmt_id: StmtId,
     sa_prefix: &str,
     col: &DirColumn,
     idx_expr: &str,
     op: AssignOp,
     rhs_c: &str,
+    rhs_expr: ExprId,
     dest_ty: &str,
+    ctx: &FnGenCtx<'_>,
     indent: &str,
     out: &mut String,
 ) {
@@ -11937,7 +12059,7 @@ fn emit_stack_array_col_write(
             rhs_c.to_string()
         } else {
             let cur_val = emit_stack_array_col_read(sa_prefix, col, idx_expr);
-            apply_assign_op(op, &cur_val, rhs_c, dest_ty)
+            apply_assign_op_for_stmt(stmt_id, op, &cur_val, rhs_c, rhs_expr, dest_ty, ctx)
         };
         if col.ty.name == "f32" {
             let _ = writeln!(
@@ -11966,7 +12088,8 @@ fn emit_stack_array_col_write(
         );
     } else {
         let cur_val = format!("{}col_{}[{}]", sa_prefix, col.name, idx_expr);
-        let combined = apply_assign_op(op, &cur_val, rhs_c, dest_ty);
+        let combined =
+            apply_assign_op_for_stmt(stmt_id, op, &cur_val, rhs_c, rhs_expr, dest_ty, ctx);
         let _ = writeln!(
             out,
             "{}{}col_{}[{}] = {};",
@@ -12348,10 +12471,16 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
         Expr::BitIndex { base, bit } => {
             let base_c_ty = infer_expr_c_type(*base, ctx);
             if let Some((is_ro, tag)) = parse_span_c_type(&base_c_ty) {
-                let helper = if is_ro {
-                    "dk_rospan_get"
-                } else {
-                    "dk_span_get"
+                let proven = proven_emit::active_has_expr_trap(
+                    expr_id,
+                    expr_span_pair(expr_id, ctx),
+                    ProvenTrapKind::SliceBounds,
+                );
+                let helper = match (is_ro, proven) {
+                    (true, true) => "dk_rospan_get_unchecked",
+                    (true, false) => "dk_rospan_get",
+                    (false, true) => "dk_span_get_unchecked",
+                    (false, false) => "dk_span_get",
                 };
                 return format!(
                     "{}_{}({}, (uint32_t)({}))",
@@ -12364,20 +12493,42 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             let (_, bits) = bit_op_unsigned_c_type_and_width(*base, ctx);
             let b = emit_expr(*base, ctx);
             let idx = emit_expr(*bit, ctx);
-            format!(
-                "dk_bit_index_u((uint64_t)({}), (uint64_t)({}), {}u)",
-                b, idx, bits
-            )
+            if proven_emit::active_has_expr_trap(
+                expr_id,
+                expr_span_pair(expr_id, ctx),
+                ProvenTrapKind::BitBounds,
+            ) {
+                format!(
+                    "dk_bit_index_unchecked_u((uint64_t)({}), (uint64_t)({}))",
+                    b, idx
+                )
+            } else {
+                format!(
+                    "dk_bit_index_u((uint64_t)({}), (uint64_t)({}), {}u)",
+                    b, idx, bits
+                )
+            }
         }
         Expr::BitSlice { base, hi, lo } => {
             let (c_ty, bits) = bit_op_unsigned_c_type_and_width(*base, ctx);
             let b = emit_expr(*base, ctx);
             let hi_c = emit_expr(*hi, ctx);
             let lo_c = emit_expr(*lo, ctx);
-            format!(
-                "(({})dk_bit_slice_u((uint64_t)({}), (uint64_t)({}), (uint64_t)({}), {}u))",
-                c_ty, b, hi_c, lo_c, bits
-            )
+            if proven_emit::active_has_expr_trap(
+                expr_id,
+                expr_span_pair(expr_id, ctx),
+                ProvenTrapKind::BitBounds,
+            ) {
+                format!(
+                    "(({})dk_bit_slice_unchecked_u((uint64_t)({}), (uint64_t)({}), (uint64_t)({})))",
+                    c_ty, b, hi_c, lo_c
+                )
+            } else {
+                format!(
+                    "(({})dk_bit_slice_u((uint64_t)({}), (uint64_t)({}), (uint64_t)({}), {}u))",
+                    c_ty, b, hi_c, lo_c, bits
+                )
+            }
         }
         Expr::Grouped(inner) => format!("({})", emit_expr(*inner, ctx)),
         Expr::Ref(inner) => emit_expr(*inner, ctx),
@@ -12401,7 +12552,7 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
             arena.text.resolve(*target),
             ctx,
         ),
-        Expr::Unary { op, rhs } => emit_unary_expr(*op, *rhs, ctx),
+        Expr::Unary { op, rhs } => emit_unary_expr(expr_id, *op, *rhs, ctx),
         Expr::Binary { op, lhs, rhs } => emit_binary_expr(expr_id, *op, *lhs, *rhs, ctx),
         Expr::Call { callee, args } => {
             if let Some(ch_c) = par_reduce_chan_emit::try_emit_channel_call(*callee, args, ctx) {
@@ -12422,10 +12573,16 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                 let recv_c_ty = infer_expr_c_type(*base, ctx);
                 if let Some((is_ro, tag)) = parse_span_c_type(&recv_c_ty) {
                     if method == "Slice" && args.len() == 2 {
-                        let helper = if is_ro {
-                            "dk_rospan_slice"
-                        } else {
-                            "dk_span_slice"
+                        let proven = proven_emit::active_has_expr_trap(
+                            expr_id,
+                            expr_span_pair(expr_id, ctx),
+                            ProvenTrapKind::SliceBounds,
+                        );
+                        let helper = match (is_ro, proven) {
+                            (true, true) => "dk_rospan_slice_unchecked",
+                            (true, false) => "dk_rospan_slice",
+                            (false, true) => "dk_span_slice_unchecked",
+                            (false, false) => "dk_span_slice",
                         };
                         return format!(
                             "{}_{}({}, (uint32_t)({}), (uint32_t)({}))",
@@ -12645,15 +12802,30 @@ fn emit_expr(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
                             "SliceBytes" if args.len() == 2 => {
                                 let off_c = emit_expr(args[0], ctx);
                                 let len_c = emit_expr(args[1], ctx);
+                                let proven = proven_emit::active_has_expr_trap(
+                                    expr_id,
+                                    expr_span_pair(expr_id, ctx),
+                                    ProvenTrapKind::SliceBounds,
+                                );
                                 if ctx.const_arenas.contains(base_name) {
+                                    let helper = if proven {
+                                        "dk_rospan_slice_unchecked_uint8_t"
+                                    } else {
+                                        "dk_rospan_slice_uint8_t"
+                                    };
                                     return format!(
-                                        "dk_rospan_slice_uint8_t((DkROSpan_uint8_t){{ (const uint8_t *)(({})->data), (uint32_t)(({})->used) }}, (uint32_t)({}), (uint32_t)({}))",
-                                        ptr_expr, ptr_expr, off_c, len_c
+                                        "{}((DkROSpan_uint8_t){{ (const uint8_t *)(({})->data), (uint32_t)(({})->used) }}, (uint32_t)({}), (uint32_t)({}))",
+                                        helper, ptr_expr, ptr_expr, off_c, len_c
                                     );
                                 }
+                                let helper = if proven {
+                                    "dk_span_slice_unchecked_uint8_t"
+                                } else {
+                                    "dk_span_slice_uint8_t"
+                                };
                                 return format!(
-                                    "dk_span_slice_uint8_t((DkSpan_uint8_t){{ (uint8_t *)(({})->data), (uint32_t)(({})->used) }}, (uint32_t)({}), (uint32_t)({}))",
-                                    ptr_expr, ptr_expr, off_c, len_c
+                                    "{}((DkSpan_uint8_t){{ (uint8_t *)(({})->data), (uint32_t)(({})->used) }}, (uint32_t)({}), (uint32_t)({}))",
+                                    helper, ptr_expr, ptr_expr, off_c, len_c
                                 );
                             }
                             _ => {}
@@ -13387,8 +13559,18 @@ fn emit_float_lit_expr(expr_id: ExprId, raw: &str, ctx: &FnGenCtx<'_>) -> String
     }
 }
 
+fn expr_span_pair(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> Option<(u32, u32)> {
+    let sp = ctx.module.arena.expr_span(expr_id);
+    Some((sp.start, sp.end))
+}
+
+fn stmt_span_pair(stmt_id: StmtId, ctx: &FnGenCtx<'_>) -> Option<(u32, u32)> {
+    let sp = ctx.module.arena.stmt_span(stmt_id);
+    Some((sp.start, sp.end))
+}
+
 #[inline(never)]
-fn emit_unary_expr(op: UnaryOp, rhs: ExprId, ctx: &FnGenCtx<'_>) -> String {
+fn emit_unary_expr(expr_id: ExprId, op: UnaryOp, rhs: ExprId, ctx: &FnGenCtx<'_>) -> String {
     let r = emit_expr(rhs, ctx);
     match op {
         UnaryOp::Neg => {
@@ -13398,7 +13580,16 @@ fn emit_unary_expr(op: UnaryOp, rhs: ExprId, ctx: &FnGenCtx<'_>) -> String {
             } else if ctx.is_auto_f64x2() && rty == "double" {
                 format!("dk_f64x2_neg(dk_f64x2_from_f64({}))", r)
             } else if let Some(ArithKind::Signed { bits }) = c_type_arith_kind(&rty) {
-                format!("(({})dk_neg_trap_i((int64_t)({}), {}u))", rty, r, bits)
+                let helper = if proven_emit::active_has_expr_trap(
+                    expr_id,
+                    expr_span_pair(expr_id, ctx),
+                    ProvenTrapKind::ArithOverflow,
+                ) {
+                    "dk_unchecked_neg_i"
+                } else {
+                    "dk_neg_trap_i"
+                };
+                format!("(({}){}((int64_t)({}), {}u))", rty, helper, r, bits)
             } else {
                 format!("(-({}))", r)
             }
@@ -13707,6 +13898,57 @@ fn insert_coalesce_temps(out: &mut String, pos: usize, ctx: &FnGenCtx<'_>) {
     out.insert_str(pos, &declarations);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_int_arith_for_expr(
+    expr_id: ExprId,
+    op: BinaryOp,
+    rhs_expr: ExprId,
+    l: &str,
+    r: &str,
+    kind: ArithKind,
+    ctx: &FnGenCtx<'_>,
+) -> String {
+    let (is_unsigned, bits) = match kind {
+        ArithKind::Float => return emit_int_arith(op, l, r, kind),
+        ArithKind::Unsigned { bits } => (true, bits),
+        ArithKind::Signed { bits } => (false, bits),
+    };
+    let sp = expr_span_pair(expr_id, ctx);
+    if proven_emit::can_elide_binop_trap(op, is_unsigned, |k| {
+        proven_emit::active_has_expr_trap(expr_id, sp, k)
+    }) {
+        let cty = arith_kind_c_type(kind);
+        let bits_s = format!("{bits}u");
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            if let Some(plan) = proven_emit::active_div_plan_for_expr(expr_id, sp) {
+                if let Some(reduced) = proven_emit::format_div_strength_plan(
+                    &plan,
+                    op,
+                    is_unsigned,
+                    cty,
+                    l,
+                    &bits_s,
+                    Some(bits),
+                ) {
+                    if matches!(
+                        ctx.module.arena.expr(unwrap_grouped_expr(rhs_expr, ctx)),
+                        Expr::IntLit(_)
+                    ) {
+                        return reduced;
+                    }
+                    return format!("((void)({r}), {reduced})");
+                }
+            }
+        }
+        if let Some(unchecked) =
+            proven_emit::format_unchecked_int_binop(op, is_unsigned, cty, l, r, &bits_s)
+        {
+            return unchecked;
+        }
+    }
+    emit_int_arith(op, l, r, kind)
+}
+
 #[inline(never)]
 fn emit_binary_expr(
     expr_id: ExprId,
@@ -13715,6 +13957,26 @@ fn emit_binary_expr(
     rhs: ExprId,
     ctx: &FnGenCtx<'_>,
 ) -> String {
+    if let Some(rewrite) = proven_emit::active_superopt_for_expr(expr_id) {
+        let (rw_lhs, rw_rhs) = proven_emit::superopt_operands(&rewrite);
+        if !binary_uses_f64x2_arith(rw_lhs, rw_rhs, ctx) {
+            let kind = combine_arith(rw_lhs, rw_rhs, ctx);
+            if let ArithKind::Unsigned { bits } | ArithKind::Signed { bits } = kind {
+                let is_unsigned = matches!(kind, ArithKind::Unsigned { .. });
+                let al = emit_expr(rw_lhs, ctx);
+                let ar = emit_expr(rw_rhs, ctx);
+                let bits_s = format!("{bits}u");
+                return proven_emit::format_superopt_rewrite(
+                    &rewrite,
+                    is_unsigned,
+                    arith_kind_c_type(kind),
+                    &al,
+                    &ar,
+                    &bits_s,
+                );
+            }
+        }
+    }
     let l = emit_expr(lhs, ctx);
     let r = emit_expr(rhs, ctx);
     match op {
@@ -13748,7 +14010,7 @@ fn emit_binary_expr(
                 let r2 = coerce_c_to_f64x2(&r, &infer_expr_c_type(rhs, ctx));
                 emit_f64x2_arith(op, &l2, &r2)
             } else {
-                emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx))
+                emit_int_arith_for_expr(expr_id, op, rhs, &l, &r, combine_arith(lhs, rhs, ctx), ctx)
             }
         }
         BinaryOp::Shl | BinaryOp::Shr => emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx)),
