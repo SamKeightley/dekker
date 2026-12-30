@@ -6138,4 +6138,314 @@ pub void C23pEmitPipelineBody(
     if (pipeDeclSlot == u32.MaxValue) {
         return;
     }
+    if (!decls.TryGetAt(pipeDeclSlot, out var pd)) {
+        return;
+    }
+    if (pd.Tag != DeclsTag.PipelineDecl) {
+        return;
+    }
+
+    u32 singleDet = 0;
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            singleDet = o.SingleThreadDet;
+        }
+    }
+
+    // Silence -Wunused-parameter on any pipeline param used only via cascade/overlay
+    u32 curP = pd.ParamFirst;
+    u32 pGuard = 0;
+    while (curP != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        C23hPushStr(outBuf, "    (void)");
+        C23hPushStr(outBuf, text.Get(p.Name));
+        C23hEmitLn(outBuf, ";");
+        curP = p.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
+    // 1. Collect pipeline steps & Kahn wave indices
+    using var pipeSteps = C23pPipeSteps.Init();
+    u32 maxWave = 0;
+    u32 stepIdx = 0;
+    u32 curS = pd.BodyFirst;
+    while (curS != u32.MaxValue && stepIdx < 256) {
+        if (!stmts.TryGetAt(curS, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) == 0 && s.Tag != StmtsTag.GhostBlock) {
+            u32 wIdx = C23pLookupWaveForStep(waves, pipeDeclSlot, stepIdx);
+            if (wIdx == u32.MaxValue) {
+                wIdx = stepIdx;
+            }
+            if (wIdx > maxWave) {
+                maxWave = wIdx;
+            }
+            u32 calleeDecl = u32.MaxValue;
+            u32 trampK = 0;
+            TextId monoReg = 0;
+            u32 isStream = 0;
+            if (s.Tag == StmtsTag.ExprStmt && s.ExprSlot != u32.MaxValue) {
+                if (exprs.TryGetAt(s.ExprSlot, out var e)) {
+                    if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+                        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                            if (ce.Tag == ExprsTag.Ident) {
+                                calleeDecl = C23pFindFnDeclBySym(decls, ce.Sym);
+                                trampK = C23pClassifyCalleeTrampoline(
+                                    decls,
+                                    params,
+                                    calleeDecl,
+                                    e.ArgCount,
+                                    text,
+                                );
+
+                                monoReg = C23pResolveStepMonoRegion(
+                                    decls,
+                                    params,
+                                    args,
+                                    exprs,
+                                    pd.ParamFirst,
+                                    calleeDecl,
+                                    e.ArgFirst,
+                                );
+
+                                if (
+                                    calleeDecl != u32.MaxValue
+                                    && C23hHasRegionAttr(attrs, text, calleeDecl, "StreamWrite")
+                                ) {
+                                    isStream = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (pipeSteps.LiveCount < 256) {
+                var psId = pipeSteps.Spawn();
+                if (pipeSteps.TryGet(psId, out var ps)) {
+                    ps.StmtSlot = curS;
+                    ps.StepIdx = stepIdx;
+                    ps.WaveIdx = wIdx;
+                    ps.CalleeDeclSlot = calleeDecl;
+                    ps.TrampKind = trampK;
+                    ps.MonoRegName = monoReg;
+                    ps.IsStreamWrite = isStream;
+                }
+            }
+            stepIdx = AddU32(stepIdx, 1);
+        }
+        curS = s.NextStmt;
+    }
+
+    if (pipeSteps.LiveCount == 0) {
+        return;
+    }
+
+    // 2. Plan [CascadeFrom] auto-sweeps & M8 [Scratch] physical page overlays
+    using var cascades = C23pCascadePairs.Init();
+    C23pCollectPipeCascades(decls, params, members, attrs, pd.ParamFirst, cascades, text);
+
+    using var scratchCols = C23pScratchCols.Init();
+    u32 overlayGroups = C23pPlanPipeScratchOverlays(
+        decls,
+        params,
+        members,
+        args,
+        stmts,
+        exprs,
+        attrs,
+        pipeSteps,
+        pd.ParamFirst,
+        scratchCols,
+        text,
+    );
+
+    C23pEmitPipeOverlayPrelude(scratchCols, overlayGroups, text, outBuf);
+
+    // 3. Emit each Kahn topological wave in strict ascending order `0..=maxWave`
+    u32 w = 0;
+    while (w <= maxWave && w < 256) {
+        u32 waveCount = 0;
+        bool allHaveTramp = true;
+        bool waveHasStream = false;
+        bool waveMutatesLayout = false;
+        u32 si = 0;
+        while (si < pipeSteps.LiveCount) {
+            if (pipeSteps.TryGetAt(si, out var ps0)) {
+                if (ps0.WaveIdx == w) {
+                    waveCount = AddU32(waveCount, 1);
+                    if (ps0.TrampKind == 0) {
+                        allHaveTramp = false;
+                    }
+                    if (ps0.IsStreamWrite == 1) {
+                        waveHasStream = true;
+                    }
+                    if (C23pFnMutatesLayout(
+                        decls,
+                        stmts,
+                        exprs,
+                        fnEffects,
+                        ps0.CalleeDeclSlot,
+                        text,
+                    )) {
+                        waveMutatesLayout = true;
+                    }
+                }
+            }
+            si = AddU32(si, 1);
+        }
+
+        if (waveCount > 0) {
+            C23pEmitPipeOverlayWaveEdge(scratchCols, overlayGroups, w, true, text, outBuf);
+
+            C23hPushStr(outBuf, "    /* Wave ");
+            C23hPushU64(outBuf, w.ProvenTo<u64>());
+            C23hEmitLn(outBuf, " (Kahn-verified lock-free) */");
+
+            if (waveCount == 1 || singleDet == 1 || !allHaveTramp) {
+                si = 0;
+                while (si < pipeSteps.LiveCount) {
+                    if (pipeSteps.TryGetAt(si, out var ps1)) {
+                        if (ps1.WaveIdx == w) {
+                            C23pEmitPipeStepSeqCall(
+                                decls,
+                                args,
+                                stmts,
+                                exprs,
+                                typeNodes,
+                                ps1.StmtSlot,
+                                ps1.CalleeDeclSlot,
+                                ps1.MonoRegName,
+                                1,
+                                text,
+                                outBuf,
+                            );
+                        }
+                    }
+
+                    si = AddU32(si, 1);
+                }
+            } else {
+                C23hEmitLn(
+                    outBuf,
+                    "#if defined(DK_SINGLE_THREAD_DETERMINISTIC) && DK_SINGLE_THREAD_DETERMINISTIC",
+                );
+
+                si = 0;
+                while (si < pipeSteps.LiveCount) {
+                    if (pipeSteps.TryGetAt(si, out var psSeq)) {
+                        if (psSeq.WaveIdx == w) {
+                            C23pEmitPipeStepSeqCall(
+                                decls,
+                                args,
+                                stmts,
+                                exprs,
+                                typeNodes,
+                                psSeq.StmtSlot,
+                                psSeq.CalleeDeclSlot,
+                                psSeq.MonoRegName,
+                                1,
+                                text,
+                                outBuf,
+                            );
+                        }
+                    }
+
+                    si = AddU32(si, 1);
+                }
+                C23hEmitLn(outBuf, "#else");
+                C23hEmitLn(outBuf, "    {");
+                u32 jIdx = 0;
+                si = 0;
+                while (si < pipeSteps.LiveCount) {
+                    if (pipeSteps.TryGetAt(si, out var psPar)) {
+                        if (psPar.WaveIdx == w) {
+                            C23pEmitPipeStepTrampInit(
+                                decls,
+                                args,
+                                stmts,
+                                exprs,
+                                typeNodes,
+                                psPar.StmtSlot,
+                                psPar.CalleeDeclSlot,
+                                psPar.MonoRegName,
+                                psPar.TrampKind,
+                                w,
+                                jIdx,
+                                text,
+                                outBuf,
+                            );
+
+                            jIdx = AddU32(jIdx, 1);
+                        }
+                    }
+                    si = AddU32(si, 1);
+                }
+                C23hPushStr(outBuf, "        DkParJob dk_pw_");
+                C23hPushU64(outBuf, w.ProvenTo<u64>());
+                C23hPushStr(outBuf, "[");
+                C23hPushU64(outBuf, waveCount.ProvenTo<u64>());
+                C23hEmitLn(outBuf, "];");
+                jIdx = 0;
+                si = 0;
+                while (si < pipeSteps.LiveCount) {
+                    if (pipeSteps.TryGetAt(si, out var psJob)) {
+                        if (psJob.WaveIdx == w) {
+                            C23hPushStr(outBuf, "        dk_pw_");
+                            C23hPushU64(outBuf, w.ProvenTo<u64>());
+                            C23hPushStr(outBuf, "[");
+                            C23hPushU64(outBuf, jIdx.ProvenTo<u64>());
+                            C23hPushStr(outBuf, "].fn = ");
+                            C23hPushStr(outBuf, C23pTrampFnName(psJob.TrampKind));
+                            C23hPushStr(outBuf, "; dk_pw_");
+                            C23hPushU64(outBuf, w.ProvenTo<u64>());
+                            C23hPushStr(outBuf, "[");
+                            C23hPushU64(outBuf, jIdx.ProvenTo<u64>());
+                            C23hPushStr(outBuf, "].arg = &dk_pa_");
+                            C23hPushU64(outBuf, w.ProvenTo<u64>());
+                            C23hPushStr(outBuf, "_");
+                            C23hPushU64(outBuf, jIdx.ProvenTo<u64>());
+                            C23hEmitLn(outBuf, ";");
+                            jIdx = AddU32(jIdx, 1);
+                        }
+                    }
+                    si = AddU32(si, 1);
+                }
+                C23hPushStr(outBuf, "        dk_par_dispatch(dk_pw_");
+                C23hPushU64(outBuf, w.ProvenTo<u64>());
+                C23hPushStr(outBuf, ", ");
+                C23hPushU64(outBuf, waveCount.ProvenTo<u64>());
+                C23hEmitLn(outBuf, "u);");
+                C23hEmitLn(outBuf, "    }");
+                C23hEmitLn(outBuf, "#endif");
+            }
+
+            if (waveHasStream) {
+                C23hEmitLn(outBuf, "    dk_stream_fence();");
+            }
+
+            if (waveMutatesLayout && cascades.LiveCount > 0) {
+                u32 ci = 0;
+                while (ci < cascades.LiveCount) {
+                    if (cascades.TryGetAt(ci, out var pair)) {
+                        C23hPushStr(outBuf, "    (void)dk_region_cascade_sweep(DK_REG_PTR(");
+                        C23hPushStr(outBuf, text.Get(pair.ChildParam));
+                        C23hPushStr(outBuf, "), (uint32_t)");
+                        C23hPushU64(outBuf, pair.FkPhysColIdx.ProvenTo<u64>());
+                        C23hPushStr(outBuf, "u, DK_REG_CPTR(");
+                        C23hPushStr(outBuf, text.Get(pair.ParentParam));
+                        C23hEmitLn(outBuf, "));");
+                    }
+                    ci = AddU32(ci, 1);
+                }
+            }
+
+            C23pEmitPipeOverlayWaveEdge(scratchCols, overlayGroups, w, false, text, outBuf);
+        }
+        w = AddU32(w, 1);
+    }
+
+    C23pEmitPipeOverlayEpilogue(scratchCols, overlayGroups, text, outBuf);
 }
