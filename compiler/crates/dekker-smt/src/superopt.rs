@@ -1874,3 +1874,374 @@ fn collect_direct_callees_stmts(stmts: &[StmtId], arena: &AstArena, out: &mut BT
         }
     }
 }
+
+fn collect_direct_callees_expr(eid: ExprId, arena: &AstArena, out: &mut BTreeSet<String>) {
+    match arena.expr(eid) {
+        Expr::Call { callee, args } => {
+            if let Expr::Ident(sym) = arena.expr(*callee) {
+                out.insert(arena.text.resolve(*sym).to_string());
+            } else {
+                collect_direct_callees_expr(*callee, arena, out);
+            }
+            for &a in args {
+                collect_direct_callees_expr(a, arena, out);
+            }
+        }
+        Expr::Grouped(e)
+        | Expr::Unary { rhs: e, .. }
+        | Expr::Field { base: e, .. }
+        | Expr::OptionalField { base: e, .. }
+        | Expr::NumericConversion { receiver: e, .. }
+        | Expr::Try(e)
+        | Expr::Ref(e)
+        | Expr::Move(e)
+        | Expr::IsPattern { scrutinee: e, .. }
+        | Expr::OkVal(Some(e))
+        | Expr::ErrVal(e) => collect_direct_callees_expr(*e, arena, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_direct_callees_expr(*lhs, arena, out);
+            collect_direct_callees_expr(*rhs, arena, out);
+        }
+        Expr::BitIndex { base, bit } => {
+            collect_direct_callees_expr(*base, arena, out);
+            collect_direct_callees_expr(*bit, arena, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_direct_callees_expr(*base, arena, out);
+            collect_direct_callees_expr(*hi, arena, out);
+            collect_direct_callees_expr(*lo, arena, out);
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, fe) in fields {
+                collect_direct_callees_expr(fe, arena, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_direct_callees_expr(*scrutinee, arena, out);
+            for arm in arms {
+                if let SwitchPattern::Expr(pe) = arm.pattern {
+                    collect_direct_callees_expr(pe, arena, out);
+                }
+                collect_direct_callees_expr(arm.value, arena, out);
+            }
+        }
+        Expr::Query { source, stages } => {
+            collect_direct_callees_expr(*source, arena, out);
+            for st in stages {
+                if let Some(r) = st.rhs_region {
+                    collect_direct_callees_expr(r, arena, out);
+                }
+                collect_direct_callees_expr(st.lambda_body, arena, out);
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => collect_direct_callees_expr(*e, arena, out),
+            LambdaBody::Block(stmts) => collect_direct_callees_stmts(stmts, arena, out),
+        },
+        Expr::InterpStr(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    collect_direct_callees_expr(*e, arena, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_equiv_signatures_and_effects(
+    ref_fn: &FnDecl,
+    opt_fn: &FnDecl,
+    module: &Module,
+    dir: &DirModule,
+) -> Result<(), String> {
+    if ref_fn.params.len() != opt_fn.params.len() {
+        return Err(format!(
+            "parameter arity mismatch: `{}` has {} parameter(s), `{}` has {}",
+            ref_fn.name,
+            ref_fn.params.len(),
+            opt_fn.name,
+            opt_fn.params.len()
+        ));
+    }
+    for (idx, (rp, op)) in ref_fn.params.iter().zip(&opt_fn.params).enumerate() {
+        if !types_match_for_equiv(&rp.ty, &op.ty, dir) {
+            return Err(format!(
+                "parameter #{idx} type mismatch: `{}` has `{}`, `{}` has `{}`",
+                ref_fn.name,
+                rp.ty.format_dekker(),
+                opt_fn.name,
+                op.ty.format_dekker()
+            ));
+        }
+        let norm_mode = |m: ParamMode| match m {
+            ParamMode::Default | ParamMode::In => ParamMode::In,
+            other => other,
+        };
+        if norm_mode(rp.mode) != norm_mode(op.mode) {
+            return Err(format!(
+                "parameter #{idx} mode mismatch between `{}` and `{}`",
+                ref_fn.name, opt_fn.name
+            ));
+        }
+    }
+    if !types_match_for_equiv(&ref_fn.ret_ty, &opt_fn.ret_ty, dir) {
+        return Err(format!(
+            "return type mismatch: `{}` returns `{}`, `{}` returns `{}`",
+            ref_fn.name,
+            ref_fn.ret_ty.format_dekker(),
+            opt_fn.name,
+            opt_fn.ret_ty.format_dekker()
+        ));
+    }
+    if fn_has_ambient_caps(ref_fn, module, dir) || fn_has_ambient_caps(opt_fn, module, dir) {
+        return Err(format!(
+            "equivalence verification requires zero ambient capabilities for `{}` and `{}`",
+            ref_fn.name, opt_fn.name
+        ));
+    }
+    if fn_has_recursion(&ref_fn.name, module) || fn_has_recursion(&opt_fn.name, module) {
+        return Err(format!(
+            "recursive functions are not permitted in `verify equivalence({}, {})`",
+            ref_fn.name, opt_fn.name
+        ));
+    }
+
+    // Region effect compatibility: S+ == 0, S- == 0, identical written columns.
+    let mut ref_writes: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut opt_writes: BTreeSet<(String, String)> = BTreeSet::new();
+    if let Some(&r_idx) = dir.fn_index.get(&ref_fn.name) {
+        for eff in &dir.functions[r_idx].inferred_effects {
+            if eff.access.is_structural() {
+                return Err(format!(
+                    "reference function `{}` performs structural mutation (`Spawn`/`Destroy`) on `{}`",
+                    ref_fn.name, eff.region
+                ));
+            }
+            if eff.access == ColumnAccess::Write {
+                ref_writes.insert((eff.region.clone(), eff.column.clone()));
+            }
+        }
+    }
+    if let Some(&o_idx) = dir.fn_index.get(&opt_fn.name) {
+        for eff in &dir.functions[o_idx].inferred_effects {
+            if eff.access.is_structural() {
+                return Err(format!(
+                    "optimized function `{}` performs structural mutation (`Spawn`/`Destroy`) on `{}`",
+                    opt_fn.name, eff.region
+                ));
+            }
+            if eff.access == ColumnAccess::Write {
+                opt_writes.insert((eff.region.clone(), eff.column.clone()));
+            }
+        }
+    }
+    if ref_writes != opt_writes {
+        return Err(format!(
+            "region write-effect mismatch: `{}` writes {:?}, `{}` writes {:?}",
+            ref_fn.name, ref_writes, opt_fn.name, opt_writes
+        ));
+    }
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------
+// Symbolic Bit-Precise `QF_BV` Execution Engine
+// ----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EquivTy {
+    Int { signed: bool, bits: u32 },
+    Bool,
+    Unit,
+    Region(String),
+    Id(String),
+}
+
+impl EquivTy {
+    fn from_type_ref(ty: &TypeRef, dir: &DirModule) -> Option<Self> {
+        let base = unwrap_alias_type_ref(ty, &dir.type_aliases);
+        if base.optional || base.error_ty.is_some() {
+            return None;
+        }
+        if let Some((signed, bits)) = parse_int_type_name(&base.name) {
+            return Some(Self::Int {
+                signed,
+                bits: u32::from(bits),
+            });
+        }
+        match base.name.as_str() {
+            "bool" => Some(Self::Bool),
+            "void" | "unit" => Some(Self::Unit),
+            "Id" | "ProvenId" => {
+                let reg = base.unit.as_deref()?.trim().to_string();
+                Some(Self::Id(reg))
+            }
+            other if dir.region_index.contains_key(other) => Some(Self::Region(other.to_string())),
+            _ => None,
+        }
+    }
+
+    fn smt_sort(&self) -> Option<String> {
+        match self {
+            Self::Int { bits, .. } => Some(format!("(_ BitVec {bits})")),
+            Self::Bool => Some("Bool".to_string()),
+            Self::Id(_) => Some("(_ BitVec 32)".to_string()),
+            Self::Unit | Self::Region(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SymVal {
+    Bv {
+        smt: String,
+        signed: bool,
+        bits: u32,
+        const_val: Option<i128>,
+    },
+    IntLit(i128),
+    Bool {
+        smt: String,
+        const_val: Option<bool>,
+    },
+    Unit,
+    Region(usize),
+    Id {
+        smt: String,
+        region: String,
+    },
+}
+
+impl SymVal {
+    fn bv_const(val: i128, signed: bool, bits: u32) -> Self {
+        let norm = trunc_int(val, signed, bits);
+        Self::Bv {
+            smt: bv_const(norm, bits),
+            signed,
+            bits,
+            const_val: Some(norm),
+        }
+    }
+
+    fn bool_const(b: bool) -> Self {
+        Self::Bool {
+            smt: if b { "true" } else { "false" }.to_string(),
+            const_val: Some(b),
+        }
+    }
+
+    fn equiv_ty(&self) -> Option<EquivTy> {
+        match self {
+            Self::Bv { signed, bits, .. } => Some(EquivTy::Int {
+                signed: *signed,
+                bits: *bits,
+            }),
+            Self::Bool { .. } => Some(EquivTy::Bool),
+            Self::Unit => Some(EquivTy::Unit),
+            Self::Id { region, .. } => Some(EquivTy::Id(region.clone())),
+            Self::IntLit(_) | Self::Region(_) => None,
+        }
+    }
+
+    fn smt_expr(&self) -> Option<&str> {
+        match self {
+            Self::Bv { smt, .. } | Self::Bool { smt, .. } | Self::Id { smt, .. } => {
+                Some(smt.as_str())
+            }
+            Self::IntLit(_) | Self::Unit | Self::Region(_) => None,
+        }
+    }
+}
+
+enum EquivEncodeErr {
+    Todo(String),
+    Unsupported(String),
+    Failed(String),
+}
+
+type ColValMap = BTreeMap<(usize, String), SymVal>;
+
+struct EvalFnResult {
+    ret_val: Option<SymVal>,
+    final_cols: ColValMap,
+    final_out_params: BTreeMap<usize, SymVal>,
+    trapped: String,
+    trapped_const: Option<bool>,
+}
+
+fn default_sym_val(ty: &EquivTy) -> Result<SymVal, EquivEncodeErr> {
+    match ty {
+        EquivTy::Int { signed, bits } => Ok(SymVal::bv_const(0, *signed, *bits)),
+        EquivTy::Bool => Ok(SymVal::bool_const(false)),
+        EquivTy::Unit => Ok(SymVal::Unit),
+        EquivTy::Id(reg) => Ok(SymVal::Id {
+            smt: bv_const(0, 32),
+            region: reg.clone(),
+        }),
+        EquivTy::Region(_) => Err(EquivEncodeErr::Unsupported(
+            "cannot synthesize default region value".to_string(),
+        )),
+    }
+}
+
+struct EquivBuilt {
+    smt2: String,
+    input_vars: Vec<(String, String, EquivTy)>, // (display_name, smt_name, ty)
+    ret_ty: EquivTy,
+    written_cols: Vec<(String, String, String, EquivTy)>, // (label, ref_smt, opt_smt, ty)
+    out_params: Vec<(String, String, String, EquivTy)>,   // (label, ref_smt, opt_smt, ty)
+}
+
+#[derive(Clone)]
+struct SymState {
+    locals: BTreeMap<String, SymVal>,
+    col_vals: BTreeMap<(usize, String), SymVal>,
+    cursors: BTreeMap<String, usize>,
+    returned: String,
+    returned_const: Option<bool>,
+    ret_val: Option<SymVal>,
+    ret_cols: BTreeMap<(usize, String), SymVal>,
+    ret_locals: BTreeMap<String, SymVal>,
+    broken: String,
+    broken_const: Option<bool>,
+    continued: String,
+    continued_const: Option<bool>,
+    trapped: String,
+    trapped_const: Option<bool>,
+}
+
+impl SymState {
+    fn new() -> Self {
+        Self {
+            locals: BTreeMap::new(),
+            col_vals: BTreeMap::new(),
+            cursors: BTreeMap::new(),
+            returned: "false".to_string(),
+            returned_const: Some(false),
+            ret_val: None,
+            ret_cols: BTreeMap::new(),
+            ret_locals: BTreeMap::new(),
+            broken: "false".to_string(),
+            broken_const: Some(false),
+            continued: "false".to_string(),
+            continued_const: Some(false),
+            trapped: "false".to_string(),
+            trapped_const: Some(false),
+        }
+    }
+
+    fn is_definitely_inactive(&self) -> bool {
+        self.returned_const == Some(true)
+            || self.broken_const == Some(true)
+            || self.continued_const == Some(true)
+            || self.trapped_const == Some(true)
+    }
+
+    fn is_definitely_active(&self) -> bool {
+        self.returned_const == Some(false)
+            && self.broken_const == Some(false)
+            && self.continued_const == Some(false)
+            && self.trapped_const == Some(false)
+    }
+}
