@@ -12794,6 +12794,386 @@ void DocRenderRegionColMdRow(
         DocBufPushStr(mdBuf, ", `[Diff]`");
     }
     if ((c.ColFlags & 65536) != 0) {
+        DocBufPushStr(mdBuf, ", `");
+        CastFormatLatticeSpec(aargs, text, latKind, latArgsFirst, false, false, mdBuf);
+        DocBufPushByte(mdBuf, 96);
+    }
+
+    DocBufPushStr(mdBuf, " | `");
+    if ((c.ColFlags & 32768) != 0) {
+        DocBufPushStr(mdBuf, text.Get(c.FromSchema));
+    } else {
+        DocBufPushStr(mdBuf, "direct");
+    }
+    DocBufPushStr(mdBuf, "` |\n");
+}
+
+void DocRenderRegionColHtmlRow(
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocCols cols,
+    in DocColAux colAux,
+    in Text text,
+    u32 colAbsIdx,
+    Arena mainHtmlBuf,
+) {
+    if (!cols.TryGetAt(colAbsIdx, out var c)) {
+        return;
+    }
+    u32 derivedExpr = u32.MaxValue;
+    TextId latKind = 0;
+    u32 latArgsFirst = u32.MaxValue;
+    if (colAux.TryGetAt(colAbsIdx, out var aux)) {
+        derivedExpr = aux.DerivedExpr;
+        latKind = aux.LatKind;
+        latArgsFirst = aux.LatArgsFirst;
+    }
+    using var tyBuf = Arena.Scratch(1.KB);
+    DocFormatColType(types, cols, text, colAbsIdx, tyBuf);
+
+    DocBufPushStr(mainHtmlBuf, "<tr><td><code>");
+    DocAppendHtmlEscStr(mainHtmlBuf, text.Get(c.Name));
+    DocBufPushStr(mainHtmlBuf, "</code></td><td><code>");
+    DocAppendHtmlEscRange(mainHtmlBuf, tyBuf, 0, tyBuf.UsedBytes);
+    DocBufPushStr(mainHtmlBuf, "</code></td><td>");
+
+    if ((c.ColFlags & 8192) != 0 && derivedExpr != u32.MaxValue) {
+        using var exprBuf = Arena.Scratch(4.KB);
+        CastFormatExprCanonical(exprs, eaux, meta, text, derivedExpr, exprBuf);
+        DocBufPushStr(
+            mainHtmlBuf,
+            "<span class=\"badge badge-mem\">derived</span> 0-byte virtual <code>= ",
+        );
+
+        DocAppendHtmlEscRange(mainHtmlBuf, exprBuf, 0, exprBuf.UsedBytes);
+        DocBufPushStr(mainHtmlBuf, "</code>");
+    } else if ((c.ColFlags & 4096) != 0) {
+        DocBufPushStr(
+            mainHtmlBuf,
+            "<span class=\"badge badge-sec\">ghost</span> 0-byte verification-only",
+        );
+    } else if ((c.ColFlags & 1) != 0) {
+        DocBufPushStr(mainHtmlBuf, "TMR (3-bank), align ");
+        DocAppendU32Dec(mainHtmlBuf, c.Align);
+    } else {
+        DocBufPushStr(mainHtmlBuf, "SoA, align ");
+        DocAppendU32Dec(mainHtmlBuf, c.Align);
+    }
+
+    if ((c.ColFlags & 16384) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">CascadeFrom(");
+        DocAppendHtmlEscStr(mainHtmlBuf, text.Get(c.CascadeFrom));
+        DocBufPushStr(mainHtmlBuf, ")</span>");
+    }
+    if ((c.ColFlags & 2) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Cold</span>");
+    }
+    if ((c.ColFlags & 4) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">BitPacked</span>");
+    }
+    if ((c.ColFlags & 8) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">PackedBits(");
+        DocAppendU32Dec(mainHtmlBuf, c.PackedBits);
+        DocBufPushStr(mainHtmlBuf, ")</span>");
+    }
+    if ((c.ColFlags & 16) != 0) {
+        if (c.CompressMode == 2) {
+            DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Compressed(FoR)</span>");
+        } else if (c.CompressMode == 3) {
+            DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Compressed(Delta)</span>");
+        } else {
+            DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Compressed</span>");
+        }
+    }
+    if ((c.ColFlags & 32) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">AoSoA(");
+        DocAppendU32Dec(mainHtmlBuf, c.AoSoATile);
+        DocBufPushStr(mainHtmlBuf, ")</span>");
+    }
+    if ((c.ColFlags & 64) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">FuseBits(");
+        DocAppendHtmlEscStr(mainHtmlBuf, text.Get(c.FuseGroup));
+        DocBufPushStr(mainHtmlBuf, ")</span>");
+    }
+    if ((c.ColFlags & 128) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Scratch</span>");
+    }
+    if ((c.ColFlags & 256) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">PinL2</span>");
+    }
+    if ((c.ColFlags & 512) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Tcm</span>");
+    }
+    if ((c.ColFlags & 1024) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">Mpk</span>");
+    }
+    if ((c.ColFlags & 2048) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">Diff</span>");
+    }
+    if ((c.ColFlags & 65536) != 0) {
+        using var latBuf = Arena.Scratch(1.KB);
+        CastFormatLatticeSpec(aargs, text, latKind, latArgsFirst, false, false, latBuf);
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">");
+        DocAppendHtmlEscRange(mainHtmlBuf, latBuf, 0, latBuf.UsedBytes);
+        DocBufPushStr(mainHtmlBuf, "</span>");
+    }
+
+    DocBufPushStr(mainHtmlBuf, "</td><td><code>");
+    if ((c.ColFlags & 32768) != 0) {
+        DocAppendHtmlEscStr(mainHtmlBuf, text.Get(c.FromSchema));
+    } else {
+        DocBufPushStr(mainHtmlBuf, "direct");
+    }
+    DocBufPushStr(mainHtmlBuf, "</code></td></tr>");
+}
+
+u32 DocRenderClassicRegions(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocRegions regs,
+    in DocRegExtra regExtra,
+    in DocCols cols,
+    in DocColAux colAux,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    if (regs.LiveCount == 0) {
+        return itemCount;
+    }
+    DocBufPushStr(mdBuf, "### Regions\n\n");
+    DocBufPushStr(mainHtmlBuf, "  <h3>Regions</h3>\n");
+    DocBufPushStr(sidebarBuf, "  <div class=\"nav-group\">Regions</div><ul>");
+
+    using var anc = Arena.Scratch(1.KB);
+    using var phSfx = Arena.Scratch(512);
+    u32 ri = 0;
+    while (ri < regs.LiveCount) {
+        if (regs.TryGetAt(ri, out var r)) {
+            u32 startOff = DocClassicDeclBindStart(decls, attrs, r.DeclSlot);
+            var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+            var rName = text.Get(r.Name);
+            str kindKw = "region";
+            if ((r.Flags1 & 1) != 0) {
+                kindKw = "variant region";
+            }
+            anc.Reset();
+            DocAppendAnchor(anc, nsSlug, "region", rName);
+            var ancStr = anc.AsStr();
+
+            DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+            DocBufPushStr(sidebarBuf, ancStr);
+            DocBufPushStr(sidebarBuf, "\">");
+            DocAppendHtmlEscStr(sidebarBuf, rName);
+            DocBufPushStr(sidebarBuf, "</a></li>");
+
+            itemCount = DocEmitSearchEntry(
+                searchBuf,
+                itemCount,
+                rName,
+                kindKw,
+                nsStr,
+                ancStr,
+                docTextBuf,
+                docRange,
+            );
+
+            phSfx.Reset();
+            if ((r.Flags1 & 2_147_483_648) != 0) {
+                DocBufPushStr(phSfx, " in ");
+                DocBufPushStr(phSfx, text.Get(r.PhaseDecl));
+                DocBufPushByte(phSfx, 46);
+                DocBufPushStr(phSfx, text.Get(r.PhaseStage));
+            }
+
+            // Markdown
+            DocBufPushStr(mdBuf, "#### `");
+            DocBufPushStr(mdBuf, kindKw);
+            DocBufPushByte(mdBuf, 32);
+            DocBufPushStr(mdBuf, rName);
+            DocBufPushByte(mdBuf, 91);
+            DocAppendU32Dec(mdBuf, r.Capacity);
+            DocBufPushByte(mdBuf, 93);
+            DocBufPushRange(mdBuf, phSfx, 0, phSfx.UsedBytes);
+            DocBufPushStr(mdBuf, "`\n\n");
+
+            DocRenderRegionMdAttrs(regs, cols, text, ri, mdBuf);
+            if (docRange.Len > 0) {
+                DocBufPushRange(
+                    mdBuf,
+                    docTextBuf,
+                    docRange.Off,
+                    AddU32(docRange.Off, docRange.Len),
+                );
+
+                DocBufPushStr(mdBuf, "\n\n");
+            }
+            if ((r.Flags1 & 1) != 0) {
+                DocBufPushStr(mdBuf, "**Variant Cases (`");
+                DocBufPushStr(mdBuf, rName);
+                DocBufPushStr(mdBuf, "Tag`):** `");
+                u32 vcIdx = 0;
+                u32 exi = 0;
+                while (exi < regExtra.LiveCount) {
+                    if (regExtra.TryGetAt(exi, out var exr)) {
+                        if (exr.Kind == 0 && exr.RegIdx == ri) {
+                            if (vcIdx > 0) {
+                                DocBufPushStr(mdBuf, "`, `");
+                            }
+                            DocBufPushStr(mdBuf, text.Get(exr.Name));
+                            vcIdx = AddU32(vcIdx, 1);
+                        }
+                    }
+                    exi = AddU32(exi, 1);
+                }
+                DocBufPushStr(mdBuf, "`\n\n");
+            }
+            DocBufPushStr(mdBuf, "| Column | Type | Backing | Origin |\n|---|---|---|---|\n");
+            u32 ci = 0;
+            while (ci < r.ColCount) {
+                DocRenderRegionColMdRow(
+                    aargs,
+                    types,
+                    meta,
+                    exprs,
+                    eaux,
+                    cols,
+                    colAux,
+                    text,
+                    AddU32(r.ColStart, ci),
+                    mdBuf,
+                );
+
+                ci = AddU32(ci, 1);
+            }
+            DocBufPushByte(mdBuf, 10);
+
+            // HTML
+            DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+            DocBufPushStr(mainHtmlBuf, ancStr);
+            DocBufPushStr(mainHtmlBuf, "\">\n    <div class=\"card-head\"><span class=\"kw\">");
+            DocBufPushStr(mainHtmlBuf, kindKw);
+            DocBufPushStr(mainHtmlBuf, "</span> <code class=\"sym\">");
+            DocAppendHtmlEscStr(mainHtmlBuf, rName);
+            DocBufPushByte(mainHtmlBuf, 91);
+            DocAppendU32Dec(mainHtmlBuf, r.Capacity);
+            DocBufPushByte(mainHtmlBuf, 93);
+            DocAppendHtmlEscRange(mainHtmlBuf, phSfx, 0, phSfx.UsedBytes);
+            DocBufPushStr(mainHtmlBuf, "</code>");
+            DocRenderRegionHtmlBadges(regs, cols, text, ri, mainHtmlBuf);
+            DocBufPushStr(mainHtmlBuf, "</div>\n");
+            if (docRange.Len > 0) {
+                DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                DocBufPushStr(mainHtmlBuf, "</div>\n");
+            }
+            if ((r.Flags1 & 1) != 0) {
+                DocBufPushStr(mainHtmlBuf, "    <p class=\"small\"><strong>Variant Tag (<code>");
+                DocAppendHtmlEscStr(mainHtmlBuf, rName);
+                DocBufPushStr(mainHtmlBuf, "Tag</code>):</strong> ");
+                u32 vcIdx2 = 0;
+                u32 exi2 = 0;
+                while (exi2 < regExtra.LiveCount) {
+                    if (regExtra.TryGetAt(exi2, out var exr2)) {
+                        if (exr2.Kind == 0 && exr2.RegIdx == ri) {
+                            if (vcIdx2 > 0) {
+                                DocBufPushStr(mainHtmlBuf, ", ");
+                            }
+                            DocBufPushStr(mainHtmlBuf, "<code>");
+                            DocAppendHtmlEscStr(mainHtmlBuf, text.Get(exr2.Name));
+                            DocBufPushStr(mainHtmlBuf, "</code>");
+                            vcIdx2 = AddU32(vcIdx2, 1);
+                        }
+                    }
+                    exi2 = AddU32(exi2, 1);
+                }
+                DocBufPushStr(mainHtmlBuf, "</p>\n");
+            }
+            DocBufPushStr(
+                mainHtmlBuf,
+                "    <table class=\"col-table\"><thead><tr><th>Column</th><th>Type</th><th>Backing</th><th>Schema</th></tr></thead><tbody>",
+            );
+
+            ci = 0;
+            while (ci < r.ColCount) {
+                DocRenderRegionColHtmlRow(
+                    aargs,
+                    types,
+                    meta,
+                    exprs,
+                    eaux,
+                    cols,
+                    colAux,
+                    text,
+                    AddU32(r.ColStart, ci),
+                    mainHtmlBuf,
+                );
+
+                ci = AddU32(ci, 1);
+            }
+            DocBufPushStr(mainHtmlBuf, "</tbody></table>\n  </article>\n");
+        }
+        ri = AddU32(ri, 1);
+    }
+    DocBufPushStr(sidebarBuf, "</ul>");
+    return itemCount;
+}
+
+u32 DocRenderClassicTypeAliases(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var anc = Arena.Scratch(1.KB);
+    using var rhs = Arena.Scratch(2.KB);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 2) {
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "type", nm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, nm);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
