@@ -14694,6 +14694,386 @@ u32 DocRenderClassicFunctions(
                     fnEffs,
                     text,
                     fi,
+                    dSlot,
+                    mdBuf,
+                    mainHtmlBuf,
+                );
+
+                // Contracts
+                u32 cCur = contractFirst;
+                while (cCur != u32.MaxValue) {
+                    if (contracts.TryGetAt(cCur, out var c)) {
+                        var ck = DocContractKindStr(c.Kind);
+                        var ct = text.Get(c.RawText);
+                        DocBufPushStr(mdBuf, "- **Contract:** `");
+                        DocBufPushStr(mdBuf, ck);
+                        DocBufPushByte(mdBuf, 40);
+                        DocBufPushStr(mdBuf, ct);
+                        DocBufPushStr(mdBuf, ")`\n");
+
+                        DocBufPushStr(mainHtmlBuf, "    <div class=\"contract\"><code>");
+                        DocBufPushStr(mainHtmlBuf, ck);
+                        DocBufPushByte(mainHtmlBuf, 40);
+                        DocAppendHtmlEscStr(mainHtmlBuf, ct);
+                        DocBufPushStr(mainHtmlBuf, ")</code></div>\n");
+                        cCur = c.NextContract;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushByte(mdBuf, 10);
+                DocBufPushStr(mainHtmlBuf, "  </article>\n");
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    DocBufPushStr(sidebarBuf, "</ul>");
+    return itemCount;
+}
+
+u32 DocRenderClassicPipelines(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in DocPipes pipes,
+    in DocPipeSteps pipeSteps,
+    in DocPipeWaves pipeWaves,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    if (pipes.LiveCount == 0) {
+        return itemCount;
+    }
+    DocBufPushStr(mdBuf, "### Pipelines\n\n");
+    DocBufPushStr(mainHtmlBuf, "  <h3>Pipelines</h3>\n");
+    DocBufPushStr(sidebarBuf, "  <div class=\"nav-group\">Pipelines</div><ul>");
+
+    using var anc = Arena.Scratch(1.KB);
+    using var wJoined = Arena.Scratch(4.KB);
+    u32 pi = 0;
+    while (pi < pipes.LiveCount) {
+        if (pipes.TryGetAt(pi, out var pr)) {
+            u32 startOff = DocClassicDeclBindStart(decls, attrs, pr.DeclSlot);
+            var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+            var pName = text.Get(pr.Name);
+            anc.Reset();
+            DocAppendAnchor(anc, nsSlug, "pipeline", pName);
+            var ancStr = anc.AsStr();
+
+            DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+            DocBufPushStr(sidebarBuf, ancStr);
+            DocBufPushStr(sidebarBuf, "\">");
+            DocAppendHtmlEscStr(sidebarBuf, pName);
+            DocBufPushStr(sidebarBuf, "</a></li>");
+
+            itemCount = DocEmitSearchEntry(
+                searchBuf,
+                itemCount,
+                pName,
+                "pipeline",
+                nsStr,
+                ancStr,
+                docTextBuf,
+                docRange,
+            );
+
+            DocBufPushStr(mdBuf, "#### `pipeline ");
+            DocBufPushStr(mdBuf, pName);
+            DocBufPushStr(mdBuf, "`\n\n");
+            if (docRange.Len > 0) {
+                DocBufPushRange(
+                    mdBuf,
+                    docTextBuf,
+                    docRange.Off,
+                    AddU32(docRange.Off, docRange.Len),
+                );
+
+                DocBufPushStr(mdBuf, "\n\n");
+            }
+
+            DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+            DocBufPushStr(mainHtmlBuf, ancStr);
+            DocBufPushStr(
+                mainHtmlBuf,
+                "\"><div class=\"card-head\"><span class=\"kw\">pipeline</span> <code class=\"sym\">",
+            );
+
+            DocAppendHtmlEscStr(mainHtmlBuf, pName);
+            DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+            if (docRange.Len > 0) {
+                DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                DocBufPushStr(mainHtmlBuf, "</div>\n");
+            }
+            DocBufPushStr(mainHtmlBuf, "    <ol class=\"wave-list\">");
+
+            u32 wi = 0;
+            while (wi < pr.WaveCount) {
+                u32 wNum = 0;
+                if (pipeWaves.TryGetAt(AddU32(pr.WaveStart, wi), out var pw0)) {
+                    wNum = pw0.WaveIdx;
+                }
+                wJoined.Reset();
+                u32 inW = 0;
+                while (wi < pr.WaveCount) {
+                    if (pipeWaves.TryGetAt(AddU32(pr.WaveStart, wi), out var pw)) {
+                        if (pw.WaveIdx != wNum) {
+                            break;
+                        }
+                        if (inW > 0) {
+                            DocBufPushStr(wJoined, ", ");
+                        }
+                        if (pipeSteps.TryGetAt(AddU32(pr.StepStart, pw.StepLocalIdx), out var ps)) {
+                            DocBufPushStr(wJoined, text.Get(ps.LabelSym));
+                        }
+                        inW = AddU32(inW, 1);
+                        wi = AddU32(wi, 1);
+                    } else {
+                        wi = AddU32(wi, 1);
+                        break;
+                    }
+                }
+                DocBufPushStr(mdBuf, "- **Wave ");
+                DocAppendU32Dec(mdBuf, wNum);
+                DocBufPushStr(mdBuf, " (lock-free):** `");
+                DocBufPushRange(mdBuf, wJoined, 0, wJoined.UsedBytes);
+                DocBufPushStr(mdBuf, "`\n");
+
+                DocBufPushStr(mainHtmlBuf, "<li><strong>Wave ");
+                DocAppendU32Dec(mainHtmlBuf, wNum);
+                DocBufPushStr(mainHtmlBuf, " (lock-free):</strong> <code>");
+                DocAppendHtmlEscRange(mainHtmlBuf, wJoined, 0, wJoined.UsedBytes);
+                DocBufPushStr(mainHtmlBuf, "</code></li>");
+            }
+            DocBufPushByte(mdBuf, 10);
+            DocBufPushStr(mainHtmlBuf, "</ol></article>\n");
+        }
+        pi = AddU32(pi, 1);
+    }
+    DocBufPushStr(sidebarBuf, "</ul>");
+    return itemCount;
+}
+
+u32 DocRenderClassicMigrations(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    bool hasMig = false;
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var dm)) {
+            if (dm.Kind == 15) {
+                hasMig = true;
+                break;
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    if (!hasMig) {
+        return itemCount;
+    }
+
+    DocBufPushStr(mdBuf, "### Schema Migrations\n\n");
+    DocBufPushStr(mainHtmlBuf, "  <h3>Schema Migrations</h3>\n");
+    DocBufPushStr(sidebarBuf, "  <div class=\"nav-group\">Migrations</div><ul>");
+
+    using var anc = Arena.Scratch(1.KB);
+    using var lbl = Arena.Scratch(1.KB);
+    using var clBuf = Arena.Scratch(4.KB);
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var mig)) {
+            if (mig.Kind == 15) {
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var fromNm = text.Get(mig.Name);
+                var toNm = text.Get(mig.AuxSym);
+                lbl.Reset();
+                DocBufPushStr(lbl, fromNm);
+                DocBufPushStr(lbl, " -> ");
+                DocBufPushStr(lbl, toNm);
+                var lblStr = lbl.AsStr();
+                anc.Reset();
+                DocAppendMigrateAnchor(anc, nsSlug, fromNm, toNm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, lblStr);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    lblStr,
+                    "migrate region",
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                DocBufPushStr(mdBuf, "#### `migrate region ");
+                DocBufPushStr(mdBuf, lblStr);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\"><div class=\"card-head\"><span class=\"kw\">migrate region</span> <code class=\"sym\">",
+                );
+
+                DocAppendHtmlEscStr(mainHtmlBuf, lblStr);
+                DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+                DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
+
+                u32 cl = mig.MemberFirst;
+                while (cl != u32.MaxValue) {
+                    if (members.TryGetAt(cl, out var cm)) {
+                        clBuf.Reset();
+                        if (cm.Kind == 8) {
+                            DocBufPushStr(clBuf, "keep ");
+                            DocBufPushStr(clBuf, text.Get(cm.Name));
+                            DocBufPushByte(clBuf, 59);
+                        } else if (cm.Kind == 9) {
+                            DocBufPushStr(clBuf, "rename ");
+                            DocBufPushStr(clBuf, text.Get(cm.Name));
+                            DocBufPushStr(clBuf, " -> ");
+                            DocBufPushStr(clBuf, text.Get(cm.AuxSym));
+                            DocBufPushByte(clBuf, 59);
+                        } else if (cm.Kind == 10) {
+                            DocBufPushStr(clBuf, "drop ");
+                            DocBufPushStr(clBuf, text.Get(cm.Name));
+                            DocBufPushByte(clBuf, 59);
+                        } else if (cm.Kind == 11) {
+                            DocBufPushStr(clBuf, "add ");
+                            DocBufPushStr(clBuf, text.Get(cm.Name));
+                            DocBufPushStr(clBuf, " = ");
+                            CastFormatExprCanonical(exprs, eaux, meta, text, cm.ExprSlot, clBuf);
+                            DocBufPushByte(clBuf, 59);
+                        } else if (cm.Kind == 12) {
+                            DocBufPushStr(clBuf, "transform ");
+                            DocBufPushStr(clBuf, text.Get(cm.Name));
+                            DocBufPushStr(clBuf, " -> ");
+                            DocBufPushStr(clBuf, text.Get(cm.AuxSym));
+                            DocBufPushStr(clBuf, " = ");
+                            CastFormatExprCanonical(exprs, eaux, meta, text, cm.ExprSlot, clBuf);
+                            DocBufPushByte(clBuf, 59);
+                        }
+                        DocBufPushStr(mdBuf, "- `");
+                        DocBufPushRange(mdBuf, clBuf, 0, clBuf.UsedBytes);
+                        DocBufPushStr(mdBuf, "`\n");
+
+                        DocBufPushStr(mainHtmlBuf, "<li><code>");
+                        DocAppendHtmlEscRange(mainHtmlBuf, clBuf, 0, clBuf.UsedBytes);
+                        DocBufPushStr(mainHtmlBuf, "</code></li>");
+                        cl = cm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(mainHtmlBuf, "</ul>");
+
+                u32 cCur = mig.ContractFirst;
+                while (cCur != u32.MaxValue) {
+                    if (contracts.TryGetAt(cCur, out var c)) {
+                        var ck = DocContractKindStr(c.Kind);
+                        var ct = text.Get(c.RawText);
+                        DocBufPushStr(mdBuf, "- **Contract:** `");
+                        DocBufPushStr(mdBuf, ck);
+                        DocBufPushByte(mdBuf, 40);
+                        DocBufPushStr(mdBuf, ct);
+                        DocBufPushStr(mdBuf, ")`\n");
+
+                        DocBufPushStr(mainHtmlBuf, "    <div class=\"contract\"><code>");
+                        DocBufPushStr(mainHtmlBuf, ck);
+                        DocBufPushByte(mainHtmlBuf, 40);
+                        DocAppendHtmlEscStr(mainHtmlBuf, ct);
+                        DocBufPushStr(mainHtmlBuf, ")</code></div>\n");
+                        cCur = c.NextContract;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushByte(mdBuf, 10);
+                DocBufPushStr(mainHtmlBuf, "</article>\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    DocBufPushStr(sidebarBuf, "</ul>");
+    return itemCount;
+}
+
+u32 DocRenderClassicLattices(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    bool hasLat = false;
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var dl)) {
+            if (dl.Kind == 13) {
+                hasLat = true;
+                break;
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
