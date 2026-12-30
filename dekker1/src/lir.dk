@@ -5345,6 +5345,386 @@ void LirlLowerFnBodyIterative(
                     lConsts,
                     fCurNode,
                     curBlk,
+                    n16,
+                );
+            }
+        } else if (fKind == 1 || fKind == 2) {
+            LirlFinishGammaFrame(
+                nodes,
+                bRegions,
+                bTypes,
+                bConsts,
+                st,
+                nodeMap,
+                stBlks,
+                stInsts,
+                stPhis,
+                aux,
+                frames,
+                lConsts,
+                fIdx,
+                fTop,
+            );
+        } else {
+            LirlFinishLoopOrScopeFrame(
+                nodes,
+                bRegions,
+                bTypes,
+                bConsts,
+                bArgs,
+                st,
+                nodeMap,
+                stBlks,
+                stInsts,
+                stPhis,
+                aux,
+                frames,
+                lConsts,
+                bFnIdx,
+                fIdx,
+                fTop,
+            );
+        }
+    }
+}
+
+// ============================================================================
+// Section 5: Per-Function Finalize, Flatten & Cooper-Harvey-Kennedy Dominators
+// ============================================================================
+bool LirlOpSrcAIsBlock(u8 op) {
+    return op == LirOpBr;
+}
+
+bool LirlOpSrcAIsVReg(u8 op) {
+    if (
+        op == LirOpConstInt
+        || op == LirOpConstF32
+        || op == LirOpConstF64
+        || op == LirOpConstStr
+        || op == LirOpParam
+        || op == LirOpStackAlloc
+        || op == LirOpLoadCol
+        || op == LirOpStoreCol
+        || op == LirOpStoreColNt
+        || op == LirOpScratchMark
+        || op == LirOpBr
+        || op == LirOpCall
+        || op == LirOpDynDispatch
+        || op == LirOpTrap
+    ) {
+        return false;
+    }
+    return true;
+}
+
+bool LirlOpSrcBIsBlock(u8 op) {
+    return op == LirOpCondBr || op == LirOpSwitch;
+}
+
+bool LirlOpSrcBIsVReg(u8 op) {
+    if (LirlOpSrcBIsBlock(op) || op == LirOpDynDispatch) {
+        return false;
+    }
+    return true;
+}
+
+bool LirlOpExtraIsBlock(u8 op) {
+    return op == LirOpCondBr;
+}
+
+bool LirlOpExtraIsVReg(u8 op) {
+    return op == LirOpSelect || op == LirOpStoreCol || op == LirOpStoreColNt || op == LirOpDynDispatch;
+}
+
+void LirlFlattenCleanTerms(
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirConsts lConsts,
+) {
+    u32 blkCnt = 0;
+    u8 fnRetTy = LirTyVoid;
+    if (st.TryGetAt(0, out var s0)) {
+        blkCnt = s0.StBlkCount;
+        fnRetTy = s0.CurRetTy;
+    }
+    u32 lb = 0;
+    while (lb < blkCnt) {
+        u32 head = u32.MaxValue;
+        u8 bStrat = 0;
+        if (stBlks.TryGetAt(lb, out var blk0)) {
+            head = blk0.InstHead;
+            bStrat = blk0.Stratum;
+        }
+        u32 cur = head;
+        u32 termIdx = u32.MaxValue;
+        u32 guard = 0;
+        while (cur != u32.MaxValue && guard < 65_536) {
+            u8 cOp = 0;
+            u32 nxt = u32.MaxValue;
+            if (stInsts.TryGetAt(cur, out var ins)) {
+                cOp = ins.Op;
+                nxt = ins.NextInst;
+            } else {
+                break;
+            }
+            if (LirOpIsTerminator(cOp)) {
+                termIdx = cur;
+                if (stInsts.TryGetAt(cur, out var tIns)) {
+                    tIns.NextInst = u32.MaxValue;
+                    if (tIns.Op == LirOpCondBr && tIns.SrcB == tIns.Extra) {
+                        u32 tgt = tIns.SrcB;
+                        tIns.Op = LirOpBr;
+                        tIns.SrcA = tgt;
+                        tIns.SrcB = u32.MaxValue;
+                        tIns.Extra = u32.MaxValue;
+                    }
+                }
+                if (stBlks.TryGetAt(lb, out var blkT)) {
+                    blkT.InstTail = termIdx;
+                    blkT.Terminated = 1;
+                }
+                break;
+            }
+            cur = nxt;
+            guard = AddU32(guard, 1);
+        }
+        if (termIdx == u32.MaxValue) {
+            if (fnRetTy == LirTyVoid) {
+                LirlEmitVoidInst(
+                    st,
+                    stBlks,
+                    stInsts,
+                    lb,
+                    LirOpRet,
+                    LirTyVoid,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    bStrat,
+                    0,
+                    0,
+                );
+            } else {
+                u32 zRet = LirlEmitZeroInBlk(st, stBlks, stInsts, lConsts, lb, fnRetTy, bStrat, 0);
+                LirlEmitVoidInst(
+                    st,
+                    stBlks,
+                    stInsts,
+                    lb,
+                    LirOpRet,
+                    fnRetTy,
+                    zRet,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    bStrat,
+                    0,
+                    0,
+                );
+            }
+
+            if (stBlks.TryGetAt(lb, out var blkF)) {
+                termIdx = blkF.InstTail;
+            }
+        }
+        u32 s0Target = u32.MaxValue;
+        u32 s1Target = u32.MaxValue;
+        u8 sCnt = 0;
+        if (termIdx != u32.MaxValue) {
+            if (stInsts.TryGetAt(termIdx, out var ti)) {
+                if (ti.Op == LirOpBr && ti.SrcA < blkCnt) {
+                    s0Target = ti.SrcA;
+                    sCnt = 1;
+                } else if (ti.Op == LirOpCondBr && ti.SrcB < blkCnt && ti.Extra < blkCnt) {
+                    s0Target = ti.SrcB;
+                    s1Target = ti.Extra;
+                    sCnt = 2;
+                }
+            }
+        }
+        if (stBlks.TryGetAt(lb, out var blkS)) {
+            blkS.Succ0 = s0Target;
+            blkS.Succ1 = s1Target;
+            blkS.SuccCount = sCnt;
+            blkS.FinalGlobalBlk = u32.MaxValue;
+            blkS.PredCount = 0;
+            blkS.PredWriteCur = 0;
+            blkS.VisitedGen = 0;
+        }
+        lb = AddU32(lb, 1);
+    }
+}
+
+u32 LirlFlattenReachAndCfg(
+    LirlState st,
+    LirlStBlks stBlks,
+    LirBlocks lBlocks,
+    LirPreds lPreds,
+    LirSuccs lSuccs,
+) {
+    u32 blkCnt = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        blkCnt = s0.StBlkCount;
+    }
+    if (blkCnt == 0) {
+        return u32.MaxValue;
+    }
+    if (stBlks.TryGetAt(0, out var eb0)) {
+        eb0.VisitedGen = 1;
+        eb0.QBlk = 0;
+    }
+    u32 qHead = 0;
+    u32 qTail = 1;
+    while (qHead < qTail && qHead < 8_192) {
+        u32 uLb = 0;
+        if (stBlks.TryGetAt(qHead, out var qe)) {
+            uLb = qe.QBlk;
+        }
+        qHead = AddU32(qHead, 1);
+        u32 sA = u32.MaxValue;
+        u32 sB = u32.MaxValue;
+        u8 sC = 0;
+        if (stBlks.TryGetAt(uLb, out var ub)) {
+            sA = ub.Succ0;
+            sB = ub.Succ1;
+            sC = ub.SuccCount;
+        }
+        if (sC >= 1 && sA < blkCnt) {
+            bool visA = false;
+            if (stBlks.TryGetAt(sA, out var ba)) {
+                if (ba.VisitedGen == 0) {
+                    ba.VisitedGen = 1;
+                    visA = true;
+                }
+            }
+            if (visA && qTail < 8_192) {
+                if (stBlks.TryGetAt(qTail, out var qa)) {
+                    qa.QBlk = sA;
+                }
+                qTail = AddU32(qTail, 1);
+            }
+        }
+        if (sC >= 2 && sB < blkCnt) {
+            bool visB = false;
+            if (stBlks.TryGetAt(sB, out var bb)) {
+                if (bb.VisitedGen == 0) {
+                    bb.VisitedGen = 1;
+                    visB = true;
+                }
+            }
+            if (visB && qTail < 8_192) {
+                if (stBlks.TryGetAt(qTail, out var qb)) {
+                    qb.QBlk = sB;
+                }
+                qTail = AddU32(qTail, 1);
+            }
+        }
+    }
+
+    u32 fnBlockFirst = lBlocks.LiveCount;
+    u32 reachCnt = 0;
+    u32 lb = 0;
+    while (lb < blkCnt) {
+        bool isVis = false;
+        if (stBlks.TryGetAt(lb, out var vb)) {
+            isVis = vb.VisitedGen != 0;
+        }
+        if (isVis) {
+            if (AddU32(fnBlockFirst, reachCnt) >= 262_144) {
+                LirlMarkFail(st, 6, 0);
+                return u32.MaxValue;
+            }
+            u32 gb = AddU32(fnBlockFirst, reachCnt);
+            if (stBlks.TryGetAt(lb, out var wb)) {
+                wb.FinalGlobalBlk = gb;
+            }
+            if (stBlks.TryGetAt(reachCnt, out var rw)) {
+                rw.ReachLocal = lb;
+            }
+            reachCnt = AddU32(reachCnt, 1);
+        }
+        lb = AddU32(lb, 1);
+    }
+    if (st.TryGetAt(0, out var sRc)) {
+        sRc.ReachCount = reachCnt;
+    }
+
+    u32 totalEdges = 0;
+    u32 ri = 0;
+    while (ri < reachCnt) {
+        u32 uLb2 = 0;
+        if (stBlks.TryGetAt(ri, out var rw2)) {
+            uLb2 = rw2.ReachLocal;
+        }
+        u32 s0T = u32.MaxValue;
+        u32 s1T = u32.MaxValue;
+        u8 sc2 = 0;
+        if (stBlks.TryGetAt(uLb2, out var ub2)) {
+            s0T = ub2.Succ0;
+            s1T = ub2.Succ1;
+            sc2 = ub2.SuccCount;
+        }
+        if (sc2 >= 1 && s0T < blkCnt) {
+            if (stBlks.TryGetAt(s0T, out var pb0)) {
+                pb0.PredCount = AddU32(pb0.PredCount, 1);
+            }
+            totalEdges = AddU32(totalEdges, 1);
+        }
+        if (sc2 >= 2 && s1T < blkCnt) {
+            if (stBlks.TryGetAt(s1T, out var pb1)) {
+                pb1.PredCount = AddU32(pb1.PredCount, 1);
+            }
+            totalEdges = AddU32(totalEdges, 1);
+        }
+        ri = AddU32(ri, 1);
+    }
+
+    if (
+        AddU32(lSuccs.LiveCount, totalEdges) > 262_144
+        || AddU32(lPreds.LiveCount, totalEdges) > 262_144
+    ) {
+        LirlMarkFail(st, 6, 0);
+        return u32.MaxValue;
+    }
+
+    u32 predCursor = lPreds.LiveCount;
+    ri = 0;
+    while (ri < reachCnt) {
+        u32 uLb3 = 0;
+        if (stBlks.TryGetAt(ri, out var rw3)) {
+            uLb3 = rw3.ReachLocal;
+        }
+        if (stBlks.TryGetAt(uLb3, out var ub3)) {
+            ub3.FinalPredFirst = predCursor;
+            ub3.PredWriteCur = 0;
+            predCursor = AddU32(predCursor, ub3.PredCount);
+        }
+        ri = AddU32(ri, 1);
+    }
+    u32 pe = 0;
+    while (pe < totalEdges) {
+        var pid = lPreds.Spawn();
+        if (lPreds.TryGet(pid, out var prInit)) {
+            prInit.BlockId = u32.MaxValue;
+        }
+        pe = AddU32(pe, 1);
+    }
+
+    ri = 0;
+    while (ri < reachCnt) {
+        u32 uLb4 = 0;
+        if (stBlks.TryGetAt(ri, out var rw4)) {
+            uLb4 = rw4.ReachLocal;
+        }
+        u32 uGb = u32.MaxValue;
+        u32 s0T4 = u32.MaxValue;
+        u32 s1T4 = u32.MaxValue;
+        u8 sc4 = 0;
+        u32 succFirst = lSuccs.LiveCount;
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
