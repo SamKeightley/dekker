@@ -26597,3 +26597,383 @@ void C23fEmitReturnStmt(
                     monoSpecs,
                     provenElide,
                     vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.ValueExpr,
+                    retTy,
+                    retErr,
+                    text,
+                    outBuf,
+                );
+            } else {
+                C23fEmitExprAs(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.ValueExpr,
+                    retTy,
+                    retTySlot,
+                    text,
+                    outBuf,
+                );
+            }
+        }
+
+        C23hEmitLn(outBuf, ";");
+        C23fEmitEphemArenaCleanup(hoisted, hMark, indent, text, outBuf);
+        if (hasClean) {
+            C23fEmitCleanupAll(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                0,
+                indent,
+                isErrExit,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+
+        C23hEmitIndent(outBuf, indent);
+        C23hPushStr(outBuf, "return ");
+        C23hPushStr(outBuf, text.Get(retTmp));
+        C23hEmitLn(outBuf, ";");
+        return;
+    }
+
+    C23hEmitIndent(outBuf, indent);
+    C23hPushStr(outBuf, "return ");
+    C23fEmitExprAs(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        s.ValueExpr,
+        retTy,
+        retTySlot,
+        text,
+        outBuf,
+    );
+
+    C23hEmitLn(outBuf, ";");
+}
+
+void C23fEmitStmt(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 stmtSlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (stmtSlot == u32.MaxValue) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+
+    // P31 Ghost erasure: skip `ghost { ... }` blocks and `ghost` var/stmt declarations completely
+    if (s.Tag == StmtsTag.GhostBlock || (s.StmtFlags & 2) != 0) {
+        return;
+    }
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            C23fEmitVarDeclStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.Assign: {
+            C23fEmitAssignStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.IfStmt: {
+            C23fEmitIfStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.SwitchStmt: {
+            C23fEmitSwitchStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.DeferStmt: {
+            C23fPushDefer(defers, s.BodyFirst, depth);
+        }
+        case StmtsTag.RangeForStmt: {
+            C23fEmitRangeForStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.WithStmt: {
+            C23fEmitWithStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.SnapshotStmt: {
+            C23fEmitSnapshotStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.ForeachStmt: {
+            C23fEmitForeachStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
