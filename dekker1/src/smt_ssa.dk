@@ -4390,6 +4390,7 @@ void SssaCheckShift(
     SssaTypeInfo ty,
     u32 exprSlot,
     u32 stmtSlot,
+    bool isShl,
     str descStr,
     SmtcOptions opts,
     Text text,
@@ -4407,6 +4408,11 @@ void SssaCheckShift(
     u32 lt0 = SssaMkBin(terms, 8, rhsTerm, SssaMkInt(terms, zero));
     u32 geB = SssaMkBin(terms, 11, rhsTerm, SssaMkInt(terms, bitsVal));
     u32 negGoal = SssaMkBin(terms, 13, lt0, geB);
+    u32 tBit = 16;
+    if (isShl) {
+        // Soundness (B-1): shift-count < bitWidth alone does NOT prove `<<` value-overflow freedom
+        tBit = 0;
+    }
     SssaEmitLiaVc(
         decls,
         params,
@@ -4425,7 +4431,7 @@ void SssaCheckShift(
         stmtSlot,
         u32.MaxValue,
         1,
-        16,
+        tBit,
         "shift amount out of range [0, bitWidth)",
         opts,
         text,
@@ -6014,6 +6020,7 @@ u32 SssaLowerBinaryExpr(
                 opTy,
                 exprIdx,
                 curStmt,
+                op == TokenKind.Shl,
                 descBuf.AsStr(),
                 opts,
                 text,
