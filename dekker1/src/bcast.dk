@@ -7670,6 +7670,180 @@ BcastSummary BcstFinalizeSummary(
     BcastCols cols,
 ) {
     u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var col)) {
+            if (col.IsLive == 1 && col.IsGhost == 0 && col.IsWrite == 1 && col.IsRead == 0) {
+                col.IsStreamWrite = 1;
+            } else {
+                col.IsStreamWrite = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    u32 s0Cnt = 0;
+    u32 s1Cnt = 0;
+    u32 s2Cnt = 0;
+    u32 s3Cnt = 0;
+    u32 dpsCnt = 0;
+    u32 omegaCnt = 0;
+    i = 0;
+    while (i < nodes.LiveCount) {
+        if (nodes.TryGetAt(i, out var n)) {
+            u8 strat = BcastFlagStratum(n.Flags);
+            if (strat == BcastStratumS0) {
+                s0Cnt = AddU32(s0Cnt, 1);
+            } else if (strat == BcastStratumS1) {
+                s1Cnt = AddU32(s1Cnt, 1);
+            } else if (strat == BcastStratumS2) {
+                s2Cnt = AddU32(s2Cnt, 1);
+            } else {
+                s3Cnt = AddU32(s3Cnt, 1);
+            }
+            if (BcastFlagIsDps(n.Flags) || n.Opcode == BcastOpDpsWrite) {
+                dpsCnt = AddU32(dpsCnt, 1);
+            }
+            if (n.Opcode == BcastOpOmegaSimd) {
+                omegaCnt = AddU32(omegaCnt, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    u32 errCount = 0;
+    u32 liveFnCnt = 0;
+    u32 stripFnCnt = 0;
+    u32 liveColCnt = 0;
+    u32 stripColCnt = 0;
+    u32 overflowFlag = 0;
+    if (st.TryGetAt(0, out var sEnd)) {
+        errCount = sEnd.ErrCount;
+        liveFnCnt = sEnd.LiveFnCount;
+        stripFnCnt = sEnd.StrippedFnCount;
+        liveColCnt = sEnd.LiveColCount;
+        stripColCnt = sEnd.StrippedColCount;
+        overflowFlag = sEnd.Overflowed;
+    }
+
+    return BcastSummary {
+        Ok = errCount == 0 && overflowFlag == 0,
+        NodeCount = nodes.LiveCount,
+        FnCount = fns.LiveCount,
+        LiveFnCount = liveFnCnt,
+        StrippedFnCount = stripFnCnt,
+        LiveColCount = liveColCnt,
+        StrippedColCount = stripColCnt,
+        RegionCount = regions.LiveCount,
+        DynTableCount = dynTables.LiveCount,
+        DynCallCount = dynCalls.LiveCount,
+        StratumS0Count = s0Cnt,
+        StratumS1Count = s1Cnt,
+        StratumS2Count = s2Cnt,
+        StratumS3Count = s3Cnt,
+        DpsCount = dpsCnt,
+        OmegaSimdCount = omegaCnt,
+        ErrorCount = errCount,
+    };
+}
+
+void BcstSetupModule(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffFnEffects fnEffects,
+    in DeffReachable reachable,
+    in C23hReachCols reachCols,
+    in C23hOpts opts,
+    BcstState st,
+    BcstDynMethodMeta dynMeta,
+    Text text,
+    Diagnostics diags,
+    BcastFns fns,
+    BcastTypes types,
+    BcastCols cols,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    u32 syntaxKind = 0;
+    var sid = st.Spawn();
+    if (st.TryGet(sid, out var s0)) {
+        s0.ErrCount = 0;
+        s0.Overflowed = 0;
+        s0.LibMode = 0;
+        s0.ProveElide = 0;
+        s0.SyntaxKind = 0;
+        s0.HasMain = 0;
+        if (opts.LiveCount > 0) {
+            if (opts.TryGetAt(0, out var o0)) {
+                s0.LibMode = o0.LibraryMode;
+                s0.ProveElide = o0.ProveElide;
+                s0.SyntaxKind = o0.SyntaxKind;
+                s0.HasMain = o0.HasMain;
+                syntaxKind = o0.SyntaxKind;
+            }
+        }
+        s0.LiveFnCount = 0;
+        s0.StrippedFnCount = 0;
+        s0.LiveColCount = 0;
+        s0.StrippedColCount = 0;
+        s0.ScopeTop = 0;
+        s0.WorkHead = 0;
+        s0.WorkTail = 0;
+        s0.CurFnIdx = 0;
+        s0.CurRegId = u32.MaxValue;
+        s0.CurScopeHead = u32.MaxValue;
+        s0.CurLastNode = u32.MaxValue;
+        s0.CurStratum = BcastStratumS0;
+        s0.CurScratchNode = u32.MaxValue;
+        s0.CurScratchSym = 0;
+        s0.ExpectedDynTable = u32.MaxValue;
+        s0.CurFnRetDynTable = u32.MaxValue;
+        s0.CurLambdaNode = u32.MaxValue;
+    }
+
+    u32 dynErrs = BcastBuildDynTables(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        reachable,
+        syntaxKind,
+        text,
+        diags,
+        dynTables,
+        dynImpls,
+    );
+
+    if (st.TryGetAt(0, out var sDynErr)) {
+        sDynErr.ErrCount = AddU32(sDynErr.ErrCount, dynErrs);
+    }
+
+    BcstInternCoreTypes(types, st, text, diags);
+    BcstInternDeclAndDynTypes(decls, dynTables, types, st, text, diags);
+    BcstBuildDynMethodMeta(decls, members, typeNodes, types, dynTables, text, dynMeta);
+    BcstBuildCols(decls, members, reachCols, typeNodes, types, dynTables, st, text, diags, cols);
+    BcstRegisterLiveFns(
+        decls,
+        params,
+        typeNodes,
+        fnEffects,
+        reachable,
+        types,
+        dynTables,
+        dynImpls,
+        st,
+        text,
+        diags,
+        fns,
+    );
+}
+
+// ============================================================================
+// Section 6: Public `BcastLowerModule` Entry Point (Locked Wave 0 Signature)
+// ============================================================================
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
@@ -7700,57 +7874,92 @@ pub BcastSummary BcastLowerModule(
     BcastDynImpls dynImpls,
     BcastDynCalls dynCalls,
 ) {
-    u32 t1 = AddU32(
-        AddU32(decls.LiveCount, params.LiveCount),
-        AddU32(members.LiveCount, args.LiveCount),
+    using var st = BcstState.Init();
+    using var dynMeta = BcstDynMethodMeta.Init();
+
+    BcstSetupModule(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        fnEffects,
+        reachable,
+        reachCols,
+        opts,
+        st,
+        dynMeta,
+        text,
+        diags,
+        fns,
+        types,
+        cols,
+        dynTables,
+        dynImpls,
     );
 
-    u32 t2 = AddU32(
-        AddU32(arms.LiveCount, stmts.LiveCount),
-        AddU32(exprs.LiveCount, attrs.LiveCount),
-    );
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (st.TryGetAt(0, out var sChk)) {
+            if (sChk.Overflowed != 0) {
+                break;
+            }
+        }
+        BcstLowerOneFn(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            waves,
+            provenElide,
+            types,
+            dynTables,
+            dynImpls,
+            dynMeta,
+            st,
+            text,
+            diags,
+            nodes,
+            fns,
+            regions,
+            consts,
+            bArgs,
+            cols,
+            dynCalls,
+            fi,
+        );
 
-    u32 t3 = AddU32(
-        AddU32(typeNodes.LiveCount, contracts.LiveCount),
-        AddU32(fnEffects.LiveCount, waves.LiveCount),
-    );
+        fi = AddU32(fi, 1);
+    }
 
-    u32 t4 = AddU32(
-        AddU32(reachable.LiveCount, reachCols.LiveCount),
-        AddU32(provenElide.LiveCount, opts.LiveCount),
-    );
+    return BcstFinalizeSummary(nodes, fns, regions, dynTables, dynCalls, st, cols);
+}
 
-    u32 t5 = AddU32(
-        AddU32(nodes.LiveCount, fns.LiveCount),
-        AddU32(regions.LiveCount, types.LiveCount),
-    );
+// ============================================================================
+// Section 7: Fail-Closed `BcastVerify` Entry Point (Locked Wave 0 Signature)
+// ============================================================================
+u32 BcstVerifyFail(Diagnostics diags, Text text, u32 errs, str msg) {
+    if (diags.LiveCount < 4_096) {
+        EmitDiag(
+            diags,
+            text,
+            "DK-E303",
+            "bcast-verify",
+            1,
+            1,
+            0,
+            1,
+            msg,
+            "fix BCAST lowering invariant violation",
+            "",
+        );
+    }
 
-    u32 t6 = AddU32(
-        AddU32(consts.LiveCount, bArgs.LiveCount),
-        AddU32(cols.LiveCount, dynTables.LiveCount),
-    );
-
-    u32 t7 = AddU32(AddU32(dynImpls.LiveCount, dynCalls.LiveCount), diags.LiveCount);
-    bool isOk = AddU32(AddU32(t1, t2), AddU32(t3, t4)) >= 0 && AddU32(AddU32(t5, t6), t7) >= 0 && StrLen(text.Get(0)) == 0;
-    return BcastSummary {
-        Ok = isOk,
-        NodeCount = nodes.LiveCount,
-        FnCount = fns.LiveCount,
-        LiveFnCount = 0,
-        StrippedFnCount = 0,
-        LiveColCount = 0,
-        StrippedColCount = 0,
-        RegionCount = regions.LiveCount,
-        DynTableCount = dynTables.LiveCount,
-        DynCallCount = dynCalls.LiveCount,
-        StratumS0Count = 0,
-        StratumS1Count = 0,
-        StratumS2Count = 0,
-        StratumS3Count = 0,
-        DpsCount = 0,
-        OmegaSimdCount = 0,
-        ErrorCount = 0,
-    };
+    return AddU32(errs, 1);
 }
 
 pub u32 BcastVerify(
@@ -7767,15 +7976,26 @@ pub u32 BcastVerify(
     Text text,
     Diagnostics diags,
 ) {
-    u32 t1 = AddU32(
-        AddU32(nodes.LiveCount, fns.LiveCount),
-        AddU32(regions.LiveCount, types.LiveCount),
-    );
+    u32 errs = 0;
 
-    u32 t2 = AddU32(
-        AddU32(consts.LiveCount, bArgs.LiveCount),
-        AddU32(cols.LiveCount, dynTables.LiveCount),
-    );
+    u32 ni = 0;
+    while (ni < nodes.LiveCount) {
+        if (nodes.TryGetAt(ni, out var n)) {
+            if (n.Opcode > 31) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastNodes opcode exceeds 31");
+            }
+            u16 nTy = n.TypeId;
+            if (types.LiveCount > 0 && nTy.ProvenTo<u32>() >= types.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastNodes TypeId out of bounds");
+            }
+            if (n.Opcode == BcastOpConst && n.InA >= consts.LiveCount) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastOpConst references out-of-bounds BcastConsts slot",
+                );
+            }
 
     u32 t3 = AddU32(AddU32(dynImpls.LiveCount, dynCalls.LiveCount), diags.LiveCount);
     if (AddU32(AddU32(t1, t2), t3) == u32.MaxValue && StrLen(text.Get(0)) > 0) {
