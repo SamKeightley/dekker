@@ -2241,3 +2241,383 @@ impl<'a> ConcolicInterp<'a> {
                     Val::Int { spec, .. } => Some(*spec),
                     _ => None,
                 };
+                let Ok(pval) = self.eval_expr_in(*peid, &self.module.arena, exp) else {
+                    return false;
+                };
+                match self.eval_eq_vals(scr, &pval, false) {
+                    Ok(Val::Bool { val, sym }) => {
+                        self.record_branch(site_id, sym.as_ref(), val);
+                        val
+                    }
+                    _ => false,
+                }
+            }
+            SwitchPattern::Some(bind) => match scr {
+                Val::Some(inner) => {
+                    if let Some(sym) = bind {
+                        let name = self.module.arena.text.resolve(*sym).to_string();
+                        self.env.insert(name, (**inner).clone());
+                    }
+                    true
+                }
+                _ => false,
+            },
+            SwitchPattern::None => matches!(scr, Val::None),
+            SwitchPattern::Ok(bind) => match scr {
+                Val::Ok(inner) => {
+                    if let Some(sym) = bind {
+                        let name = self.module.arena.text.resolve(*sym).to_string();
+                        self.env.insert(name, (**inner).clone());
+                    }
+                    true
+                }
+                Val::Err(_) => false,
+                other => {
+                    if let Some(sym) = bind {
+                        let name = self.module.arena.text.resolve(*sym).to_string();
+                        self.env.insert(name, other.clone());
+                    }
+                    true
+                }
+            },
+            SwitchPattern::Err(bind) => match scr {
+                Val::Err(inner) => {
+                    if let Some(sym) = bind {
+                        let name = self.module.arena.text.resolve(*sym).to_string();
+                        self.env.insert(name, (**inner).clone());
+                    }
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+
+    fn exec_assign(&mut self, sid: StmtId, target: ExprId, op: AssignOp, value: ExprId) -> Control {
+        let Some(tname) = (match self.module.arena.expr(target) {
+            Expr::Ident(sym) => Some(self.module.arena.text.resolve(*sym).to_string()),
+            _ => None,
+        }) else {
+            return Control::Next;
+        };
+        let prev = self.env.get(&tname).cloned();
+        let expected = match &prev {
+            Some(Val::Int { spec, .. }) => Some(*spec),
+            _ => self.expected_int_spec_for_expr(value),
+        };
+        let rhs = match self.eval_expr_in(value, &self.module.arena, expected) {
+            Ok(v) => v,
+            Err(c) => return c,
+        };
+        let next = match op {
+            AssignOp::Assign => {
+                if let Some(spec) = expected {
+                    rhs.coerce_int(spec).unwrap_or(rhs)
+                } else {
+                    rhs
+                }
+            }
+            AssignOp::AddAssign
+            | AssignOp::SubAssign
+            | AssignOp::MulAssign
+            | AssignOp::DivAssign => {
+                let Some(lhs) = prev else {
+                    return Control::Next;
+                };
+                let bin_op = match op {
+                    AssignOp::AddAssign => BinaryOp::Add,
+                    AssignOp::SubAssign => BinaryOp::Sub,
+                    AssignOp::MulAssign => BinaryOp::Mul,
+                    AssignOp::DivAssign => BinaryOp::Div,
+                    AssignOp::Assign => unreachable!(),
+                };
+                match self.eval_binary_vals(sid.0 as usize, bin_op, lhs, rhs) {
+                    Ok(v) => v,
+                    Err(c) => return c,
+                }
+            }
+        };
+        self.env.insert(tname, next);
+        Control::Next
+    }
+
+    fn resolve_int_spec_of_typeref(&self, ty: &TypeRef) -> Option<IntSpec> {
+        let unwrapped = unwrap_alias_type_ref(ty, &self.dir.type_aliases);
+        parse_int_spec(&unwrapped.name)
+    }
+
+    fn expected_int_spec_for_expr(&self, eid: ExprId) -> Option<IntSpec> {
+        self.dir
+            .expr_types
+            .get(&eid)
+            .and_then(|t| self.resolve_int_spec_of_typeref(t))
+    }
+
+    fn eval_expr_in(
+        &mut self,
+        eid: ExprId,
+        arena: &AstArena,
+        expected: Option<IntSpec>,
+    ) -> Result<Val, Control> {
+        self.tick()?;
+        if std::ptr::eq(arena, &self.module.arena) && self.module.arena.some_exprs.contains(&eid) {
+            if let Expr::Call { args, .. } = arena.expr(eid) {
+                if let Some(&arg0) = args.first() {
+                    let inner = self.eval_expr_in(arg0, arena, expected)?;
+                    return Ok(Val::Some(Box::new(inner)));
+                }
+            }
+        }
+        let expr = arena.expr(eid).clone();
+        match expr {
+            Expr::IntLit(raw) => {
+                let Some((val, suffix_spec)) = parse_int_literal(&raw) else {
+                    return Ok(Val::from_int_const(IntSpec::Signed(64), 0, true));
+                };
+                if let Some(spec) = suffix_spec {
+                    return Ok(Val::from_int_const(spec, spec.wrap_i128(val), false));
+                }
+                if let Some(spec) = expected {
+                    if spec.contains(val) {
+                        return Ok(Val::from_int_const(spec, val, true));
+                    }
+                }
+                if std::ptr::eq(arena, &self.module.arena) {
+                    if let Some(spec) = self.expected_int_spec_for_expr(eid) {
+                        if spec.contains(val) {
+                            return Ok(Val::from_int_const(spec, val, true));
+                        }
+                    }
+                }
+                let default_spec = if val >= 0 && val <= i128::from(u64::MAX) {
+                    if val > i128::from(i64::MAX) {
+                        IntSpec::Unsigned(64)
+                    } else {
+                        IntSpec::Signed(64)
+                    }
+                } else {
+                    IntSpec::Signed(64)
+                };
+                Ok(Val::from_int_const(default_spec, val, true))
+            }
+            Expr::BoolLit(b) => Ok(Val::Bool {
+                val: b,
+                sym: Some(SymBool::const_bool(b)),
+            }),
+            Expr::CharLit(byte, _) => Ok(Val::from_int_const(
+                IntSpec::Unsigned(8),
+                i128::from(byte),
+                false,
+            )),
+            Expr::NoneLit => Ok(Val::None),
+            Expr::OkVal(opt) => {
+                let inner = match opt {
+                    Some(inner_eid) => self.eval_expr_in(inner_eid, arena, expected)?,
+                    None => Val::Unit,
+                };
+                Ok(Val::Ok(Box::new(inner)))
+            }
+            Expr::ErrVal(inner_eid) => {
+                let inner = self.eval_expr_in(inner_eid, arena, None)?;
+                Ok(Val::Err(Box::new(inner)))
+            }
+            Expr::Try(inner_eid) => {
+                let v = self.eval_expr_in(inner_eid, arena, expected)?;
+                match v {
+                    Val::Ok(ok_v) => Ok(*ok_v),
+                    Val::Err(err_v) => Err(Control::Return(Val::Err(err_v))),
+                    other => Ok(other),
+                }
+            }
+            Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+                self.eval_expr_in(inner, arena, expected)
+            }
+            Expr::Ident(sym) => {
+                let name = arena.text.resolve(sym);
+                if let Some(v) = self.env.get(name) {
+                    return Ok(v.clone());
+                }
+                if let Some(cv) = self.dir.const_values.get(name) {
+                    return Ok(match cv {
+                        dekker_dir::comptime::ConstValue::Int(i) => {
+                            let spec = expected.unwrap_or(if *i < 0 {
+                                IntSpec::Signed(64)
+                            } else {
+                                IntSpec::Unsigned(64)
+                            });
+                            Val::from_int_const(spec, *i, true)
+                        }
+                        dekker_dir::comptime::ConstValue::Bool(b) => Val::Bool {
+                            val: *b,
+                            sym: Some(SymBool::const_bool(*b)),
+                        },
+                    });
+                }
+                Ok(Val::Tag(name.to_string()))
+            }
+            Expr::Unary { op, rhs } => self.eval_unary(eid, op, rhs, arena, expected),
+            Expr::Binary { op, lhs, rhs } => self.eval_binary(eid, op, lhs, rhs, arena, expected),
+            Expr::Field { base, field } => self.eval_field(eid, base, field, arena),
+            Expr::BitIndex { base, bit } => self.eval_bit_or_slice_index(eid, base, bit, arena),
+            Expr::BitSlice { base, hi, lo } => self.eval_bit_slice(eid, base, hi, lo, arena),
+            Expr::NumericConversion {
+                receiver,
+                method,
+                target,
+            } => self.eval_numeric_conversion(eid, receiver, method, target, arena),
+            Expr::Call { callee, args } => self.eval_call(eid, callee, &args, arena),
+            Expr::IsPattern {
+                scrutinee,
+                kind,
+                binding,
+            } => {
+                let scr = self.eval_expr_in(scrutinee, arena, None)?;
+                let matched = match (&scr, kind) {
+                    (Val::Some(inner), PatternKind::Some)
+                    | (Val::Ok(inner), PatternKind::Ok)
+                    | (Val::Err(inner), PatternKind::Err) => {
+                        if let Some(bsym) = binding {
+                            let bname = arena.text.resolve(bsym).to_string();
+                            self.env.insert(bname, (**inner).clone());
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                Ok(Val::Bool {
+                    val: matched,
+                    sym: None,
+                })
+            }
+            Expr::StructLit { fields, .. } => {
+                let mut fvals = BTreeMap::new();
+                for (fsym, feid) in fields {
+                    let fname = arena.text.resolve(fsym).to_string();
+                    let fv = self.eval_expr_in(feid, arena, None)?;
+                    fvals.insert(fname, fv);
+                }
+                Ok(Val::Struct { fields: fvals })
+            }
+            Expr::Switch { scrutinee, arms } => {
+                let scr = self.eval_expr_in(scrutinee, arena, None)?;
+                for (arm_idx, arm) in arms.iter().enumerate() {
+                    let arm_site = ((eid.0 as usize) << 8) | (arm_idx & 0xFF);
+                    if self.match_switch_pattern(&arm.pattern, &scr, arm_site) {
+                        return self.eval_expr_in(arm.value, arena, expected);
+                    }
+                }
+                Ok(Val::Unit)
+            }
+            _ => Ok(Val::Unit),
+        }
+    }
+
+    fn eval_unary(
+        &mut self,
+        eid: ExprId,
+        op: UnaryOp,
+        rhs: ExprId,
+        arena: &AstArena,
+        expected: Option<IntSpec>,
+    ) -> Result<Val, Control> {
+        if op == UnaryOp::Neg {
+            if let Expr::IntLit(s) = arena.expr(rhs) {
+                if let Some((v, suffix)) = parse_int_literal(s) {
+                    if let Some(neg) = v.checked_neg() {
+                        if let Some(spec) = suffix {
+                            return Ok(Val::from_int_const(spec, spec.wrap_i128(neg), false));
+                        }
+                        let spec = expected
+                            .filter(|s| s.is_signed() && s.contains(neg))
+                            .unwrap_or(IntSpec::Signed(64));
+                        return Ok(Val::from_int_const(spec, neg, true));
+                    }
+                }
+            }
+        }
+        let rv = self.eval_expr_in(rhs, arena, expected)?;
+        match (op, rv) {
+            (UnaryOp::Not, Val::Bool { val, sym }) => Ok(Val::Bool {
+                val: !val,
+                sym: sym.and_then(|s| s.negate()),
+            }),
+            (
+                UnaryOp::Neg,
+                Val::Int {
+                    spec,
+                    val,
+                    sym,
+                    is_untyped_lit,
+                },
+            ) => {
+                if is_untyped_lit {
+                    let neg = val.wrapping_neg();
+                    let next_spec = if spec.is_signed() {
+                        spec
+                    } else {
+                        IntSpec::Signed(spec.bits())
+                    };
+                    return Ok(Val::from_int_const(next_spec, neg, true));
+                }
+                if !spec.is_signed() {
+                    if !self.symbolic_contract_mode {
+                        return Err(Control::Trap(TrapEvent {
+                            kind: "arith_underflow".to_string(),
+                            message: format!("negation of unsigned value `{val}`"),
+                        }));
+                    }
+                } else if val == spec.min_i128() {
+                    if !self.symbolic_contract_mode {
+                        return Err(Control::Trap(TrapEvent {
+                            kind: "arith_overflow".to_string(),
+                            message: format!("signed negation overflow on `{val}`"),
+                        }));
+                    }
+                } else if let Some(ref s) = sym {
+                    if !s.is_const {
+                        let min_hex = spec.format_smt_const(spec.min_i128());
+                        self.record_safety_guard(
+                            eid.0 as usize,
+                            format!("(not (= {} {min_hex}))", s.smt),
+                        );
+                    }
+                }
+                let next_sym = sym.and_then(|s| {
+                    SymBv::expr(spec.bits(), format!("(bvneg {})", s.smt), s.is_const)
+                });
+                Ok(Val::Int {
+                    spec,
+                    val: val.wrapping_neg(),
+                    sym: next_sym,
+                    is_untyped_lit: false,
+                })
+            }
+            (_, other) => Ok(other),
+        }
+    }
+
+    fn eval_binary(
+        &mut self,
+        eid: ExprId,
+        op: BinaryOp,
+        lhs_id: ExprId,
+        rhs_id: ExprId,
+        arena: &AstArena,
+        expected: Option<IntSpec>,
+    ) -> Result<Val, Control> {
+        match op {
+            BinaryOp::And => {
+                let lv = self.eval_expr_in(lhs_id, arena, None)?;
+                let Val::Bool { val: lc, sym: ls } = lv else {
+                    return Ok(Val::Bool {
+                        val: false,
+                        sym: None,
+                    });
+                };
+                if self.symbolic_contract_mode {
+                    let rv = self.eval_expr_in(rhs_id, arena, None)?;
+                    let rs = match rv {
+                        Val::Bool { sym, .. } => sym,
+                        _ => None,
+                    };
+                    let sym = match (ls, rs) {
