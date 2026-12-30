@@ -8750,6 +8750,386 @@ C23bVal C23bEmitUserFnCall(
     in Exprs exprs,
     in TypeNodes typeNodes,
     in Contracts contracts,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
+    C23bTypes types,
+    C23bComposites comps,
+    C23bLocals locals,
+    C23bSecrets secrets,
+    C23bDefers defers,
+    C23bLoopBase loopBase,
+    C23bCapSub capSub,
+    Text text,
+    u32 baseSpecIdx,
+    bool hasPrepended,
+    TextId prepTmp,
+    u32 prepTy,
+    u32 argFirst,
+    u32 indent,
+    Arena preBuf,
+    u32 depth,
+) {
+    if (!fnSpecs.TryGetAt(baseSpecIdx, out var bsp)) {
+        return C23bMakeUnitVal(text);
+    }
+    if (!decls.TryGetAt(bsp.DeclSlot, out var fd)) {
+        return C23bMakeUnitVal(text);
+    }
+
+    // Check if call arguments select a capacity specialization (e.g. `Columnar[Particle, 64]`)
+    u32 chosenSpec = baseSpecIdx;
+    if (bsp.CapParam0 != 0) {
+        u32 capV0 = 256;
+        u32 arg0Slot = u32.MaxValue;
+        if (hasPrepended) {
+            u32 pk = C23bTypeKind(types, prepTy);
+            if (pk == 15 || pk == 16 || pk == 17) {
+                capV0 = C23bTypeCap(types, prepTy);
+            }
+        } else if (argFirst != u32.MaxValue) {
+            if (args.TryGetAt(argFirst, out var a0)) {
+                arg0Slot = a0.ExprSlot;
+            }
+            u32 a0Ty = C23bInferExprTyDepth(
+                decls,
+                exprs,
+                typeNodes,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                fnSpecs,
+                locals,
+                capSub,
+                types,
+                text,
+                arg0Slot,
+                0,
+            );
+
+            if (a0Ty != u32.MaxValue) {
+                u32 ak = C23bTypeKind(types, a0Ty);
+                if (ak == 15 || ak == 16 || ak == 17) {
+                    capV0 = C23bTypeCap(types, a0Ty);
+                }
+            }
+        }
+        u32 specMatch = C23bFindFnSpec(fnSpecs, text, text.Get(bsp.FnName), capV0, 256);
+        if (specMatch != u32.MaxValue) {
+            chosenSpec = specMatch;
+        }
+    }
+    if (!fnSpecs.TryGetAt(chosenSpec, out var sp)) {
+        return C23bMakeUnitVal(text);
+    }
+
+    // Use a local capSub for resolving callee parameter types so we don't clobber caller's capSub
+    using var callCap = C23bCapSub.Init();
+    if (sp.CapParam0 != 0) {
+        C23bSetCapSub(callCap, sp.CapParam0, sp.CapVal0);
+    }
+    if (sp.CapParam1 != 0) {
+        C23bSetCapSub(callCap, sp.CapParam1, sp.CapVal1);
+    }
+
+    using var argSlots = C23bArgSlots.Init();
+    u32 pInit = 0;
+    while (pInit < fd.ParamCount && pInit < 128) {
+        var sid = argSlots.Spawn();
+        if (argSlots.TryGet(sid, out var sl0)) {
+            sl0.Bound = 0;
+            sl0.ExprSlot = u32.MaxValue;
+            sl0.TmpName = 0;
+            sl0.IsSecret = 0;
+        }
+        pInit = AddU32(pInit, 1);
+    }
+
+    u32 nextPos = 0;
+    if (hasPrepended && fd.ParamCount > 0 && fd.ParamFirst != u32.MaxValue) {
+        u32 p0Ty = 0;
+        if (params.TryGetAt(fd.ParamFirst, out var p0)) {
+            p0Ty = C23bResolveTypeNode(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                callCap,
+                types,
+                text,
+                p0.TypeSlot,
+                p0.TypeName,
+            );
+        }
+
+        bool p0Ptr = C23bParamIsByPtr(params, typeNodes, types, fd.ParamFirst, p0Ty);
+        TextId p0Expr = prepTmp;
+        if (p0Ptr) {
+            using var ppBuf = Arena.Scratch(256);
+            C23hPushStr(ppBuf, "(&");
+            C23hPushStr(ppBuf, text.Get(prepTmp));
+            C23hPushByte(ppBuf, 41);
+            p0Expr = text.Intern(ppBuf.AsStr());
+        }
+        if (argSlots.TryGetAt(0, out var slP)) {
+            slP.Bound = 1;
+            slP.TmpName = p0Expr;
+        }
+        nextPos = 1;
+    }
+
+    u32 aCur = argFirst;
+    u32 aGuard = 0;
+    while (aCur != u32.MaxValue && aGuard < 128) {
+        if (!args.TryGetAt(aCur, out var al)) {
+            break;
+        }
+        u32 targetIdx = u32.MaxValue;
+        if (al.FieldName != 0 && StrLen(text.Get(al.FieldName)) > 0) {
+            str lbl = text.Get(al.FieldName);
+            u32 pCur = fd.ParamFirst;
+            u32 pi = 0;
+            while (pCur != u32.MaxValue && pi < fd.ParamCount) {
+                if (!params.TryGetAt(pCur, out var prm)) {
+                    break;
+                }
+                if (StrEq(text.Get(prm.Name), lbl)) {
+                    targetIdx = pi;
+                    break;
+                }
+                pCur = prm.NextParam;
+                pi = AddU32(pi, 1);
+            }
+        } else {
+            while (nextPos < fd.ParamCount && nextPos < 128) {
+                u32 bnd = 1;
+                if (argSlots.TryGetAt(nextPos, out var chk)) {
+                    bnd = chk.Bound;
+                }
+                if (bnd == 0) {
+                    targetIdx = nextPos;
+                    nextPos = AddU32(nextPos, 1);
+                    break;
+                }
+                nextPos = AddU32(nextPos, 1);
+            }
+        }
+
+        if (targetIdx != u32.MaxValue && targetIdx < 128) {
+            u32 pSlot = u32.MaxValue;
+            u32 pCur2 = fd.ParamFirst;
+            u32 pi2 = 0;
+            while (pCur2 != u32.MaxValue && pi2 < fd.ParamCount) {
+                if (pi2 == targetIdx) {
+                    pSlot = pCur2;
+                    break;
+                }
+                if (params.TryGetAt(pCur2, out var prm2)) {
+                    pCur2 = prm2.NextParam;
+                } else {
+                    break;
+                }
+                pi2 = AddU32(pi2, 1);
+            }
+            if (pSlot != u32.MaxValue) {
+                if (params.TryGetAt(pSlot, out var prmT)) {
+                    u32 pTy = C23bResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        schemas,
+                        variants,
+                        consts,
+                        callCap,
+                        types,
+                        text,
+                        prmT.TypeSlot,
+                        prmT.TypeName,
+                    );
+
+                    bool wantPtr = C23bParamIsByPtr(params, typeNodes, types, pSlot, pTy);
+                    TextId adapted = C23bEmitCallArgAdapted(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        vpay,
+                        consts,
+                        fnSpecs,
+                        ctx,
+                        types,
+                        comps,
+                        locals,
+                        secrets,
+                        defers,
+                        loopBase,
+                        capSub,
+                        text,
+                        al.ExprSlot,
+                        pTy,
+                        wantPtr,
+                        indent,
+                        preBuf,
+                        AddU32(depth, 1),
+                    );
+
+                    if (argSlots.TryGetAt(targetIdx, out var slSet)) {
+                        slSet.Bound = 1;
+                        slSet.TmpName = adapted;
+                    }
+                }
+            }
+        }
+        aCur = al.NextArg;
+        aGuard = AddU32(aGuard, 1);
+    }
+
+    using var callBuf = Arena.Scratch(2.KB);
+    C23hPushStr(callBuf, text.Get(sp.CName));
+    C23hPushByte(callBuf, 40);
+    u32 pCur3 = fd.ParamFirst;
+    u32 pi3 = 0;
+    while (pCur3 != u32.MaxValue && pi3 < fd.ParamCount && pi3 < 128) {
+        if (!params.TryGetAt(pCur3, out var prm3)) {
+            break;
+        }
+        if (pi3 > 0) {
+            C23hPushStr(callBuf, ", ");
+        }
+        u32 bound3 = 0;
+        TextId sym3 = 0;
+        if (argSlots.TryGetAt(pi3, out var slG)) {
+            bound3 = slG.Bound;
+            sym3 = slG.TmpName;
+        }
+        if (bound3 == 1) {
+            C23hPushStr(callBuf, text.Get(sym3));
+        } else {
+            u32 pTy3 = C23bResolveTypeNode(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                callCap,
+                types,
+                text,
+                prm3.TypeSlot,
+                prm3.TypeName,
+            );
+
+            bool wantPtr3 = C23bParamIsByPtr(params, typeNodes, types, pCur3, pTy3);
+            if (prm3.DefaultExpr != u32.MaxValue) {
+                TextId defSym = C23bEmitCallArgAdapted(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    prm3.DefaultExpr,
+                    pTy3,
+                    wantPtr3,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                C23hPushStr(callBuf, text.Get(defSym));
+            } else {
+                TextId z3 = C23bMaterializeZero(
+                    ctx,
+                    types,
+                    schemas,
+                    variants,
+                    comps,
+                    text,
+                    pTy3,
+                    indent,
+                    preBuf,
+                );
+
+                if (wantPtr3) {
+                    TextId dp = C23bFreshTmp(ctx, text, "defp");
+                    C23hEmitIndent(preBuf, indent);
+                    C23bEmitTypeC(types, text, pTy3, preBuf);
+                    C23hPushByte(preBuf, 32);
+                    C23hPushStr(preBuf, text.Get(dp));
+                    C23hPushStr(preBuf, " = ");
+                    C23hPushStr(preBuf, text.Get(z3));
+                    C23hEmitLn(preBuf, ";");
+                    C23hPushStr(callBuf, "(&");
+                    C23hPushStr(callBuf, text.Get(dp));
+                    C23hPushByte(callBuf, 41);
+                } else {
+                    C23hPushStr(callBuf, text.Get(z3));
+                }
+            }
+        }
+        pCur3 = prm3.NextParam;
+        pi3 = AddU32(pi3, 1);
+    }
+    C23hPushByte(callBuf, 41);
+
+    if (C23bTypeKind(types, sp.RetTy) == 0) {
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, callBuf.AsStr());
+        C23hEmitLn(preBuf, ";");
+        return C23bMakeUnitVal(text);
+    }
+    return C23bMakeVal(text.Intern(callBuf.AsStr()), sp.RetTy, sp.RetIsSecret, 0);
+}
+
+C23bVal C23bEmitReceiverMethodCall(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCtx ctx,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
