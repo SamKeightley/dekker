@@ -9605,6 +9605,386 @@ fn proof_collect_guarded_returns(
                 } else if else_ret {
                     live.push((*cond, true));
                 }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn proof_block_always_returns(stmts: &[StmtId], arena: &AstArena) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(_) => return true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if proof_block_always_returns(then_body, arena)
+                && proof_block_always_returns(else_body, arena) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn proof_collect_cond_consts(cond: ExprId, arena: &AstArena, dir: &DirModule, out: &mut Vec<i128>) {
+    match arena.expr(unwrap_proof_grouped(cond, arena)) {
+        Expr::Binary { lhs, rhs, .. } => {
+            if let Some(n) = proof_const_int(*lhs, arena, dir) {
+                out.push(n);
+            }
+            if let Some(n) = proof_const_int(*rhs, arena, dir) {
+                out.push(n);
+            }
+        }
+        Expr::Unary { rhs, .. } => proof_collect_cond_consts(*rhs, arena, dir, out),
+        _ => {}
+    }
+}
+
+fn proof_returned_ident(
+    expr: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> Option<String> {
+    let u = unwrap_proof_grouped(expr, arena);
+    match arena.expr(u) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        Expr::Binary {
+            op: BinaryOp::Add,
+            lhs,
+            rhs,
+        } if normalize_zero_add => {
+            if proof_const_int(*rhs, arena, dir) == Some(0) {
+                proof_returned_ident(*lhs, arena, dir, true)
+            } else if proof_const_int(*lhs, arena, dir) == Some(0) {
+                proof_returned_ident(*rhs, arena, dir, true)
+            } else {
+                None
+            }
+        }
+        Expr::Binary {
+            op: BinaryOp::Sub,
+            lhs,
+            rhs,
+        } if normalize_zero_add && proof_const_int(*rhs, arena, dir) == Some(0) => {
+            proof_returned_ident(*lhs, arena, dir, true)
+        }
+        _ => None,
+    }
+}
+
+fn proof_returned_parameter(
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> Option<String> {
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return None;
+    };
+    let mut returns = Vec::new();
+    proof_collect_return_exprs(stmts, arena, &mut returns);
+    if returns.is_empty() {
+        return None;
+    }
+    let mut chosen: Option<String> = None;
+    for expr in returns {
+        let name = proof_returned_ident(expr, arena, dir, normalize_zero_add)?;
+        if !callee_fn.params.iter().any(|p| p.name == name) {
+            return None;
+        }
+        match &chosen {
+            None => chosen = Some(name),
+            Some(prev) if prev == &name => {}
+            Some(_) => return None,
+        }
+    }
+    let name = chosen?;
+    if proof_param_is_assigned(stmts, arena, &name) {
+        return None;
+    }
+    Some(name)
+}
+
+fn proof_collect_return_exprs(stmts: &[StmtId], arena: &AstArena, out: &mut Vec<ExprId>) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => out.push(*expr),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                proof_collect_return_exprs(then_body, arena, out);
+                proof_collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body) => proof_collect_return_exprs(body, arena, out),
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                proof_collect_return_exprs(body, arena, out);
+                proof_collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    proof_collect_return_exprs(&arm.body, arena, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn proof_param_is_assigned(stmts: &[StmtId], arena: &AstArena, name: &str) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Assign { target, op, .. } => {
+                if matches!(
+                    op,
+                    AssignOp::Assign
+                        | AssignOp::AddAssign
+                        | AssignOp::SubAssign
+                        | AssignOp::MulAssign
+                        | AssignOp::DivAssign
+                ) && matches!(
+                    arena.expr(unwrap_proof_grouped(*target, arena)),
+                    Expr::Ident(sym) if arena.text.resolve(*sym) == name
+                ) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if proof_param_is_assigned(then_body, arena, name)
+                    || proof_param_is_assigned(else_body, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body) => {
+                if proof_param_is_assigned(body, arena, name) {
+                    return true;
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                if proof_param_is_assigned(body, arena, name)
+                    || proof_param_is_assigned(else_body, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Switch { arms, .. }
+                if arms
+                    .iter()
+                    .any(|arm| proof_param_is_assigned(&arm.body, arena, name)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn proof_return_satisfies_pred(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    pred: &str,
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> bool {
+    if let Some(n) = proof_int_lit(unwrap_proof_grouped(expr, arena), arena)
+        .or_else(|| proof_folded_const_arith(expr, arena, dir))
+    {
+        return proof_literal_satisfies_pred(n, pred);
+    }
+    if let Some(delta) = proof_bounded_increment(expr, guards, callee_fn, arena, dir) {
+        return delta > 0
+            && (pred == "self != 0"
+                || pred == "self > 0"
+                || pred == "self >= 1"
+                || pred == format!("self >= {delta}"));
+    }
+    let Some(name) = proof_returned_ident(expr, arena, dir, normalize_zero_add) else {
+        return false;
+    };
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return false;
+    };
+    if proof_param_is_assigned(stmts, arena, &name) {
+        return false;
+    }
+    if pred == format!("self == {name}") {
+        return true;
+    }
+    if let Some(param) = callee_fn.params.iter().find(|p| p.name == name) {
+        if refinement::effective_refinement_predicates(&param.ty, &dir.type_aliases)
+            .iter()
+            .any(|have| {
+                let h = have.replace(' ', "");
+                let w = pred.replace(' ', "");
+                h == w || h == w.replace("self", &name) || h.replace(&name, "self") == w
+            })
+        {
+            return true;
+        }
+    }
+    if callee_fn.contracts.iter().any(|contract| {
+        contract.kind == ContractKind::Requires
+            && contract.expr_text.replace(' ', "") == pred.replace(' ', "").replace("self", &name)
+    }) {
+        return true;
+    }
+    guards
+        .iter()
+        .any(|(cond, truth)| proof_guard_implies_pred(*cond, *truth, &name, pred, arena, dir))
+}
+
+fn proof_literal_satisfies_pred(n: i128, pred: &str) -> bool {
+    if pred == "self != 0" {
+        return n != 0;
+    }
+    if pred == "self > 0" || pred == "self >= 1" {
+        return n > 0;
+    }
+    if let Some(c) = pred.strip_prefix("self <= ").and_then(|s| s.parse().ok()) {
+        return n <= c;
+    }
+    if let Some(c) = pred.strip_prefix("self < ").and_then(|s| s.parse().ok()) {
+        return n < c;
+    }
+    if let Some(c) = pred.strip_prefix("self >= ").and_then(|s| s.parse().ok()) {
+        return n >= c;
+    }
+    if let Some(c) = pred.strip_prefix("self == ").and_then(|s| s.parse().ok()) {
+        return n == c;
+    }
+    false
+}
+
+fn proof_folded_const_arith(expr: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_proof_grouped(expr, arena)) else {
+        return None;
+    };
+    let l = proof_const_int(*lhs, arena, dir)?;
+    let r = proof_const_int(*rhs, arena, dir)?;
+    match op {
+        BinaryOp::Add => l.checked_add(r),
+        BinaryOp::Sub if l >= r => l.checked_sub(r),
+        BinaryOp::Mul => l.checked_mul(r),
+        _ => None,
+    }
+}
+
+fn proof_bounded_increment(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Option<i128> {
+    let Expr::Binary {
+        op: BinaryOp::Add,
+        lhs,
+        rhs,
+    } = arena.expr(unwrap_proof_grouped(expr, arena))
+    else {
+        return None;
+    };
+    let (name, delta) = if let Some(name) = proof_returned_ident(*lhs, arena, dir, false) {
+        (name, proof_const_int(*rhs, arena, dir)?)
+    } else {
+        let name = proof_returned_ident(*rhs, arena, dir, false)?;
+        (name, proof_const_int(*lhs, arena, dir)?)
+    };
+    if delta <= 0 {
+        return None;
+    }
+    let param = callee_fn.params.iter().find(|p| p.name == name)?;
+    let base = refinement::unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+    let (lo, hi) = proof_scalar_int_range(&base.name)?;
+    if lo != 0 {
+        return None;
+    }
+    let limit = hi.checked_sub(delta)?;
+    let mut bound_preds = refinement::effective_refinement_predicates(&param.ty, &dir.type_aliases);
+    for contract in &callee_fn.contracts {
+        if contract.kind == ContractKind::Requires {
+            bound_preds.push(contract.expr_text.clone());
+        }
+    }
+    let bounded = guards.iter().any(|(cond, truth)| {
+        proof_guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self <= {limit}"),
+            arena,
+            dir,
+        ) || proof_guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self < {}", limit + 1),
+            arena,
+            dir,
+        )
+    }) || bound_preds
+        .iter()
+        .any(|p| proof_pred_upper_bound(p, &name).is_some_and(|b| b <= limit));
+    bounded.then_some(delta)
+}
+
+fn proof_pred_upper_bound(pred: &str, name: &str) -> Option<i128> {
+    let compact = pred.replace(' ', "");
+    for prefix in [format!("{name}<="), "self<=".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            return rest.parse().ok();
+        }
+    }
+    for prefix in [format!("{name}<"), "self<".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            return rest.parse::<i128>().ok()?.checked_sub(1);
+        }
+    }
+    None
+}
+
+fn proof_guard_implies_pred(
+    cond: ExprId,
+    truth: bool,
+    name: &str,
+    pred: &str,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_proof_grouped(cond, arena)) else {
 }
 
 #[cfg(test)]
