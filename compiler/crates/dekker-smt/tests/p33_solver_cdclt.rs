@@ -322,3 +322,322 @@ fn incremental_cnf_solver_propagates_clauses_added_after_level0_units() {
     assert_eq!(solver.solve(&mut fuel), CdclResult::Unsat);
 }
 
+#[test]
+fn parallel_let_scoping_scoped_int_ite_and_bool_var_ite() {
+    // 1. Parallel `let ((x 1) (y x))` in QF_LIA: `y` must bind outer `x` (10), not sibling `1`.
+    let parallel_lia = "(set-logic QF_LIA)
+        (declare-const x Int)
+        (declare-const out Int)
+        (assert (= x 10))
+        (assert (= out (let ((x 1) (y x)) (+ x y))))
+        (check-sat)";
+    let Result::Sat(m) = solve(parallel_lia) else {
+        panic!("expected Sat for parallel let in QF_LIA");
+    };
+    assert_eq!(m.values["x"], "10");
+    assert_eq!(m.values["out"], "11");
+
+    // 2. Parallel `let` in QF_BV and QF_BOOL + nested shadowing without binder capture.
+    let parallel_bv = "(set-logic QF_BV)
+        (declare-const x (_ BitVec 8))
+        (declare-const out (_ BitVec 8))
+        (assert (= x #x0a))
+        (assert (= out (let ((x #x01) (y x)) (let ((x #x02) (z x)) (bvadd y z)))))
+        (check-sat)";
+    let Result::Sat(mbv) = solve(parallel_bv) else {
+        panic!("expected Sat for parallel/nested let in QF_BV");
+    };
+    // y = outer x = 10 (#x0a), inner z = first let's x = 1 (#x01) => y + z = 11 (#b00001011).
+    assert_eq!(mbv.values["out"], "#b00001011");
+
+    let parallel_bool = "(set-logic QF_BOOL)
+        (declare-const p Bool)
+        (declare-const out Bool)
+        (assert p)
+        (assert (= out (let ((p false) (q p)) q)))
+        (check-sat)";
+    let Result::Sat(mbool) = solve(parallel_bool) else {
+        panic!("expected Sat for parallel let in QF_BOOL");
+    };
+    assert_eq!(mbool.values["out"], "true");
+
+    // 3. `let`-scoped Int `ite`: `(let ((x (- a))) (ite (> x 0) x 0))` references `let`-bound `x`.
+    let scoped_ite = "(set-logic QF_LIA)
+        (declare-const a Int)
+        (declare-const res Int)
+        (assert (= a (- 7)))
+        (assert (= res (let ((x (- a))) (ite (> x 0) x 0))))
+        (check-sat)";
+    let Result::Sat(mite) = solve(scoped_ite) else {
+        panic!("expected Sat for let-scoped Int ite");
+    };
+    assert_eq!(mite.values["res"], "7");
+
+    // Also test Int `ite` nested inside `not` and `let`:
+    let negated_scoped_ite = "(set-logic QF_LIA)
+        (declare-const a Int)
+        (assert (= a (- 5)))
+        (assert (not (= (let ((x a)) (ite (> x 0) x 0)) 0)))
+        (check-sat)";
+    assert_eq!(solve(negated_scoped_ite), Result::Unsat);
+
+    // 4. Bool-variable `(ite c p q)` in QF_LIA must stay Boolean `ite`!
+    let bool_ite_unsat = "(set-logic QF_LIA)
+        (declare-const c Bool)
+        (declare-const p Bool)
+        (declare-const q Bool)
+        (declare-const n Int)
+        (assert (= n 3))
+        (assert (ite c p q))
+        (assert c)
+        (assert (not p))
+        (check-sat)";
+    assert_eq!(solve(bool_ite_unsat), Result::Unsat);
+
+    let bool_ite_sat = "(set-logic QF_LIA)
+        (declare-const c Bool)
+        (declare-const p Bool)
+        (declare-const q Bool)
+        (declare-const n Int)
+        (assert (= n 3))
+        (assert (= (ite c p q) true))
+        (assert (not c))
+        (assert (not p))
+        (check-sat)";
+    let Result::Sat(mbi) = solve(bool_ite_sat) else {
+        panic!("expected Sat for Bool-variable ite in QF_LIA");
+    };
+    assert_eq!(mbi.values["q"], "true");
+
+    // 5. Overflow in `expand_lia_equalities` must fail closed to `Unknown`, never unsoundly weaken.
+    let overflow_eq = "(set-logic QF_LIA)
+        (declare-const x Int)
+        (assert (= (- x (- 170141183460469231731687303715884105728)) 0))
+        (check-sat)";
+    assert_eq!(solve(overflow_eq), Result::Unknown);
+}
+
+#[test]
+fn solve_handles_128bit_bvsdiv_min_neg1_and_256bit_qfbv_overflow_queries() {
+    // 1. 128-bit `bvsdiv` and `bvsrem` on `i128::MIN / -1` (both constant-folded and variable-blasted)
+    //    must NEVER panic in Rust (`i128::MIN / -1`), returning `i128::MIN` and `0` per SMT-LIB2.
+    let min_128 = "#x80000000000000000000000000000000";
+    let neg1_128 = "#xffffffffffffffffffffffffffffffff";
+    let zero_128 = "#x00000000000000000000000000000000";
+
+    let const_div = format!(
+        "(set-logic QF_BV)
+         (assert (= (bvsdiv {min_128} {neg1_128}) {min_128}))
+         (assert (= (bvsrem {min_128} {neg1_128}) {zero_128}))
+         (assert (= (bvsmod {min_128} {neg1_128}) {zero_128}))
+         (check-sat)"
+    );
+    assert_eq!(solve(&const_div), Result::Sat(Default::default()));
+
+    let var_div = format!(
+        "(set-logic QF_BV)
+         (declare-const a (_ BitVec 128))
+         (declare-const b (_ BitVec 128))
+         (declare-const q (_ BitVec 128))
+         (declare-const r (_ BitVec 128))
+         (assert (= a {min_128}))
+         (assert (= b {neg1_128}))
+         (assert (= q (bvsdiv a b)))
+         (assert (= r (bvsrem a b)))
+         (check-sat)"
+    );
+    let Result::Sat(mdiv) = solve(&var_div) else {
+        panic!("expected Sat for variable 128-bit bvsdiv(i128::MIN, -1)");
+    };
+    let expected_min = format!("#b1{}", "0".repeat(127));
+    let expected_zero = format!("#b{}", "0".repeat(128));
+    assert_eq!(mdiv.values["q"], expected_min);
+    assert_eq!(mdiv.values["r"], expected_zero);
+
+    // 2. 129-bit signed addition overflow VC (`sign_extend 1` on 128-bit operands).
+    let max_i128 = "#x7fffffffffffffffffffffffffffffff";
+    let vc_129_unsat = format!(
+        "(set-logic QF_BV)
+         (declare-const lhs (_ BitVec 128))
+         (declare-const rhs (_ BitVec 128))
+         (assert (bvsge lhs {zero_128}))
+         (assert (bvsle lhs (_ bv100 128)))
+         (assert (bvsge rhs {zero_128}))
+         (assert (bvsle rhs (_ bv200 128)))
+         (assert (bvsgt (bvadd ((_ sign_extend 1) lhs) ((_ sign_extend 1) rhs)) ((_ sign_extend 1) {max_i128})))
+         (check-sat)"
+    );
+    assert_eq!(solve(&vc_129_unsat), Result::Unsat);
+
+    let vc_129_sat = format!(
+        "(set-logic QF_BV)
+         (declare-const lhs (_ BitVec 128))
+         (declare-const rhs (_ BitVec 128))
+         (assert (= lhs {max_i128}))
+         (assert (= rhs (_ bv1 128)))
+         (assert (bvsgt (bvadd ((_ sign_extend 1) lhs) ((_ sign_extend 1) rhs)) ((_ sign_extend 1) {max_i128})))
+         (check-sat)"
+    );
+    assert!(matches!(solve(&vc_129_sat), Result::Sat(_)));
+
+    // 3. 256-bit unsigned multiplication overflow VC (`zero_extend 128` + `bvmul`).
+    let max_u128 = "#xffffffffffffffffffffffffffffffff";
+    let vc_256_unsat = format!(
+        "(set-logic QF_BV)
+         (declare-const lhs (_ BitVec 128))
+         (declare-const rhs (_ BitVec 128))
+         (assert (bvule lhs #x0000000000000000ffffffffffffffff))
+         (assert (bvule rhs #x0000000000000000ffffffffffffffff))
+         (assert (bvugt (bvmul ((_ zero_extend 128) lhs) ((_ zero_extend 128) rhs)) ((_ zero_extend 128) {max_u128})))
+         (check-sat)"
+    );
+    assert_eq!(solve(&vc_256_unsat), Result::Unsat);
+
+    let vc_256_sat = format!(
+        "(set-logic QF_BV)
+         (declare-const lhs (_ BitVec 128))
+         (declare-const rhs (_ BitVec 128))
+         (assert (= lhs {max_u128}))
+         (assert (= rhs (_ bv2 128)))
+         (assert (bvugt (bvmul ((_ zero_extend 128) lhs) ((_ zero_extend 128) rhs)) ((_ zero_extend 128) {max_u128})))
+         (check-sat)"
+    );
+    assert!(matches!(solve(&vc_256_sat), Result::Sat(_)));
+
+    // 4. Standard QF_BV operators: `bvsmod`, `bvnand`, `bvnor`, `bvxnor`, `bvcomp`, `repeat`, `rotate_left`, `rotate_right`.
+    let extra_ops = "(set-logic QF_BV)
+        (declare-const x (_ BitVec 4))
+        (assert (= x #b1101)) ; -3 in 4-bit two's complement
+        (assert (= (bvsmod x #b0101) #b0010)) ; (-3) smod 5 == +2
+        (assert (= (bvnand #b1100 #b1010) #b0111))
+        (assert (= (bvnor #b1100 #b1010) #b0001))
+        (assert (= (bvxnor #b1100 #b1010) #b1001))
+        (assert (= (bvcomp x #b1101) #b1))
+        (assert (= (bvcomp x #b0000) #b0))
+        (assert (= ((_ repeat 2) #b1010) #b10101010))
+        (assert (= ((_ rotate_left 1) #b1100) #b1001))
+        (assert (= ((_ rotate_right 1) #b1100) #b0110))
+        (check-sat)";
+    let Result::Sat(mops) = solve(extra_ops) else {
+        panic!("expected Sat for standard QF_BV operators");
+    };
+    assert_eq!(mops.values["x"], "#b1101");
+}
+
+#[test]
+fn quoted_semicolon_symbols_and_expired_deadlines_behave_cleanly() {
+    let quoted_script = "; top-level comment with ; extra semicolons
+        (set-logic QF_LIA)
+        (set-info :note \"string;literal;with;semicolons\")
+        (declare-const |a;b| Int)
+        (declare-const |c;d| Bool)
+        (assert (and |c;d| (= (+ |a;b| 1) 43))) ; trailing comment
+        (check-sat)";
+    let Result::Sat(m) = solve(quoted_script) else {
+        panic!("expected Sat for quoted symbol |a;b| containing `;`");
+    };
+    assert_eq!(m.values["a;b"], "42");
+    assert_eq!(m.values["c;d"], "true");
+
+    let expired = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap_or_else(Instant::now);
+
+    for script in [
+        "(set-logic QF_BOOL) (declare-const p Bool) (assert p) (check-sat)",
+        "(set-logic QF_BV) (declare-const x (_ BitVec 8)) (assert (= x #x2a)) (check-sat)",
+        "(set-logic QF_LIA) (declare-const x Int) (assert (= x 7)) (check-sat)",
+        "(set-logic QF_UF) (declare-sort U 0) (declare-const a U) (assert (= a a)) (check-sat)",
+    ] {
+        assert_eq!(
+            solve_with_deadline(script, Limits::default(), Some(expired)),
+            Result::Unknown,
+            "expired deadline must return Unknown for: {script}"
+        );
+    }
+
+    let mut cnf = CnfSolver::new(2);
+    cnf.add_clause(vec![1, 2]);
+    let mut fuel = 100;
+    assert_eq!(
+        cnf.solve_with_deadline(&mut fuel, Some(expired)),
+        CdclResult::Unknown
+    );
+
+    let vars = vec!["x".into()];
+    let cs = vec![le(1, -5, &[("x", 1)])];
+    assert_eq!(
+        solve_lia_conjunction_with_deadline(&vars, &cs, 100, Some(expired)),
+        LiaSolveResult::Unknown
+    );
+}
+
+#[test]
+fn solve_handles_signed_bv_div_shift_and_lia_ite() {
+    assert_eq!(
+        solve("(set-logic QF_BV) (assert (= (bvsdiv #b1000 #b1111) #b1000)) (check-sat)"),
+        Result::Sat(Default::default())
+    );
+    assert_eq!(
+        solve("(set-logic QF_BV) (assert (= (bvudiv #b1010 #b0000) #b1111)) (check-sat)"),
+        Result::Sat(Default::default())
+    );
+    assert_eq!(
+        solve("(set-logic QF_BV) (assert (= (bvshl #b0011 #b0001) #b0110)) (check-sat)"),
+        Result::Sat(Default::default())
+    );
+    assert_eq!(
+        solve("(set-logic QF_BV) (assert (bvslt #b1111 #b0001)) (check-sat)"),
+        Result::Sat(Default::default())
+    );
+    let lia = "(set-logic QF_LIA) (declare-const p Bool) (declare-const x Int) \
+        (assert (= x (ite p 4 1))) (assert p) (assert (= x 4)) (check-sat)";
+    let Result::Sat(m) = solve(lia) else {
+        panic!("ite query should be Sat with concrete model");
+    };
+    assert_eq!(m.values["x"], "4");
+    assert_eq!(m.values["p"], "true");
+
+    assert_eq!(
+        solve("(set-logic QF_LIA) (declare-const x Int) (assert (or (= x 1) (= x 2))) (assert (= x 3)) (check-sat)"),
+        Result::Unsat
+    );
+    assert_eq!(
+        solve("(set-logic QF_LIA) (declare-const x Int) (assert (not (= x 0))) (assert (= x 0)) (check-sat)"),
+        Result::Unsat
+    );
+    match solve("(set-logic QF_LIA) (declare-const x Int) (assert (not (= x 0))) (check-sat)") {
+        Result::Sat(_) => {}
+        other => panic!("negated equality should be sat, got {other:?}"),
+    }
+}
+
+#[test]
+fn fail_closed_malformed_and_adversarial_smt_corpus_never_panics() {
+    // Must fail closed (`Result::Unknown`) with zero panics on malformed, ill-sorted,
+    // over-width, or adversarial inputs.
+    let must_be_unknown = [
+        "(set-logic QF_LIA) (declare-const |unterminated Int) (check-sat)",
+        "(set-logic QF_LIA) (declare-const |back\\slash| Int) (check-sat)",
+        "(set-logic QF_BV) (declare-const x (_ BitVec 0)) (check-sat)",
+        "(set-logic QF_BV) (declare-const x (_ BitVec 257)) (check-sat)",
+        "(set-logic QF_BV) (declare-const x (_ BitVec 128)) (assert (= ((_ repeat 3) x) x)) (check-sat)",
+        "(set-logic QF_BV) (assert (= ((_ repeat 0) #b1) #b1)) (check-sat)",
+        "(set-logic QF_LIA) (assert (let ((x 1)) (and x true))) (check-sat)",
+        "(set-logic QF_LIA) (assert (let ((x 1) (x 2)) (= x 1))) (check-sat)",
+    ];
+    for bad in must_be_unknown {
+        assert_eq!(solve(bad), Result::Unknown, "must fail closed on: {bad}");
+    }
+
+    // Cross-sort lexical shadowing: Bool `let` binding shadowing a BitVec global must work cleanly.
+    let cross_shadow = "(set-logic QF_BV)
+        (declare-const x (_ BitVec 8))
+        (assert (= x #x2a))
+        (assert (let ((x true)) x))
+        (check-sat)";
+    let Result::Sat(m) = solve(cross_shadow) else {
+        panic!("expected Sat for cross-sort lexical let shadowing");
+    };
+    assert_eq!(m.values["x"], "#b00101010");
+}
