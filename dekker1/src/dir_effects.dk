@@ -7938,6 +7938,11 @@ void DeffReachWalkStmtChain(
         if (!stmts.TryGetAt(cur, out var s)) {
             break;
         }
+        if ((s.StmtFlags & 2) != 0) {
+            cur = s.NextStmt;
+            guard = AddU32(guard, 1);
+            continue;
+        }
         if (s.TypeSlot != u32.MaxValue) {
             DeffReachWalkTypeNode(
                 decls,
@@ -8714,6 +8719,11 @@ void DeffReachWalkMembers(
     while (curM != u32.MaxValue && guard < 1024) {
         if (!members.TryGetAt(curM, out var m)) {
             break;
+        }
+        if ((m.MemberFlags & 2) != 0) {
+            curM = m.NextMember;
+            guard = AddU32(guard, 1);
+            continue;
         }
         if (m.IsInclude == 1) {
             DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, m.Name);
