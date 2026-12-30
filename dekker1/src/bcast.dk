@@ -21,6 +21,386 @@ using Dekker1.Diag;
 using Dekker1.DirEffects;
 using Dekker1.Token;
 
+// ============================================================================
+// Private Module Constants (PascalCase)
+// ============================================================================
+const u32 BcstMaxNodes = 1_048_576;
+
+const u32 BcstMaxFns = 8_192;
+
+const u32 BcstMaxRegions = 131_072;
+
+const u32 BcstMaxTypes = 16_384;
+
+const u32 BcstMaxConsts = 131_072;
+
+const u32 BcstMaxArgs = 524_288;
+
+const u32 BcstMaxCols = 8_192;
+
+const u32 BcstMaxDynTables = 256;
+
+const u32 BcstMaxDynImpls = 2_048;
+
+const u32 BcstMaxDynCalls = 4_096;
+
+const u32 BcstMaxDepth = 256;
+
+const u32 BcstMaxExprStack = 256;
+
+const u32 BcstMaxWork = 4_096;
+
+const u32 BcstMaxScope = 4_096;
+
+const u16 BcstTyIdVoid = 0;
+
+const u16 BcstTyIdBool = 1;
+
+const u16 BcstTyIdU8 = 2;
+
+const u16 BcstTyIdU16 = 3;
+
+const u16 BcstTyIdU32 = 4;
+
+const u16 BcstTyIdU64 = 5;
+
+const u16 BcstTyIdI8 = 6;
+
+const u16 BcstTyIdI16 = 7;
+
+const u16 BcstTyIdI32 = 8;
+
+const u16 BcstTyIdI64 = 9;
+
+const u16 BcstTyIdF32 = 10;
+
+const u16 BcstTyIdF64 = 11;
+
+const u16 BcstTyIdStr = 12;
+
+const u16 BcstTyIdArena = 13;
+
+const u16 BcstTyIdText = 14;
+
+const u16 BcstTyIdTextId = 15;
+
+const u16 BcstTyIdHandle = 16;
+
+// ============================================================================
+// Private Value Structs & [Static] Scratch Regions (Zero Heap, `Bcst*` Prefix)
+// ============================================================================
+struct BcstDynPair {
+    TextId ProtoSym;
+    TextId BrandSym;
+    u32 Valid;
+}
+
+struct BcstEffMasks {
+    u64 ReadMask;
+    u64 WriteMask;
+    u64 LayoutMask;
+}
+
+struct BcstVarInfo {
+    u32 Found;
+    u32 ScopeIdx;
+    u32 NodeId;
+    u16 TypeId;
+    TextId RegName;
+    u32 DynTableId;
+    u32 VarKind;
+    u32 IsOut;
+}
+
+[Static]
+region BcstState[64] {
+    u32 ErrCount;
+    u32 Overflowed;
+    u32 LibMode;
+    u32 ProveElide;
+    u32 SyntaxKind;
+    u32 HasMain;
+    u32 LiveFnCount;
+    u32 StrippedFnCount;
+    u32 LiveColCount;
+    u32 StrippedColCount;
+    u32 ScopeTop;
+    u32 WorkHead;
+    u32 WorkTail;
+    u32 CurFnIdx;
+    u32 CurRegId;
+    u32 CurScopeHead;
+    u32 CurLastNode;
+    u8 CurStratum;
+    u32 CurScratchNode;
+    TextId CurScratchSym;
+    u32 ExpectedDynTable;
+    u32 CurFnRetDynTable;
+    u32 CurLambdaNode;
+}
+
+[Static]
+region BcstIfaceMethods[128] {
+    TextId MethodName;
+    TextId RetTypeName;
+    u32 RetTypeSlot;
+}
+
+[Static]
+region BcstDynSeenTarget[256] {
+    u32 RegSlot;
+    TextId TargetSym;
+}
+
+// Precomputed Dyn method metadata (eliminates deep type resolution calls during expr lowering)
+[Static]
+region BcstDynMethodMeta[2_048] {
+    u32 TableId;
+    u32 MethodIdx;
+    TextId MethodName;
+    u16 RetTypeId;
+}
+
+[Static]
+region BcstDeclFnMap[16_384] {
+    u32 FnIdx;
+    u32 IsLive;
+}
+
+// Cactus stack for lexical bindings (VarKind: 0=local/param, 1=region, 2=cursor, 3=dyn)
+[Static]
+region BcstVarScope[4_096] {
+    TextId VarName;
+    u32 NodeId;
+    u16 TypeId;
+    TextId RegName;
+    u32 DynTableId;
+    u32 VarKind;
+    u32 IsOut;
+    u32 PrevIdx;
+}
+
+// WorkKind: 0=fn body, 1=stmt chain, 2=single stmt, 3=single expr,
+//           4=pipeline waves, 5=switch-stmt arm chain, 6=switch-expr arm chain
+[Static]
+region BcstRegWork[4_096] {
+    u32 RegionId;
+    u32 WorkKind;
+    u32 StmtFirst;
+    u32 AuxSlot;
+    u32 AuxVal;
+    u32 ScopeHead;
+    u32 Depth;
+    TextId LoopVarSym;
+    TextId LoopVarReg;
+    u32 LoopVarKind;
+    u16 LoopVarTy;
+}
+
+// Iterative post-order expression stack (zero recursion)
+[Static]
+region BcstExprStack[256] {
+    u32 ExprSlot;
+    u32 Phase;
+    u32 ValA;
+    u32 ValB;
+    u32 ValC;
+    u32 ArgCur;
+    u32 ArgHead;
+    u32 ArgTail;
+    u32 ArgCount;
+    u32 Depth;
+    u32 AuxA;
+    u32 AuxB;
+    TextId AuxSym;
+}
+
+[Static]
+region BcstColIncStack[64] {
+    u32 MemberSlot;
+}
+
+[Static]
+region BcstPipeSteps[256] {
+    u32 StmtSlot;
+    u32 WaveIdx;
+}
+
+// ============================================================================
+// Section 1: Overflow-Free Math, FNV-1a Brand Hash, Text & Diagnostic Helpers
+// ============================================================================
+u64 BcstBit64(u32 idx) {
+    u64 one = 1;
+    u64 sh = (idx % 64).ProvenTo<u64>();
+    return one << sh;
+}
+
+// Deterministic 32-bit FNV-1a folded into 1..65535 (exact modular u64 math, zero overflow)
+u16 BcstBrandHash16(str brandStr) {
+    u64 h = 2166136261;
+    u32 len = StrLen(brandStr);
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(brandStr, i);
+        u64 x = (h ^ ch.ProvenTo<u64>()) % 4294967296;
+        h = (x * 16777619) % 4294967296;
+        i = AddU32(i, 1);
+    }
+    u64 lo = h % 65536;
+    u64 hi = h / 65536;
+    u64 folded = (lo ^ hi) % 65536;
+    if (folded == 0) {
+        folded = 1;
+    }
+    return folded.ClampTo<u16>();
+}
+
+// Deterministic 32-bit FNV-1a symbol key (0 for absent/empty, 1..u32.MaxValue-1 otherwise)
+u32 BcstSymKey32(in Text text, TextId sym) {
+    if (sym == 0) {
+        return 0;
+    }
+    str s = text.Get(sym);
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return 0;
+    }
+    u64 h = 2166136261;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        u64 x = (h ^ ch.ProvenTo<u64>()) % 4294967296;
+        h = (x * 16777619) % 4294967296;
+        i = AddU32(i, 1);
+    }
+    if (h == 0) {
+        return 1;
+    }
+    if (h >= 4294967295) {
+        return 4294967294;
+    }
+    return h.ClampTo<u32>();
+}
+
+// Leaf diagnostic recorder (zero nested helper calls -> minimal stack)
+void BcstEmitErrLeaf(
+    BcstState st,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str cat,
+    u32 line,
+    str msg,
+    u32 setOverflow,
+) {
+    u32 ln = line;
+    if (ln == 0) {
+        ln = 1;
+    }
+    if (diags.LiveCount < 4_096) {
+        EmitDiag(diags, text, code, cat, ln, 1, 0, 1, msg, "", "");
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.ErrCount = AddU32(s.ErrCount, 1);
+        if (setOverflow != 0) {
+            s.Overflowed = 1;
+        }
+    }
+}
+
+u8 BcstMaxStratum(u8 a, u8 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+TextId BcstStripLeadingAt(Text text, TextId sym) {
+    if (sym == 0) {
+        return 0;
+    }
+    str raw = text.Get(sym);
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return 0;
+    }
+    u32 startPos = 0;
+    while (startPos < len && (StrByteAt(raw, startPos) == 32 || StrByteAt(raw, startPos) == 64)) {
+        startPos = AddU32(startPos, 1);
+    }
+    u32 endPos = len;
+    while (endPos > startPos && StrByteAt(raw, SubU32(endPos, 1)) == 32) {
+        endPos = SubU32(endPos, 1);
+    }
+    if (startPos == 0 && endPos == len) {
+        return sym;
+    }
+    if (endPos <= startPos) {
+        return 0;
+    }
+    using var tmp = Arena.Scratch(256);
+    u32 i = startPos;
+    while (i < endPos && tmp.UsedBytes < 255) {
+        tmp.AppendByte(StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(tmp.AsStr());
+}
+
+TextId BcstStripTypeSuffix(Text text, TextId rawSym) {
+    if (rawSym == 0) {
+        return 0;
+    }
+    str s = text.Get(rawSym);
+    u32 len = StrLen(s);
+    u32 endPos = len;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch == 60 || ch == 63 || ch == 91 || ch == 64 || ch == 32) {
+            endPos = i;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    if (endPos == len) {
+        return rawSym;
+    }
+    if (endPos == 0) {
+        return 0;
+    }
+    using var tmp = Arena.Scratch(256);
+    u32 k = 0;
+    while (k < endPos && tmp.UsedBytes < 255) {
+        tmp.AppendByte(StrByteAt(s, k));
+        k = AddU32(k, 1);
+    }
+    return text.Intern(tmp.AsStr());
+}
+
+bool BcstSymMatches(in Text text, TextId a, TextId b) {
+    if (a == 0 || b == 0) {
+        return false;
+    }
+    if (a == b) {
+        return true;
+    }
+    str sa = text.Get(a);
+    str sb = text.Get(b);
+    if (StrEq(sa, sb)) {
+        return true;
+    }
+    u32 lenA = StrLen(sa);
+    u32 lenB = StrLen(sb);
+    if (lenA == 0 || lenB == 0) {
+        return false;
+    }
+    u32 offA = 0;
+    u32 i = 0;
+    while (i < lenA) {
+        u8 ch = StrByteAt(sa, i);
+        if (ch == 60 || ch == 91) {
+            break;
 pub u32 BcastBuildDynTables(
     in Decls decls,
     in Params params,
