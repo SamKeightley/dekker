@@ -4540,3 +4540,357 @@ impl<'a> EquivEncoder<'a> {
                             self.record_trap(state, &trap, None);
                         }
                     } else {
+                        let min_i = -(1i128 << (bits - 1));
+                        let max_i = (1i128 << (bits - 1)) - 1;
+                        if let Some((var_s, c)) =
+                            rc.map(|c| (&ls, c)).or_else(|| lc.map(|c| (&rs, c)))
+                        {
+                            let trap = if c == -1 {
+                                format!("(= {var_s} {})", bv_const(min_i, bits))
+                            } else if c > 1 {
+                                format!(
+                                    "(or (bvslt {var_s} {}) (bvsgt {var_s} {}))",
+                                    bv_const(min_i / c, bits),
+                                    bv_const(max_i / c, bits)
+                                )
+                            } else {
+                                format!(
+                                    "(or (bvslt {var_s} {}) (bvsgt {var_s} {}))",
+                                    bv_const(max_i / c, bits),
+                                    bv_const(min_i / c, bits)
+                                )
+                            };
+                            self.record_trap(state, &trap, None);
+                        } else {
+                            let res_s = res.smt_expr().unwrap();
+                            let trap = format!(
+                                "(not (= ((_ sign_extend {bits}) {res_s}) (bvmul ((_ sign_extend {bits}) {ls}) ((_ sign_extend {bits}) {rs}))))"
+                            );
+                            self.record_trap(state, &trap, None);
+                        }
+                    }
+                }
+                return Ok(res);
+            }
+            BinaryOp::Div | BinaryOp::Rem => {
+                if rc == Some(0) {
+                    self.record_trap(state, "true", Some(true));
+                    return Ok(SymVal::bv_const(0, signed, bits));
+                }
+                if signed {
+                    let min_i = -(1i128 << (bits - 1));
+                    if rc == Some(-1) {
+                        if let Some(a) = lc {
+                            if a == min_i {
+                                self.record_trap(state, "true", Some(true));
+                                return Ok(SymVal::bv_const(0, signed, bits));
+                            }
+                        } else {
+                            let trap = format!("(= {ls} {})", bv_const(min_i, bits));
+                            self.record_trap(state, &trap, None);
+                        }
+                    } else if rc.is_none() {
+                        let trap = if lc.is_some_and(|a| a != min_i) {
+                            format!("(= {rs} {})", bv_const(0, bits))
+                        } else {
+                            format!(
+                                "(or (= {rs} {}) (and (= {ls} {}) (= {rs} {})))",
+                                bv_const(0, bits),
+                                bv_const(min_i, bits),
+                                bv_const(-1, bits)
+                            )
+                        };
+                        self.record_trap(state, &trap, None);
+                    }
+                } else if rc.is_none() {
+                    let trap = format!("(= {rs} {})", bv_const(0, bits));
+                    self.record_trap(state, &trap, None);
+                }
+            }
+            BinaryOp::Shl => {
+                let (wt_smt, wt_c) =
+                    shift_width_trap.unwrap_or_else(|| ("false".to_string(), Some(false)));
+                if wt_c == Some(true) {
+                    self.record_trap(state, "true", Some(true));
+                    return Ok(SymVal::bv_const(0, signed, bits));
+                }
+                let res = self.bind_bv(format!("(bvshl {ls} {rs})"), signed, bits, cv);
+                let (ovf_smt, ovf_c) = if rc == Some(0) {
+                    ("false".to_string(), Some(false))
+                } else if let (Some(a), Some(k)) = (lc, rc) {
+                    let ku = k as u32;
+                    let mask = if bits >= 128 {
+                        u128::MAX
+                    } else {
+                        (1u128 << bits) - 1
+                    };
+                    let ovf = if signed {
+                        let shifted = trunc_int((((a as u128) & mask) << ku) as i128, true, bits);
+                        (shifted >> ku) != a
+                    } else {
+                        let ua = (a as u128) & mask;
+                        (((ua << ku) & mask) >> ku) != ua
+                    };
+                    (if ovf { "true" } else { "false" }.to_string(), Some(ovf))
+                } else {
+                    let res_s = res.smt_expr().unwrap();
+                    let back = if signed { "bvashr" } else { "bvlshr" };
+                    (format!("(not (= ({back} {res_s} {rs}) {ls}))"), None)
+                };
+                let (comb_smt, comb_c) = self.mk_or(&wt_smt, wt_c, &ovf_smt, ovf_c);
+                self.record_trap(state, &comb_smt, comb_c);
+                return Ok(res);
+            }
+            BinaryOp::Shr => {
+                if let Some((wt_smt, wt_c)) = shift_width_trap {
+                    if wt_c == Some(true) {
+                        self.record_trap(state, "true", Some(true));
+                        return Ok(SymVal::bv_const(0, signed, bits));
+                    }
+                    self.record_trap(state, &wt_smt, wt_c);
+                }
+            }
+            _ => {}
+        }
+
+        let expr = match op {
+            BinaryOp::AddWrap => format!("(bvadd {ls} {rs})"),
+            BinaryOp::SubWrap => format!("(bvsub {ls} {rs})"),
+            BinaryOp::MulWrap => format!("(bvmul {ls} {rs})"),
+            BinaryOp::AddSat => encode_bv_sat_add(&ls, &rs, bits, signed),
+            BinaryOp::SubSat => encode_bv_sat_sub(&ls, &rs, bits, signed),
+            BinaryOp::MulSat => encode_bv_sat_mul(&ls, &rs, bits, signed),
+            BinaryOp::Div => {
+                if let Some(c) = rc.filter(|&c| c > 0) {
+                    if let Ok(cu) = u128::try_from(c) {
+                        if cu.is_power_of_two() {
+                            let k = cu.trailing_zeros();
+                            if !signed && k < bits {
+                                let expr = if k == 0 {
+                                    ls.clone()
+                                } else {
+                                    format!("(bvlshr {ls} {})", bv_const(i128::from(k), bits))
+                                };
+                                return Ok(self.bind_bv(expr, signed, bits, cv));
+                            }
+                            if signed && k < bits - 1 {
+                                let expr = if k == 0 {
+                                    ls.clone()
+                                } else {
+                                    format!(
+                                        "(bvashr (bvadd {ls} (bvlshr (bvashr {ls} {}) {})) {})",
+                                        bv_const(i128::from(bits - 1), bits),
+                                        bv_const(i128::from(bits - k), bits),
+                                        bv_const(i128::from(k), bits)
+                                    )
+                                };
+                                return Ok(self.bind_bv(expr, signed, bits, cv));
+                            }
+                        }
+                    }
+                }
+                if signed {
+                    format!("(bvsdiv {ls} {rs})")
+                } else {
+                    format!("(bvudiv {ls} {rs})")
+                }
+            }
+            BinaryOp::Rem => {
+                if let Some(c) = rc.filter(|&c| c > 0) {
+                    if let Ok(cu) = u128::try_from(c) {
+                        if cu.is_power_of_two() {
+                            let k = cu.trailing_zeros();
+                            if !signed && k < bits {
+                                let mask = (1i128 << k) - 1;
+                                let expr = format!("(bvand {ls} {})", bv_const(mask, bits));
+                                return Ok(self.bind_bv(expr, signed, bits, cv));
+                            }
+                            if signed && k < bits - 1 {
+                                let expr = if k == 0 {
+                                    bv_const(0, bits)
+                                } else {
+                                    let q = self.bind_bv(
+                                        format!(
+                                            "(bvashr (bvadd {ls} (bvlshr (bvashr {ls} {}) {})) {})",
+                                            bv_const(i128::from(bits - 1), bits),
+                                            bv_const(i128::from(bits - k), bits),
+                                            bv_const(i128::from(k), bits)
+                                        ),
+                                        true,
+                                        bits,
+                                        None,
+                                    );
+                                    format!(
+                                        "(bvsub {ls} (bvshl {} {}))",
+                                        q.smt_expr().unwrap(),
+                                        bv_const(i128::from(k), bits)
+                                    )
+                                };
+                                return Ok(self.bind_bv(expr, signed, bits, cv));
+                            }
+                        }
+                    }
+                }
+                if signed {
+                    format!("(bvsrem {ls} {rs})")
+                } else {
+                    format!("(bvurem {ls} {rs})")
+                }
+            }
+            BinaryOp::BitAnd => format!("(bvand {ls} {rs})"),
+            BinaryOp::BitOr => format!("(bvor {ls} {rs})"),
+            BinaryOp::BitXor => format!("(bvxor {ls} {rs})"),
+            BinaryOp::Shr => {
+                if signed {
+                    format!("(bvashr {ls} {rs})")
+                } else {
+                    format!("(bvlshr {ls} {rs})")
+                }
+            }
+            _ => {
+                return Err(EquivEncodeErr::Unsupported(
+                    "unsupported binary operator in equivalence check".to_string(),
+                ));
+            }
+        };
+        Ok(self.bind_bv(expr, signed, bits, cv))
+    }
+}
+
+fn sym_const_int(v: &SymVal) -> Option<i128> {
+    match v {
+        SymVal::IntLit(c) => Some(*c),
+        SymVal::Bv { const_val, .. } => *const_val,
+        _ => None,
+    }
+}
+
+fn eval_int_lit_pair(op: BinaryOp, a: i128, b: i128) -> Result<SymVal, EquivEncodeErr> {
+    match op {
+        BinaryOp::Add | BinaryOp::AddWrap => Ok(SymVal::IntLit(a.wrapping_add(b))),
+        BinaryOp::Sub | BinaryOp::SubWrap => Ok(SymVal::IntLit(a.wrapping_sub(b))),
+        BinaryOp::Mul | BinaryOp::MulWrap => Ok(SymVal::IntLit(a.wrapping_mul(b))),
+        BinaryOp::Div if b != 0 => Ok(SymVal::IntLit(a / b)),
+        BinaryOp::Rem if b != 0 => Ok(SymVal::IntLit(a % b)),
+        BinaryOp::BitAnd => Ok(SymVal::IntLit(a & b)),
+        BinaryOp::BitOr => Ok(SymVal::IntLit(a | b)),
+        BinaryOp::BitXor => Ok(SymVal::IntLit(a ^ b)),
+        BinaryOp::Shl if (0..128).contains(&b) => Ok(SymVal::IntLit(a.wrapping_shl(b as u32))),
+        BinaryOp::Shr if (0..128).contains(&b) => Ok(SymVal::IntLit(a.wrapping_shr(b as u32))),
+        BinaryOp::Eq => Ok(SymVal::bool_const(a == b)),
+        BinaryOp::Ne => Ok(SymVal::bool_const(a != b)),
+        BinaryOp::Lt => Ok(SymVal::bool_const(a < b)),
+        BinaryOp::Le => Ok(SymVal::bool_const(a <= b)),
+        BinaryOp::Gt => Ok(SymVal::bool_const(a > b)),
+        BinaryOp::Ge => Ok(SymVal::bool_const(a >= b)),
+        _ => Err(EquivEncodeErr::Unsupported(
+            "unsupported constant literal operation".to_string(),
+        )),
+    }
+}
+
+fn eval_bv_const_op(op: BinaryOp, a: i128, b: i128, signed: bool, bits: u32) -> Option<i128> {
+    let (lo, hi) = if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0i128, (1i128 << bits) - 1)
+    };
+    let res = match op {
+        BinaryOp::Add | BinaryOp::AddWrap => trunc_int(a.wrapping_add(b), signed, bits),
+        BinaryOp::Sub | BinaryOp::SubWrap => trunc_int(a.wrapping_sub(b), signed, bits),
+        BinaryOp::Mul | BinaryOp::MulWrap => trunc_int(a.wrapping_mul(b), signed, bits),
+        BinaryOp::AddSat => a.saturating_add(b).clamp(lo, hi),
+        BinaryOp::SubSat => a.saturating_sub(b).clamp(lo, hi),
+        BinaryOp::MulSat => a.saturating_mul(b).clamp(lo, hi),
+        BinaryOp::Div => {
+            if b == 0 {
+                return None;
+            }
+            trunc_int(a.checked_div(b)?, signed, bits)
+        }
+        BinaryOp::Rem => {
+            if b == 0 {
+                return None;
+            }
+            trunc_int(a.checked_rem(b)?, signed, bits)
+        }
+        BinaryOp::BitAnd => trunc_int(a & b, signed, bits),
+        BinaryOp::BitOr => trunc_int(a | b, signed, bits),
+        BinaryOp::BitXor => trunc_int(a ^ b, signed, bits),
+        BinaryOp::Shl => {
+            if b < 0 || (b as u32) >= bits {
+                return None;
+            }
+            trunc_int(a << (b as u32), signed, bits)
+        }
+        BinaryOp::Shr => {
+            if b < 0 || (b as u32) >= bits {
+                return None;
+            }
+            if signed {
+                trunc_int(a >> (b as u32), true, bits)
+            } else {
+                let ua = (a as u128) & ((1u128 << bits) - 1);
+                trunc_int((ua >> (b as u32)) as i128, false, bits)
+            }
+        }
+        _ => return None,
+    };
+    Some(res)
+}
+
+fn encode_bv_sat_add(l: &str, r: &str, bits: u32, signed: bool) -> String {
+    if signed {
+        let sum = format!("(bvadd ((_ sign_extend 1) {l}) ((_ sign_extend 1) {r}))");
+        let min_i = -(1i128 << (bits - 1));
+        let max_i = (1i128 << (bits - 1)) - 1;
+        let min_ext = bv_const(min_i, bits + 1);
+        let max_ext = bv_const(max_i, bits + 1);
+        let min_v = bv_const(min_i, bits);
+        let max_v = bv_const(max_i, bits);
+        format!(
+            "(ite (bvslt {sum} {min_ext}) {min_v} (ite (bvsgt {sum} {max_ext}) {max_v} (bvadd {l} {r})))"
+        )
+    } else {
+        let max_v = bv_const((1i128 << bits) - 1, bits);
+        format!("(ite (bvult (bvadd {l} {r}) {l}) {max_v} (bvadd {l} {r}))")
+    }
+}
+
+fn encode_bv_sat_sub(l: &str, r: &str, bits: u32, signed: bool) -> String {
+    if signed {
+        let diff = format!("(bvsub ((_ sign_extend 1) {l}) ((_ sign_extend 1) {r}))");
+        let min_i = -(1i128 << (bits - 1));
+        let max_i = (1i128 << (bits - 1)) - 1;
+        let min_ext = bv_const(min_i, bits + 1);
+        let max_ext = bv_const(max_i, bits + 1);
+        let min_v = bv_const(min_i, bits);
+        let max_v = bv_const(max_i, bits);
+        format!(
+            "(ite (bvslt {diff} {min_ext}) {min_v} (ite (bvsgt {diff} {max_ext}) {max_v} (bvsub {l} {r})))"
+        )
+    } else {
+        let zero = bv_const(0, bits);
+        format!("(ite (bvult {l} {r}) {zero} (bvsub {l} {r}))")
+    }
+}
+
+fn encode_bv_sat_mul(l: &str, r: &str, bits: u32, signed: bool) -> String {
+    if signed {
+        let prod = format!("(bvmul ((_ sign_extend {bits}) {l}) ((_ sign_extend {bits}) {r}))");
+        let min_i = -(1i128 << (bits - 1));
+        let max_i = (1i128 << (bits - 1)) - 1;
+        let min_v = bv_const(min_i, bits);
+        let max_v = bv_const(max_i, bits);
+        let min_ext = format!("((_ sign_extend {bits}) {min_v})");
+        let max_ext = format!("((_ sign_extend {bits}) {max_v})");
+        format!(
+            "(ite (bvslt {prod} {min_ext}) {min_v} (ite (bvsgt {prod} {max_ext}) {max_v} (bvmul {l} {r})))"
+        )
+    } else {
+        let prod = format!("(bvmul ((_ zero_extend {bits}) {l}) ((_ zero_extend {bits}) {r}))");
+        let max_v = bv_const((1i128 << bits) - 1, bits);
+        let max_ext = format!("((_ zero_extend {bits}) {max_v})");
+        format!("(ite (bvugt {prod} {max_ext}) {max_v} (bvmul {l} {r}))")
+    }
+}
