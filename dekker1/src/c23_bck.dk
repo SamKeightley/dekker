@@ -11,7 +11,385 @@ using Dekker1.Ast;
 using Dekker1.C23Helpers;
 using Dekker1.Token;
 
-// Stage 1 Tier-2 Clean C-Brace (.bck) C11/C23 codegen & c-lib header emitter (P4.3 Wave 1 W3)
+// Stage 1 Tier-2 Clean C-Brace (.bck) C11/C23 module & --emit=c-lib header emitter (P4.3 Wave 1 W3)
+//
+// Type Kind codes in C23bTypes:
+//   0=Unit, 1=Scalar, 2=Str, 3=Link, 4=Mmio, 5=ReadFile, 6=WriteDir, 7=Lines, 8=IoErr,
+//   9=Schema, 10=Variant, 11=Enum, 12=Slice, 13=Option, 14=Result,
+//   15=Columnar, 16=Topology, 17=SpscRing
+// Scalar SubKind codes:
+//   1=bool, 2=u8, 3=u16, 4=u32, 5=u64, 6=usize,
+//   7=i8, 8=i16, 9=i32, 10=i64, 11=isize, 12=f32, 13=f64
+[Static]
+region C23bCtx[4] {
+    u32 LibraryMode;
+    u32 SingleThreadDet;
+    u32 OptSize;
+    u32 ProveElide;
+    u32 TmpId;
+    u32 ScopeDepth;
+    u32 InDefer;
+    u32 HasInterpBuf;
+    u32 CurFnDecl;
+    u32 CurRetTy;
+    u32 CurRetIsSecret;
+    TextId CurVerifyName;
+    u32 HasAnyExport;
+    u32 HasMainFn;
+    u32 MainFnDecl;
+    u32 LoopDepth;
+}
+
+[Static]
+region C23bTypes[4_096] {
+    u32 Kind;
+    u32 SubKind;
+    TextId Name;
+    TextId Brand;
+    u32 InnerTy;
+    u32 ErrTy;
+    u32 Cap;
+    u32 DeclSlot;
+}
+
+// CompositeKind: 1=Schema, 2=Variant, 3=Slice, 4=Option, 5=Result,
+//                6=Columnar, 7=Topology, 8=SpscRing
+// EmitState: 0=unvisited, 1=visiting, 2=emitted
+[Static]
+region C23bComposites[4_096] {
+    u32 Kind;
+    u32 TyId;
+    u32 DeclSlot;
+    TextId Name;
+    u32 Cap;
+    u32 EmitState;
+}
+
+[Static]
+region C23bSchemas[1_024] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 FieldFirst;
+    u32 FieldCount;
+    TextId PickBaseName;
+    u32 IsGenericTemplate;
+    u32 IsSecret;
+}
+
+[Static]
+region C23bSFields[8_192] {
+    TextId Name;
+    u32 TyId;
+    u32 IsSecret;
+    u32 HasDefault;
+    u32 DefExpr;
+    u32 NextField;
+}
+
+[Static]
+region C23bVariants[1_024] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 ArmFirst;
+    u32 ArmCount;
+    u32 IsGenericTemplate;
+    u32 IsSecret;
+}
+
+[Static]
+region C23bVArms[4_096] {
+    u32 VariantIdx;
+    TextId Name;
+    u32 PayFirst;
+    u32 PayCount;
+    u32 NextArm;
+}
+
+[Static]
+region C23bVPay[8_192] {
+    u32 TyId;
+    u32 IsSecret;
+    u32 NextPay;
+}
+
+// EvalKind: 0=none, 1=int, 2=bool, 3=str
+[Static]
+region C23bConsts[1_024] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 TyId;
+    u32 InitExpr;
+    u32 EvalKind;
+    i64 IntVal;
+    u32 BoolVal;
+}
+
+[Static]
+region C23bFnSpecs[2_048] {
+    u32 DeclSlot;
+    TextId FnName;
+    TextId CName;
+    TextId CapParam0;
+    u32 CapVal0;
+    TextId CapParam1;
+    u32 CapVal1;
+    u32 RetTy;
+    u32 RetIsSecret;
+    u32 IsExported;
+}
+
+[Static]
+region C23bLocals[4_096] {
+    TextId SrcName;
+    TextId CName;
+    u32 TyId;
+    u32 IsPtr;
+    u32 IsMut;
+    u32 IsSecret;
+    u32 ScopeDepth;
+    u32 Active;
+}
+
+// DropKind: 0=Value (`&name, sizeof(name)`), 1=Bytes (`name, sizeof(name)`)
+[Static]
+region C23bSecrets[2_048] {
+    u32 DropKind;
+    TextId CName;
+    u32 ScopeDepth;
+    u32 Active;
+}
+
+[Static]
+region C23bDefers[1_024] {
+    u32 BodyFirst;
+    u32 ScopeDepth;
+    u32 Active;
+}
+
+[Static]
+region C23bLoopBase[128] {
+    u32 ScopeDepth;
+}
+
+[Static]
+region C23bCapSub[32] {
+    TextId Name;
+    u32 Val;
+    u32 Active;
+}
+
+[Static]
+region C23bArgSlots[128] {
+    u32 Bound;
+    u32 ExprSlot;
+    TextId TmpName;
+    u32 IsSecret;
+}
+
+struct C23bVal {
+    TextId ExprSym;
+    u32 TyId;
+    u32 IsSecret;
+    u32 IsLvalue;
+}
+
+struct C23bTopoHit {
+    u32 Found;
+    TextId PtrSym;
+    TextId ElemName;
+    u32 Cap;
+    u32 IsMut;
+}
+
+struct C23bArmHit {
+    u32 Found;
+    u32 VariantIdx;
+    u32 ArmIdx;
+}
+
+struct C23bConstEval {
+    u32 Valid;
+    u32 Kind;
+    i64 IntVal;
+    u32 BoolVal;
+}
+
+struct C23bCapPair {
+    TextId Cap0;
+    TextId Cap1;
+}
+
+// ============================================================================
+// 1. Context, Identifier Sanitization & Literal Formatting Helpers
+// ============================================================================
+void C23bInitCtx(C23bCtx ctx, in C23hOpts opts, in Text text) {
+    if (ctx.LiveCount >= 4) {
+        return;
+    }
+    u32 libMode = 0;
+    u32 singleDet = 0;
+    u32 optSize = 0;
+    u32 proveElide = 0;
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            libMode = o.LibraryMode;
+            singleDet = o.SingleThreadDet;
+            optSize = o.OptSize;
+            proveElide = o.ProveElide;
+        }
+    }
+    var cid = ctx.Spawn();
+    if (ctx.TryGet(cid, out var c)) {
+        c.LibraryMode = libMode;
+        c.SingleThreadDet = singleDet;
+        c.OptSize = optSize;
+        c.ProveElide = proveElide;
+        c.TmpId = 0;
+        c.ScopeDepth = 0;
+        c.InDefer = 0;
+        c.HasInterpBuf = 0;
+        c.CurFnDecl = u32.MaxValue;
+        c.CurRetTy = 0;
+        c.CurRetIsSecret = 0;
+        c.CurVerifyName = 0;
+        c.HasAnyExport = 0;
+        c.HasMainFn = 0;
+        c.MainFnDecl = u32.MaxValue;
+        c.LoopDepth = 0;
+    }
+    u32 sink = text.Count;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+void C23bInitTypes(C23bTypes types) {
+    if (types.LiveCount >= 4_096) {
+        return;
+    }
+
+    // Slot 0 is ALWAYS canonical Unit
+    var tid = types.Spawn();
+    if (types.TryGet(tid, out var t0)) {
+        t0.Kind = 0;
+        t0.SubKind = 0;
+        t0.Name = 0;
+        t0.Brand = 0;
+        t0.InnerTy = 0;
+        t0.ErrTy = 0;
+        t0.Cap = 0;
+        t0.DeclSlot = u32.MaxValue;
+    }
+}
+
+bool C23bIsAsciiAlpha(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return false;
+}
+
+bool C23bIsAsciiDigit(u8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool C23bIsAsciiAlnum(u8 b) {
+    return C23bIsAsciiAlpha(b) || C23bIsAsciiDigit(b);
+}
+
+bool C23bStartsWithStr(str s, str pfx) {
+    u32 sLen = StrLen(s);
+    u32 pLen = StrLen(pfx);
+    if (sLen < pLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < pLen) {
+        if (StrByteAt(s, i) != StrByteAt(pfx, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool C23bIsCKeywordA(str s) {
+    if (StrEq(s, "auto") || StrEq(s, "break") || StrEq(s, "case") || StrEq(s, "char")) {
+        return true;
+    }
+    if (StrEq(s, "const") || StrEq(s, "continue") || StrEq(s, "default") || StrEq(s, "do")) {
+        return true;
+    }
+    if (StrEq(s, "double") || StrEq(s, "else") || StrEq(s, "enum") || StrEq(s, "extern")) {
+        return true;
+    }
+    if (StrEq(s, "float") || StrEq(s, "for") || StrEq(s, "goto") || StrEq(s, "if")) {
+        return true;
+    }
+    return false;
+}
+
+bool C23bIsCKeywordB(str s) {
+    if (StrEq(s, "inline") || StrEq(s, "int") || StrEq(s, "long") || StrEq(s, "register")) {
+        return true;
+    }
+    if (StrEq(s, "restrict") || StrEq(s, "return") || StrEq(s, "short") || StrEq(s, "signed")) {
+        return true;
+    }
+    if (StrEq(s, "sizeof") || StrEq(s, "static") || StrEq(s, "struct") || StrEq(s, "switch")) {
+        return true;
+    }
+    if (StrEq(s, "typedef") || StrEq(s, "union") || StrEq(s, "unsigned") || StrEq(s, "void")) {
+        return true;
+    }
+    return false;
+}
+
+bool C23bIsCKeywordC(str s) {
+    if (StrEq(s, "volatile") || StrEq(s, "while") || StrEq(s, "bool") || StrEq(s, "true")) {
+        return true;
+    }
+    if (StrEq(s, "false") || StrEq(s, "errno") || StrEq(s, "main") || StrEq(s, "stdout")) {
+        return true;
+    }
+    if (StrEq(s, "stderr") || StrEq(s, "stdin") || StrEq(s, "_Alignas") || StrEq(s, "_Alignof")) {
+        return true;
+    }
+    if (StrEq(s, "_Atomic") || StrEq(s, "_Bool") || StrEq(s, "_Complex") || StrEq(s, "_Generic")) {
+        return true;
+    }
+    if (
+        StrEq(s, "_Imaginary")
+        || StrEq(s, "_Noreturn")
+        || StrEq(s, "_Static_assert")
+        || StrEq(s, "_Thread_local")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool C23bIsCKeyword(str s) {
+    return C23bIsCKeywordA(s) || C23bIsCKeywordB(s) || C23bIsCKeywordC(s);
+}
+
+void C23bSanitizeIdentPart(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    u32 stop = len;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 64 || b == 91) {
+            stop = i;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    u32 start = 0;
+    while (start < stop && StrByteAt(raw, start) == 32) {
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
