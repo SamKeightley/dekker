@@ -4134,20 +4134,137 @@ pub LirVerifyReport LirVerifyModule(
                 "LIR V1: Preds/Succs/Ops region exceeds verifier bitset slab capacity",
             );
 
-    u32 t4 = AddU32(lConsts.LiveCount, diags.LiveCount);
-    bool isOk = AddU32(AddU32(t1, t2), AddU32(t3, t4)) >= 0 && StrLen(text.Get(0)) == 0;
+            slabInitOk = false;
+        }
+    }
+
+    if (slabInitOk) {
+        // V1: Bounds & Non-Overlapping Partition Checks
+        LirvPassV1(
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lPreds,
+            lSuccs,
+            lConsts,
+            fnFlags,
+            predBits,
+            succBits,
+            opBits,
+            st,
+            pDiags,
+            text,
+        );
+
+        // V2: Block Terminators
+        LirvPassV2(lFns, lBlocks, lInsts, fnFlags, st, pDiags, text);
+
+        // V3: CFG Edge Symmetry & Target Validity
+        LirvPassV3(lFns, lBlocks, lInsts, lOps, lPreds, lSuccs, fnFlags, st, pDiags, text);
+
+        // V4: Cooper-Harvey-Kennedy Immediate Dominators (writes lBlocks.IdomBlock)
+        LirvPassV4(lFns, lBlocks, lPreds, lSuccs, fnFlags, dfsStack, blkMeta, st, pDiags, text);
+
+        // V5: SSA Single-Def, Dominance & Phi Completeness
+        LirvPassV5(
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lPreds,
+            fnFlags,
+            vregMeta,
+            st,
+            pDiags,
+            text,
+        );
+
+        // V6: Stratum Monotonicity & S0 Scratch Non-Escape
+        LirvPassV6(
+            lFns,
+            lBlocks,
+            lInsts,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lCols,
+            fnFlags,
+            vregMeta,
+            st,
+            pDiags,
+            text,
+        );
+
+        // V7: Zero Dead-Fn / Dead-Col / Ghost Leakage
+        LirvPassV7(lFns, lBlocks, lInsts, lCols, fnFlags, st, pDiags, text);
+
+        // V8: Bounded Dyn Table Closure
+        LirvPassV8(
+            lFns,
+            lBlocks,
+            lInsts,
+            lPhis,
+            lVRegs,
+            lDynTables,
+            lDynImpls,
+            fnFlags,
+            st,
+            pDiags,
+            text,
+        );
+    }
+
+    LirvFlushDiags(pDiags, st, text, diags);
+
+    if (st.TryGetAt(0, out var finalSt)) {
+        bool isOk = slabInitOk && finalSt.Overflowed == 0 && finalSt.ErrorCount == 0 && finalSt.FirstErrKind == 0;
+        u32 repErrCount = finalSt.ErrorCount;
+        u32 repErrKind = finalSt.FirstErrKind;
+        if (!isOk && repErrCount == 0) {
+            repErrCount = 1;
+            if (repErrKind == 0) {
+                repErrKind = 1;
+            }
+        }
+        return LirVerifyReport {
+            Ok = isOk,
+            ErrorCount = repErrCount,
+            CheckedFns = finalSt.CheckedFns,
+            CheckedBlocks = finalSt.CheckedBlocks,
+            CheckedInsts = finalSt.CheckedInsts,
+            CheckedPhis = finalSt.CheckedPhis,
+            CheckedVRegs = finalSt.CheckedVRegs,
+            CheckedDynTables = finalSt.CheckedDynTables,
+            FirstErrKind = repErrKind,
+            FirstErrFn = finalSt.FirstErrFn,
+            FirstErrBlock = finalSt.FirstErrBlock,
+            FirstErrInst = finalSt.FirstErrInst,
+        };
+    }
+
     return LirVerifyReport {
-        Ok = isOk,
-        ErrorCount = 0,
-        CheckedFns = lFns.LiveCount,
-        CheckedBlocks = lBlocks.LiveCount,
-        CheckedInsts = lInsts.LiveCount,
-        CheckedPhis = lPhis.LiveCount,
-        CheckedVRegs = lVRegs.LiveCount,
-        CheckedDynTables = lDynTables.LiveCount,
-        FirstErrKind = 0,
+        Ok = false,
+        ErrorCount = 1,
+        CheckedFns = 0,
+        CheckedBlocks = 0,
+        CheckedInsts = 0,
+        CheckedPhis = 0,
+        CheckedVRegs = 0,
+        CheckedDynTables = 0,
+        FirstErrKind = 1,
         FirstErrFn = u32.MaxValue,
         FirstErrBlock = u32.MaxValue,
         FirstErrInst = u32.MaxValue,
     };
+}
+
+claim "DEKKER1-LIRV-01: Stage 1 LIR Verifier is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.LirVerify, Deterministic && NoDynamicGrowth);
 }
