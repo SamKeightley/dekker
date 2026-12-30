@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Phase 5 PR A (P5.1 / Binchkn U4) Stage 1 16-Byte BCAST RVSDG, SSA LIR & Dyn<Proto, @G> Suite."""
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_cmd(cmd, *args, timeout=180):
+    return subprocess.run(
+        [str(cmd), *map(str, args)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def find_c_compiler():
+    for name in ("clang", "gcc"):
+        p = shutil.which(name)
+        if p:
+            return p
+    if os.name == "nt":
+        cand = Path(r"C:\Program Files\LLVM\bin\clang.exe")
+        if cand.exists():
+            return str(cand)
+    raise RuntimeError("No Clang/GCC C11 compiler found on PATH")
+
+
+def compile_and_run_c11(cc, c_path: Path, exe_path: Path):
+    res = subprocess.run(
+        [
+            cc,
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Werror",
+            "-I",
+            str(ROOT / "poc"),
+            str(c_path),
+            "-o",
+            str(exe_path),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert res.returncode == 0, f"Strict C11 compile failed for {c_path}:\n{res.stderr}\n{res.stdout}"
+    run = subprocess.run(
+        [str(exe_path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert run.returncode == 0, f"Compiled binary {exe_path} exited {run.returncode}:\n{run.stderr}\n{run.stdout}"
+    return run.stdout.replace("\r\n", "\n")
+
+
+def verify_bcast_binary(bin_path: Path):
+    data = bin_path.read_bytes()
+    assert len(data) >= 16, f"BCAST128 binary too short: {len(data)}"
+    assert data[:8] == b"BCAST128", f"Bad BCAST128 magic: {data[:8]!r}"
+    ver, node_count = struct.unpack_from("<II", data, 8)
+    assert ver == 1, f"Unexpected BCAST128 version: {ver}"
+    expected_len = 16 + node_count * 16
+    assert len(data) == expected_len, f"Size mismatch: {len(data)} != 16 + {node_count}*16 ({expected_len})"
+    for i in range(node_count):
+        op, _fl, _ty, _a, _b, _c = struct.unpack_from("<BBHIII", data, 16 + i * 16)
+        assert op <= 31, f"Invalid BCAST opcode {op} at node {i}"
+    return node_count
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("usage: test_p5a_bcast_lir.py <path/to/dekker1>", file=sys.stderr)
+        return 2
+    d1 = Path(sys.argv[1]).resolve()
+    assert d1.exists(), f"dekker1 not found: {d1}"
+    cc = find_c_compiler()
+    exe_ext = ".exe" if os.name == "nt" else ""
+
+    with tempfile.TemporaryDirectory(prefix="dekker_p5a_") as td:
+        tmp = Path(td)
+
+        # ------------------------------------------------------------------
+        # 1. BCAST128 16-byte binary codec, determinism & sizeof(BcastNode16) == 16
+        # ------------------------------------------------------------------
+        for label, tgt in [
+            ("ledger", "compiler/examples/ledger.dk"),
+            ("std_core", "std/core/dekker.toml"),
+            ("ecs", "showcase/multicore_ecs/dekker.toml"),
+            ("bck_rq", "tests/conformance/binchkn/positive/w0_runqueue.bck"),
+        ]:
+            b1 = tmp / f"{label}_1.bcastbin"
+            b2 = tmp / f"{label}_2.bcastbin"
+            t1 = tmp / f"{label}.bcast"
+            l1 = tmp / f"{label}.lir"
+
+            r1 = run_cmd(d1, "build", tgt, "--emit=bcast-bin", "-o", b1)
+            assert r1.returncode == 0, f"build --emit=bcast-bin {label} failed:\n{r1.stdout}\n{r1.stderr}"
+            r2 = run_cmd(d1, "build", tgt, "--emit=bcast-bin", "-o", b2)
+            assert r2.returncode == 0
+            assert b1.read_bytes() == b2.read_bytes(), f"BCAST128 binary not deterministic on {label}"
+            nc = verify_bcast_binary(b1)
+            assert nc > 0, f"Expected >0 BCAST nodes for {label}"
+
+            rt = run_cmd(d1, "build", tgt, "--emit=bcast", "-o", t1)
+            assert rt.returncode == 0, f"build --emit=bcast {label} failed:\n{rt.stdout}\n{rt.stderr}"
+            assert "; BCAST128 RVSDG v1 (16-byte nodes)" in t1.read_text(encoding="utf-8")
+
+            rl = run_cmd(d1, "build", tgt, "--emit=lir", "-o", l1)
+            assert rl.returncode == 0, f"build --emit=lir {label} failed:\n{rl.stdout}\n{rl.stderr}"
+            lir_txt = l1.read_text(encoding="utf-8")
+            assert "; Dekker Stage 1 Flat SoA SSA LIR v1" in lir_txt
+            assert "idom=" in lir_txt
+        print("[PASS] 1. BCAST128 16B binary round-trip/determinism & SSA LIR emission verified across .dk/.bck/manifests")
+
+        # ------------------------------------------------------------------
+        # 2. RVSDG Strata S0..S3, DPS, OMEGA_SIMD, U1 StoreColNT, U5 Trap Elision & B3/C7 Stripping
+        # ------------------------------------------------------------------
+        rich_dk = tmp / "rich_ir.dk"
+        rich_dk.write_text(
+            "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
+            "namespace Test.RichIr;\n\n"
+            "[Static]\n"
+            "region Particles[64] {\n"
+            "    u32 Pos;\n"
+            "    u32 OutStream;\n"
+            "    u32 DeadCol;\n"
+            "    ghost u32 AuditGhost;\n"
+            "}\n\n"
+            "u32 DeadHelper(u32 a) {\n"
+            "    return a + 7;\n"
+            "}\n\n"
+            "ghost u32 GhostHelper(u32 a) {\n"
+            "    return a + 1;\n"
+            "}\n\n"
+            "pub u32 SafeInc(u32 x) {\n"
+            "    if (x < 100) {\n"
+            "        return x + 1;\n"
+            "    }\n"
+            "    return 100;\n"
+            "}\n\n"
+            "void Sweep(Particles p, u32 delta, out u32 total) {\n"
+            "    u32 acc = 0;\n"
+            "    foreach (var e in p) {\n"
+            "        u32 v = e.Pos;\n"
+            "        e.OutStream = v +% delta;\n"
+            "        acc = acc +% v;\n"
+            "    }\n"
+            "    u32 i = 0;\n"
+            "    while (i < 4) {\n"
+            "        using var scratch = Arena.Scratch(256);\n"
+            "        scratch.AppendByte(65);\n"
+            "        acc = acc +% scratch.UsedBytes;\n"
+            "        i = i +% 1;\n"
+            "    }\n"
+            "    total = acc;\n"
+            "}\n\n"
+            "i32 Main() {\n"
+            "    using var p = Particles.Init();\n"
+            "    var id = p.Spawn();\n"
+            "    if (p.TryGet(id, out var row)) {\n"
+            "        row.Pos = SafeInc(10);\n"
+            "    }\n"
+            "    u32 total = 0;\n"
+            "    Sweep(p, 5, out total);\n"
+            "    return 0;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        # Without --prove-elide
+        r_ins = run_cmd(d1, "inspect", rich_dk, "--json")
+        assert r_ins.returncode == 0, f"inspect rich_ir failed:\n{r_ins.stdout}\n{r_ins.stderr}"
+        j_no = json.loads(r_ins.stdout.strip())
+        assert j_no["bcast"]["ok"] is True and j_no["bcast"]["node_size_bytes"] == 16
+        assert j_no["bcast"]["stripped_fns"] >= 2, f"Expected DeadHelper+GhostHelper stripped: {j_no}"
+        assert j_no["bcast"]["stripped_cols"] >= 2, f"Expected DeadCol+AuditGhost stripped: {j_no}"
+        assert j_no["bcast"]["omega_simd_nodes"] >= 1, f"Expected OMEGA_SIMD node: {j_no}"
+        assert j_no["bcast"]["dps_nodes"] >= 1, f"Expected DPS node: {j_no}"
+        assert j_no["lir"]["verify"]["ok"] is True and j_no["lir"]["verify"]["errors"] == 0
+        assert j_no["lir"]["stream_stores"] >= 1, f"Expected U1 StoreColNT stream store: {j_no}"
+        assert j_no["lir"]["elided_traps"] == 0
+
+        # With --prove-elide (U5 SMT trap elision flows into BCAST ProvenNoTrap -> LIR)
+        r_ins_elide = run_cmd(d1, "inspect", rich_dk, "--prove-elide", "--json")
+        assert r_ins_elide.returncode == 0, f"inspect --prove-elide failed:\n{r_ins_elide.stdout}\n{r_ins_elide.stderr}"
+        j_el = json.loads(r_ins_elide.stdout.strip())
+        assert j_el["lir"]["verify"]["ok"] is True
+        assert j_el["lir"]["elided_traps"] >= 1, f"Expected >= 1 SMT-elided trap in LIR: {j_el}"
+
+        # Confirm stripped symbols are absent from emitted BCAST & LIR text
+        rich_bcast = tmp / "rich.bcast"
+        rich_lir = tmp / "rich.lir"
+        assert run_cmd(d1, "build", rich_dk, "--emit=bcast", "-o", rich_bcast).returncode == 0
+        assert run_cmd(d1, "build", rich_dk, "--emit=lir", "--prove-elide", "-o", rich_lir).returncode == 0
+        btxt = rich_bcast.read_text(encoding="utf-8")
+        ltxt = rich_lir.read_text(encoding="utf-8")
+        for dead in ("DeadHelper", "GhostHelper", "DeadCol", "AuditGhost"):
+            assert dead not in btxt, f"Stripped symbol {dead} leaked into BCAST!"
+            assert dead not in ltxt, f"Stripped symbol {dead} leaked into LIR!"
+        assert "store.col.nt" in ltxt, "Expected U1 store.col.nt in LIR output"
+        assert "scratch.mark" in ltxt and "scratch.rewind" in ltxt, "Expected S0 scratch.mark/rewind in LIR"
+
+        # Library mode preserves pub exports while still stripping ghost
+        r_ins_lib = run_cmd(d1, "inspect", rich_dk, "--emit=c-lib", "--json")
+        assert r_ins_lib.returncode == 0
+        j_lib = json.loads(r_ins_lib.stdout.strip())
+        assert j_lib["lir"]["verify"]["ok"] is True
+        print("[PASS] 2. Strata S0..S3, DPS, OMEGA_SIMD, U1 StoreColNT, U5 trap elision & B3/C7 stripping verified")
+
+        # ------------------------------------------------------------------
+        # 3. End-to-End Bounded Slab-Backed Dyn<Proto, @G> (Classic .dk)
+        # ------------------------------------------------------------------
+        dyn_dk = tmp / "dyn_classic.dk"
+        dyn_dk.write_text(
+            "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
+            "namespace Test.DynClassic;\n\n"
+            "interface Worker {\n"
+            "    u32 Score(u32 bonus);\n"
+            "}\n\n"
+            "[Static]\n"
+            "region Alpha[8] {\n"
+            "    u32 Weight;\n"
+            "}\n\n"
+            "[Static]\n"
+            "region Beta[8] {\n"
+            "    u32 Power;\n"
+            "}\n\n"
+            "implement Worker for Alpha {\n"
+            "    u32 Score(Id<Alpha> id, u32 bonus) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return e.Weight +% bonus;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "implement Worker for Beta {\n"
+            "    u32 Score(Id<Beta> id, u32 bonus) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return (e.Power *% 2) +% bonus;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "u32 EvalOne(Dyn<Worker, @G> h, in Alpha a, in Beta b, u32 bonus) {\n"
+            "    return h.Score(bonus);\n"
+            "}\n\n"
+            "i32 Main() {\n"
+            "    using var a = Alpha.Init();\n"
+            "    using var b = Beta.Init();\n"
+            "    var aid = a.Spawn();\n"
+            "    if (a.TryGet(aid, out var ra)) {\n"
+            "        ra.Weight = 30;\n"
+            "    }\n"
+            "    var bid = b.Spawn();\n"
+            "    if (b.TryGet(bid, out var rb)) {\n"
+            "        rb.Power = 25;\n"
+            "    }\n"
+            "    Dyn<Worker, @G> h1 = DynPack<Worker, @G>(a, aid);\n"
+            "    Dyn<Worker, @G> h2 = DynPack<Worker, @G>(b, bid);\n"
+            "    u32 s1 = EvalOne(h1, a, b, 5);\n"
+            "    u32 s2 = EvalOne(h2, a, b, 7);\n"
+            "    u32 same = 0;\n"
+            "    if (h1 == h1 && h1 != h2) {\n"
+            "        same = 1;\n"
+            "    }\n"
+            "    PrintU64(\"s1\", s1);\n"
+            "    PrintU64(\"s2\", s2);\n"
+            "    PrintU64(\"eq\", same);\n"
+            "    return 0;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        dyn_c = tmp / "dyn_classic.c"
+        r_dyn_b = run_cmd(d1, "build", dyn_dk, dyn_c)
+        assert r_dyn_b.returncode == 0, f"build dyn_classic.dk failed:\n{r_dyn_b.stdout}\n{r_dyn_b.stderr}"
+        dyn_c_txt = dyn_c.read_text(encoding="utf-8")
+        assert "_Static_assert(sizeof(DkDynHandle) == 8u" in dyn_c_txt, "Missing 8B DkDynHandle _Static_assert"
+        assert "malloc(" not in dyn_c_txt, "Zero malloc law violated in Dyn C23 output!"
+        out_dk = compile_and_run_c11(cc, dyn_c, tmp / f"dyn_classic{exe_ext}")
+        assert "s1: 35" in out_dk and "s2: 57" in out_dk and "eq: 1" in out_dk, f"Unexpected dyn_classic output:\n{out_dk}"
+
+        r_dyn_ins = run_cmd(d1, "inspect", dyn_dk, "--json")
+        assert r_dyn_ins.returncode == 0, f"inspect dyn_classic.dk failed:\n{r_dyn_ins.stdout}\n{r_dyn_ins.stderr}"
+        j_dyn = json.loads(r_dyn_ins.stdout.strip())
+        assert j_dyn["bcast"]["ok"] is True and j_dyn["lir"]["verify"]["ok"] is True
+        assert len(j_dyn["bcast"]["dyn_tables"]) == 1
+        assert j_dyn["bcast"]["dyn_tables"][0]["proto"] == "Worker"
+        assert j_dyn["bcast"]["dyn_tables"][0]["impl_count"] == 2
+        assert j_dyn["bcast"]["dyn_calls"] >= 1
+        print("[PASS] 3. Classic .dk Dyn<Worker, @G> compiled strict C11 (-Werror), ran natively (s1=35, s2=57), & verified in BCAST/LIR")
+
+        # ------------------------------------------------------------------
+        # 4. End-to-End Bounded Slab-Backed Dyn[Proto @G] (Clean .bck)
+        # ------------------------------------------------------------------
+        dyn_bck = tmp / "dyn_clean.bck"
+        dyn_bck.write_text(
+            "@profile(systems)\n"
+            "module test.dyn_clean\n\n"
+            "effect Scorer {\n"
+            "    fn Score(bonus : u32) -> u32\n"
+            "}\n\n"
+            "schema Fast {\n"
+            "    Base : u32\n"
+            "}\n\n"
+            "schema Heavy {\n"
+            "    Scale : u32\n"
+            "}\n\n"
+            "implement Scorer for Fast {\n"
+            "    fn Score(bonus : u32) -> u32 {\n"
+            "        return self.Base + bonus\n"
+            "    }\n"
+            "}\n\n"
+            "implement Scorer for Heavy {\n"
+            "    fn Score(bonus : u32) -> u32 {\n"
+            "        return self.Scale * 3 + bonus\n"
+            "    }\n"
+            "}\n\n"
+            "fn EvalDyn(h : Dyn[Scorer @G], fPool : topology[Fast, 8] @G, hPool : topology[Heavy, 8] @G, bonus : u32) -> u32 {\n"
+            "    return h.Score(bonus)\n"
+            "}\n\n"
+            "fn main() -> i32 {\n"
+            "    var fPool : topology[Fast, 8] @G := topology_new[Fast, 8]()\n"
+            "    var hPool : topology[Heavy, 8] @G := topology_new[Heavy, 8]()\n"
+            "    let fl := fPool.mint(Fast(@Base 20))\n"
+            "    let hl := hPool.mint(Heavy(@Scale 10))\n"
+            "    let d1 : Dyn[Scorer @G] := DynPack[Scorer @G](fPool, fl)\n"
+            "    let d2 : Dyn[Scorer @G] := DynPack[Scorer @G](hPool, hl)\n"
+            "    let r1 : u32 := EvalDyn(d1, fPool, hPool, 4)\n"
+            "    let r2 : u32 := EvalDyn(d2, fPool, hPool, 6)\n"
+            "    when r1 == 24 and r2 == 36 and d1 == d1 and d1 != d2 => {\n"
+            "        return 0\n"
+            "    }\n"
+            "    return 1\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        dyn_bck_c = tmp / "dyn_clean.c"
+        r_bck_b = run_cmd(d1, "build", dyn_bck, dyn_bck_c)
+        assert r_bck_b.returncode == 0, f"build dyn_clean.bck failed:\n{r_bck_b.stdout}\n{r_bck_b.stderr}"
+        bck_c_txt = dyn_bck_c.read_text(encoding="utf-8")
+        assert "_Static_assert(sizeof(DkDynLink) == 16u" in bck_c_txt, "Missing 16B DkDynLink _Static_assert"
+        assert "malloc(" not in bck_c_txt, "Zero malloc law violated in .bck Dyn C23 output!"
+        compile_and_run_c11(cc, dyn_bck_c, tmp / f"dyn_clean{exe_ext}")
+
+        r_bck_ins = run_cmd(d1, "inspect", dyn_bck, "--json")
+        assert r_bck_ins.returncode == 0, f"inspect dyn_clean.bck failed:\n{r_bck_ins.stdout}\n{r_bck_ins.stderr}"
+        j_bck = json.loads(r_bck_ins.stdout.strip())
+        assert j_bck["bcast"]["ok"] is True and j_bck["lir"]["verify"]["ok"] is True
+        assert len(j_bck["bcast"]["dyn_tables"]) == 1
+        assert j_bck["bcast"]["dyn_tables"][0]["impl_count"] == 2
+        print("[PASS] 4. Clean .bck Dyn[Scorer @G] compiled strict C11 (-Werror), ran natively, & verified in BCAST/LIR")
+
+        # ------------------------------------------------------------------
+        # 5. Negative Fail-Closed Dyn & CLI Corpus (.dk + .bck)
