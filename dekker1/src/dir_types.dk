@@ -7230,6 +7230,386 @@ DtypTy DtypCheckMethodCall(
                 DtypUnknownTy(),
                 decls,
                 params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+        }
+
+        curArg = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
+    if (recvTy.Kind == 13 && recvTy.Name != 0) {
+        u32 implFn = DtypFindImplMethod(decls, text, recvTy.Name, methodSym);
+        if (implFn != u32.MaxValue) {
+            if (decls.TryGetAt(implFn, out var fd)) {
+                return DtypResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    fd.RetTypeSlot,
+                    fd.RetType,
+                    line,
+                    0,
+                );
+            }
+        }
+    }
+
+    return DtypUnknownTy();
+}
+
+void DtypCheckArgsList(
+    u32 argFirst,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    u32 cur = argFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 64) {
+        if (!args.TryGetAt(cur, out var al)) {
+            break;
+        }
+        DtypCheckExpr(
+            al.ExprSlot,
+            DtypUnknownTy(),
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            depth,
+        );
+
+        cur = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
+}
+
+DtypTy DtypCheckDirectFnCall(
+    u32 fnDeclSlot,
+    u32 argFirst,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (!decls.TryGetAt(fnDeclSlot, out var fd)) {
+        return DtypUnknownTy();
+    }
+
+    // Ghost function non-interference check
+    u32 gDepth = 0;
+    if (st.TryGetAt(0, out var curSt)) {
+        gDepth = curSt.GhostDepth;
+    }
+    if (gDepth == 0 && (fd.DeclFlags & 2) != 0) {
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E326",
+            "contract",
+            line,
+            "cannot call `ghost` function `",
+            fd.Name,
+            "` in runtime code",
+            "call `ghost` functions only inside `ghost { ... }` blocks, `ghost` initializers, or contracts",
+            "move the call inside a `ghost` context",
+        );
+    }
+
+    bool isGenericFn = (fd.GenericFirst != u32.MaxValue || fd.TypeParam != 0);
+    DtypTy inferredGenericRet = DtypUnknownTy();
+    u32 curP = fd.ParamFirst;
+    u32 curA = argFirst;
+    u32 steps = 0;
+    while (curA != u32.MaxValue && steps < 64) {
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+        DtypTy wantTy = DtypUnknownTy();
+        TextId rawParamTypeName = 0;
+        if (curP != u32.MaxValue) {
+            if (params.TryGetAt(curP, out var p)) {
+                rawParamTypeName = p.TypeName;
+                if (
+                    isGenericFn
+                    && (p.TypeName == fd.TypeParam || DtypDeclHasGenericParamName(typeNodes, fd.GenericFirst, p.TypeName))
+                ) {
+                    wantTy = DtypMakeTy(23, 0, 0, p.TypeName);
+                } else {
+                    wantTy = DtypResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        p.TypeSlot,
+                        p.TypeName,
+                        line,
+                        0,
+                    );
+                }
+
+                curP = p.NextParam;
+            }
+        }
+        DtypTy gotTy = DtypCheckExpr(
+            al.ExprSlot,
+            wantTy,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        if (
+            isGenericFn
+            && rawParamTypeName != 0
+            && rawParamTypeName == fd.RetType
+            && gotTy.Kind != 0
+        ) {
+            inferredGenericRet = gotTy;
+        }
+        if (!isGenericFn && wantTy.Kind != 0 && wantTy.Kind != 23) {
+            DtypCheckAssignCompat(
+                wantTy,
+                gotTy,
+                al.ExprSlot,
+                line,
+                exprs,
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+            );
+        }
+
+        curA = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
+    if (isGenericFn) {
+        if (inferredGenericRet.Kind != 0) {
+            return inferredGenericRet;
+        }
+        if (
+            fd.RetType == fd.TypeParam
+            || DtypDeclHasGenericParamName(typeNodes, fd.GenericFirst, fd.RetType)
+        ) {
+            return DtypMakeTy(23, 0, 0, fd.RetType);
+        }
+    }
+    return DtypResolveTypeNode(
+        decls,
+        typeNodes,
+        aliases,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        fd.RetTypeSlot,
+        fd.RetType,
+        line,
+        0,
+    );
+}
+
+DtypTy DtypCheckBinaryOp(
+    TokenKind opK,
+    u32 lhsSlot,
+    u32 rhsSlot,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    DtypTy lhs = DtypCheckExpr(
+        lhsSlot,
+        DtypUnknownTy(),
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        consts,
+        aliases,
+        locals,
+        lvals,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        AddU32(depth, 1),
+    );
+
+    // Coalesce (`opt ?? fallback`)
+    if (opK == TokenKind.Coalesce) {
+        DtypTy innerWant = DtypUnknownTy();
+        if (lhs.Kind == 16) {
+            innerWant = DtypUnwrapOptionalTy(
+                lhs,
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                line,
+            );
+        }
+
+        DtypTy rhs = DtypCheckExpr(
+            rhsSlot,
+            innerWant,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
