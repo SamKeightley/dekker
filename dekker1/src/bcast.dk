@@ -10621,6 +10621,138 @@ void BcstLowerOneFn(
                     );
                 }
             }
+        } else if (wKind == 8) {
+            u32 cndLine = auxVal;
+            if (cndLine == 0) {
+                cndLine = line;
+            }
+            if (stmtFirst != u32.MaxValue) {
+                u32 condRes = BcstLowerExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    provenElide,
+                    fns,
+                    types,
+                    dynTables,
+                    dynImpls,
+                    dynMeta,
+                    scope,
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    nodes,
+                    regions,
+                    consts,
+                    bArgs,
+                    cols,
+                    dynCalls,
+                    stmtFirst,
+                    depth,
+                );
+
+                if (condRes != u32.MaxValue) {
+                    if (st.TryGetAt(0, out var stCondRes)) {
+                        stCondRes.CurLastNode = condRes;
+                    }
+                }
+            } else {
+                u32 tcTrue = BcstPushConst(
+                    consts,
+                    st,
+                    text,
+                    diags,
+                    BcastConstBool,
+                    BcstTyIdBool,
+                    1,
+                    0,
+                    cndLine,
+                );
+
+                if (tcTrue != u32.MaxValue) {
+                    u8 flTrue = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+                    BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flTrue,
+                        BcstTyIdBool,
+                        tcTrue,
+                        BcastConstBool.ProvenTo<u32>(),
+                        cndLine,
+                        cndLine,
+                    );
+                }
+            }
+        } else if (wKind == 9) {
+            u32 ivKeyC = BcstSymKey32(text, lvSym);
+            u32 rfLine = auxVal;
+            if (rfLine == 0) {
+                rfLine = line;
+            }
+            u8 flRfPure = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+            u32 ivRefN = BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpSymRef,
+                flRfPure,
+                lvTy,
+                ivKeyC,
+                auxSlot,
+                u32.MaxValue,
+                rfLine,
+            );
+
+            if (ivRefN != u32.MaxValue && stmtFirst != u32.MaxValue) {
+                BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpCmp,
+                    flRfPure,
+                    BcstTyIdBool,
+                    ivRefN,
+                    stmtFirst,
+                    lvKind,
+                    rfLine,
+                );
+            } else {
+                u32 fcRf = BcstPushConst(
+                    consts,
+                    st,
+                    text,
+                    diags,
+                    BcastConstBool,
+                    BcstTyIdBool,
+                    0,
+                    0,
+                    rfLine,
+                );
+
+                if (fcRf != u32.MaxValue) {
+                    BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flRfPure,
+                        BcstTyIdBool,
+                        fcRf,
+                        BcastConstBool.ProvenTo<u32>(),
+                        rfLine,
+                        rfLine,
+                    );
+                }
+            }
         }
 
         u32 lastN = u32.MaxValue;
@@ -11270,13 +11402,42 @@ u32 BcstVerifyNodes(
             }
 
             if (n.Opcode == BcastOpTheta) {
-                if (n.InA != u32.MaxValue && n.InA >= nCount) {
+                if (n.InA >= regions.LiveCount) {
                     errs = BcstVerifyFail(
                         diags,
                         text,
                         errs,
-                        "BcastOpTheta condition node out of bounds",
+                        "BcastOpTheta cond-region out of bounds",
                     );
+                } else if (regions.TryGetAt(n.InA, out var condReg)) {
+                    if (condReg.Kind != BcastRegThetaCond) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpTheta InA region is not BcastRegThetaCond",
+                        );
+                    }
+
+                    if (condReg.ResultNode >= nCount) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpTheta cond-region ResultNode out of bounds",
+                        );
+                    } else if (
+                        condReg.NodeCount == 0
+                        || condReg.ResultNode < condReg.NodeFirst
+                        || SubU32(condReg.ResultNode, condReg.NodeFirst) >= condReg.NodeCount
+                    ) {
+                        errs = BcstVerifyFail(
+                            diags,
+                            text,
+                            errs,
+                            "BcastOpTheta cond-region ResultNode outside region node span",
+                        );
+                    }
                 }
 
                 if (n.InB >= regions.LiveCount) {
@@ -11676,10 +11837,32 @@ u32 BcstVerifyRegionsAndFns(
                 }
             }
 
-            if (r.Kind > 6 || r.Stratum > 3) {
+            if (r.Kind > BcastRegThetaCond || r.Stratum > 3) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastRegions invalid Kind or Stratum");
             }
+            if (r.Kind == BcastRegThetaCond) {
+                if (r.ResultNode >= nCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastRegThetaCond ResultNode out of bounds",
+                    );
+                } else if (
+                    r.NodeCount == 0
+                    || r.ResultNode < r.NodeFirst
+                    || SubU32(r.ResultNode, r.NodeFirst) >= r.NodeCount
+                ) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastRegThetaCond ResultNode outside region node span",
+                    );
+                }
+            }
         }
+
         ri = AddU32(ri, 1);
     }
 
