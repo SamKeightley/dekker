@@ -16909,194 +16909,204 @@ DocPolicy DocLowerAndHashClassic(
     return pol;
 }
 
-void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
-    moduleDoc.Reset();
-    u32 srcLen = StrLen(src);
-    u32 pos = DocSkipBom(src);
-    u32 pendingStart = u32.MaxValue;
-    u32 pendingEnd = 0;
-    u32 pendingLine = 0;
-    while (pos < srcLen) {
-        u8 b = DocByteAtSrc(src, srcLen, pos);
-        if (b == 32 || b == 9 || b == 13) {
-            if (pos < u32.MaxValue) {
-                pos += 1;
-            }
-            continue;
-        }
-        if (b == 10) {
-            if (pos < u32.MaxValue) {
-                pos += 1;
-            }
-            u32 look = pos;
-            while (
-                look < srcLen
-                && (DocByteAtSrc(src, srcLen, look) == 32 || DocByteAtSrc(src, srcLen, look) == 9 || DocByteAtSrc(src, srcLen, look) == 13)
-            ) {
-                if (look < u32.MaxValue) {
-                    look += 1;
-                }
-            }
-            if (look < srcLen && DocByteAtSrc(src, srcLen, look) == 10) {
-                if (pendingStart != u32.MaxValue) {
-                    var flushId = blocks.Spawn();
-                    if (blocks.TryGet(flushId, out var fb)) {
-                        fb.StartOff = pendingStart;
-                        fb.EndOff = pendingEnd;
-                        fb.Line = pendingLine;
-                    }
-                    pendingStart = u32.MaxValue;
-                }
-            }
+u32 DocRenderClassicModuleAll(
+    str nsStr,
+    str filePath,
+    DocPolicy pol,
+    in DocForbidCaps forbidCaps,
+    in Arena astHash16,
+    in Arena modDocBuf,
+    in Arena docTextBuf,
+    in DocExtBlocks extBlocks,
+    in DocItemStarts starts,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocRegions regs,
+    in DocRegExtra regExtra,
+    in DocCols cols,
+    in DocColAux colAux,
+    in DocFns fns,
+    in DocFnCaps fnCaps,
+    in DocEffects fnEffs,
+    in DocPipes pipes,
+    in DocPipeSteps pipeSteps,
+    in DocPipeWaves pipeWaves,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var nsSlugBuf = Arena.Scratch(1.KB);
+    DocAppendSlugStr(nsSlugBuf, nsStr);
+    var nsSlug = nsSlugBuf.AsStr();
+    using var links = DocLinks.Init();
+    DocBuildClassicLinks(nsSlug, decls, regs, pipes, text, links);
 
-            continue;
-        }
-        if (b == 34) {
-            if (pendingStart != u32.MaxValue) {
-                var strId = blocks.Spawn();
-                if (blocks.TryGet(strId, out var sb)) {
-                    sb.StartOff = pendingStart;
-                    sb.EndOff = pendingEnd;
-                    sb.Line = pendingLine;
-                }
-                pendingStart = u32.MaxValue;
-            }
+    DocRenderModuleHeader(
+        nsStr,
+        nsSlug,
+        filePath,
+        astHash16,
+        pol,
+        forbidCaps,
+        modDocBuf,
+        links,
+        text,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+    );
 
-            if (pos < u32.MaxValue) {
-                pos += 1;
-            }
-            while (pos < srcLen) {
-                u8 sc = DocByteAtSrc(src, srcLen, pos);
-                if (sc == 92 && AddU32(pos, 1) < srcLen) {
-                    if (pos <= u32.MaxValue - 2) {
-                        pos += 2;
-                    }
-                    continue;
-                }
-                if (sc == 34 || sc == 10) {
-                    if (sc == 34) {
-                        if (pos < u32.MaxValue) {
-                            pos += 1;
-                        }
-                    }
-                    break;
-                }
-                if (pos < u32.MaxValue) {
-                    pos += 1;
-                }
-            }
-            continue;
-        }
-        if (b == 47 && DocByteAtSrc(src, srcLen, AddU32(pos, 1)) == 47) {
-            u32 start = pos;
-            if (pos <= u32.MaxValue - 2) {
-                pos += 2;
-            }
-            while (pos < srcLen && DocByteAtSrc(src, srcLen, pos) != 10) {
-                if (pos < u32.MaxValue) {
-                    pos += 1;
-                }
-            }
-            bool isModule = AddU32(start, 2) < srcLen && DocByteAtSrc(src, srcLen, AddU32(start, 2)) == 33;
-            bool isOuter = AddU32(start, 2) < srcLen && DocByteAtSrc(src, srcLen, AddU32(start, 2)) == 47 && (AddU32(start, 3) >= srcLen || DocByteAtSrc(src, srcLen, AddU32(start, 3)) != 47);
-            if (isModule) {
-                if (pendingStart != u32.MaxValue) {
-                    var mid = blocks.Spawn();
-                    if (blocks.TryGet(mid, out var mb)) {
-                        mb.StartOff = pendingStart;
-                        mb.EndOff = pendingEnd;
-                        mb.Line = pendingLine;
-                    }
-                    pendingStart = u32.MaxValue;
-                }
+    itemCount = DocRenderClassicRegions(
+        nsStr,
+        nsSlug,
+        decls,
+        attrs,
+        aargs,
+        types,
+        meta,
+        exprs,
+        eaux,
+        regs,
+        regExtra,
+        cols,
+        colAux,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
 
-                u32 rest = AddU32(start, 3);
-                if (rest < pos && DocByteAtSrc(src, srcLen, rest) == 32) {
-                    if (rest < u32.MaxValue) {
-                        rest += 1;
-                    }
-                }
-                if (pos > rest) {
-                    DocAppendSlice(moduleDoc, src, rest, SubU32(pos, rest));
-                }
-                moduleDoc.AppendByte(10);
-            } else if (isOuter) {
-                if (pendingStart == u32.MaxValue) {
-                    pendingStart = start;
-                    pendingLine = DocLineOfOffset(src, start);
-                }
-                pendingEnd = pos;
-            } else if (pendingStart != u32.MaxValue) {
-                var lid = blocks.Spawn();
-                if (blocks.TryGet(lid, out var lb)) {
-                    lb.StartOff = pendingStart;
-                    lb.EndOff = pendingEnd;
-                    lb.Line = pendingLine;
-                }
-                pendingStart = u32.MaxValue;
-            }
+    itemCount = DocRenderClassicTypes(
+        nsStr,
+        nsSlug,
+        decls,
+        members,
+        attrs,
+        aargs,
+        types,
+        meta,
+        contracts,
+        exprs,
+        eaux,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
 
-            continue;
-        }
-        if (b == 47 && DocByteAtSrc(src, srcLen, AddU32(pos, 1)) == 42) {
-            if (pendingStart != u32.MaxValue) {
-                var bid = blocks.Spawn();
-                if (blocks.TryGet(bid, out var bb)) {
-                    bb.StartOff = pendingStart;
-                    bb.EndOff = pendingEnd;
-                    bb.Line = pendingLine;
-                }
-                pendingStart = u32.MaxValue;
-            }
+    itemCount = DocRenderClassicFunctions(
+        nsStr,
+        nsSlug,
+        decls,
+        attrs,
+        types,
+        meta,
+        contracts,
+        regs,
+        fns,
+        fnCaps,
+        fnEffs,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
 
-            if (pos <= u32.MaxValue - 2) {
-                pos += 2;
-            }
-            u32 depth = 1;
-            while (pos < srcLen && depth > 0) {
-                u8 c0 = DocByteAtSrc(src, srcLen, pos);
-                u8 c1 = DocByteAtSrc(src, srcLen, AddU32(pos, 1));
-                if (c0 == 47 && c1 == 42) {
-                    if (depth < u32.MaxValue) {
-                        depth += 1;
-                    }
-                    if (pos <= u32.MaxValue - 2) {
-                        pos += 2;
-                    }
-                } else if (c0 == 42 && c1 == 47) {
-                    depth = SubU32(depth, 1);
-                    if (pos <= u32.MaxValue - 2) {
-                        pos += 2;
-                    }
-                } else if (pos < u32.MaxValue) {
-                    pos += 1;
-                }
-            }
+    itemCount = DocRenderClassicPipelines(
+        nsStr,
+        nsSlug,
+        decls,
+        attrs,
+        pipes,
+        pipeSteps,
+        pipeWaves,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
 
-            continue;
-        }
-        if (pendingStart != u32.MaxValue) {
-            var cid = blocks.Spawn();
-            if (blocks.TryGet(cid, out var cb)) {
-                cb.StartOff = pendingStart;
-                cb.EndOff = pendingEnd;
-                cb.Line = pendingLine;
-            }
-            pendingStart = u32.MaxValue;
-        }
+    itemCount = DocRenderClassicMigrations(
+        nsStr,
+        nsSlug,
+        decls,
+        members,
+        attrs,
+        meta,
+        contracts,
+        exprs,
+        eaux,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
 
-        if (pos < u32.MaxValue) {
-            pos += 1;
-        }
-    }
-    if (pendingStart != u32.MaxValue) {
-        var eid = blocks.Spawn();
-        if (blocks.TryGet(eid, out var eb)) {
-            eb.StartOff = pendingStart;
-            eb.EndOff = pendingEnd;
-            eb.Line = pendingLine;
-        }
-    }
+    itemCount = DocRenderClassicLattices(
+        nsStr,
+        nsSlug,
+        decls,
+        attrs,
+        types,
+        meta,
+        contracts,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
+
+    DocRenderClassicClaims(nsSlug, decls, members, text, mdBuf, mainHtmlBuf);
+
+    DocBufPushStr(mainHtmlBuf, "</section>\n");
+    DocBufPushStr(sidebarBuf, "</div>\n");
+    return itemCount;
 }
 
 void DocAppendDocMarkdownBody(Arena outBuf, str src, u32 start, u32 end, bool asHtml) {
