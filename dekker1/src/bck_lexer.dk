@@ -69,3 +69,383 @@ LexStats BckLexFinishStats(in BckLexState ls) {
         LineCount = 1,
     };
 }
+
+void BckLexBumpUnknown(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.UnknownCount = AddU32(st.UnknownCount, 1);
+    }
+}
+
+void BckLexEmitDiag(
+    BckLexState ls,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str bckCode,
+    str category,
+    u32 line,
+    u32 col,
+    u32 startOff,
+    u32 endOff,
+    str msg,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount < 256) {
+        EmitDiagWithBck(
+            diags,
+            text,
+            code,
+            bckCode,
+            category,
+            line,
+            col,
+            startOff,
+            endOff,
+            msg,
+            hint,
+            repair,
+            "",
+        );
+    }
+
+    BckLexBumpUnknown(ls);
+}
+
+void BckLexReportOverflow(
+    BckLexState ls,
+    Diagnostics diags,
+    Text text,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    bool firstOverflow = false;
+    if (ls.TryGetAt(0, out var st)) {
+        if (st.Overflowed == 0) {
+            st.Overflowed = 1;
+            firstOverflow = true;
+        }
+    }
+    if (firstOverflow) {
+        BckLexEmitDiag(
+            ls,
+            diags,
+            text,
+            "DK-E100",
+            "E_PARSE",
+            "lex",
+            line,
+            col,
+            offset,
+            AddU32(offset, tokLen),
+            "token limit exceeded (131071)",
+            "split the `.bck` source file into smaller modules under 131071 tokens",
+            "split source file",
+        );
+    }
+}
+
+void BckLexBumpKeyword(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.KeywordCount = AddU32(st.KeywordCount, 1);
+    }
+}
+
+void BckLexBumpIdent(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.IdentCount = AddU32(st.IdentCount, 1);
+    }
+}
+
+void BckLexBumpLiteral(BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.LiteralCount = AddU32(st.LiteralCount, 1);
+    }
+}
+
+void BckLexSetLine(BckLexState ls, u32 line) {
+    if (ls.TryGetAt(0, out var st)) {
+        st.LineCount = line;
+    }
+}
+
+u8 BckLexPeekByte(str src, u32 srcLen, u32 pos) {
+    if (pos >= srcLen) {
+        return 0;
+    }
+    return StrByteAt(src, pos);
+}
+
+u32 BckLexSkipUtf8Cont(str src, u32 srcLen, u32 pos) {
+    u32 cur = pos;
+    while (cur < srcLen) {
+        u8 b = BckLexPeekByte(src, srcLen, cur);
+        if (b >= 128 && b < 192) {
+            cur = AddU32(cur, 1);
+        } else {
+            break;
+        }
+    }
+    return cur;
+}
+
+bool BckLexIsDigit(u8 ch) {
+    return ch >= 48 && ch <= 57;
+}
+
+bool BckLexIsHexDigit(u8 ch) {
+    if (BckLexIsDigit(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexIsAlpha(u8 ch) {
+    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexIsIdentStart(u8 ch) {
+    if (BckLexIsAlpha(ch) || ch == 95) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexIsIdentCont(u8 ch) {
+    if (BckLexIsIdentStart(ch) || BckLexIsDigit(ch)) {
+        return true;
+    }
+    return false;
+}
+
+// Canonical Freeze 0.2 Clean C-Brace (.bck) keyword set (mirrors BCK_KEYWORDS in bck_lexer.rs)
+bool BckLexIsKeyword(str word) {
+    if (
+        StrEq(word, "module")
+        || StrEq(word, "exports")
+        || StrEq(word, "import")
+        || StrEq(word, "const")
+        || StrEq(word, "type")
+        || StrEq(word, "state")
+        || StrEq(word, "schema")
+        || StrEq(word, "pick")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "invariant")
+        || StrEq(word, "variant")
+        || StrEq(word, "effect")
+        || StrEq(word, "fn")
+        || StrEq(word, "verify")
+        || StrEq(word, "require")
+        || StrEq(word, "ensure")
+        || StrEq(word, "using")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "let")
+        || StrEq(word, "var")
+        || StrEq(word, "must")
+        || StrEq(word, "else")
+        || StrEq(word, "when")
+        || StrEq(word, "if")
+        || StrEq(word, "match")
+        || StrEq(word, "for")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "in")
+        || StrEq(word, "inout")
+        || StrEq(word, "while")
+        || StrEq(word, "break")
+        || StrEq(word, "continue")
+        || StrEq(word, "return")
+        || StrEq(word, "fail")
+        || StrEq(word, "handle")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "with")
+        || StrEq(word, "check")
+        || StrEq(word, "and")
+        || StrEq(word, "or")
+        || StrEq(word, "not")
+        || StrEq(word, "true")
+        || StrEq(word, "false")
+        || StrEq(word, "none")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "some")
+        || StrEq(word, "iso")
+        || StrEq(word, "mut")
+        || StrEq(word, "val")
+        || StrEq(word, "secret")
+        || StrEq(word, "topology")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+// Tokens that cannot terminate a .bck statement/declaration and suppress a following Newline.
+// Postfix `?` (`Question`) and hole `??` (`Coalesce`) intentionally return false.
+// Mirrors `is_continuation_token` in `compiler/crates/dekker-front/src/bck_lexer.rs`.
+bool BckLexIsContinuation(TokenKind kind, str lexStr) {
+    if (kind == TokenKind.Keyword) {
+        if (StrEq(lexStr, "and") || StrEq(lexStr, "or") || StrEq(lexStr, "not")) {
+            return true;
+        }
+        return false;
+    }
+    if (
+        kind == TokenKind.ColonAssign
+        || kind == TokenKind.Assign
+        || kind == TokenKind.LeftArrow
+        || kind == TokenKind.PlusEq
+        || kind == TokenKind.MinusEq
+        || kind == TokenKind.StarEq
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.PipeArrow
+        || kind == TokenKind.QuestionGt
+        || kind == TokenKind.Comma
+        || kind == TokenKind.Dot
+        || kind == TokenKind.DotDot
+        || kind == TokenKind.TildeArrow
+        || kind == TokenKind.At
+        || kind == TokenKind.LParen
+        || kind == TokenKind.LBracket
+        || kind == TokenKind.LBrace
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.Plus
+        || kind == TokenKind.Minus
+        || kind == TokenKind.Star
+        || kind == TokenKind.Slash
+        || kind == TokenKind.Percent
+        || kind == TokenKind.Caret
+    ) {
+        return true;
+    }
+    if (
+        kind == TokenKind.EqEq
+        || kind == TokenKind.NotEq
+        || kind == TokenKind.LAngle
+        || kind == TokenKind.RAngle
+        || kind == TokenKind.Le
+        || kind == TokenKind.Ge
+        || kind == TokenKind.Colon
+        || kind == TokenKind.Arrow
+        || kind == TokenKind.Bang
+        || kind == TokenKind.Pipe
+        || kind == TokenKind.FatArrow
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexSuppressesPrevNewline(TokenKind kind, str lexStr) {
+    if (kind == TokenKind.PipeArrow || kind == TokenKind.QuestionGt) {
+        return true;
+    }
+    if (kind == TokenKind.Keyword && StrEq(lexStr, "else")) {
+        return true;
+    }
+    return false;
+}
+
+bool BckLexPushNewline(
+    BckLexState ls,
+    Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    TextId nlSym,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    bool needSpawn = false;
+    if (ls.TryGetAt(0, out var st)) {
+        if (st.Overflowed != 0) {
+            return false;
+        }
+        if (
+            st.ParenDepth > 0
+            || st.BracketDepth > 0
+            || st.TokCount == 0
+            || st.LastWasNewline == 1
+            || st.LastWasCont == 1
+        ) {
+            return true;
+        }
+        needSpawn = true;
+    }
+    if (!needSpawn) {
+        return false;
+    }
+    if (tokens.LiveCount >= 131071) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    bool spawned = false;
+    u32 spawnedSlot = u32.MaxValue;
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var tok)) {
+        tok.Kind = TokenKind.Newline;
+        tok.Lexeme = nlSym;
+        tok.Offset = offset;
+        tok.Len = tokLen;
+        tok.Line = line;
+        tok.Col = col;
+        spawned = true;
+        spawnedSlot = tokId.Slot;
+    }
+    if (!spawned) {
+        BckLexReportOverflow(ls, diags, text, offset, tokLen, line, col);
+        return false;
+    }
+    if (ls.TryGetAt(0, out var st2)) {
+        st2.LastSlot = spawnedSlot;
+        st2.LastWasNewline = 1;
+        st2.LastWasCont = 0;
+        st2.TokCount = AddU32(st2.TokCount, 1);
+    }
+    return true;
+}
+
+bool BckLexPushToken(
+    BckLexState ls,
+    Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    TokenKind kind,
+    TextId lexeme,
+    str lexStr,
+    u32 offset,
+    u32 tokLen,
+    u32 line,
+    u32 col,
+) {
+    bool cont = BckLexIsContinuation(kind, lexStr);
+    bool overwritePrev = false;
+    u32 prevSlot = u32.MaxValue;
+    bool okState = false;
+    if (ls.TryGetAt(0, out var st)) {
+        if (st.Overflowed != 0) {
