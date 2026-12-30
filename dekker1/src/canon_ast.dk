@@ -4035,3 +4035,225 @@ u32 CastParsePrefix(
                 }
                 if (qSl || qGenMode != 0) {
                     u32 qMark = scratch.Mark();
+                    scratch.AppendStr(text.Get(sym));
+                    u32 pairs = qoff / 2;
+                    u32 pi = 0;
+                    while (pi < pairs) {
+                        CastAdvance(st);
+
+                        // `.`
+                        var segSym = CastPeekLex(st, tokens);
+                        CastAdvance(st);
+                        scratch.AppendByte(46);
+                        scratch.AppendStr(text.Get(segSym));
+                        pi = AddU32(pi, 1);
+                    }
+                    var qsym = CastInternMark(scratch, qMark, text);
+                    if (qGenMode != 0) {
+                        u32 targs = CastParseGenericArgList(st, tokens, text, meta, scratch);
+                        if (qGenMode == 2) {
+                            return CastParseStructLitBody(
+                                st,
+                                srcBuf,
+                                tokens,
+                                text,
+                                types,
+                                meta,
+                                contracts,
+                                stmts,
+                                exprs,
+                                eaux,
+                                1,
+                                qsym,
+                                targs,
+                                so,
+                                scratch,
+                            );
+                        }
+
+                        u32 egq = CastAllocExpr(st, exprs, 8, so, eo);
+                        if (exprs.TryGetAt(egq, out var rgq)) {
+                            rgq.Sym = qsym;
+                            rgq.A = targs;
+                        }
+                        return egq;
+                    }
+                    return CastParseStructLitBody(
+                        st,
+                        srcBuf,
+                        tokens,
+                        text,
+                        types,
+                        meta,
+                        contracts,
+                        stmts,
+                        exprs,
+                        eaux,
+                        1,
+                        qsym,
+                        u32.MaxValue,
+                        so,
+                        scratch,
+                    );
+                }
+            }
+        }
+
+        // Unqualified generic instantiation
+        u32 afterG = CastScanGenericArgsEnd(st, tokens, text, 0);
+        if (afterG != u32.MaxValue) {
+            if (CastLooksLikeStructLitAt(st, tokens, text, afterG)) {
+                u32 targs2 = CastParseGenericArgList(st, tokens, text, meta, scratch);
+                return CastParseStructLitBody(
+                    st,
+                    srcBuf,
+                    tokens,
+                    text,
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    1,
+                    sym,
+                    targs2,
+                    so,
+                    scratch,
+                );
+            }
+
+            if (
+                CastPeekKindRel(st, tokens, afterG) == TokenKind.LParen
+                || (CastPeekKindRel(st, tokens, afterG) == TokenKind.Dot && CastIsIdentRel(st, tokens, text, AddU32(afterG, 1)))
+            ) {
+                u32 targs3 = CastParseGenericArgList(st, tokens, text, meta, scratch);
+                u32 eg = CastAllocExpr(st, exprs, 8, so, eo);
+                if (exprs.TryGetAt(eg, out var rg)) {
+                    rg.Sym = sym;
+                    rg.A = targs3;
+                }
+                return eg;
+            }
+        }
+
+        // Unqualified struct literal
+        if (CastLooksLikeStructLitAt(st, tokens, text, 0)) {
+            return CastParseStructLitBody(
+                st,
+                srcBuf,
+                tokens,
+                text,
+                types,
+                meta,
+                contracts,
+                stmts,
+                exprs,
+                eaux,
+                1,
+                sym,
+                u32.MaxValue,
+                so,
+                scratch,
+            );
+        }
+
+        u32 e7 = CastAllocExpr(st, exprs, 7, so, eo);
+        if (exprs.TryGetAt(e7, out var r7)) {
+            r7.Sym = sym;
+        }
+        return e7;
+    }
+    if (k == TokenKind.Minus) {
+        CastAdvance(st);
+        u32 rhsN = CastParseExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            13,
+            scratch,
+        );
+
+        u32 en = CastAllocExpr(st, exprs, 15, so, eo);
+        if (exprs.TryGetAt(en, out var rn)) {
+            rn.Op = 0;
+            rn.A = rhsN;
+        }
+        return en;
+    }
+    if (k == TokenKind.Bang) {
+        CastAdvance(st);
+        u32 rhsB = CastParseExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            13,
+            scratch,
+        );
+
+        u32 eb = CastAllocExpr(st, exprs, 15, so, eo);
+        if (exprs.TryGetAt(eb, out var rb)) {
+            rb.Op = 1;
+            rb.A = rhsB;
+        }
+        return eb;
+    }
+    if (k == TokenKind.LParen) {
+        if (!CastInContract(st) && CastLooksLikeLambdaParams(st, tokens)) {
+            return CastParseLambdaExpr(
+                st,
+                srcBuf,
+                tokens,
+                text,
+                types,
+                meta,
+                contracts,
+                stmts,
+                exprs,
+                eaux,
+                so,
+                eo,
+                scratch,
+            );
+        }
+
+        CastAdvance(st);
+        u32 ginner = CastParseExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            0,
+            scratch,
+        );
+
+        CastExpectKind(st, tokens, TokenKind.RParen);
+        u32 e14 = CastAllocExpr(st, exprs, 14, so, eo);
+        if (exprs.TryGetAt(e14, out var r14)) {
+            r14.A = ginner;
+        }
+        return e14;
+    }
+    CastMarkFail(st);
+    return u32.MaxValue;
+}
