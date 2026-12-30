@@ -10651,6 +10651,386 @@ SsolSimCoreRes SsolSimBnb(
     );
 
     if (rightRes.Answer == 1) {
+        rightRes = SsolSimBnb(
+            linExprs,
+            linTerms,
+            cons,
+            conCount,
+            liaVars,
+            totalLiaVars,
+            st,
+            sv,
+            mat,
+            cutProv,
+            AddU32(depth, 1),
+        );
+    }
+
+    SsolSimSetLower(sv, fracIdx, savedLo);
+    if (rightRes.Answer != 0) {
+        return rightRes;
+    }
+    if ((rightRes.BranchMask & hiMask) == 0) {
+        return rightRes;
+    }
+    u64 dropMask = (loMask | hiMask) ^ u64.MaxValue;
+    return SsolSimCoreRes {
+        Answer = 0,
+        Mask0 = leftRes.Mask0 | rightRes.Mask0,
+        Mask1 = leftRes.Mask1 | rightRes.Mask1,
+        Many = leftRes.Many | rightRes.Many,
+        BranchMask = (leftRes.BranchMask | rightRes.BranchMask) & dropMask,
+    };
+}
+
+u32 SsolSimFindOrAddOrigVar(SsolSimVars sv, u32 globalVar) {
+    u32 i = 0;
+    while (i < sv.LiveCount) {
+        if (sv.TryGetAt(i, out var v)) {
+            if (v.GlobalVar == globalVar) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (sv.LiveCount >= 128) {
+        return u32.MaxValue;
+    }
+    u32 idx = sv.LiveCount;
+    var vid = sv.Spawn();
+    if (sv.TryGet(vid, out var nv)) {
+        nv.GlobalVar = globalVar;
+        nv.IsBasic = 0;
+        nv.IsInt = 1;
+        nv.BNeg = 0;
+        nv.BHi = 0;
+        nv.BLo = 0;
+        nv.BDenHi = 0;
+        nv.BDenLo = 1;
+        nv.HasLo = 0;
+        nv.LoNeg = 0;
+        nv.LoHi = 0;
+        nv.LoLo = 0;
+        nv.LoDenHi = 0;
+        nv.LoDenLo = 1;
+        nv.LoId = u32.MaxValue;
+        nv.HasHi = 0;
+        nv.HiNeg = 0;
+        nv.HiHi = 0;
+        nv.HiLo = 0;
+        nv.HiDenHi = 0;
+        nv.HiDenLo = 1;
+        nv.HiId = u32.MaxValue;
+        return idx;
+    }
+    return u32.MaxValue;
+}
+
+// General QF_LIA conjunction solver via exact Dual Simplex + Gomory + B&B
+SsolSimCoreRes SsolSimplexSolve(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaCons cons,
+    u32 conCount,
+    SsolLiaVars liaVars,
+    u32 totalLiaVars,
+    SsolCnfState cnfSt,
+) {
+    u32 remFuel = 0;
+    if (cnfSt.TryGetAt(0, out var cs)) {
+        remFuel = cs.FuelLeft;
+    }
+    if (remFuel == 0) {
+        if (cnfSt.TryGetAt(0, out var cs0)) {
+            cs0.FuelHit = 1;
+        }
+        return SsolSimCoreRes { Answer = 3, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+    }
+
+    using var st = SsolSimState.Init();
+    using var sv = SsolSimVars.Init();
+    using var mat = SsolSimMat.Init();
+    using var cutProv = SsolSimCutProv.Init();
+
+    if (st.LiveCount < 4) {
+        var sid = st.Spawn();
+        if (st.TryGet(sid, out var ss)) {
+            ss.NumOrigVars = 0;
+            ss.NumVars = 0;
+            ss.FuelLeft = remFuel;
+            ss.FuelHit = 0;
+            ss.Overflowed = 0;
+            ss.CutCount = 0;
+        }
+    }
+
+    // 1. Collect original active variables
+    u32 ci = 0;
+    while (ci < conCount) {
+        u32 linId = u32.MaxValue;
+        if (cons.TryGetAt(ci, out var cn)) {
+            linId = cn.LinId;
+        }
+        u32 tStart = 0;
+        u32 tCnt = 0;
+        if (linExprs.TryGetAt(linId, out var le)) {
+            tStart = le.TermStart;
+            tCnt = le.TermCount;
+        }
+        u32 ti = 0;
+        while (ti < tCnt) {
+            u32 gv = 0;
+            if (linTerms.TryGetAt(AddU32(tStart, ti), out var tm)) {
+                gv = tm.VarId;
+            }
+            if (SsolSimFindOrAddOrigVar(sv, gv) == u32.MaxValue) {
+                return SsolSimCoreRes {
+                    Answer = 2,
+                    Mask0 = 0,
+                    Mask1 = 0,
+                    Many = 0,
+                    BranchMask = 0,
+                };
+            }
+            ti = AddU32(ti, 1);
+        }
+        ci = AddU32(ci, 1);
+    }
+    u32 nOrig = sv.LiveCount;
+
+    // Pre-allocate full 256x256 matrix slots lazily up to needed rows (cap 256)
+    u32 estRows = AddU32(nOrig, AddU32(conCount, 12));
+    if (estRows > 256) {
+        estRows = 256;
+    }
+    u32 matNeed = estRows *% 256;
+    u32 mi = 0;
+    while (mi < matNeed && mat.LiveCount < 65_536) {
+        var mid = mat.Spawn();
+        if (mat.TryGet(mid, out var me)) {
+            me.NonZero = 0;
+            me.NumNeg = 0;
+            me.NumHi = 0;
+            me.NumLo = 0;
+            me.DenHi = 0;
+            me.DenLo = 1;
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    // 2. Load each constraint (GCD-tightened!) into bounds or basic slack rows
+    ci = 0;
+    while (ci < conCount) {
+        u32 linId = u32.MaxValue;
+        if (cons.TryGetAt(ci, out var cn)) {
+            linId = cn.LinId;
+        }
+        u32 tStart = 0;
+        u32 tCnt = 0;
+        SmtcI128 cVal = SmtcI128Zero();
+        if (linExprs.TryGetAt(linId, out var le)) {
+            tStart = le.TermStart;
+            tCnt = le.TermCount;
+            cVal = SsolNorm128(le.ConstNeg, le.ConstHi, le.ConstLo);
+        }
+        if (tCnt == 0) {
+            if (SsolIsPos128(cVal)) {
+                return SsolSimCoreRes {
+                    Answer = 0,
+                    Mask0 = SsolCidMask0(ci),
+                    Mask1 = SsolCidMask1(ci),
+                    Many = SsolCidMany(ci),
+                    BranchMask = 0,
+                };
+            }
+            ci = AddU32(ci, 1);
+            continue;
+        }
+
+        // Compute GCD of integer coefficients for exact integer tightening
+        SmtcI128 g = SmtcI128Zero();
+        u32 ti = 0;
+        while (ti < tCnt) {
+            SmtcI128 cf = SmtcI128Zero();
+            if (linTerms.TryGetAt(AddU32(tStart, ti), out var tm)) {
+                cf = SsolNorm128(tm.CoeffNeg, tm.CoeffHi, tm.CoeffLo);
+            }
+            if (SsolIsZero128(g)) {
+                g = SsolNorm128(0, cf.Hi, cf.Lo);
+            } else if (!(g.Hi == 0 && g.Lo == 1)) {
+                g = SsolU128Gcd(g.Hi, g.Lo, cf.Hi, cf.Lo);
+            }
+            ti = AddU32(ti, 1);
+        }
+        SsolI128Res rhsTight = SsolI128DivFloorPos(SmtcI128Neg(cVal), g.Hi, g.Lo);
+        if (rhsTight.Valid == 0) {
+            return SsolSimCoreRes { Answer = 2, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+        }
+        if (tCnt == 1) {
+            u32 gv = 0;
+            u32 cfNeg = 0;
+            if (linTerms.TryGetAt(tStart, out var tm1)) {
+                gv = tm1.VarId;
+                cfNeg = tm1.CoeffNeg;
+            }
+            u32 idx = SsolSimFindOrAddOrigVar(sv, gv);
+            SsolSimCoreRes br = SsolSimCoreRes {
+                Answer = 1,
+                Mask0 = 0,
+                Mask1 = 0,
+                Many = 0,
+                BranchMask = 0,
+            };
+            if (cfNeg == 0) {
+                br = SsolSimAssertUpper(sv, cutProv, idx, SsolRatInt(rhsTight.Val), ci);
+            } else {
+                br = SsolSimAssertLower(
+                    sv,
+                    cutProv,
+                    idx,
+                    SsolRatInt(SmtcI128Neg(rhsTight.Val)),
+                    ci,
+                );
+            }
+
+            if (br.Answer != 1) {
+                return br;
+            }
+        } else {
+            if (sv.LiveCount >= 244) {
+                return SsolSimCoreRes {
+                    Answer = 2,
+                    Mask0 = 0,
+                    Mask1 = 0,
+                    Many = 0,
+                    BranchMask = 0,
+                };
+            }
+            u32 slackIdx = sv.LiveCount;
+            var svId = sv.Spawn();
+            if (sv.TryGet(svId, out var nv)) {
+                nv.GlobalVar = u32.MaxValue;
+                nv.IsBasic = 1;
+                nv.IsInt = 1;
+                nv.BNeg = 0;
+                nv.BHi = 0;
+                nv.BLo = 0;
+                nv.BDenHi = 0;
+                nv.BDenLo = 1;
+                nv.HasLo = 0;
+                nv.LoNeg = 0;
+                nv.LoHi = 0;
+                nv.LoLo = 0;
+                nv.LoDenHi = 0;
+                nv.LoDenLo = 1;
+                nv.LoId = u32.MaxValue;
+                nv.HasHi = 1;
+                nv.HiNeg = rhsTight.Val.Neg;
+                nv.HiHi = rhsTight.Val.Hi;
+                nv.HiLo = rhsTight.Val.Lo;
+                nv.HiDenHi = 0;
+                nv.HiDenLo = 1;
+                nv.HiId = ci;
+            }
+            ti = 0;
+            while (ti < tCnt) {
+                u32 gv = 0;
+                SmtcI128 cf = SmtcI128Zero();
+                if (linTerms.TryGetAt(AddU32(tStart, ti), out var tm2)) {
+                    gv = tm2.VarId;
+                    cf = SsolNorm128(tm2.CoeffNeg, tm2.CoeffHi, tm2.CoeffLo);
+                }
+                SsolU128DivRes dv = SsolU128DivMod(cf.Hi, cf.Lo, g.Hi, g.Lo);
+                if (dv.Valid == 0) {
+                    return SsolSimCoreRes {
+                        Answer = 2,
+                        Mask0 = 0,
+                        Mask1 = 0,
+                        Many = 0,
+                        BranchMask = 0,
+                    };
+                }
+                u32 col = SsolSimFindOrAddOrigVar(sv, gv);
+                SsolSimSetMat(mat, slackIdx, col, SsolRatInt(SsolNorm128(cf.Neg, dv.QHi, dv.QLo)));
+                ti = AddU32(ti, 1);
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    u32 nTotal = sv.LiveCount;
+    if (st.TryGetAt(0, out var su)) {
+        su.NumOrigVars = nOrig;
+        su.NumVars = nTotal;
+    }
+
+    // Clamp initial non-basic beta toward 0 within [lo, hi] and compute basic betas
+    u32 i = 0;
+    while (i < nOrig) {
+        SsolSimBoundSnap lo = SsolSimGetLower(sv, i);
+        SsolSimBoundSnap hi = SsolSimGetUpper(sv, i);
+        SsolRat z = SsolRatZero();
+        SsolRat chosen = z;
+        if (lo.Has != 0 && SsolRatCmp(z, SsolSnapToRat(lo)) == 0) {
+            chosen = SsolSnapToRat(lo);
+        } else if (hi.Has != 0 && SsolRatCmp(z, SsolSnapToRat(hi)) == 2) {
+            chosen = SsolSnapToRat(hi);
+        }
+        SsolSimSetBeta(sv, i, chosen);
+        i = AddU32(i, 1);
+    }
+    if (!SsolSimRecomputeBasic(st, sv, mat)) {
+        return SsolSimCoreRes { Answer = 2, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+    }
+
+    SsolSimCoreRes res = SsolSimCheck(st, sv, mat, cutProv);
+    if (res.Answer == 1) {
+        res = SsolSimBnb(
+            linExprs,
+            linTerms,
+            cons,
+            conCount,
+            liaVars,
+            totalLiaVars,
+            st,
+            sv,
+            mat,
+            cutProv,
+            0,
+        );
+    }
+
+    // Sync remaining fuel back to CDCL state
+    if (st.TryGetAt(0, out var sEnd)) {
+        if (cnfSt.TryGetAt(0, out var cEnd)) {
+            cEnd.FuelLeft = sEnd.FuelLeft;
+            if (sEnd.FuelHit != 0) {
+                cEnd.FuelHit = 1;
+            }
+        }
+    }
+    return res;
+}
+
+// ============================================================================
+// Top-Level QF_LIA CDCL(T) Driver
+// ============================================================================
+SmtcSolveRes SsolSolveLia(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    in SsolAsserts asserts,
+    SsolScriptMeta meta,
+    u32 maxDecisions,
+    Text text,
+    SmtcModel modelOut,
+) {
+    using var st = SsolCnfState.Init();
+    using var vars = SsolCnfVars.Init();
+    using var heap = SsolCnfHeap.Init();
+    using var wh = SsolCnfWatchHead.Init();
+    using var wn = SsolCnfWatchNode.Init();
+    using var clauses = SsolCnfClauses.Init();
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
