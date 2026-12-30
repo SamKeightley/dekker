@@ -11018,6 +11018,386 @@ void SspcVerifyBckDecl(
     str vNameStr = text.Get(vName);
 
     using var meta = SspcEqMeta.Init();
+    using var locals = SspcEqLocals.Init();
+    using var retLocals = SspcEqRetLocals.Init();
+    using var cols = SspcEqCols.Init();
+    using var cursors = SspcEqCursors.Init();
+    using var handles = SspcEqHandles.Init();
+    using var snapLocals = SspcEqSnapLocals.Init();
+    using var snapCols = SspcEqSnapCols.Init();
+    using var snapRets = SspcEqSnapRets.Init();
+    using var declBuf = Arena.Scratch(16.KB);
+    using var assertBuf = Arena.Scratch(32.KB);
+
+    var mid = meta.Spawn();
+    if (meta.TryGet(mid, out var mInit)) {
+        mInit.NextTmp = 0;
+        mInit.LocalLen = 0;
+        mInit.ColLen = 0;
+        mInit.CursorLen = 0;
+        mInit.RetLocalLen = 0;
+        mInit.HandleLen = 0;
+        mInit.SnapLocalLen = 0;
+        mInit.SnapColLen = 0;
+        mInit.SnapRetLen = 0;
+        mInit.AllowFreeVars = 1;
+    }
+
+    SspcEqExecState st = SspcEqExecState {
+        Valid = 1,
+        IsUnsupported = 0,
+        ErrMsg = 0,
+        Returned = SspcEqBoolConst(text, 0),
+        Broken = SspcEqBoolConst(text, 0),
+        Continued = SspcEqBoolConst(text, 0),
+        Trapped = SspcEqBoolConst(text, 0),
+        HasRetVal = 0,
+        RetVal = SspcEqValErr(0, 0),
+    };
+
+    SspcEqVal unitTy = SspcEqVal {
+        Valid = 1,
+        IsUnsupported = 0,
+        Kind = 2,
+        SmtExpr = 0,
+        Bits = 0,
+        IsSigned = 0,
+        HasConst = 0,
+        ConstVal = 0,
+        RegIdx = u32.MaxValue,
+        ErrMsg = 0,
+    };
+
+    u32 cur = vd.BodyFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.CheckStmt) {
+            u32 chkExpr = s.ExprSlot;
+
+            // Unwrap Assert(...) if present
+            if (exprs.TryGetAt(chkExpr, out var ceWrap)) {
+                if (ceWrap.Tag == ExprsTag.Call && ceWrap.ArgCount == 1) {
+                    if (exprs.TryGetAt(ceWrap.CalleeExpr, out var cwCal)) {
+                        if (cwCal.Tag == ExprsTag.Ident && StrEq(text.Get(cwCal.Sym), "Assert")) {
+                            if (args.TryGetAt(ceWrap.ArgFirst, out var ca0)) {
+                                chkExpr = ca0.ExprSlot;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Check for `check equivalence(RefFn, OptFn)`
+            bool handledEquiv = false;
+            if (exprs.TryGetAt(chkExpr, out var ceEq)) {
+                if (ceEq.Tag == ExprsTag.Call) {
+                    if (exprs.TryGetAt(ceEq.CalleeExpr, out var eqCal)) {
+                        if (
+                            eqCal.Tag == ExprsTag.Ident
+                            && StrEq(text.Get(eqCal.Sym), "equivalence")
+                        ) {
+                            handledEquiv = true;
+                            if (ceEq.ArgCount != 2) {
+                                SspcEmitEquivFail(
+                                    verifyDeclIdx,
+                                    vName,
+                                    vNameStr,
+                                    2,
+                                    "check equivalence requires exactly 2 function arguments",
+                                    text,
+                                    obs,
+                                );
+                            } else {
+                                TextId rSym = 0;
+                                TextId oSym = 0;
+                                if (args.TryGetAt(ceEq.ArgFirst, out var a0)) {
+                                    if (exprs.TryGetAt(a0.ExprSlot, out var e0)) {
+                                        if (e0.Tag == ExprsTag.Ident) {
+                                            rSym = e0.Sym;
+                                        }
+                                    }
+                                    if (a0.NextArg != u32.MaxValue) {
+                                        if (args.TryGetAt(a0.NextArg, out var a1)) {
+                                            if (exprs.TryGetAt(a1.ExprSlot, out var e1)) {
+                                                if (e1.Tag == ExprsTag.Ident) {
+                                                    oSym = e1.Sym;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (rSym != 0 && oSym != 0) {
+                                    SspcVerifyEquivalencePair(
+                                        verifyDeclIdx,
+                                        vNameStr,
+                                        text.Get(rSym),
+                                        text.Get(oSym),
+                                        decls,
+                                        params,
+                                        members,
+                                        args,
+                                        arms,
+                                        stmts,
+                                        exprs,
+                                        attrs,
+                                        typeNodes,
+                                        contracts,
+                                        opts,
+                                        text,
+                                        obs,
+                                        scratchModel,
+                                    );
+                                } else {
+                                    SspcEmitEquivFail(
+                                        verifyDeclIdx,
+                                        vName,
+                                        vNameStr,
+                                        2,
+                                        "check equivalence arguments must be function identifiers",
+                                        text,
+                                        obs,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!handledEquiv) {
+                SspcEqExecState chkSt = st;
+                chkSt.Trapped = SspcEqBoolConst(text, 0);
+                SspcEqExprRes cr = SspcEqEvalExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    chkExpr,
+                    chkSt,
+                    64,
+                    1,
+                    0,
+                );
+
+                if (cr.Val.Valid == 0 || cr.Val.Kind != 1) {
+                    using var failSmt = Arena.Scratch(1.KB);
+                    SmtcPushStr(failSmt, "; Dekker .bck verify check in `");
+                    SspcPushSanitizedComment(failSmt, vNameStr);
+                    SmtcPushStr(
+                        failSmt,
+                        "`\n(set-logic QF_BV)\n(declare-const check_holds Bool)\n(assert (not check_holds))\n(check-sat)\n",
+                    );
+
+                    SspcAddDirectObligation(
+                        failSmt,
+                        vName,
+                        "bck_verify_check",
+                        vNameStr,
+                        2,
+                        "failed to encode .bck check expression",
+                        chkExpr,
+                        cur,
+                        verifyDeclIdx,
+                        u32.MaxValue,
+                        text,
+                        obs,
+                    );
+                } else {
+                    using var smt2 = Arena.Scratch(64.KB);
+                    SmtcPushStr(smt2, "; Dekker .bck verify check in `");
+                    SspcPushSanitizedComment(smt2, vNameStr);
+                    SmtcPushStr(smt2, "`\n(set-logic QF_BV)\n");
+                    SmtcPushStr(smt2, declBuf.AsStr());
+                    SmtcPushStr(smt2, assertBuf.AsStr());
+                    if (cr.St.Trapped.HasConst == 1 && cr.St.Trapped.ConstVal == 0) {
+                        SmtcPushStr(smt2, "(assert (not ");
+                        SmtcPushStr(smt2, text.Get(cr.Val.SmtExpr));
+                        SmtcPushStr(smt2, "))\n(check-sat)\n");
+                    } else {
+                        SmtcPushStr(smt2, "(assert (or ");
+                        SmtcPushStr(smt2, text.Get(cr.St.Trapped.SmtExpr));
+                        SmtcPushStr(smt2, " (not ");
+                        SmtcPushStr(smt2, text.Get(cr.Val.SmtExpr));
+                        SmtcPushStr(smt2, ")))\n(check-sat)\n");
+                    }
+                    SsolCheckVc(
+                        smt2,
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        verifyDeclIdx,
+                        vName,
+                        "bck_verify_check",
+                        vNameStr,
+                        chkExpr,
+                        cur,
+                        u32.MaxValue,
+                        0,
+                        0,
+                        ".bck verify check failed",
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+            }
+        } else if (s.Tag == StmtsTag.VarDecl || s.Tag == StmtsTag.Assign) {
+            // Execute single binding statement without advancing NextStmt by executing only this stmt
+            // Handle VarDecl directly into locals
+            if (s.Tag == StmtsTag.VarDecl) {
+                u32 hBits = 64;
+                u32 hSigned = 1;
+                SspcEqVal declTy = SspcEqValErr(0, 0);
+                if (s.VarType != 0) {
+                    declTy = SspcEqClassifyType(decls, typeNodes, text, s.VarType, s.TypeSlot);
+                    if (declTy.Valid == 1) {
+                        hBits = declTy.Bits;
+                        hSigned = declTy.IsSigned;
+                    }
+                }
+                bool isHole = false;
+                if (s.InitExpr != u32.MaxValue) {
+                    if (exprs.TryGetAt(s.InitExpr, out var ie)) {
+                        if (ie.Tag == ExprsTag.HoleExpr) {
+                            isHole = true;
+                        }
+                    }
+                }
+                if (s.InitExpr == u32.MaxValue || isHole) {
+                    using var vN = Arena.Scratch(128);
+                    SmtcPushStr(vN, "v_");
+                    SmtcPushSanitizedIdent(vN, text.Get(s.VarName));
+                    SmtcPushByte(vN, 95);
+                    SmtcPushU64(vN, SspcEqNextTmp(meta).ClampTo<u64>());
+                    if (declTy.Valid == 1 && declTy.Kind == 1) {
+                        SspcEqDeclare(declBuf, vN.AsStr(), "Bool");
+                        SspcEqVal svB = SspcEqVal {
+                            Valid = 1,
+                            IsUnsupported = 0,
+                            Kind = 1,
+                            SmtExpr = text.Intern(vN.AsStr()),
+                            Bits = 1,
+                            IsSigned = 0,
+                            HasConst = 0,
+                            ConstVal = 0,
+                            RegIdx = u32.MaxValue,
+                            ErrMsg = 0,
+                        };
+
+                        SspcEqSetLocal(meta, locals, s.VarName, svB, 0, u32.MaxValue);
+                    } else {
+                        u32 bW = hBits;
+                        if (bW == 0) {
+                            bW = 64;
+                        }
+                        SspcEqDeclareBv(declBuf, vN.AsStr(), bW);
+                        SspcEqVal svI = SspcEqVal {
+                            Valid = 1,
+                            IsUnsupported = 0,
+                            Kind = 0,
+                            SmtExpr = text.Intern(vN.AsStr()),
+                            Bits = bW,
+                            IsSigned = hSigned,
+                            HasConst = 0,
+                            ConstVal = 0,
+                            RegIdx = u32.MaxValue,
+                            ErrMsg = 0,
+                        };
+
+                        SspcEqSetLocal(meta, locals, s.VarName, svI, 0, u32.MaxValue);
+                    }
+                } else {
+                    SspcEqExprRes ir = SspcEqEvalExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        meta,
+                        locals,
+                        retLocals,
+                        cols,
+                        cursors,
+                        handles,
+                        snapLocals,
+                        snapCols,
+                        snapRets,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        s.InitExpr,
+                        st,
+                        hBits,
+                        hSigned,
+                        0,
+                    );
+
+                    st = ir.St;
+                    if (ir.Val.Valid == 1) {
+                        SspcEqVal vVal = ir.Val;
+                        if (declTy.Valid == 1 && declTy.Kind == 0) {
+                            vVal = SspcEqCoerceInt(
+                                meta,
+                                declBuf,
+                                assertBuf,
+                                text,
+                                vVal,
+                                declTy.IsSigned,
+                                declTy.Bits,
+                            );
+                        }
+
+                        SspcEqSetLocal(meta, locals, s.VarName, vVal, 0, u32.MaxValue);
+                    }
+                }
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    if (unitTy.Valid == 0) {
+        return;
+    }
+}
+
+// ============================================================================
+// Section 6: Classic `claim` Blocks (`policy`, `static_proof`, `equivalence`,
+// fail-closed unknown) & `.bck` `verify` Dispatcher
+// ============================================================================
+void SspcVerifyPolicyClaim(
+    u32 claimDeclIdx,
+    str descStr,
+    str argsStr,
+    SmtcOptions opts,
+    Text text,
+    TextId nsSym,
+    SmtcObligations obs,
+) {
+    // Extract predicate after first comma (if any)
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
