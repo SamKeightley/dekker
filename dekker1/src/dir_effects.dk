@@ -6831,7 +6831,7 @@ void DeffReachMarkName(
     u32 steps = 0;
     while (cur != u32.MaxValue && steps < 1024) {
         if (decls.TryGetAt(cur, out var d)) {
-            if (d.Name == nameSym) {
+            if (d.Name == nameSym && (d.DeclFlags & 2) == 0) {
                 DeffReachMarkDecl(reachable, marks, queue, cur);
             }
         }
@@ -6937,6 +6937,75 @@ void DeffReachMarkLatticeAttr(
     }
 }
 
+bool DeffBaseNameEq(str a, str b) {
+    u32 aLen = StrLen(a);
+    u32 bLen = StrLen(b);
+    u32 aStart = 0;
+    u32 i = 0;
+    while (i < aLen) {
+        if (StrByteAt(a, i) == 46) {
+            aStart = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    u32 bStart = 0;
+    i = 0;
+    while (i < bLen) {
+        if (StrByteAt(b, i) == 46) {
+            bStart = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    u32 aSub = SubU32(aLen, aStart);
+    u32 bSub = SubU32(bLen, bStart);
+    if (aSub != bSub || aSub == 0) {
+        return false;
+    }
+    i = 0;
+    while (i < aSub) {
+        if (StrByteAt(a, AddU32(aStart, i)) != StrByteAt(b, AddU32(bStart, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+void DeffReachMarkDynProtoImpls(
+    in Decls decls,
+    in Text text,
+    DeffReachable reachable,
+    DeffReachMarks marks,
+    DeffReachQueue queue,
+    TextId protoSym,
+) {
+    if (protoSym == 0) {
+        return;
+    }
+    str protoStr = text.Get(protoSym);
+    u32 di = 0;
+    while (di < decls.LiveCount && di < 16_384) {
+        if (decls.TryGetAt(di, out var d)) {
+            if ((d.DeclFlags & 2) == 0) {
+                if (
+                    d.Tag == DeclsTag.FnDecl
+                    && d.ImplInterface != 0
+                    && DeffBaseNameEq(text.Get(d.ImplInterface), protoStr)
+                ) {
+                    DeffReachMarkDecl(reachable, marks, queue, di);
+                } else if (
+                    d.Tag == DeclsTag.ImplementDecl
+                    && d.Name != 0
+                    && DeffBaseNameEq(text.Get(d.Name), protoStr)
+                ) {
+                    DeffReachMarkDecl(reachable, marks, queue, di);
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+}
+
 void DeffReachWalkTypeNode(
     in Decls decls,
     in TypeNodes typeNodes,
@@ -6956,6 +7025,22 @@ void DeffReachWalkTypeNode(
         return;
     }
     u32 nextD = AddU32(depth, 1);
+    if (tn.Kind == 15) {
+        TextId protoSym = 0;
+        u32 pSlot = tn.ArgFirst;
+        if (pSlot == u32.MaxValue) {
+            pSlot = tn.InnerSlot;
+        }
+        if (pSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(pSlot, out var ptn)) {
+                protoSym = ptn.Name;
+            }
+        }
+        if (protoSym != 0) {
+            DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, protoSym);
+            DeffReachMarkDynProtoImpls(decls, text, reachable, marks, queue, protoSym);
+        }
+    }
     if (tn.Name != 0) {
         DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, tn.Name);
     }
@@ -8486,22 +8571,8 @@ void DeffReachWalkStmtChain(
                 );
             }
             case StmtsTag.GhostBlock: {
-                DeffReachWalkStmtChain(
-                    decls,
-                    args,
-                    arms,
-                    stmts,
-                    exprs,
-                    typeNodes,
-                    buckets,
-                    nextLinks,
-                    text,
-                    reachable,
-                    marks,
-                    queue,
-                    s.BodyFirst,
-                    nextD,
-                );
+                u32 skipGhost = 0;
+                Assert(skipGhost == 0);
             }
             case StmtsTag.MustElseStmt: {
                 DeffReachWalkExpr(
@@ -8703,6 +8774,9 @@ void DeffReachWalkMembers(
 
 bool DeffIsReachRootDecl(in Decls decls, in Attrs attrs, in Text text, u32 declSlot) {
     if (!decls.TryGetAt(declSlot, out var d)) {
+        return false;
+    }
+    if ((d.DeclFlags & 2) != 0) {
         return false;
     }
     if ((d.DeclFlags & 1) != 0) {
