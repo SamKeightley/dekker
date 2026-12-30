@@ -7976,6 +7976,386 @@ SchkMigLowerRes SchkLowerMigIntExpr(
             }
         }
         SchkIntParse cVal = SchkEvalConstIntExpr(decls, exprs, text, cur, 0);
+        if (cVal.Valid == 1) {
+            using var cvb = Arena.Scratch(1.KB);
+            SmtcFmtSmtInt(cVal.Val, cvb);
+            return SchkMigLowerRes { Valid = 1, SmtText = text.Intern(cvb.AsStr()), TyName = 0 };
+        }
+        return failRes;
+    }
+    if (e.Tag == ExprsTag.Field) {
+        u32 bIdx = SchkUnwrapMoveExpr(exprs, e.BaseExpr);
+        if (exprs.TryGetAt(bIdx, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str bStr = text.Get(be.Sym);
+                if (StrEq(bStr, "Old") || StrEq(bStr, "old") || be.Sym == fromRegSym) {
+                    u32 cMem = SchkFindMemberInReg(decls, members, oldRegDecl, e.FieldName, 0);
+                    if (cMem != u32.MaxValue) {
+                        SchkBitRange cr = SchkColEffectiveRange(
+                            decls,
+                            members,
+                            attrs,
+                            typeNodes,
+                            text,
+                            cMem,
+                        );
+
+                        if (cr.Valid == 1) {
+                            TextId baseTy = 0;
+                            if (members.TryGetAt(cMem, out var cm)) {
+                                SchkTypeWrap tw = SchkInspectTypeWrap(
+                                    decls,
+                                    typeNodes,
+                                    text,
+                                    cm.TypeName,
+                                    cm.TypeSlot,
+                                );
+
+                                baseTy = tw.BaseName;
+                            }
+                            SchkAddMentioned(mentioned, e.FieldName, 0, baseTy, 0);
+                            using var vb = Arena.Scratch(1.KB);
+                            SchkPushSmtVarName(vb, text.Get(e.FieldName));
+                            return SchkMigLowerRes {
+                                Valid = 1,
+                                SmtText = text.Intern(vb.AsStr()),
+                                TyName = baseTy,
+                            };
+                        }
+                    }
+                    return failRes;
+                }
+                SmtcIntRange rng = SmtcIntTypeRange(bStr);
+                if (rng.Valid == 1) {
+                    str fStr = text.Get(e.FieldName);
+                    if (StrEq(fStr, "MinValue")) {
+                        using var mb = Arena.Scratch(1.KB);
+                        SmtcFmtSmtInt(rng.Min, mb);
+                        return SchkMigLowerRes {
+                            Valid = 1,
+                            SmtText = text.Intern(mb.AsStr()),
+                            TyName = be.Sym,
+                        };
+                    }
+                    if (StrEq(fStr, "MaxValue")) {
+                        using var mb2 = Arena.Scratch(1.KB);
+                        SmtcFmtSmtInt(rng.Max, mb2);
+                        return SchkMigLowerRes {
+                            Valid = 1,
+                            SmtText = text.Intern(mb2.AsStr()),
+                            TyName = be.Sym,
+                        };
+                    }
+                }
+            }
+        }
+        return failRes;
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        SchkMigLowerRes rRes = SchkLowerMigIntExpr(
+            e.RhsExpr,
+            oldRegDecl,
+            fromRegSym,
+            defaultColSym,
+            targetTyHint,
+            decls,
+            members,
+            exprs,
+            attrs,
+            typeNodes,
+            text,
+            mentioned,
+            subChecks,
+            AddU32(depth, 1),
+        );
+
+        if (rRes.Valid == 0) {
+            return failRes;
+        }
+        TextId opTy = rRes.TyName;
+        if (opTy == 0) {
+            opTy = targetTyHint;
+        }
+        using var nb = Arena.Scratch(4.KB);
+        SmtcPushStr(nb, "(- ");
+        SmtcPushStr(nb, text.Get(rRes.SmtText));
+        SmtcPushByte(nb, 41);
+        TextId combSym = text.Intern(nb.AsStr());
+        if (opTy != 0) {
+            SmtcIntRange opRng = SmtcIntTypeRange(text.Get(opTy));
+            if (opRng.Valid == 1) {
+                SchkPushMigSubCheck(
+                    subChecks,
+                    combSym,
+                    text.Intern("checked unary `-`"),
+                    text.Intern("migrate_arith_overflow"),
+                    opRng.Min,
+                    opRng.Max,
+                );
+            }
+        }
+
+        return SchkMigLowerRes { Valid = 1, SmtText = combSym, TyName = opTy };
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        bool isAddSub = e.OpKind == TokenKind.Plus || e.OpKind == TokenKind.Minus;
+        bool isMul = e.OpKind == TokenKind.Star;
+        if (!isAddSub && !isMul) {
+            return failRes;
+        }
+        if (isMul) {
+            SchkIntParse lc = SchkEvalConstIntExpr(decls, exprs, text, e.LhsExpr, 0);
+            SchkIntParse rc = SchkEvalConstIntExpr(decls, exprs, text, e.RhsExpr, 0);
+            if (lc.Valid == 0 && rc.Valid == 0) {
+                return failRes;
+            }
+        }
+        SchkMigLowerRes lRes = SchkLowerMigIntExpr(
+            e.LhsExpr,
+            oldRegDecl,
+            fromRegSym,
+            defaultColSym,
+            targetTyHint,
+            decls,
+            members,
+            exprs,
+            attrs,
+            typeNodes,
+            text,
+            mentioned,
+            subChecks,
+            AddU32(depth, 1),
+        );
+
+        if (lRes.Valid == 0) {
+            return failRes;
+        }
+        SchkMigLowerRes rRes = SchkLowerMigIntExpr(
+            e.RhsExpr,
+            oldRegDecl,
+            fromRegSym,
+            defaultColSym,
+            targetTyHint,
+            decls,
+            members,
+            exprs,
+            attrs,
+            typeNodes,
+            text,
+            mentioned,
+            subChecks,
+            AddU32(depth, 1),
+        );
+
+        if (rRes.Valid == 0) {
+            return failRes;
+        }
+        TextId opTy = SchkResolveBinOpTy(lRes.TyName, rRes.TyName, targetTyHint);
+        if (opTy == 0) {
+            return failRes;
+        }
+        SmtcIntRange opRng = SmtcIntTypeRange(text.Get(opTy));
+        if (opRng.Valid == 0) {
+            return failRes;
+        }
+        using var cb = Arena.Scratch(4.KB);
+        if (e.OpKind == TokenKind.Plus) {
+            SmtcPushStr(cb, "(+ ");
+        } else if (e.OpKind == TokenKind.Minus) {
+            SmtcPushStr(cb, "(- ");
+        } else {
+            SmtcPushStr(cb, "(* ");
+        }
+        SmtcPushStr(cb, text.Get(lRes.SmtText));
+        SmtcPushByte(cb, 32);
+        SmtcPushStr(cb, text.Get(rRes.SmtText));
+        SmtcPushByte(cb, 41);
+        TextId combSym = text.Intern(cb.AsStr());
+        SchkPushMigSubCheck(
+            subChecks,
+            combSym,
+            text.Intern("checked migration arithmetic"),
+            text.Intern("migrate_arith_overflow"),
+            opRng.Min,
+            opRng.Max,
+        );
+
+        return SchkMigLowerRes { Valid = 1, SmtText = combSym, TyName = opTy };
+    }
+    return failRes;
+}
+
+bool SchkLowerMigBoolExpr(
+    u32 exprIdx,
+    u32 oldRegDecl,
+    TextId fromRegSym,
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    Text text,
+    SchkMentioned mentioned,
+    SchkMigSubChecks subChecks,
+    Arena outBuf,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 28) {
+        return false;
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        if (e.BoolVal != 0) {
+            return SmtcPushStr(outBuf, "true");
+        }
+        return SmtcPushStr(outBuf, "false");
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 cMem = SchkFindMemberInReg(decls, members, oldRegDecl, e.Sym, 0);
+        if (cMem != u32.MaxValue) {
+            if (SchkMigColIsBool(decls, members, typeNodes, text, cMem)) {
+                SchkAddMentioned(mentioned, e.Sym, 1, 0, 0);
+                SchkPushSmtVarName(outBuf, text.Get(e.Sym));
+                return true;
+            }
+            return false;
+        }
+        u32 cb = SchkEvalConstBoolExpr(decls, exprs, text, cur, 0);
+        if (cb == 2) {
+            return SmtcPushStr(outBuf, "true");
+        }
+        if (cb == 1) {
+            return SmtcPushStr(outBuf, "false");
+        }
+        return false;
+    }
+    if (e.Tag == ExprsTag.Field) {
+        u32 bIdx = SchkUnwrapMoveExpr(exprs, e.BaseExpr);
+        if (exprs.TryGetAt(bIdx, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str bStr = text.Get(be.Sym);
+                if (StrEq(bStr, "Old") || StrEq(bStr, "old") || be.Sym == fromRegSym) {
+                    u32 cMem = SchkFindMemberInReg(decls, members, oldRegDecl, e.FieldName, 0);
+                    if (
+                        cMem != u32.MaxValue
+                        && SchkMigColIsBool(decls, members, typeNodes, text, cMem)
+                    ) {
+                        SchkAddMentioned(mentioned, e.FieldName, 1, 0, 0);
+                        SchkPushSmtVarName(outBuf, text.Get(e.FieldName));
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Bang) {
+        using var rBuf = Arena.Scratch(2.KB);
+        if (!SchkLowerMigBoolExpr(
+            e.RhsExpr,
+            oldRegDecl,
+            fromRegSym,
+            decls,
+            members,
+            exprs,
+            attrs,
+            typeNodes,
+            text,
+            mentioned,
+            subChecks,
+            rBuf,
+            AddU32(depth, 1),
+        )) {
+            return false;
+        }
+        SmtcPushStr(outBuf, "(not ");
+        SmtcPushStr(outBuf, rBuf.AsStr());
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        if (
+            e.OpKind == TokenKind.AndAnd
+            || e.OpKind == TokenKind.OrOr
+            || e.OpKind == TokenKind.DoubleFatArrow
+            || e.OpKind == TokenKind.FatArrow
+        ) {
+            using var lBuf = Arena.Scratch(2.KB);
+            using var rBuf = Arena.Scratch(2.KB);
+            if (!SchkLowerMigBoolExpr(
+                e.LhsExpr,
+                oldRegDecl,
+                fromRegSym,
+                decls,
+                members,
+                exprs,
+                attrs,
+                typeNodes,
+                text,
+                mentioned,
+                subChecks,
+                lBuf,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+            if (!SchkLowerMigBoolExpr(
+                e.RhsExpr,
+                oldRegDecl,
+                fromRegSym,
+                decls,
+                members,
+                exprs,
+                attrs,
+                typeNodes,
+                text,
+                mentioned,
+                subChecks,
+                rBuf,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+            if (e.OpKind == TokenKind.AndAnd) {
+                SmtcPushStr(outBuf, "(and ");
+            } else if (e.OpKind == TokenKind.OrOr) {
+                SmtcPushStr(outBuf, "(or ");
+            } else {
+                SmtcPushStr(outBuf, "(=> ");
+            }
+            SmtcPushStr(outBuf, lBuf.AsStr());
+            SmtcPushByte(outBuf, 32);
+            SmtcPushStr(outBuf, rBuf.AsStr());
+            SmtcPushByte(outBuf, 41);
+            return true;
+        }
+        if (
+            e.OpKind == TokenKind.LAngle
+            || e.OpKind == TokenKind.Le
+            || e.OpKind == TokenKind.RAngle
+            || e.OpKind == TokenKind.Ge
+        ) {
+            SchkMigLowerRes lRes = SchkLowerMigIntExpr(
+                e.LhsExpr,
+                oldRegDecl,
+                fromRegSym,
+                0,
+                0,
+                decls,
+                members,
+                exprs,
+                attrs,
+                typeNodes,
+                text,
+                mentioned,
+                subChecks,
+                AddU32(depth, 1),
+            );
+
+            SchkMigLowerRes rRes = SchkLowerMigIntExpr(
     }
 }
 
