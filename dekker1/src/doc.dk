@@ -10514,6 +10514,386 @@ void DocHashOneStmt(
     if (stmtSlot == u32.MaxValue || depth >= 64) {
         return;
     }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    u32 nd = AddU32(depth, 1);
+    if ((s.Flags & 4) != 0) {
+        DocBufPushStr(outBuf, "ghost:");
+    }
+    if (s.ContractFirst != u32.MaxValue) {
+        DocHashContracts(
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            text,
+            s.ContractFirst,
+            outBuf,
+            nd,
+        );
+    }
+
+    switch (s.Kind) {
+        case 0: {
+            DocBufPushStr(outBuf, "var(u=");
+            DocHashBit(outBuf, (s.Flags & 1) != 0);
+            DocBufPushStr(outBuf, ",c=");
+            DocHashBit(outBuf, (s.Flags & 2) != 0);
+            DocBufPushByte(outBuf, 58);
+            if (s.TySlot != u32.MaxValue) {
+                DocBufPushStr(outBuf, "1:");
+                DocHashTypeRef(types, text, s.TySlot, outBuf, 0);
+            } else {
+                DocBufPushStr(outBuf, "0;");
+            }
+            DocHashLenStr(outBuf, text.Get(s.Sym));
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 1: {
+            DocBufPushStr(outBuf, "asgn(");
+            DocBufPushStr(outBuf, DocAssignOpDbg(s.Op));
+            DocBufPushByte(outBuf, 58);
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.B, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 2: {
+            DocBufPushStr(outBuf, "es(");
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 3: {
+            DocBufPushStr(outBuf, "if(ct=");
+            DocHashBit(outBuf, (s.Flags & 1) != 0);
+            DocBufPushByte(outBuf, 58);
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.ElseFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 4: {
+            DocBufPushStr(outBuf, "with(");
+            DocHashLenStr(outBuf, text.Get(s.Sym));
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.ElseFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 5: {
+            u32 ac = 0;
+            u32 arm = s.AuxFirst;
+            while (arm != u32.MaxValue) {
+                if (eaux.TryGetAt(arm, out var ar)) {
+                    ac = AddU32(ac, 1);
+                    arm = ar.NextAux;
+                } else {
+                    break;
+                }
+            }
+            DocBufPushStr(outBuf, "sw[");
+            DocAppendU32Dec(outBuf, ac);
+            DocBufPushStr(outBuf, "](");
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            arm = s.AuxFirst;
+            while (arm != u32.MaxValue) {
+                if (eaux.TryGetAt(arm, out var ar)) {
+                    DocHashSwitchPat(
+                        types,
+                        meta,
+                        contracts,
+                        stmts,
+                        exprs,
+                        eaux,
+                        text,
+                        arm,
+                        outBuf,
+                        nd,
+                    );
+
+                    DocHashStmts(
+                        types,
+                        meta,
+                        contracts,
+                        stmts,
+                        exprs,
+                        eaux,
+                        text,
+                        ar.BodyFirst,
+                        outBuf,
+                        nd,
+                    );
+
+                    DocBufPushByte(outBuf, 41);
+                    arm = ar.NextAux;
+                } else {
+                    break;
+                }
+            }
+            DocBufPushByte(outBuf, 41);
+        }
+        case 6: {
+            DocBufPushStr(outBuf, "whl(");
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 7: {
+            DocBufPushStr(outBuf, "for(");
+            if (s.A != u32.MaxValue) {
+                DocBufPushStr(outBuf, "1:");
+                DocHashOneStmt(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            } else {
+                DocBufPushStr(outBuf, "0;");
+            }
+            if (s.B != u32.MaxValue) {
+                DocBufPushStr(outBuf, "1:");
+                DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.B, outBuf, nd);
+            } else {
+                DocBufPushStr(outBuf, "0;");
+            }
+            if (s.C != u32.MaxValue) {
+                DocBufPushStr(outBuf, "1:");
+                DocHashOneStmt(types, meta, contracts, stmts, exprs, eaux, text, s.C, outBuf, nd);
+            } else {
+                DocBufPushStr(outBuf, "0;");
+            }
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 8: {
+            DocBufPushStr(outBuf, "forr(");
+            DocHashLenStr(outBuf, text.Get(s.Sym));
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.B, outBuf, nd);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 9: {
+            DocBufPushStr(outBuf, "def(");
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 10: {
+            DocBufPushStr(outBuf, "brk;");
+        }
+        case 11: {
+            DocBufPushStr(outBuf, "cnt;");
+        }
+        case 12: {
+            DocBufPushStr(outBuf, "par(");
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 13: {
+            DocBufPushStr(outBuf, "fe(p=");
+            DocHashBit(outBuf, (s.Flags & 1) != 0);
+            DocBufPushByte(outBuf, 58);
+            DocHashLenStr(outBuf, text.Get(s.Sym));
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            u32 rc = 0;
+            u32 curR = s.AuxFirst;
+            while (curR != u32.MaxValue) {
+                if (meta.TryGetAt(curR, out var r)) {
+                    rc = AddU32(rc, 1);
+                    curR = r.NextNode;
+                } else {
+                    break;
+                }
+            }
+            DocBufPushStr(outBuf, "red[");
+            DocAppendU32Dec(outBuf, rc);
+            DocBufPushStr(outBuf, "](");
+            curR = s.AuxFirst;
+            while (curR != u32.MaxValue) {
+                if (meta.TryGetAt(curR, out var r)) {
+                    DocHashLenStr(outBuf, text.Get(r.Name));
+                    DocHashLenStr(outBuf, DocReduceOpStr(r.Mode));
+                    curR = r.NextNode;
+                } else {
+                    break;
+                }
+            }
+            DocBufPushByte(outBuf, 41);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 14: {
+            DocBufPushStr(outBuf, "snap(");
+            DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        case 15: {
+            DocBufPushStr(outBuf, "ghostblk(");
+            DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, s.BodyFirst, outBuf, nd);
+            DocBufPushByte(outBuf, 41);
+        }
+        default: {
+            if (s.A != u32.MaxValue) {
+                DocBufPushStr(outBuf, "ret(1:");
+                DocHashExpr(types, meta, contracts, stmts, exprs, eaux, text, s.A, outBuf, nd);
+                DocBufPushByte(outBuf, 41);
+            } else {
+                DocBufPushStr(outBuf, "ret(0)");
+            }
+        }
+    }
+}
+
+void DocHashFnDecl(
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    u32 declSlot,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var f)) {
+        return;
+    }
+    DocBufPushStr(outBuf, "fndecl(pub=");
+    DocHashBit(outBuf, f.IsPub != 0);
+    DocBufPushStr(outBuf, ":ghost=");
+    DocHashBit(outBuf, (f.Flags & 1) != 0);
+    DocBufPushStr(outBuf, ":dmeta_ext=0:");
+    DocHashAttrs(attrs, aargs, text, f.AttrFirst, outBuf);
+    DocHashTypeRef(types, text, f.RetTySlot, outBuf, 0);
+    DocHashLenStr(outBuf, text.Get(f.Name));
+
+    // tparams[N] counts ONLY GenericParam::Type (Kind == 1)
+    u32 tpCnt = 0;
+    u32 g = f.GenFirst;
+    while (g != u32.MaxValue) {
+        if (meta.TryGetAt(g, out var gm)) {
+            if (gm.Kind == 1) {
+                tpCnt = AddU32(tpCnt, 1);
+            }
+            g = gm.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushStr(outBuf, "tparams[");
+    DocAppendU32Dec(outBuf, tpCnt);
+    DocBufPushStr(outBuf, "](");
+    g = f.GenFirst;
+    while (g != u32.MaxValue) {
+        if (meta.TryGetAt(g, out var gm)) {
+            if (gm.Kind == 1) {
+                DocHashLenStr(outBuf, text.Get(gm.Name));
+            }
+            g = gm.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushByte(outBuf, 41);
+    DocHashParams(types, meta, text, f.ParamFirst, outBuf);
+    u32 wCnt = 0;
+    u32 wc = f.WhereFirst;
+    while (wc != u32.MaxValue) {
+        if (meta.TryGetAt(wc, out var wp)) {
+            wCnt = AddU32(wCnt, 1);
+            wc = wp.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushStr(outBuf, "where[");
+    DocAppendU32Dec(outBuf, wCnt);
+    DocBufPushStr(outBuf, "](");
+    wc = f.WhereFirst;
+    while (wc != u32.MaxValue) {
+        if (meta.TryGetAt(wc, out var wp)) {
+            DocHashLenStr(outBuf, text.Get(wp.Name));
+            DocBufPushStr(outBuf, "has=");
+            DocHashBit(outBuf, wp.Mode != 0);
+            DocBufPushByte(outBuf, 58);
+            DocHashLenStr(outBuf, text.Get(wp.AuxSym));
+            wc = wp.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushByte(outBuf, 41);
+    DocHashEffectsClause(meta, text, f.EffFirst, outBuf);
+    DocHashContracts(types, meta, contracts, stmts, exprs, eaux, text, f.ContractFirst, outBuf, 0);
+    if ((f.Flags & 2) != 0) {
+        DocBufPushStr(outBuf, "body:todo");
+    } else {
+        DocBufPushStr(outBuf, "body:");
+        DocHashStmts(types, meta, contracts, stmts, exprs, eaux, text, f.BodyFirst, outBuf, 0);
+    }
+    DocBufPushByte(outBuf, 41);
+}
+
+void DocHashClassicDeclsPart1(
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 dCount = decls.LiveCount;
+
+    // usings (Kind 0)
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 0) {
+                DocBufPushStr(outBuf, "using:");
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                DocHashOptStr(outBuf, (d.Flags & 1) != 0, text.Get(d.AuxSym));
+                DocBufPushByte(outBuf, 10);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // units (Kind 1)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 1) {
+                DocBufPushStr(outBuf, "unit:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                DocHashOptStr(outBuf, (d.Flags & 1) != 0, text.Get(d.AuxSym));
+                DocBufPushByte(outBuf, 10);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // type_aliases (Kind 2)
+    i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 2) {
+                DocBufPushStr(outBuf, "type:pub=");
+                DocHashBit(outBuf, d.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, d.AttrFirst, outBuf);
+                DocHashLenStr(outBuf, text.Get(d.Name));
+                DocHashTypeRef(types, text, d.RetTySlot, outBuf, 0);
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
