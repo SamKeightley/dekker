@@ -8806,3 +8806,383 @@ pub void CastFormatExpr(
                             outBuf.AppendByte(32);
                         }
                         CastFormatLambdaBlockStmt(
+                            exprs,
+                            eaux,
+                            stmts,
+                            types,
+                            meta,
+                            contracts,
+                            text,
+                            curLs,
+                            outBuf,
+                        );
+
+                        lsIdx = AddU32(lsIdx, 1);
+                        curLs = ls.NextStmt;
+                    } else {
+                        break;
+                    }
+                }
+                outBuf.AppendStr(" }");
+            }
+        }
+        case 27: {
+            if ((e.Flags & 1) != 0) {
+                outBuf.AppendStr("ok ");
+                CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, e.A, outBuf);
+            } else {
+                outBuf.AppendStr("ok");
+            }
+        }
+        default: {
+            outBuf.AppendStr("err ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, e.A, outBuf);
+        }
+    }
+}
+
+// Exact match to fmt.rs::canonicalize_fragment (O(N) via Arena.ByteAt)
+bool CastFragTokEq1(in Arena buf, u32 start, u32 len, u8 b0) {
+    return len == 1 && buf.ByteAt(start) == b0;
+}
+
+bool CastFragTokEq2(in Arena buf, u32 start, u32 len, u8 b0, u8 b1) {
+    return len == 2 && buf.ByteAt(start) == b0 && buf.ByteAt(AddU32(start, 1)) == b1;
+}
+
+bool CastFragTokIsIdent(in Arena buf, u32 start, u32 len) {
+    return len > 0 && CastIsAsciiAlphaOrUs(buf.ByteAt(start));
+}
+
+bool CastFragTokIsValue(in Arena buf, u32 start, u32 len) {
+    if (len == 0) {
+        return false;
+    }
+    u8 c = buf.ByteAt(start);
+    return CastIsAsciiAlphaOrUs(c) || CastIsAsciiDigit(c) || c == 34;
+}
+
+bool CastFragTokEndsExpr(in Arena buf, u32 start, u32 len) {
+    if (CastFragTokIsValue(buf, start, len)) {
+        return true;
+    }
+    return CastFragTokEq1(buf, start, len, 41) || CastFragTokEq1(buf, start, len, 93) || CastFragTokEq1(buf, start, len, 63);
+}
+
+u32 CastFragGenericClose(in Arena buf, in CastFragToks toks, u32 openIdx) {
+    u32 count = toks.LiveCount;
+    u32 depth = 0;
+    bool sawType = false;
+    u32 j = openIdx;
+    while (j < count) {
+        if (!toks.TryGetAt(j, out var t)) {
+            return u32.MaxValue;
+        }
+        if (CastFragTokEq1(buf, t.Start, t.Len, 60)) {
+            depth = AddU32(depth, 1);
+        } else if (CastFragTokEq1(buf, t.Start, t.Len, 62)) {
+            if (depth == 0) {
+                return u32.MaxValue;
+            }
+            depth = SubU32(depth, 1);
+            if (depth == 0) {
+                if (sawType) {
+                    return j;
+                }
+                return u32.MaxValue;
+            }
+        } else if (CastFragTokEq2(buf, t.Start, t.Len, 62, 62)) {
+            if (depth < 2) {
+                return u32.MaxValue;
+            }
+            depth = SubU32(depth, 2);
+            if (depth == 0) {
+                if (sawType) {
+                    return j;
+                }
+                return u32.MaxValue;
+            }
+        } else if (
+            CastFragTokEq1(buf, t.Start, t.Len, 44)
+            || CastFragTokEq1(buf, t.Start, t.Len, 46)
+            || CastFragTokEq1(buf, t.Start, t.Len, 63)
+        ) {
+            j = AddU32(j, 1);
+            continue;
+        } else if (CastFragTokIsIdent(buf, t.Start, t.Len)) {
+            sawType = true;
+        } else {
+            return u32.MaxValue;
+        }
+        j = AddU32(j, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool CastFragIsTwoByteOp(u8 b, u8 nx) {
+    if (b == 124 && (nx == 62 || nx == 124)) {
+        return true;
+    }
+    if (b == 38 && nx == 38) {
+        return true;
+    }
+    if (b == 61 && (nx == 61 || nx == 62)) {
+        return true;
+    }
+    if (b == 33 && nx == 61) {
+        return true;
+    }
+    if (b == 60 && (nx == 60 || nx == 61)) {
+        return true;
+    }
+    if (b == 62 && (nx == 62 || nx == 61)) {
+        return true;
+    }
+    if (b == 45 && (nx == 62 || nx == 37 || nx == 124 || nx == 61)) {
+        return true;
+    }
+    if (b == 46 && nx == 46) {
+        return true;
+    }
+    if (b == 58 && nx == 58) {
+        return true;
+    }
+    if (b == 63 && (nx == 63 || nx == 46)) {
+        return true;
+    }
+    if (b == 43 && (nx == 37 || nx == 124 || nx == 61)) {
+        return true;
+    }
+    if (b == 42 && (nx == 37 || nx == 124 || nx == 61)) {
+        return true;
+    }
+    return b == 47 && nx == 61;
+}
+
+pub void CastCanonicalizeFragment(str raw, Arena outBuf) {
+    using var buf = Arena.Scratch(16.KB);
+    using var toks = CastFragToks.Init();
+    buf.AppendStr(raw);
+    u32 len = buf.UsedBytes;
+    u32 pos = 0;
+    while (pos < len) {
+        u8 b = buf.ByteAt(pos);
+        if (b == 32 || b == 9 || b == 13 || b == 10) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        u32 start = pos;
+        if (b == 34) {
+            pos = CastAdvanceQuoted(buf, len, pos, 34);
+        } else if (CastIsAsciiAlphaOrUs(b)) {
+            pos = AddU32(pos, 1);
+            while (pos < len && CastIsAsciiAlnumOrUs(buf.ByteAt(pos))) {
+                pos = AddU32(pos, 1);
+            }
+        } else if (CastIsAsciiDigit(b)) {
+            if (
+                b == 48
+                && AddU32(pos, 1) < len
+                && (buf.ByteAt(AddU32(pos, 1)) == 120 || buf.ByteAt(AddU32(pos, 1)) == 88 || buf.ByteAt(AddU32(pos, 1)) == 98 || buf.ByteAt(AddU32(pos, 1)) == 66)
+            ) {
+                pos = AddU32(pos, 2);
+                while (
+                    pos < len
+                    && (CastIsAsciiHexDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)
+                ) {
+                    pos = AddU32(pos, 1);
+                }
+            } else {
+                while (pos < len && (CastIsAsciiDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)) {
+                    pos = AddU32(pos, 1);
+                }
+                if (
+                    AddU32(pos, 1) < len
+                    && buf.ByteAt(pos) == 46
+                    && CastIsAsciiDigit(buf.ByteAt(AddU32(pos, 1)))
+                ) {
+                    pos = AddU32(pos, 1);
+                    while (
+                        pos < len
+                        && (CastIsAsciiDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)
+                    ) {
+                        pos = AddU32(pos, 1);
+                    }
+                }
+                if (pos < len) {
+                    u8 sf = buf.ByteAt(pos);
+                    if (sf == 102 || sf == 70 || sf == 109) {
+                        pos = AddU32(pos, 1);
+                    }
+                }
+                if (AddU32(pos, 2) < len && buf.ByteAt(pos) == 60) {
+                    u32 look = AddU32(pos, 1);
+                    if (look < len && CastIsAsciiAlphaOrUs(buf.ByteAt(look))) {
+                        look = AddU32(look, 1);
+                        while (look < len && CastIsAsciiAlnumOrUs(buf.ByteAt(look))) {
+                            look = AddU32(look, 1);
+                        }
+                        if (look < len && buf.ByteAt(look) == 62) {
+                            pos = AddU32(look, 1);
+                        }
+                    }
+                }
+            }
+        } else {
+            u8 nx = 0;
+            if (AddU32(pos, 1) < len) {
+                nx = buf.ByteAt(AddU32(pos, 1));
+            }
+            if (CastFragIsTwoByteOp(b, nx)) {
+                pos = AddU32(pos, 2);
+            } else {
+                pos = AddU32(pos, 1);
+            }
+        }
+        if (toks.LiveCount < 4_096) {
+            var tid = toks.Spawn();
+            if (toks.TryGet(tid, out var tr)) {
+                tr.Start = start;
+                tr.Len = SubU32(pos, start);
+                tr.GenericAngle = 0;
+            }
+        }
+    }
+
+    // Mark generic angles
+    u32 tCount = toks.LiveCount;
+    u32 mi = 0;
+    while (mi < tCount) {
+        bool isOpen = false;
+        if (toks.TryGetAt(mi, out var mt)) {
+            isOpen = CastFragTokEq1(buf, mt.Start, mt.Len, 60);
+        }
+        bool prevVal = false;
+        if (isOpen && mi > 0) {
+            if (toks.TryGetAt(SubU32(mi, 1), out var pmt)) {
+                prevVal = CastFragTokIsValue(buf, pmt.Start, pmt.Len);
+            }
+        }
+        if (isOpen && prevVal) {
+            u32 closeIdx = CastFragGenericClose(buf, toks, mi);
+            if (closeIdx != u32.MaxValue) {
+                u32 k = mi;
+                while (k <= closeIdx) {
+                    if (toks.TryGetAt(k, out var gt)) {
+                        gt.GenericAngle = 1;
+                    }
+                    k = AddU32(k, 1);
+                }
+                mi = AddU32(closeIdx, 1);
+                continue;
+            }
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    // Emit tokens with exact fmt.rs::needs_space_before rules
+    u32 ei = 0;
+    while (ei < tCount) {
+        u32 cStart = 0;
+        u32 cLen = 0;
+        u32 cGa = 0;
+        if (toks.TryGetAt(ei, out var ct)) {
+            cStart = ct.Start;
+            cLen = ct.Len;
+            cGa = ct.GenericAngle;
+        }
+        if (ei > 0) {
+            u32 pStart = 0;
+            u32 pLen = 0;
+            u32 pGa = 0;
+            if (toks.TryGetAt(SubU32(ei, 1), out var pt)) {
+                pStart = pt.Start;
+                pLen = pt.Len;
+                pGa = pt.GenericAngle;
+            }
+            bool needSpace = true;
+            if (
+                CastFragTokEq1(buf, cStart, cLen, 44)
+                || CastFragTokEq1(buf, cStart, cLen, 59)
+                || CastFragTokEq1(buf, cStart, cLen, 41)
+                || CastFragTokEq1(buf, cStart, cLen, 93)
+                || CastFragTokEq1(buf, cStart, cLen, 46)
+                || CastFragTokEq2(buf, cStart, cLen, 46, 46)
+            ) {
+                needSpace = false;
+            } else if (
+                CastFragTokEq1(buf, cStart, cLen, 63)
+                || CastFragTokEq2(buf, cStart, cLen, 63, 46)
+            ) {
+                needSpace = false;
+            } else if (
+                CastFragTokEq1(buf, pStart, pLen, 40)
+                || CastFragTokEq1(buf, pStart, pLen, 91)
+                || CastFragTokEq1(buf, pStart, pLen, 46)
+                || CastFragTokEq2(buf, pStart, pLen, 46, 46)
+                || CastFragTokEq2(buf, pStart, pLen, 63, 46)
+                || CastFragTokEq2(buf, pStart, pLen, 58, 58)
+            ) {
+                needSpace = false;
+            } else if (
+                CastFragTokEq2(buf, cStart, cLen, 58, 58)
+                || CastFragTokEq1(buf, pStart, pLen, 33)
+                || CastFragTokEq1(buf, pStart, pLen, 126)
+            ) {
+                needSpace = false;
+            } else if (CastFragTokEq1(buf, pStart, pLen, 45)) {
+                bool isUnary = ei == 1;
+                if (!isUnary && ei >= 2) {
+                    if (toks.TryGetAt(SubU32(ei, 2), out var pp)) {
+                        isUnary = !CastFragTokEndsExpr(buf, pp.Start, pp.Len);
+                    }
+                }
+                if (isUnary) {
+                    needSpace = false;
+                }
+            }
+            if (needSpace) {
+                bool prevCallBase = CastFragTokIsValue(buf, pStart, pLen) || CastFragTokEq1(buf, pStart, pLen, 41) || CastFragTokEq1(buf, pStart, pLen, 93);
+                if (
+                    prevCallBase
+                    && (CastFragTokEq1(buf, cStart, cLen, 40) || CastFragTokEq1(buf, cStart, cLen, 91))
+                ) {
+                    needSpace = false;
+                } else if (cGa != 0 && pGa != 0) {
+                    needSpace = CastFragTokEq1(buf, cStart, cLen, 44);
+                } else if (
+                    cGa != 0
+                    && (CastFragTokEq1(buf, pStart, pLen, 60) || CastFragTokEq1(buf, cStart, cLen, 62) || CastFragTokEq2(buf, cStart, cLen, 62, 62))
+                ) {
+                    needSpace = false;
+                } else if (
+                    pGa != 0
+                    && (CastFragTokEq1(buf, pStart, pLen, 60) || CastFragTokEq2(buf, pStart, pLen, 62, 62) || CastFragTokEq1(buf, cStart, cLen, 62))
+                ) {
+                    needSpace = false;
+                } else if (CastFragTokEq1(buf, cStart, cLen, 60) && cGa != 0) {
+                    needSpace = false;
+                } else if (
+                    pGa != 0
+                    && (CastFragTokEq1(buf, pStart, pLen, 62) || CastFragTokEq2(buf, pStart, pLen, 62, 62))
+                    && (CastFragTokEq1(buf, cStart, cLen, 40) || CastFragTokEq1(buf, cStart, cLen, 91) || CastFragTokEq1(buf, cStart, cLen, 46) || CastFragTokEq1(buf, cStart, cLen, 63))
+                ) {
+                    needSpace = false;
+                }
+            }
+            if (needSpace) {
+                outBuf.AppendByte(32);
+            }
+        }
+        u32 bi = 0;
+        while (bi < cLen) {
+            outBuf.AppendByte(buf.ByteAt(AddU32(cStart, bi)));
+            bi = AddU32(bi, 1);
+        }
+        ei = AddU32(ei, 1);
+    }
+}
+
+claim "DEKKER1-CAST-01: Stage 1 canonical AST is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.CanonAst, Deterministic && NoDynamicGrowth);
+}
