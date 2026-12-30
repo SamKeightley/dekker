@@ -5300,6 +5300,386 @@ void C23mEmitInternedHelpers(
     if (meta.IsInterned == 0) {
         return;
     }
+    str rName = text.Get(meta.EmitName);
+
+    // 1. dk_<R>_row_hash
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline uint64_t dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_row_hash(");
+    u32 pCount = 0;
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if ((c.ColFlags & 7168) == 0 && (c.ColFlags & 8192) == 0) {
+                if (pCount > 0) {
+                    C23hPushStr(outBuf, ", ");
+                }
+                C23mEmitCTypeSubst(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    subst,
+                    c.TypeSlot,
+                    c.TypeName,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, " arg_");
+                C23hPushStr(outBuf, text.Get(c.ColName));
+                pCount = AddU32(pCount, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (pCount == 0) {
+        C23hPushStr(outBuf, "void");
+    }
+    C23hEmitLn(outBuf, ") {");
+    C23hEmitLn(outBuf, "    uint64_t h = dk_intern_hash_init();");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c2)) {
+            if ((c2.ColFlags & 7168) == 0 && (c2.ColFlags & 8192) == 0) {
+                using var aBuf = Arena.Scratch(256);
+                C23hPushStr(aBuf, "arg_");
+                C23hPushStr(aBuf, text.Get(c2.ColName));
+                C23mEmitInternHashStmt(
+                    decls,
+                    members,
+                    aliases,
+                    text,
+                    text.Get(c2.TypeName),
+                    aBuf.AsStr(),
+                    AddU32(i, 1),
+                    0,
+                    outBuf,
+                );
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, "    return h;");
+    C23hEmitLn(outBuf, "}");
+
+    // 2. dk_<R>_row_eq
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_row_eq(const DkRegion * restrict p, uint32_t slot");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c3)) {
+            if ((c3.ColFlags & 7168) == 0 && (c3.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, ", ");
+                C23mEmitCTypeSubst(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    subst,
+                    c3.TypeSlot,
+                    c3.TypeName,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, " arg_");
+                C23hPushStr(outBuf, text.Get(c3.ColName));
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ") {");
+    C23hEmitLn(outBuf, "    (void)p; (void)slot;");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c4)) {
+            if ((c4.ColFlags & 7168) == 0 && (c4.ColFlags & 8192) == 0) {
+                using var lhsBuf = Arena.Scratch(256);
+                using var rhsBuf = Arena.Scratch(256);
+                C23hPushStr(lhsBuf, "dk_");
+                C23hPushStr(lhsBuf, rName);
+                C23hPushStr(lhsBuf, "_get_");
+                C23hPushStr(lhsBuf, text.Get(c4.ColName));
+                C23hPushStr(lhsBuf, "(p, slot)");
+                C23hPushStr(rhsBuf, "arg_");
+                C23hPushStr(rhsBuf, text.Get(c4.ColName));
+                C23mEmitInternEqStmt(
+                    decls,
+                    members,
+                    aliases,
+                    text,
+                    text.Get(c4.TypeName),
+                    lhsBuf.AsStr(),
+                    rhsBuf.AsStr(),
+                    AddU32(i, 1),
+                    0,
+                    outBuf,
+                );
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, "    return true;");
+    C23hEmitLn(outBuf, "}");
+
+    // 3. dk_<R>_find
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_find(const DkRegion * restrict p");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c5)) {
+            if ((c5.ColFlags & 7168) == 0 && (c5.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, ", ");
+                C23mEmitCTypeSubst(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    subst,
+                    c5.TypeSlot,
+                    c5.TypeName,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, " arg_");
+                C23hPushStr(outBuf, text.Get(c5.ColName));
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ") {");
+    C23hEmitLn(outBuf, "    if (!p || !p->intern_state) { return DK_ID_NONE; }");
+    C23hEmitLn(
+        outBuf,
+        "    const DkRegionInternIndex *idx = (const DkRegionInternIndex *)p->intern_state;",
+    );
+
+    C23hPushStr(outBuf, "    uint64_t h = dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_row_hash(");
+    u32 hc = 0;
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c6)) {
+            if ((c6.ColFlags & 7168) == 0 && (c6.ColFlags & 8192) == 0) {
+                if (hc > 0) {
+                    C23hPushStr(outBuf, ", ");
+                }
+                C23hPushStr(outBuf, "arg_");
+                C23hPushStr(outBuf, text.Get(c6.ColName));
+                hc = AddU32(hc, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ");");
+    C23hEmitLn(outBuf, "    uint32_t pos = (uint32_t)h & idx->bucket_mask;");
+    C23hEmitLn(outBuf, "    for (uint32_t probe = 0u; probe < idx->bucket_cap; probe++) {");
+    C23hEmitLn(
+        outBuf,
+        "        const DkRegionInternBucket *b = &idx->buckets[(pos + probe) & idx->bucket_mask];",
+    );
+
+    C23hEmitLn(outBuf, "        if (!b->occupied) { return DK_ID_NONE; }");
+    C23hPushStr(outBuf, "        if (b->hash == h && dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_row_eq(p, b->slot");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c7)) {
+            if ((c7.ColFlags & 7168) == 0 && (c7.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, ", arg_");
+                C23hPushStr(outBuf, text.Get(c7.ColName));
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ")) { return dk_id_pack_monotonic(b->slot); }");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    return DK_ID_NONE;");
+    C23hEmitLn(outBuf, "}");
+
+    // 4. dk_<R>_try_intern
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_try_intern(DkRegion * restrict p");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c8)) {
+            if ((c8.ColFlags & 7168) == 0 && (c8.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, ", ");
+                C23mEmitCTypeSubst(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    subst,
+                    c8.TypeSlot,
+                    c8.TypeName,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, " arg_");
+                C23hPushStr(outBuf, text.Get(c8.ColName));
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ") {");
+    C23hEmitLn(outBuf, "    if (!p || !p->intern_state) { return DK_ID_NONE; }");
+    C23hEmitLn(
+        outBuf,
+        "    const DkRegionInternIndex *idx = (const DkRegionInternIndex *)p->intern_state;",
+    );
+
+    C23hPushStr(outBuf, "    uint64_t h = dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_row_hash(");
+    hc = 0;
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c9)) {
+            if ((c9.ColFlags & 7168) == 0 && (c9.ColFlags & 8192) == 0) {
+                if (hc > 0) {
+                    C23hPushStr(outBuf, ", ");
+                }
+                C23hPushStr(outBuf, "arg_");
+                C23hPushStr(outBuf, text.Get(c9.ColName));
+                hc = AddU32(hc, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ");");
+    C23hEmitLn(outBuf, "    uint32_t pos = (uint32_t)h & idx->bucket_mask;");
+    C23hEmitLn(outBuf, "    for (uint32_t probe = 0u; probe < idx->bucket_cap; probe++) {");
+    C23hEmitLn(
+        outBuf,
+        "        const DkRegionInternBucket *b = &idx->buckets[(pos + probe) & idx->bucket_mask];",
+    );
+
+    C23hEmitLn(outBuf, "        if (!b->occupied) { break; }");
+    C23hPushStr(outBuf, "        if (b->hash == h && dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_row_eq(p, b->slot");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c10)) {
+            if ((c10.ColFlags & 7168) == 0 && (c10.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, ", arg_");
+                C23hPushStr(outBuf, text.Get(c10.ColName));
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ")) { return dk_id_pack_monotonic(b->slot); }");
+    C23hEmitLn(outBuf, "    }");
+    C23hPushStr(outBuf, "    DkId id = dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn(p);");
+    C23hEmitLn(outBuf, "    if (id == DK_ID_NONE) { return DK_ID_NONE; }");
+    C23hEmitLn(outBuf, "    uint32_t slot = dk_id_slot_monotonic(id);");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c11)) {
+            if ((c11.ColFlags & 7168) == 0 && (c11.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, "    dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_set_");
+                C23hPushStr(outBuf, text.Get(c11.ColName));
+                C23hPushStr(outBuf, "(p, slot, arg_");
+                C23hPushStr(outBuf, text.Get(c11.ColName));
+                C23hEmitLn(outBuf, ");");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, "    dk_region_intern_insert_slot(p, h, slot);");
+    C23hEmitLn(outBuf, "    return id;");
+    C23hEmitLn(outBuf, "}");
+
+    // 5. dk_<R>_intern
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_intern(DkRegion * restrict p");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c12)) {
+            if ((c12.ColFlags & 7168) == 0 && (c12.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, ", ");
+                C23mEmitCTypeSubst(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    subst,
+                    c12.TypeSlot,
+                    c12.TypeName,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, " arg_");
+                C23hPushStr(outBuf, text.Get(c12.ColName));
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, ") {");
+    C23hPushStr(outBuf, "    return dk_spawn_or_trap(dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_try_intern(p");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c13)) {
+            if ((c13.ColFlags & 7168) == 0 && (c13.ColFlags & 8192) == 0) {
+                C23hPushStr(outBuf, ", arg_");
+                C23hPushStr(outBuf, text.Get(c13.ColName));
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, "));");
+    C23hEmitLn(outBuf, "}");
+}
+
+bool C23mColTargetsRegion(
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 typeSlot,
+    TextId typeSym,
+    str targetRegName,
+    bool allowSelf,
+) {
+    // Check structured TypeNode first (unwrap Opt / Refined)
+    u32 cur = typeSlot;
+    u32 hop = 0;
+    while (cur != u32.MaxValue && hop < 8) {
+        if (!typeNodes.TryGetAt(cur, out var tn)) {
+            break;
+        }
+        if ((tn.Kind == 1 || tn.Kind == 6) && tn.InnerSlot != u32.MaxValue) {
+            cur = tn.InnerSlot;
+            hop = AddU32(hop, 1);
+            continue;
+        }
+        str tnName = text.Get(tn.Name);
+        if (StrEq(tnName, "Id") || StrEq(tnName, "ProvenId") || StrEq(tnName, "OwnedId")) {
+            if (tn.ArgFirst != u32.MaxValue) {
+                if (typeNodes.TryGetAt(tn.ArgFirst, out var aTn)) {
+                    str targ = text.Get(aTn.Name);
+                    if (StrEq(targ, targetRegName)) {
+                        return true;
+                    }
+                    if (allowSelf && StrEq(targ, "Self")) {
+                        return true;
+                    }
+                }
+            }
+            if (tn.UnitOrBrand != 0) {
+                str ub = text.Get(tn.UnitOrBrand);
     }
 }
 
