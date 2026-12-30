@@ -3283,13 +3283,16 @@ void C23bIndexDefaultFnSpecs(
             if (d.Tag == DeclsTag.FnDecl && (d.DeclFlags & 2) == 0) {
                 if (!C23bDeclHasUnconstrainedTypeParam(typeNodes, text, d.GenericFirst)) {
                     str fnStr = text.Get(d.Name);
-                    if (StrEq(fnStr, "main") || StrEq(fnStr, "Main")) {
+                    if (d.ImplTarget == 0 && (StrEq(fnStr, "main") || StrEq(fnStr, "Main"))) {
                         if (ctx.TryGetAt(0, out var c)) {
                             c.HasMainFn = 1;
                             c.MainFnDecl = di;
                         }
                     }
-                    bool exp = C23bIsFnExported(decls, text, di, hasModHdr);
+                    bool exp = false;
+                    if (d.ImplTarget == 0) {
+                        exp = C23bIsFnExported(decls, text, di, hasModHdr);
+                    }
                     if (exp) {
                         if (ctx.TryGetAt(0, out var c2)) {
                             c2.HasAnyExport = 1;
@@ -5027,6 +5030,42 @@ void C23bEmitRuntimePreamble(in C23bCtx ctx, Arena outBuf) {
     C23hEmitLn(outBuf, "");
 }
 
+void C23bEmitDynPreamble(in C23bCtx ctx, Arena outBuf) {
+    if (C23bDynTabCount(ctx) == 0) {
+        return;
+    }
+    C23hEmitLn(outBuf, "#ifndef DK_BCK_DYN_LINK_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_BCK_DYN_LINK_DEFINED");
+    C23hEmitLn(outBuf, "typedef struct DkDynLink {");
+    C23hEmitLn(outBuf, "    uint32_t slot;");
+    C23hEmitLn(outBuf, "    uint32_t gen;");
+    C23hEmitLn(outBuf, "    uint16_t tag;");
+    C23hEmitLn(outBuf, "    uint16_t brand_id;");
+    C23hEmitLn(outBuf, "    uint32_t pad;");
+    C23hEmitLn(outBuf, "} DkDynLink;");
+    C23hEmitLn(outBuf, "_Static_assert(sizeof(DkDynLink) == 16u, \"DkDynLink must be 16 bytes\");");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_dyn_link_eq(DkDynLink a, DkDynLink b) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    return a.slot == b.slot && a.gen == b.gen && a.tag == b.tag && a.brand_id == b.brand_id;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED DK_BCK_NORETURN static inline void dk_trap(const char *msg) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_bck_trap(msg);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif /* DK_BCK_DYN_LINK_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
 // ============================================================================
 // 7. Topological Type Emission (States, Enums, Schemas, Variants, Containers)
 // ============================================================================
@@ -6541,6 +6580,10 @@ void C23bEmitStaticZeroInit(in C23bTypes types, in Text text, u32 tyId, Arena ou
         C23hPushStr(outBuf, "{ .slot = 0u, .gen = 0u }");
         return;
     }
+    if (k == 18) {
+        C23hPushStr(outBuf, "{ .slot = 0u, .gen = 0u, .tag = 0u, .brand_id = 0u, .pad = 0u }");
+        return;
+    }
     if (k == 12) {
         C23hPushStr(outBuf, "{ .data = NULL, .len = 0u }");
         return;
@@ -6667,7 +6710,28 @@ void C23bEmitFnPrototype(
     C23hPushByte(outBuf, 32);
     C23hPushStr(outBuf, text.Get(sp.CName));
     C23hPushByte(outBuf, 40);
-    if (fd.ParamCount == 0 || fd.ParamFirst == u32.MaxValue) {
+    bool needImpSelf = C23bImplMethodNeedsImplicitSelf(decls, params, typeNodes, text, sp.DeclSlot);
+    u32 emittedParams = 0;
+    if (needImpSelf && fd.ImplTarget != 0) {
+        u32 tgtTy = C23bResolveNamedAtom(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            text.Get(fd.ImplTarget),
+            0,
+        );
+
+        C23hPushStr(outBuf, "const ");
+        C23bEmitTypeC(types, text, tgtTy, outBuf);
+        C23hPushStr(outBuf, " * DK_RESTRICT self");
+        emittedParams = 1;
+    }
+    if ((fd.ParamCount == 0 || fd.ParamFirst == u32.MaxValue) && emittedParams == 0) {
         C23hPushStr(outBuf, "void");
     } else {
         u32 pCur = fd.ParamFirst;
@@ -6676,21 +6740,42 @@ void C23bEmitFnPrototype(
             if (!params.TryGetAt(pCur, out var prm)) {
                 break;
             }
-            if (pIdx > 0) {
+            if (emittedParams > 0) {
                 C23hPushStr(outBuf, ", ");
             }
-            u32 pTy = C23bResolveTypeNode(
-                decls,
-                typeNodes,
-                schemas,
-                variants,
-                consts,
-                capSub,
-                types,
-                text,
-                prm.TypeSlot,
-                prm.TypeName,
-            );
+            u32 pTy = 0;
+            if (
+                fd.ImplTarget != 0
+                && StrEq(text.Get(prm.Name), "self")
+                && prm.TypeSlot == u32.MaxValue
+                && StrLen(text.Get(prm.TypeName)) == 0
+            ) {
+                pTy = C23bResolveNamedAtom(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    text.Get(fd.ImplTarget),
+                    0,
+                );
+            } else {
+                pTy = C23bResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    prm.TypeSlot,
+                    prm.TypeName,
+                );
+            }
 
             bool byPtr = C23bParamIsByPtr(params, typeNodes, types, pCur, pTy);
             bool isMut = C23bParamIsMut(params, typeNodes, pCur);
@@ -6707,6 +6792,7 @@ void C23bEmitFnPrototype(
             C23bSanitizeLocalToBuf(text.Get(prm.Name), outBuf);
             pCur = prm.NextParam;
             pIdx = AddU32(pIdx, 1);
+            emittedParams = AddU32(emittedParams, 1);
         }
     }
     C23hPushByte(outBuf, 41);
@@ -7125,6 +7211,65 @@ C23bTopoHit C23bFindMatchingTopology(
     return C23bTopoHit { Found = 0, PtrSym = 0, ElemName = 0, Cap = 256, IsMut = 0 };
 }
 
+C23bTopoHit C23bFindDynBackingTopology(
+    in C23bTypes types,
+    in C23bLocals locals,
+    Text text,
+    str targetSchema,
+    str brandStr,
+    bool requireMut,
+) {
+    if (StrLen(targetSchema) == 0) {
+        return C23bTopoHit { Found = 0, PtrSym = 0, ElemName = 0, Cap = 256, IsMut = 0 };
+    }
+
+    // Pass 1: exact (targetSchema, brandStr) match
+    if (StrLen(brandStr) > 0) {
+        u32 i = locals.LiveCount;
+        while (i > 0) {
+            i = SubU32(i, 1);
+            if (locals.TryGetAt(i, out var lv)) {
+                if (lv.Active == 1 && C23bTypeKind(types, lv.TyId) == 16) {
+                    str el = text.Get(C23bTypeName(types, lv.TyId));
+                    str br = text.Get(C23bTypeBrand(types, lv.TyId));
+                    bool mutOk = !requireMut || lv.IsMut == 1;
+                    if (StrEq(el, targetSchema) && C23bBrandEq(br, brandStr) && mutOk) {
+                        return C23bTopoHit {
+                            Found = 1,
+                            PtrSym = C23bLocalPtrExpr(locals, text, i),
+                            ElemName = C23bTypeName(types, lv.TyId),
+                            Cap = C23bTypeCap(types, lv.TyId),
+                            IsMut = lv.IsMut,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: exact targetSchema match (any brand) - NEVER falls back to an unrelated schema!
+    u32 j = locals.LiveCount;
+    while (j > 0) {
+        j = SubU32(j, 1);
+        if (locals.TryGetAt(j, out var lv2)) {
+            if (lv2.Active == 1 && C23bTypeKind(types, lv2.TyId) == 16) {
+                str el2 = text.Get(C23bTypeName(types, lv2.TyId));
+                bool mutOk2 = !requireMut || lv2.IsMut == 1;
+                if (StrEq(el2, targetSchema) && mutOk2) {
+                    return C23bTopoHit {
+                        Found = 1,
+                        PtrSym = C23bLocalPtrExpr(locals, text, j),
+                        ElemName = C23bTypeName(types, lv2.TyId),
+                        Cap = C23bTypeCap(types, lv2.TyId),
+                        IsMut = lv2.IsMut,
+                    };
+                }
+            }
+        }
+    }
+    return C23bTopoHit { Found = 0, PtrSym = 0, ElemName = 0, Cap = 256, IsMut = 0 };
+}
+
 u32 C23bInferExprTyDepth(
     in Decls decls,
     in Exprs exprs,
@@ -7418,6 +7563,21 @@ u32 C23bInferExprTyDepth(
             }
             if (ce.Tag == ExprsTag.Ident) {
                 str cname = text.Get(ce.Sym);
+                if (StrEq(cname, "DynPack") && ce.TypeSlot != u32.MaxValue) {
+                    return C23bResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        schemas,
+                        variants,
+                        consts,
+                        capSub,
+                        types,
+                        text,
+                        ce.TypeSlot,
+                        0,
+                    );
+                }
+
                 if (ce.TypeSlot != u32.MaxValue) {
                     u32 a0 = ce.TypeSlot;
                     u32 a1 = u32.MaxValue;
@@ -7598,6 +7758,24 @@ u32 C23bInferExprTyDepth(
                 if (StrEq(mname, "pop") && rTy != u32.MaxValue && C23bTypeKind(types, rTy) == 17) {
                     return C23bMkOption(types, C23bTypeInner(types, rTy));
                 }
+                if (rTy != u32.MaxValue && C23bTypeKind(types, rTy) == 18) {
+                    str pStr = text.Get(C23bTypeName(types, rTy));
+                    u32 fsi = 0;
+                    while (fsi < fnSpecs.LiveCount) {
+                        if (fnSpecs.TryGetAt(fsi, out var spD)) {
+                            if (decls.TryGetAt(spD.DeclSlot, out var fdD)) {
+                                if (
+                                    fdD.ImplInterface != 0
+                                    && StrEq(text.Get(fdD.ImplInterface), pStr)
+                                    && StrEq(text.Get(fdD.Name), mname)
+                                ) {
+                                    return spD.RetTy;
+                                }
+                            }
+                        }
+                        fsi = AddU32(fsi, 1);
+                    }
+                }
             }
             return u32.MaxValue;
         }
@@ -7652,6 +7830,10 @@ TextId C23bMaterializeZero(
     if (k == 3) {
         return text.Intern("dk_bck_link_make(0u, 0u)");
     }
+    if (k == 18) {
+        return text.Intern("((DkDynLink){ .slot = 0u, .gen = 0u, .tag = 0u, .brand_id = 0u, .pad = 0u })");
+    }
+
     if (k == 13) {
         C23bVisitCompositeType(schemas, variants, types, comps, text, tyId);
         using var oBuf = Arena.Scratch(256);
@@ -7750,6 +7932,14 @@ TextId C23bFormatEqualityCmp(
     }
     if (lk == 3 && rk == 3) {
         C23hPushStr(buf, "dk_bck_link_eq(");
+        C23hPushStr(buf, text.Get(lhsSym));
+        C23hPushStr(buf, ", ");
+        C23hPushStr(buf, text.Get(rhsSym));
+        C23hPushByte(buf, 41);
+        return text.Intern(buf.AsStr());
+    }
+    if (lk == 18 && rk == 18) {
+        C23hPushStr(buf, "dk_bck_dyn_link_eq(");
         C23hPushStr(buf, text.Get(lhsSym));
         C23hPushStr(buf, ", ");
         C23hPushStr(buf, text.Get(rhsSym));
