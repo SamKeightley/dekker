@@ -2351,6 +2351,386 @@ void SchkCollectModVarsStmtChain(
                     } else {
                         break;
                     }
+                }
+            }
+            case StmtsTag.WithStmt: {
+                SchkAddModVar(mv, s.LoopVar);
+                SchkCollectModVarsExpr(s.InitExpr, decls, params, args, arms, exprs, text, mv, 0);
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+
+                SchkCollectModVarsStmtChain(
+                    s.ElseFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+            }
+            case StmtsTag.MustElseStmt: {
+                SchkAddModVar(mv, s.LoopVar);
+                SchkCollectModVarsExpr(s.InitExpr, decls, params, args, arms, exprs, text, mv, 0);
+                SchkCollectModVarsStmtChain(
+                    s.ElseFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+            }
+            case StmtsTag.DeferStmt: {
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+            }
+            case StmtsTag.GhostBlock: {
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+            }
+            case StmtsTag.SnapshotStmt: {
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+            }
+            case StmtsTag.ParallelStmt: {
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+            }
+            case StmtsTag.HandleStmt: {
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    mv,
+                    nextD,
+                );
+            }
+            default: {
+            }
+        }
+
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void SchkInvalidateModVars(
+    in SchkModVars mv,
+    SchkPremises prems,
+    in SchkPremVars premVars,
+    SchkUndoLog undoLog,
+) {
+    u32 i = 0;
+    while (i < mv.LiveCount) {
+        if (mv.TryGetAt(i, out var m)) {
+            SchkInvalidateVar(prems, premVars, undoLog, m.VarName);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool SchkBlockAlwaysReturns(in Stmts stmts, in SwitchArms arms, u32 firstStmt, u32 depth) {
+    if (firstStmt == u32.MaxValue || depth >= 24) {
+        return false;
+    }
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1024) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.ReturnStmt || s.Tag == StmtsTag.FailStmt) {
+            return true;
+        }
+        if (s.Tag == StmtsTag.IfStmt && s.ElseFirst != u32.MaxValue) {
+            if (
+                SchkBlockAlwaysReturns(stmts, arms, s.ThenFirst, AddU32(depth, 1))
+                && SchkBlockAlwaysReturns(stmts, arms, s.ElseFirst, AddU32(depth, 1))
+            ) {
+                return true;
+            }
+        }
+        if (s.Tag == StmtsTag.SwitchStmt && s.ArmCount > 0) {
+            bool hasDef = false;
+            bool allRet = true;
+            u32 armCur = s.ArmFirst;
+            u32 aGuard = 0;
+            while (armCur != u32.MaxValue && aGuard < 64) {
+                if (arms.TryGetAt(armCur, out var arm)) {
+                    if (arm.PatKind == 0) {
+                        hasDef = true;
+                    }
+                    if (!SchkBlockAlwaysReturns(stmts, arms, arm.BodyFirst, AddU32(depth, 1))) {
+                        allRet = false;
+                        break;
+                    }
+                    armCur = arm.NextArm;
+                    aGuard = AddU32(aGuard, 1);
+                } else {
+                    allRet = false;
+                    break;
+                }
+            }
+            if (hasDef && allRet) {
+                return true;
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+bool SchkChainContainsReturn(in Stmts stmts, in SwitchArms arms, u32 firstStmt, u32 depth) {
+    if (firstStmt == u32.MaxValue || depth >= 24) {
+        return false;
+    }
+    u32 nextD = AddU32(depth, 1);
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1024) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.ReturnStmt) {
+            return true;
+        }
+        if (s.Tag == StmtsTag.IfStmt || s.Tag == StmtsTag.WhenStmt) {
+            if (
+                SchkChainContainsReturn(stmts, arms, s.ThenFirst, nextD)
+                || SchkChainContainsReturn(stmts, arms, s.ElseFirst, nextD)
+            ) {
+                return true;
+            }
+        } else if (
+            s.Tag == StmtsTag.WhileStmt
+            || s.Tag == StmtsTag.ForStmt
+            || s.Tag == StmtsTag.RangeForStmt
+            || s.Tag == StmtsTag.ForeachStmt
+        ) {
+            if (SchkChainContainsReturn(stmts, arms, s.BodyFirst, nextD)) {
+                return true;
+            }
+        } else if (
+            s.Tag == StmtsTag.DeferStmt
+            || s.Tag == StmtsTag.GhostBlock
+            || s.Tag == StmtsTag.SnapshotStmt
+            || s.Tag == StmtsTag.ParallelStmt
+            || s.Tag == StmtsTag.HandleStmt
+        ) {
+            if (SchkChainContainsReturn(stmts, arms, s.BodyFirst, nextD)) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.WithStmt) {
+            if (
+                SchkChainContainsReturn(stmts, arms, s.BodyFirst, nextD)
+                || SchkChainContainsReturn(stmts, arms, s.ElseFirst, nextD)
+            ) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.MustElseStmt) {
+            if (SchkChainContainsReturn(stmts, arms, s.ElseFirst, nextD)) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.SwitchStmt) {
+            u32 armCur = s.ArmFirst;
+            u32 aGuard = 0;
+            while (armCur != u32.MaxValue && aGuard < 64) {
+                if (arms.TryGetAt(armCur, out var arm)) {
+                    if (SchkChainContainsReturn(stmts, arms, arm.BodyFirst, nextD)) {
+                        return true;
+                    }
+                    armCur = arm.NextArm;
+                    aGuard = AddU32(aGuard, 1);
+                } else {
+                    break;
+                }
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+bool SchkCollectGuardedReturns(
+    in Stmts stmts,
+    in SwitchArms arms,
+    u32 firstStmt,
+    SchkRetConds workConds,
+    u32 workStart,
+    u32 workCount,
+    SchkRetPaths outPaths,
+    SchkRetConds outConds,
+    u32 depth,
+) {
+    if (depth >= 12) {
+        return false;
+    }
+
+    // Copy current live guards to top of workConds so this frame can append dominating guards
+    u32 liveStart = workConds.LiveCount;
+    u32 liveCount = 0;
+    u32 ci = 0;
+    while (ci < workCount) {
+        u32 srcIdx = AddU32(workStart, ci);
+        if (workConds.TryGetAt(srcIdx, out var srcC)) {
+            if (workConds.LiveCount >= 256) {
+                return false;
+            }
+            var wid = workConds.Spawn();
+            if (workConds.TryGet(wid, out var dstC)) {
+                dstC.ExprIdx = srcC.ExprIdx;
+                dstC.Truth = srcC.Truth;
+                liveCount = AddU32(liveCount, 1);
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.ReturnStmt) {
+            if (s.ValueExpr == u32.MaxValue) {
+                return false;
+            }
+            if (outPaths.LiveCount >= 64) {
+                return false;
+            }
+            u32 cStart = outConds.LiveCount;
+            u32 cCount = 0;
+            u32 k = 0;
+            while (k < liveCount) {
+                u32 idx = AddU32(liveStart, k);
+                if (workConds.TryGetAt(idx, out var lc)) {
+                    if (outConds.LiveCount >= 256) {
+                        return false;
+                    }
+                    var ocid = outConds.Spawn();
+                    if (outConds.TryGet(ocid, out var oc)) {
+                        oc.ExprIdx = lc.ExprIdx;
+                        oc.Truth = lc.Truth;
+                        cCount = AddU32(cCount, 1);
+                    }
+                }
+                k = AddU32(k, 1);
+            }
+            var pid = outPaths.Spawn();
+            if (outPaths.TryGet(pid, out var rp)) {
+                rp.RetExprIdx = s.ValueExpr;
+                rp.CondStart = cStart;
+                rp.CondCount = cCount;
+            }
+            return true;
+        }
+        if (s.Tag == StmtsTag.IfStmt) {
+            u32 thenStart = workConds.LiveCount;
+            u32 thenCount = 0;
+            u32 k = 0;
+            while (k < liveCount) {
+                if (workConds.TryGetAt(AddU32(liveStart, k), out var lc)) {
+                    if (workConds.LiveCount >= 256) {
+                        return false;
+                    }
+                    var tid = workConds.Spawn();
+                    if (workConds.TryGet(tid, out var tc)) {
+                        tc.ExprIdx = lc.ExprIdx;
+                        tc.Truth = lc.Truth;
+                        thenCount = AddU32(thenCount, 1);
+                    }
+                }
+                k = AddU32(k, 1);
+            }
+            if (workConds.LiveCount >= 256) {
+                return false;
+            }
+            var tCondId = workConds.Spawn();
+            if (workConds.TryGet(tCondId, out var tNew)) {
+                tNew.ExprIdx = s.CondExpr;
+                tNew.Truth = 1;
+                thenCount = AddU32(thenCount, 1);
+            }
+            if (!SchkCollectGuardedReturns(
+                stmts,
+                arms,
+                s.ThenFirst,
+                workConds,
+                thenStart,
+                thenCount,
+                outPaths,
+                outConds,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+
     if (
         decls.LiveCount == 0
         && members.LiveCount == 0
