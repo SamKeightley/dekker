@@ -3060,6 +3060,386 @@ void LirvPassV5(
                                     lBlocks,
                                     lVRegs,
                                     vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcB,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            }
+
+                            if (op == LirOpSelect) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.Extra,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            } else if (
+                                (op == LirOpStoreCol || op == LirOpStoreColNt)
+                                && ins.Extra != u32.MaxValue
+                            ) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.Extra,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            }
+
+                            u32 oi = 0;
+                            while (oi < ins.OpCount) {
+                                if (lOps.TryGetAt(AddU32(ins.OpFirst, oi), out var opItem)) {
+                                    if (opItem.Kind == 0) {
+                                        LirvCheckUseVReg(
+                                            lFns,
+                                            lBlocks,
+                                            lVRegs,
+                                            vregMeta,
+                                            fi,
+                                            bid,
+                                            bi,
+                                            iid,
+                                            ii,
+                                            ins.Line,
+                                            opItem.VRegOrVal,
+                                            st,
+                                            pDiags,
+                                            text,
+                                        );
+                                    }
+                                }
+
+                                oi = AddU32(oi, 1);
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 7: V6 — Stratum Monotonicity & S0 Scratch Non-Escape (`FirstErrKind=6`)
+// ============================================================================
+void LirvPassV6(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirCols lCols,
+    in LirvFnFlags fnFlags,
+    LirvVRegMeta vregMeta,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+        }
+        if (v1Ok == 1) {
+            u32 fnBlockFirst = 0;
+            u32 fnBlockCount = 0;
+            u32 fnVRegFirst = 0;
+            u32 fnVRegCount = 0;
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                fnBlockFirst = fnRec.BlockFirst;
+                fnBlockCount = fnRec.BlockCount;
+                fnVRegFirst = fnRec.VRegFirst;
+                fnVRegCount = fnRec.VRegCount;
+            }
+            u32 fnVRegEnd = AddU32(fnVRegFirst, fnVRegCount);
+
+            u32 vi = 0;
+            while (vi < fnVRegCount) {
+                if (lVRegs.TryGetAt(AddU32(fnVRegFirst, vi), out var vr)) {
+                    if (vr.Stratum > 3) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            6,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V6: VReg Stratum out of range (0..3)",
+                        );
+                    }
+                }
+
+                vi = AddU32(vi, 1);
+            }
+
+            bool canTrackS0 = (fnVRegCount <= 65_536) && LirvPrepareVRegMeta(vregMeta, fnVRegCount);
+            if (fnVRegCount > 65_536) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    6,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V6: function VRegCount exceeds 65536 S0-escape tracker slab",
+                );
+            }
+
+            u32 bi = 0;
+            while (bi < fnBlockCount) {
+                u32 bid = AddU32(fnBlockFirst, bi);
+                u32 phiFirst = 0;
+                u32 phiCount = 0;
+                u32 instFirst = 0;
+                u32 instCount = 0;
+                if (lBlocks.TryGetAt(bid, out var blk)) {
+                    if (blk.Stratum > 3) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            6,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V6: basic block Stratum out of range (0..3)",
+                        );
+                    }
+
+                    phiFirst = blk.PhiFirst;
+                    phiCount = blk.PhiCount;
+                    instFirst = blk.InstFirst;
+                    instCount = blk.InstCount;
+                }
+
+                u32 phiI = 0;
+                while (phiI < phiCount) {
+                    if (lPhis.TryGetAt(AddU32(phiFirst, phiI), out var ph)) {
+                        if (ph.Stratum > 3) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                6,
+                                fi,
+                                bid,
+                                u32.MaxValue,
+                                1,
+                                "LIR V6: Phi Stratum out of range (0..3)",
+                            );
+                        }
+                    }
+
+                    phiI = AddU32(phiI, 1);
+                }
+
+                u32 ii = 0;
+                while (ii < instCount) {
+                    u32 iid = AddU32(instFirst, ii);
+                    if (lInsts.TryGetAt(iid, out var ins)) {
+                        if (ins.Stratum > 3) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                6,
+                                fi,
+                                bid,
+                                iid,
+                                ins.Line,
+                                "LIR V6: instruction Stratum out of range (0..3)",
+                            );
+                        }
+
+                        if (ins.Op == LirOpLoadCol) {
+                            if (ins.Stratum < BcastStratumS1) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: LoadCol requires Stratum >= S1",
+                                );
+                            }
+                        } else if (ins.Op == LirOpStoreCol) {
+                            if (ins.Stratum < BcastStratumS2) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: StoreCol requires Stratum >= S2",
+                                );
+                            }
+                        } else if (ins.Op == LirOpStoreColNt) {
+                            if (ins.Stratum < BcastStratumS2) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: StoreColNt requires Stratum >= S2",
+                                );
+                            }
+
+                            if (ins.SrcA >= lCols.LiveCount) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: StoreColNt column index out of LirCols bounds",
+                                );
+                            } else if (lCols.TryGetAt(ins.SrcA, out var colRec)) {
+                                if (
+                                    colRec.IsStreamWrite != 1
+                                    || colRec.IsLive != 1
+                                    || colRec.IsGhost != 0
+                                ) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        6,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V6: StoreColNt requires live non-ghost streaming-write column",
+                                    );
+                                }
+                            }
+                        } else if (ins.Op == LirOpScratchMark || ins.Op == LirOpScratchRewind) {
+                            if (ins.Stratum != BcastStratumS0) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: ScratchMark/ScratchRewind must have Stratum == S0",
+                                );
+                            }
+                        }
+
+                        if (canTrackS0) {
+                            if (ins.Op == LirOpStackAlloc || ins.Op == LirOpScratchMark) {
+                                if (
+                                    ins.DstVReg != u32.MaxValue
+                                    && LirvVRegInFn(ins.DstVReg, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localDst = SubU32(ins.DstVReg, fnVRegFirst);
+                                    u8 vrStratum = ins.Stratum;
+                                    if (lVRegs.TryGetAt(ins.DstVReg, out var vr)) {
+                                        vrStratum = vr.Stratum;
+                                    }
+                                    if (vregMeta.TryGetAt(localDst, out var vm)) {
+                                        if (
+                                            ins.Stratum == BcastStratumS0
+                                            || vrStratum == BcastStratumS0
+                                        ) {
+                                            vm.IsS0Handle = 1;
+                                        }
+                                        if (ins.Op == LirOpScratchMark) {
+                                            vm.IsScratchMark = 1;
+                                            vm.MarkOrigin = ins.DstVReg;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ii = AddU32(ii, 1);
+                }
+                bi = AddU32(bi, 1);
+            }
+
+            if (canTrackS0) {
+                // Bounded S0 & ScratchMark taint propagation through Copy / Select / Phi
+                u32 propIter = 0;
+                bool propChanged = true;
+                while (propChanged && propIter < 16) {
+                    propChanged = false;
+                    propIter = AddU32(propIter, 1);
+                    bi = 0;
+                    while (bi < fnBlockCount) {
+                        u32 bid = AddU32(fnBlockFirst, bi);
+                        u32 phiFirst = 0;
+                        u32 phiCount = 0;
+                        u32 instFirst = 0;
+                        u32 instCount = 0;
+                        if (lBlocks.TryGetAt(bid, out var blk)) {
+                            phiFirst = blk.PhiFirst;
+                            phiCount = blk.PhiCount;
+                            instFirst = blk.InstFirst;
+                            instCount = blk.InstCount;
+                        }
+
+                        u32 phiI = 0;
+                        while (phiI < phiCount) {
+                            if (lPhis.TryGetAt(AddU32(phiFirst, phiI), out var ph)) {
+                                if (
+                                    ph.DstVReg != u32.MaxValue
+                                    && LirvVRegInFn(ph.DstVReg, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localDst = SubU32(ph.DstVReg, fnVRegFirst);
+                                    bool hasS0 = false;
 pub LirVerifyReport LirVerifyModule(
     in LirFns lFns,
     LirBlocks lBlocks,
