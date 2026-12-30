@@ -5704,6 +5704,386 @@ TextId C23lScanExprAndInferType(
                 consts,
                 aliases,
                 opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                fl.ExprSlot,
+                workDepth,
+                nextD,
+            );
+
+            curF = fl.NextArg;
+            fGuard = AddU32(fGuard, 1);
+        }
+        return stTy;
+    } else if (e.Tag == ExprsTag.Call) {
+        // 1. Scan all argument expressions and capture up to 4 inferred argument types
+        var argTys = C23lArgQuad { A0 = 0, A1 = 0, A2 = 0, A3 = 0, Count = 0, Valid = 1 };
+
+        u32 curA = e.ArgFirst;
+        u32 aIdx = 0;
+        while (curA != u32.MaxValue && aIdx < 128) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            TextId aTy = C23lScanExprAndInferType(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                al.ExprSlot,
+                workDepth,
+                nextD,
+            );
+
+            if (aIdx < 4) {
+                argTys = C23lArgQuadSet(argTys, aIdx, aTy);
+                argTys.Count = AddU32(aIdx, 1);
+            }
+            curA = al.NextArg;
+            aIdx = AddU32(aIdx, 1);
+        }
+
+        if (e.CalleeExpr == u32.MaxValue) {
+            return 0;
+        }
+        if (!exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            return 0;
+        }
+
+        // 2. Check `Ring<u32, 8>.Init()` / `R.Init()` style constructor calls
+        if (ce.Tag == ExprsTag.Field) {
+            TextId recvTy = C23lScanExprAndInferType(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                ce.BaseExpr,
+                workDepth,
+                nextD,
+            );
+
+            str mName = text.Get(ce.FieldName);
+            if (
+                StrEq(mName, "Init")
+                || StrEq(mName, "InitEager")
+                || StrEq(mName, "OpenPersistent")
+                || StrEq(mName, "OpenShared")
+            ) {
+                return recvTy;
+            }
+            return 0;
+        }
+
+        // 3. Direct function call: check if callee matches a generic FnDecl
+        if (ce.Tag == ExprsTag.Ident) {
+            str calleeStr = text.Get(ce.Sym);
+            u32 fnSlot = C23lFindFreeFnDecl(decls, text, calleeStr);
+            if (fnSlot != u32.MaxValue) {
+                if (
+                    C23lIsGenericDecl(decls, typeNodes, fnSlot)
+                    && !C23lIsHasSchemaOnlyFn(decls, typeNodes, fnSlot)
+                ) {
+                    u32 wantCount = C23lGenericParamCount(decls, typeNodes, fnSlot);
+                    var callArgs = C23lArgQuad {
+                        A0 = 0,
+                        A1 = 0,
+                        A2 = 0,
+                        A3 = 0,
+                        Count = wantCount,
+                        Valid = 1,
+                    };
+
+                    // 3a. Explicit generic args on callee `CapOf<16>()`, `Max<i64>(a, b)`
+                    if (ce.TypeSlot != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(ce.TypeSlot, out var gtn)) {
+                            if (gtn.Kind == 4 && gtn.ArgFirst != u32.MaxValue) {
+                                u32 curGa = gtn.ArgFirst;
+                                u32 gk = 0;
+                                while (curGa != u32.MaxValue && gk < wantCount && gk < 4) {
+                                    if (!typeNodes.TryGetAt(curGa, out var gatn)) {
+                                        break;
+                                    }
+                                    bool isConstP = (gatn.Flags & 32) != 0;
+                                    u32 gpS = C23lGenericParamAt(decls, typeNodes, fnSlot, gk);
+                                    if (gpS != u32.MaxValue) {
+                                        if (typeNodes.TryGetAt(gpS, out var gp)) {
+                                            if ((gp.Flags & 32) != 0) {
+                                                isConstP = true;
+                                            }
+                                        }
+                                    }
+                                    TextId resolvedG = 0;
+                                    if (isConstP) {
+                                        resolvedG = C23lResolveAtomArg(
+                                            decls,
+                                            consts,
+                                            aliases,
+                                            env,
+                                            envCur,
+                                            text,
+                                            text.Get(gatn.Name),
+                                            true,
+                                        );
+                                    } else {
+                                        resolvedG = C23lResolveTypeNodeConcrete(
+                                            decls,
+                                            params,
+                                            members,
+                                            args,
+                                            arms,
+                                            stmts,
+                                            exprs,
+                                            attrs,
+                                            typeNodes,
+                                            consts,
+                                            aliases,
+                                            opts,
+                                            monoSpecs,
+                                            sizeClasses,
+                                            work,
+                                            env,
+                                            envCur,
+                                            sLocals,
+                                            sCur,
+                                            text,
+                                            curGa,
+                                            text.Get(gatn.Name),
+                                            workDepth,
+                                        );
+                                    }
+
+                                    callArgs = C23lArgQuadSet(callArgs, gk, resolvedG);
+                                    gk = AddU32(gk, 1);
+                                    curGa = gatn.NextType;
+                                }
+                            }
+                        }
+                    }
+
+                    // 3b. Infer remaining missing type/const args from call argument types
+                    if (decls.TryGetAt(fnSlot, out var fd)) {
+                        u32 curP = fd.ParamFirst;
+                        u32 pk = 0;
+                        while (curP != u32.MaxValue && pk < 4) {
+                            if (!params.TryGetAt(curP, out var p)) {
+                                break;
+                            }
+                            TextId actualTy = C23lArgQuadGet(argTys, pk);
+                            if (actualTy != 0) {
+                                callArgs = C23lUnifyWithDirect(
+                                    decls,
+                                    typeNodes,
+                                    monoSpecs,
+                                    text,
+                                    fnSlot,
+                                    p.TypeSlot,
+                                    text.Get(p.TypeName),
+                                    actualTy,
+                                    callArgs,
+                                );
+                            }
+
+                            curP = p.NextParam;
+                            pk = AddU32(pk, 1);
+                        }
+
+                        // Verify all generic parameters resolved to concrete values
+                        bool allBound = wantCount > 0 && wantCount <= 4;
+                        u32 chk = 0;
+                        while (chk < wantCount && chk < 4) {
+                            if (C23lArgQuadGet(callArgs, chk) == 0) {
+                                allBound = false;
+                                break;
+                            }
+                            chk = AddU32(chk, 1);
+                        }
+                        if (allBound) {
+                            C23lRegisterMonoSpec(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                stmts,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                aliases,
+                                opts,
+                                monoSpecs,
+                                sizeClasses,
+                                work,
+                                sLocals,
+                                sCur,
+                                text,
+                                fnSlot,
+                                0,
+                                callArgs,
+                                workDepth,
+                            );
+
+                            // Return instantiated return type for local variable tracking!
+                            if (fd.RetTypeSlot != u32.MaxValue || fd.RetType != 0) {
+                                using var retEnv = C23lTypeEnv.Init();
+                                using var retCur = C23lCursor.Init();
+                                C23lCurInit(retCur);
+                                u32 rk = 0;
+                                while (rk < wantCount && rk < 4) {
+                                    u32 gpS = C23lGenericParamAt(decls, typeNodes, fnSlot, rk);
+                                    if (gpS != u32.MaxValue) {
+                                        if (typeNodes.TryGetAt(gpS, out var gp)) {
+                                            u32 isC = 0;
+                                            if ((gp.Flags & 32) != 0) {
+                                                isC = 1;
+                                            }
+                                            C23lPushTypeEnv(
+                                                retEnv,
+                                                retCur,
+                                                gp.Name,
+                                                C23lArgQuadGet(callArgs, rk),
+                                                isC,
+                                            );
+                                        }
+                                    }
+
+                                    rk = AddU32(rk, 1);
+                                }
+                                return C23lResolveTypeNodeConcrete(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    opts,
+                                    monoSpecs,
+                                    sizeClasses,
+                                    work,
+                                    retEnv,
+                                    retCur,
+                                    sLocals,
+                                    sCur,
+                                    text,
+                                    fd.RetTypeSlot,
+                                    text.Get(fd.RetType),
+                                    AddU32(workDepth, 1),
+                                );
+                            }
+                        }
+                    }
+
+                    return 0;
+                }
+
+                // Non-generic function call: return its declared return type
+                if (decls.TryGetAt(fnSlot, out var nfd)) {
+                    return C23lResolveTypeNodeConcrete(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        opts,
+                        monoSpecs,
+                        sizeClasses,
+                        work,
+                        env,
+                        envCur,
+                        sLocals,
+                        sCur,
+                        text,
+                        nfd.RetTypeSlot,
+                        text.Get(nfd.RetType),
+                        workDepth,
+                    );
+                }
+            }
+        }
+
+        return 0;
+    } else if (e.Tag == ExprsTag.NumericConversion) {
+        C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.ConversionSource,
+            workDepth,
+            nextD,
+        );
     }
 }
 
