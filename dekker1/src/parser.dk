@@ -11,6 +11,52 @@ using Dekker1.Ast;
 using Dekker1.Diag;
 using Dekker1.Token;
 
+// Private auxiliary parser state for contract mode, nesting depth, and parenthesized expr tracking
+[Static]
+region ClsAux[4] {
+    u32 InContract;
+    u32 Depth;
+    u32 LastGroupedSlot;
+}
+
+void ClsInitAux(ClsAux aux) {
+    var slotId = aux.Spawn();
+    if (aux.TryGet(slotId, out var a)) {
+        a.InContract = 0;
+        a.Depth = 0;
+        a.LastGroupedSlot = u32.MaxValue;
+    }
+}
+
+bool ClsIsInContract(in ClsAux aux) {
+    if (aux.TryGetAt(0, out var a)) {
+        return a.InContract == 1;
+    }
+    return false;
+}
+
+u32 ClsSetInContract(ClsAux aux, u32 val) {
+    u32 prev = 0;
+    if (aux.TryGetAt(0, out var a)) {
+        prev = a.InContract;
+        a.InContract = val;
+    }
+    return prev;
+}
+
+u32 ClsGetLastGrouped(in ClsAux aux) {
+    if (aux.TryGetAt(0, out var a)) {
+        return a.LastGroupedSlot;
+    }
+    return u32.MaxValue;
+}
+
+void ClsSetLastGrouped(ClsAux aux, u32 exprSlot) {
+    if (aux.TryGetAt(0, out var a)) {
+        a.LastGroupedSlot = exprSlot;
+    }
+}
+
 void InitParseState(ParseState ps, u32 tokenCount, TextId emptySym) {
     var slotId = ps.Spawn();
     if (ps.TryGet(slotId, out var st)) {
@@ -49,29 +95,32 @@ u32 GetPos(in ParseState ps) {
     if (ps.TryGetAt(0, out var st)) {
         return st.Pos;
     }
-
     return 0;
+}
+
+void ClsSetPos(ParseState ps, u32 newPos) {
+    if (ps.TryGetAt(0, out var st)) {
+        if (newPos <= st.TokenCount) {
+            st.Pos = newPos;
+        } else {
+            st.Pos = st.TokenCount;
+        }
+    }
 }
 
 void Advance(ParseState ps) {
     if (ps.TryGetAt(0, out var st)) {
         if (st.Pos < st.TokenCount) {
-            if (st.Pos < u32.MaxValue) {
-                st.Pos += 1;
-            }
+            st.Pos = AddU32(st.Pos, 1);
         }
     }
 }
 
 void RecordError(ParseState ps, bool isForeign) {
     if (ps.TryGetAt(0, out var st)) {
-        if (st.ErrorCount < u32.MaxValue) {
-            st.ErrorCount += 1;
-        }
+        st.ErrorCount = AddU32(st.ErrorCount, 1);
         if (isForeign) {
-            if (st.ForeignIdiomErrors < u32.MaxValue) {
-                st.ForeignIdiomErrors += 1;
-            }
+            st.ForeignIdiomErrors = AddU32(st.ForeignIdiomErrors, 1);
         }
     }
 }
@@ -80,7 +129,6 @@ TokenKind PeekKindAt(in Tokens tokens, u32 idx) {
     if (tokens.TryGetAt(idx, out var tok)) {
         return tok.Kind;
     }
-
     return TokenKind.Eof;
 }
 
@@ -88,7 +136,6 @@ TextId PeekLexemeAt(in Tokens tokens, u32 idx) {
     if (tokens.TryGetAt(idx, out var tok)) {
         return tok.Lexeme;
     }
-
     return 0;
 }
 
@@ -96,7 +143,6 @@ u32 PeekLineAt(in Tokens tokens, u32 idx) {
     if (tokens.TryGetAt(idx, out var tok)) {
         return tok.Line;
     }
-
     return 0;
 }
 
@@ -114,6 +160,281 @@ u32 PeekLine(in ParseState ps, in Tokens tokens) {
 
 bool IsAtEof(in ParseState ps, in Tokens tokens) {
     return PeekKind(ps, tokens) == TokenKind.Eof;
+}
+
+void ClsEmitDiagAt(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Diagnostics diags,
+    u32 tokIdx,
+    bool isForeign,
+    str code,
+    str category,
+    str message,
+    str hint,
+    str repair,
+) {
+    RecordError(ps, isForeign);
+    u32 line = 1;
+    u32 col = 1;
+    u32 startOff = 0;
+    u32 tokLen = 1;
+    if (tokens.TryGetAt(tokIdx, out var tok)) {
+        if (tok.Line > 0) {
+            line = tok.Line;
+        }
+        if (tok.Col > 0) {
+            col = tok.Col;
+        }
+        startOff = tok.Offset;
+        tokLen = tok.Len;
+    }
+    u32 endOff = AddU32(startOff, tokLen);
+    if (diags.LiveCount < 256) {
+        EmitDiag(diags, text, code, category, line, col, startOff, endOff, message, hint, repair);
+    }
+}
+
+void ClsEmitForeignDiag(ParseState ps, in Tokens tokens, Text text, Diagnostics diags, u32 tokIdx) {
+    var word = text.Get(PeekLexemeAt(tokens, tokIdx));
+    if (
+        StrEq(word, "malloc")
+        || StrEq(word, "calloc")
+        || StrEq(word, "realloc")
+        || StrEq(word, "new")
+    ) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T001",
+            "foreign_idiom",
+            "global heap allocation does not exist in Dekker",
+            "Dekker forbids ad-hoc global heap allocation (Law 1).",
+            "Declare a typed `region` slab or lexical `using var scratch = Arena.Scratch(bytes);`.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "free")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T002",
+            "foreign_idiom",
+            "manual `free` does not exist in Dekker",
+            "Region slots are reclaimed via `region.Destroy(id)` and Arenas free on scope exit.",
+            "Replace `free(...)` with `region.Destroy(id)` or lexical `Arena` scoping.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "class")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T003",
+            "foreign_idiom",
+            "OOP `class` inheritance does not exist in Dekker",
+            "Dekker separates shared SoA layout from static behavior with zero vtables (Law 10).",
+            "Use `columns` + `include` + `where P : has Schema`, static `interface`, or `variant region`.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "null") || StrEq(word, "NULL") || StrEq(word, "nullptr")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T004",
+            "foreign_idiom",
+            "null literal does not exist in Dekker",
+            "Dekker eliminates null pointers via niche-packed optionals (Law 6).",
+            "Use `T?` with `none`, `??`, or `if (opt is some var x)`.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "try") || StrEq(word, "catch") || StrEq(word, "throw")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T005",
+            "foreign_idiom",
+            "stack-unwinding exception keyword does not exist in Dekker",
+            "Dekker bans exceptions to guarantee deterministic WCET (Law 6).",
+            "Return `T ! Err`, propagate with `?`, and return `ok` or `err Err.Kind`.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "unsafe")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T006",
+            "foreign_idiom",
+            "unscoped `unsafe` blocks do not exist in Dekker",
+            "Privileged operations require fine-grained, policy-checked capabilities (Law 7).",
+            "Use `[Capability(Mmio)]`, `[Capability(Asm)]`, `[Capability(Ffi)]`, or `[Capability(Ring0)]`.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "dyn")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T007",
+            "foreign_idiom",
+            "dynamic dispatch (`dyn`) does not exist in Dekker",
+            "Dekker interfaces are 100% statically monomorphized with zero hidden vtables (Law 10).",
+            "Use static generic bounds `where T : Interface` or cache-dense `variant region`.",
+        );
+
+        return;
+    }
+    if (StrLen(word) > 0 && StrByteAt(word, 0) == 35) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T008",
+            "foreign_idiom",
+            "C preprocessor directive is forbidden in Dekker",
+            "Dekker has no text preprocessor (Law 10: One Canonical Form).",
+            "Use `using Qual.Name;`, `const`, or `comptime if (...)` instead.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "trait")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T009",
+            "foreign_idiom",
+            "Rust keyword `trait` does not exist in Dekker",
+            "Dekker uses plain standard terminology: static, zero-vtable `interface` declarations.",
+            "Replace `trait Name { ... }` with `interface Name { ... }`.",
+        );
+
+        return;
+    }
+    if (StrEq(word, "impl")) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            tokIdx,
+            true,
+            "DK-T010",
+            "foreign_idiom",
+            "Rust keyword `impl` does not exist in Dekker",
+            "Dekker uses the full keyword `implement` for static interface implementations.",
+            "Replace `impl Interface for Type { ... }` with `implement Interface for Type { ... }`.",
+        );
+
+        return;
+    }
+    ClsEmitDiagAt(
+        ps,
+        tokens,
+        text,
+        diags,
+        tokIdx,
+        true,
+        "DK-T001",
+        "foreign_idiom",
+        "foreign idiom is not valid Dekker syntax",
+        "",
+        "",
+    );
+}
+
+bool ClsEnterDepth(ClsAux aux, ParseState ps, in Tokens tokens, Text text, Diagnostics diags) {
+    u32 curDepth = 0;
+    if (aux.TryGetAt(0, out var a)) {
+        curDepth = a.Depth;
+    }
+    if (curDepth >= 128) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            GetPos(ps),
+            false,
+            "DK-E140",
+            "parse",
+            "maximum nesting depth exceeded",
+            "reduce expression, type, or block nesting depth",
+            "",
+        );
+
+        var k = PeekKind(ps, tokens);
+        if (k == TokenKind.LParen) {
+            SkipBalanced(ps, tokens, TokenKind.LParen, TokenKind.RParen);
+        } else if (k == TokenKind.LBrace) {
+            SkipBalanced(ps, tokens, TokenKind.LBrace, TokenKind.RBrace);
+        } else if (k == TokenKind.LBracket) {
+            SkipBalanced(ps, tokens, TokenKind.LBracket, TokenKind.RBracket);
+        } else if (
+            k != TokenKind.RBrace
+            && k != TokenKind.Semi
+            && k != TokenKind.RParen
+            && k != TokenKind.Eof
+        ) {
+            Advance(ps);
+        }
+        return false;
+    }
+    if (aux.TryGetAt(0, out var aInc)) {
+        aInc.Depth = AddU32(aInc.Depth, 1);
+    }
+    return true;
+}
+
+void ClsLeaveDepth(ClsAux aux) {
+    if (aux.TryGetAt(0, out var a)) {
+        a.Depth = SubU32(a.Depth, 1);
+    }
 }
 
 bool IsWordAt(in Tokens tokens, in Text text, u32 idx, str word) {
