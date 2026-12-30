@@ -7610,6 +7610,386 @@ DtypTy DtypCheckBinaryOp(
             udecls,
             dims,
             text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        if (innerWant.Kind != 0) {
+            DtypCheckAssignCompat(
+                innerWant,
+                rhs,
+                rhsSlot,
+                line,
+                exprs,
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+            );
+
+            return innerWant;
+        }
+        return rhs;
+    }
+    DtypTy rhs = DtypCheckExpr(
+        rhsSlot,
+        DtypUnknownTy(),
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        consts,
+        aliases,
+        locals,
+        lvals,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        AddU32(depth, 1),
+    );
+
+    // Logical operators (including contract implication `==>` / `=>`)
+    if (
+        opK == TokenKind.AndAnd
+        || opK == TokenKind.OrOr
+        || opK == TokenKind.DoubleFatArrow
+        || opK == TokenKind.FatArrow
+    ) {
+        return DtypBoolTy();
+    }
+
+    // Unforgeable handle checks in binary ops (DK-E328)
+    bool isEqOp = (opK == TokenKind.EqEq || opK == TokenKind.NotEq);
+    if (lhs.Kind == 10 || rhs.Kind == 10) {
+        if (isEqOp && lhs.Kind == 10 && rhs.Kind == 10) {
+            return DtypBoolTy();
+        }
+        if (lhs.Kind == 0 || rhs.Kind == 0) {
+            if (isEqOp) {
+                return DtypBoolTy();
+            }
+            return DtypUnknownTy();
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "arithmetic, ordering, or integer comparison on unforgeable handles is forbidden",
+            "only `==` and `!=` between handles of the same region are permitted",
+            "compare handles of the same region or use `.Slot`",
+        );
+
+        if (isEqOp) {
+            return DtypBoolTy();
+        }
+        return DtypUnknownTy();
+    }
+
+    // Comparisons
+    bool isCmpOp = (opK == TokenKind.LAngle || opK == TokenKind.Le || opK == TokenKind.RAngle || opK == TokenKind.Ge);
+    if (isEqOp || isCmpOp) {
+        if (lhs.Kind == 3 && rhs.Kind == 3) {
+            if (lhs.Signed != rhs.Signed || lhs.Bits != rhs.Bits) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "cannot compare integers of different widths or signedness",
+                    "convert both operands to the same integer type explicitly",
+                    "match integer width and signedness",
+                );
+            }
+        } else if (lhs.Kind == 4 && rhs.Kind == 4) {
+            if (lhs.Bits != rhs.Bits) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "cannot compare `f32` and `f64` without explicit conversion",
+                    "convert both operands to the same float precision",
+                    "match float widths",
+                );
+            } else if (!DtypDimEq(dims, lhs.UnitDimSlot, rhs.UnitDimSlot)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E312",
+                    "unit",
+                    line,
+                    "cannot compare quantities with incompatible physical units",
+                    "compare values having identical physical dimensions",
+                    "match physical units on both sides",
+                );
+            }
+        } else if (DtypIsFloatLike(lhs.Kind) && DtypIsFloatLike(rhs.Kind)) {
+            if (!DtypDimEq(dims, lhs.UnitDimSlot, rhs.UnitDimSlot)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E312",
+                    "unit",
+                    line,
+                    "cannot compare quantities with incompatible physical units",
+                    "match physical unit dimensions",
+                    "use compatible physical units",
+                );
+            }
+        }
+
+        return DtypBoolTy();
+    }
+
+    // Bit shifts: return LHS type
+    if (opK == TokenKind.Shl || opK == TokenKind.Shr) {
+        if (lhs.Kind == 3) {
+            return lhs;
+        }
+        if (lhs.Kind == 19) {
+            return lhs;
+        }
+        return lhs;
+    }
+
+    // Float arithmetic & physical unit algebra
+    if (DtypIsFloatLike(lhs.Kind) || DtypIsFloatLike(rhs.Kind)) {
+        if (lhs.Kind == 4 && rhs.Kind == 4 && lhs.Bits != rhs.Bits) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "cannot mix `f32` and `f64` in floating-point arithmetic without explicit conversion",
+                "convert both operands to the same float precision (`f32` or `f64`)",
+                "use matching float widths",
+            );
+
+            return DtypFloatTy(lhs.Bits, lhs.UnitDimSlot);
+        }
+        u32 outBits = 0;
+        if (lhs.Kind == 4) {
+            outBits = lhs.Bits;
+        } else if (rhs.Kind == 4) {
+            outBits = rhs.Bits;
+        }
+        if (opK == TokenKind.Star) {
+            u32 prodDim = DtypDimMul(dims, lhs.UnitDimSlot, rhs.UnitDimSlot);
+            if (outBits != 0) {
+                return DtypFloatTy(outBits, prodDim);
+            }
+            return DtypFloatLitTy(prodDim);
+        }
+        if (opK == TokenKind.Slash) {
+            u32 quotDim = DtypDimDiv(dims, lhs.UnitDimSlot, rhs.UnitDimSlot);
+            if (outBits != 0) {
+                return DtypFloatTy(outBits, quotDim);
+            }
+            return DtypFloatLitTy(quotDim);
+        }
+        if (!DtypDimEq(dims, lhs.UnitDimSlot, rhs.UnitDimSlot)) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E312",
+                "unit",
+                line,
+                "physical unit mismatch in addition/subtraction",
+                "only quantities with identical physical dimensions may be added or subtracted",
+                "match physical unit dimensions on both operands",
+            );
+        }
+
+        if (outBits != 0) {
+            return DtypFloatTy(outBits, lhs.UnitDimSlot);
+        }
+        return DtypFloatLitTy(lhs.UnitDimSlot);
+    }
+
+    // Integer arithmetic / bitwise
+    if (lhs.Kind == 3 && rhs.Kind == 3) {
+        if (lhs.Signed != rhs.Signed || lhs.Bits != rhs.Bits) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "strict integer width or signedness mismatch in binary operation",
+                "convert both operands to the same integer width and signedness explicitly",
+                "use explicit numeric conversion",
+            );
+        }
+
+        return lhs;
+    }
+    if (lhs.Kind == 3 && rhs.Kind == 19) {
+        if (!DtypCheckIntLitExprFits(exprs, text, rhsSlot, lhs.Signed, lhs.Bits)) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "integer literal out of range for operand integer type",
+                "use a value within the operand's integer range",
+                "adjust the literal",
+            );
+        }
+
+        return lhs;
+    }
+    if (lhs.Kind == 19 && rhs.Kind == 3) {
+        if (!DtypCheckIntLitExprFits(exprs, text, lhsSlot, rhs.Signed, rhs.Bits)) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "integer literal out of range for operand integer type",
+                "use a value within the operand's integer range",
+                "adjust the literal",
+            );
+        }
+
+        return rhs;
+    }
+    if (lhs.Kind != 0) {
+        return lhs;
+    }
+    return rhs;
+}
+
+DtypTy DtypCheckExpr(
+    u32 exprSlot,
+    DtypTy expected,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 64) {
+        return DtypUnknownTy();
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return DtypUnknownTy();
+    }
+    if (e.TypeSlot != u32.MaxValue) {
+        DtypValidateGenericTypeInst(
+            decls,
+            typeNodes,
+            consts,
+            gparams,
+            text,
+            st,
+            diags,
+            e.TypeSlot,
+            e.Line,
+            0,
+        );
+    }
+
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            u32 dimSlot = DtypEvalUnitSym(e.UnitSym, e.Line, udecls, dims, text, st, diags);
+            if (dimSlot != u32.MaxValue) {
+                return DtypFloatLitTy(dimSlot);
+            }
+            return DtypIntLitTy(0);
+        }
+        case ExprsTag.FloatLit: {
+            u32 dimSlot = DtypEvalUnitSym(e.UnitSym, e.Line, udecls, dims, text, st, diags);
+            return DtypFloatLitTy(dimSlot);
+        }
+        case ExprsTag.StrLit: {
+            return DtypStrTy();
+        }
+        case ExprsTag.CharLit: {
+            return DtypIntTy(0, 8);
+        }
+        case ExprsTag.BoolLit: {
+            return DtypBoolTy();
+        }
+        case ExprsTag.InterpStr: {
+            u32 allowSlot = u32.MaxValue;
+            if (st.TryGetAt(0, out var curSt)) {
+                allowSlot = curSt.AllowInterpSlot;
+            }
+            str raw = text.Get(e.Raw);
+            DtypCheckInterpRaw(
+                raw,
+                0,
+                StrLen(raw),
+                e.Line,
+                allowSlot == exprSlot,
+                decls,
+                members,
+                typeNodes,
+                consts,
+                aliases,
+                locals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                0,
+            );
+
+            return DtypMakeTy(22, 0, 0, 0);
+        }
+        case ExprsTag.Ident: {
+            str nm = text.Get(e.Sym);
+            if (StrEq(nm, "none")) {
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
