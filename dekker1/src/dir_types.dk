@@ -1150,6 +1150,386 @@ u32 DtypDimAddTerm(DtypDimPool dims, u32 dimSlot, u32 baseIdx, i32 addExp) {
         b2 = u32.MaxValue;
     }
     if (e3 == 0) {
+        b3 = u32.MaxValue;
+    }
+
+    // 4-element sorting network so canonical representation is strictly sorted by BaseIdx asc
+    if (b0 > b1) {
+        u32 tb = b0;
+        i32 te = e0;
+        b0 = b1;
+        e0 = e1;
+        b1 = tb;
+        e1 = te;
+    }
+    if (b2 > b3) {
+        u32 tb = b2;
+        i32 te = e2;
+        b2 = b3;
+        e2 = e3;
+        b3 = tb;
+        e3 = te;
+    }
+    if (b0 > b2) {
+        u32 tb = b0;
+        i32 te = e0;
+        b0 = b2;
+        e0 = e2;
+        b2 = tb;
+        e2 = te;
+    }
+    if (b1 > b3) {
+        u32 tb = b1;
+        i32 te = e1;
+        b1 = b3;
+        e1 = e3;
+        b3 = tb;
+        e3 = te;
+    }
+    if (b1 > b2) {
+        u32 tb = b1;
+        i32 te = e1;
+        b1 = b2;
+        e1 = e2;
+        b2 = tb;
+        e2 = te;
+    }
+    return DtypDimSpawn4(dims, b0, e0, b1, e1, b2, e2, b3, e3);
+}
+
+u32 DtypDimCombine(DtypDimPool dims, u32 aSlot, u32 bSlot, i32 signMul) {
+    if (bSlot == u32.MaxValue) {
+        return aSlot;
+    }
+    u32 b0 = u32.MaxValue;
+    i32 e0 = 0;
+    u32 b1 = u32.MaxValue;
+    i32 e1 = 0;
+    u32 b2 = u32.MaxValue;
+    i32 e2 = 0;
+    u32 b3 = u32.MaxValue;
+    i32 e3 = 0;
+    if (dims.TryGetAt(bSlot, out var bd)) {
+        b0 = bd.Base0;
+        e0 = bd.Exp0;
+        b1 = bd.Base1;
+        e1 = bd.Exp1;
+        b2 = bd.Base2;
+        e2 = bd.Exp2;
+        b3 = bd.Base3;
+        e3 = bd.Exp3;
+    }
+    u32 res = aSlot;
+    if (b0 != u32.MaxValue) {
+        res = DtypDimAddTerm(dims, res, b0, e0 * signMul);
+    }
+    if (b1 != u32.MaxValue) {
+        res = DtypDimAddTerm(dims, res, b1, e1 * signMul);
+    }
+    if (b2 != u32.MaxValue) {
+        res = DtypDimAddTerm(dims, res, b2, e2 * signMul);
+    }
+    if (b3 != u32.MaxValue) {
+        res = DtypDimAddTerm(dims, res, b3, e3 * signMul);
+    }
+    return res;
+}
+
+u32 DtypDimMul(DtypDimPool dims, u32 aSlot, u32 bSlot) {
+    return DtypDimCombine(dims, aSlot, bSlot, 1);
+}
+
+u32 DtypDimDiv(DtypDimPool dims, u32 aSlot, u32 bSlot) {
+    return DtypDimCombine(dims, aSlot, bSlot, -1);
+}
+
+u32 DtypDimPow(DtypDimPool dims, u32 aSlot, i32 powExp) {
+    if (aSlot == u32.MaxValue || powExp == 0) {
+        return u32.MaxValue;
+    }
+    if (powExp == 1) {
+        return aSlot;
+    }
+    return DtypDimCombine(dims, u32.MaxValue, aSlot, powExp);
+}
+
+u32 DtypFindUnitDeclIdx(in DtypUnitDecls udecls, TextId nameSym) {
+    u32 i = 0;
+    while (i < udecls.LiveCount) {
+        if (udecls.TryGetAt(i, out var u)) {
+            if (u.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypSkipSpaces(str raw, u32 pos, u32 len) {
+    u32 p = pos;
+    while (p < len && DtypIsSpaceByte(StrByteAt(raw, p))) {
+        p = AddU32(p, 1);
+    }
+    return p;
+}
+
+DtypUnitParseRes DtypParseUnitFactor(
+    str raw,
+    u32 pos,
+    u32 len,
+    u32 line,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = pos };
+    }
+    u32 p = DtypSkipSpaces(raw, pos, len);
+    if (p >= len) {
+        return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = p };
+    }
+    u8 ch = StrByteAt(raw, p);
+    if (ch == 40) {
+        var inner = DtypParseUnitExprAt(
+            raw,
+            AddU32(p, 1),
+            len,
+            line,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        if (inner.Valid == 0) {
+            return inner;
+        }
+        u32 pClose = DtypSkipSpaces(raw, inner.NextPos, len);
+        if (pClose < len && StrByteAt(raw, pClose) == 41) {
+            return DtypUnitParseRes {
+                Valid = 1,
+                DimSlot = inner.DimSlot,
+                NextPos = AddU32(pClose, 1),
+            };
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E312",
+            "unit",
+            line,
+            "missing closing `)` in physical unit expression",
+            "match physical unit dimensions or declare the unit",
+            "close the parenthesized physical unit expression",
+        );
+
+        return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = pClose };
+    }
+    if (ch == 49 && (AddU32(p, 1) >= len || !DtypIsIdentContByte(StrByteAt(raw, AddU32(p, 1))))) {
+        return DtypUnitParseRes { Valid = 1, DimSlot = u32.MaxValue, NextPos = AddU32(p, 1) };
+    }
+    if (DtypIsIdentStartByte(ch)) {
+        u32 endP = AddU32(p, 1);
+        while (endP < len && DtypIsIdentContByte(StrByteAt(raw, endP))) {
+            endP = AddU32(endP, 1);
+        }
+        TextId identSym = DtypInternSlice(text, raw, p, endP);
+        u32 uIdx = DtypFindUnitDeclIdx(udecls, identSym);
+        if (uIdx == u32.MaxValue) {
+            if (!DtypHasUsings(st)) {
+                DtypEmitErrSym(
+                    st,
+                    diags,
+                    text,
+                    "DK-E312",
+                    "unit",
+                    line,
+                    "unknown physical unit `",
+                    identSym,
+                    "`",
+                    "declare the unit with `unit <Name>;` or import it",
+                    "declare the physical unit before using it",
+                );
+            }
+
+            return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = endP };
+        }
+        u32 resolvedDim = DtypResolveUnitByIdx(
+            uIdx,
+            line,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        u32 uState = 0;
+        if (udecls.TryGetAt(uIdx, out var uCheck)) {
+            uState = uCheck.EvalState;
+        }
+        if (uState == 3) {
+            return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = endP };
+        }
+        return DtypUnitParseRes { Valid = 1, DimSlot = resolvedDim, NextPos = endP };
+    }
+    return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = p };
+}
+
+DtypUnitParseRes DtypParseUnitTerm(
+    str raw,
+    u32 pos,
+    u32 len,
+    u32 line,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    var baseRes = DtypParseUnitFactor(raw, pos, len, line, udecls, dims, text, st, diags, depth);
+
+    if (baseRes.Valid == 0) {
+        return baseRes;
+    }
+    u32 p = DtypSkipSpaces(raw, baseRes.NextPos, len);
+    if (p < len && StrByteAt(raw, p) == 94) {
+        p = DtypSkipSpaces(raw, AddU32(p, 1), len);
+        i32 sign = 1;
+        if (p < len && StrByteAt(raw, p) == 45) {
+            sign = -1;
+            p = DtypSkipSpaces(raw, AddU32(p, 1), len);
+        }
+        u32 numStart = p;
+        i32 acc = 0;
+        while (p < len && DtypIsDigitByte(StrByteAt(raw, p))) {
+            u8 dByte = StrByteAt(raw, p);
+            i32 digit = (dByte - 48).ProvenTo<i32>();
+            if (acc < 100) {
+                acc = acc * 10 + digit;
+            }
+            p = AddU32(p, 1);
+        }
+        if (p == numStart) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E312",
+                "unit",
+                line,
+                "expected integer exponent after `^` in physical unit expression",
+                "provide a small integer exponent such as `m/s^2`",
+                "add an integer exponent after `^`",
+            );
+
+            return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = p };
+        }
+        u32 powDim = DtypDimPow(dims, baseRes.DimSlot, acc * sign);
+        return DtypUnitParseRes { Valid = 1, DimSlot = powDim, NextPos = p };
+    }
+    return baseRes;
+}
+
+DtypUnitParseRes DtypParseUnitExprAt(
+    str raw,
+    u32 pos,
+    u32 len,
+    u32 line,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return DtypUnitParseRes { Valid = 0, DimSlot = u32.MaxValue, NextPos = pos };
+    }
+    var cur = DtypParseUnitTerm(raw, pos, len, line, udecls, dims, text, st, diags, depth);
+    if (cur.Valid == 0) {
+        return cur;
+    }
+    u32 accDim = cur.DimSlot;
+    u32 p = cur.NextPos;
+    u32 steps = 0;
+    while (steps < 32) {
+        p = DtypSkipSpaces(raw, p, len);
+        if (p >= len) {
+            break;
+        }
+        u8 op = StrByteAt(raw, p);
+        if (op != 42 && op != 47) {
+            break;
+        }
+        var rhs = DtypParseUnitTerm(
+            raw,
+            AddU32(p, 1),
+            len,
+            line,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            depth,
+        );
+
+        if (rhs.Valid == 0) {
+            return rhs;
+        }
+        if (op == 42) {
+            accDim = DtypDimMul(dims, accDim, rhs.DimSlot);
+        } else {
+            accDim = DtypDimDiv(dims, accDim, rhs.DimSlot);
+        }
+        p = rhs.NextPos;
+        steps = AddU32(steps, 1);
+    }
+    return DtypUnitParseRes { Valid = 1, DimSlot = accDim, NextPos = p };
+}
+
+u32 DtypResolveUnitByIdx(
+    u32 uIdx,
+    u32 line,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return u32.MaxValue;
+    }
+    u32 curState = 0;
+    u32 curDim = u32.MaxValue;
+    u32 hasExpr = 0;
+    TextId nameSym = 0;
+    TextId exprSym = 0;
+    if (udecls.TryGetAt(uIdx, out var u)) {
+        curState = u.EvalState;
+        curDim = u.DimSlot;
+        hasExpr = u.HasExpr;
+        nameSym = u.Name;
+        exprSym = u.ExprSym;
+    } else {
+        return u32.MaxValue;
+    }
+    if (curState == 2) {
+        return curDim;
+    }
+    if (curState == 3) {
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
