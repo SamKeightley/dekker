@@ -6530,6 +6530,386 @@ void BcstEmitFnHeaderNodes(
     u32 fnIdx,
     u32 declSlot,
     u32 bodyRegId,
+) {
+    u8 fnStratum = BcastStratumS0;
+    u8 fnHasDps = 0;
+    u16 retTy = BcstTyIdVoid;
+    u32 paramFirst = u32.MaxValue;
+    u32 paramCount = 0;
+    u32 line = 1;
+    if (fns.TryGetAt(fnIdx, out var bf)) {
+        fnStratum = bf.Stratum;
+        fnHasDps = bf.HasDps;
+        retTy = bf.RetTypeId;
+        paramFirst = bf.ParamFirst;
+        paramCount = bf.ParamCount;
+    }
+    if (declSlot < decls.LiveCount) {
+        if (decls.TryGetAt(declSlot, out var d)) {
+            line = d.Line;
+        }
+    }
+    u8 flLam = BcastPackFlags(
+        fnStratum,
+        0,
+        fnStratum == BcastStratumS0,
+        fnHasDps != 0,
+        false,
+        false,
+    );
+
+    u32 lamNode = BcstPushNodeChecked(
+        nodes,
+        st,
+        text,
+        diags,
+        BcastOpLambda,
+        flLam,
+        retTy,
+        fnIdx,
+        bodyRegId,
+        paramCount,
+        line,
+    );
+
+    if (st.TryGetAt(0, out var sLam)) {
+        sLam.CurLambdaNode = lamNode;
+    }
+
+    if (declSlot < decls.LiveCount) {
+        if (decls.TryGetAt(declSlot, out var dSelf)) {
+            if (dSelf.Tag == DeclsTag.FnDecl && dSelf.ImplTarget != 0) {
+                TextId selfSym = text.Intern("self");
+                u16 selfTy = BcstResolveTypeId(
+                    types,
+                    typeNodes,
+                    dynTables,
+                    dSelf.ImplTarget,
+                    u32.MaxValue,
+                    text,
+                );
+
+                u32 selfKind = 0;
+                TextId selfReg = 0;
+                if (BcstIsRegionDeclName(
+                    decls,
+                    text,
+                    BcstStripTypeSuffix(text, dSelf.ImplTarget),
+                )) {
+                    selfKind = 1;
+                    selfReg = BcstStripTypeSuffix(text, dSelf.ImplTarget);
+                }
+                u8 flSelf = BcastPackFlags(BcastStratumS0, 2, false, false, false, false);
+                u32 selfNode = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpParam,
+                    flSelf,
+                    selfTy,
+                    u32.MaxValue,
+                    BcstSymKey32(text, selfSym),
+                    2,
+                    line,
+                );
+
+                BcstScopePush(
+                    scope,
+                    st,
+                    selfSym,
+                    selfNode,
+                    selfTy,
+                    selfReg,
+                    u32.MaxValue,
+                    selfKind,
+                    0,
+                );
+            }
+        }
+    }
+
+    u32 curP = paramFirst;
+    u32 pIdx = 0;
+    while (curP != u32.MaxValue && pIdx < 128) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        u16 pTy = BcstResolveTypeId(types, typeNodes, dynTables, p.TypeName, p.TypeSlot, text);
+        u32 pDynTbl = BcstTypeDynTableId(types, pTy);
+        u8 pMode = p.ParamMode.ClampTo<u8>();
+        if (pMode == 0 && p.IsIn != 0) {
+            pMode = 1;
+        }
+        u32 isOutParam = 0;
+        if (pMode == 3 || (pMode == 2 && BcstIsStructOrArenaTypeName(decls, text, p.TypeName))) {
+            isOutParam = 1;
+        }
+        u8 flPar = BcastPackFlags(BcastStratumS0, pMode, false, isOutParam == 1, false, false);
+        u32 pNode = BcstPushNodeChecked(
+            nodes,
+            st,
+            text,
+            diags,
+            BcastOpParam,
+            flPar,
+            pTy,
+            pIdx,
+            BcstSymKey32(text, p.Name),
+            pMode.ProvenTo<u32>(),
+            p.Line,
+        );
+
+        TextId pRegName = 0;
+        u32 pKind = 0;
+        if (pDynTbl != u32.MaxValue) {
+            pKind = 3;
+        } else {
+            TextId baseP = BcstStripTypeSuffix(text, p.TypeName);
+            if (BcstIsRegionDeclName(decls, text, baseP)) {
+                pRegName = baseP;
+                pKind = 1;
+            }
+        }
+        BcstScopePush(scope, st, p.Name, pNode, pTy, pRegName, pDynTbl, pKind, isOutParam);
+        curP = p.NextParam;
+        pIdx = AddU32(pIdx, 1);
+    }
+
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (ct.OwnerKind == 0 && ct.OwnerSlot == declSlot && ct.Kind <= 3) {
+                u32 cConst = BcstPushConst(
+                    consts,
+                    st,
+                    text,
+                    diags,
+                    2,
+                    BcstTyIdStr,
+                    0,
+                    ct.RawText,
+                    ct.Line,
+                );
+
+                if (cConst != u32.MaxValue) {
+                    u8 flC = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+                    u32 cn = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
+                        flC,
+                        BcstTyIdStr,
+                        cConst,
+                        2,
+                        ct.Line,
+                        ct.Line,
+                    );
+
+                    BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpContract,
+                        flC,
+                        BcstTyIdBool,
+                        ct.Kind,
+                        cn,
+                        ct.Line,
+                        ct.Line,
+                    );
+                }
+            }
+        }
+
+        ci = AddU32(ci, 1);
+    }
+}
+
+void BcstLowerPipelineWaves(
+    in Stmts stmts,
+    in DeffWaves waves,
+    BcstRegWork workQ,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    BcastRegions regions,
+    BcastArgs bArgs,
+    u32 declSlot,
+    u32 bodyFirst,
+    u32 fnIdx,
+    u32 bodyRegId,
+    u32 scopeHead,
+    u32 depth,
+) {
+    using var pipeSteps = BcstPipeSteps.Init();
+    u32 stepCount = 0;
+    u32 curS = bodyFirst;
+    u32 sGuard = 0;
+    while (curS != u32.MaxValue && stepCount < 256 && sGuard < 512) {
+        if (!stmts.TryGetAt(curS, out var s)) {
+            break;
+        }
+        var pid = pipeSteps.Spawn();
+        if (pipeSteps.TryGet(pid, out var nps)) {
+            nps.StmtSlot = curS;
+            nps.WaveIdx = 0;
+        }
+        stepCount = AddU32(stepCount, 1);
+        curS = s.NextStmt;
+        sGuard = AddU32(sGuard, 1);
+    }
+    if (stepCount == 0) {
+        return;
+    }
+
+    u32 maxWave = 0;
+    bool hasWaves = false;
+    u32 i = 0;
+    while (i < waves.LiveCount) {
+        if (waves.TryGetAt(i, out var w)) {
+            if (w.PipelineDeclSlot == declSlot && w.StepIdx < stepCount) {
+                hasWaves = true;
+                if (pipeSteps.TryGetAt(w.StepIdx, out var psW)) {
+                    psW.WaveIdx = w.WaveIdx;
+                }
+                if (w.WaveIdx > maxWave) {
+                    maxWave = w.WaveIdx;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    if (!hasWaves) {
+        i = 0;
+        while (i < stepCount) {
+            if (pipeSteps.TryGetAt(i, out var psD)) {
+                psD.WaveIdx = i;
+            }
+            i = AddU32(i, 1);
+        }
+        maxWave = SubU32(stepCount, 1);
+    }
+
+    u32 curWave = 0;
+    while (curWave <= maxWave && curWave < 256) {
+        u32 bHead = u32.MaxValue;
+        u32 bTail = u32.MaxValue;
+        u32 bCount = 0;
+        i = 0;
+        while (i < stepCount) {
+            u32 sSlot = u32.MaxValue;
+            u32 sWave = u32.MaxValue;
+            if (pipeSteps.TryGetAt(i, out var ps2)) {
+                sSlot = ps2.StmtSlot;
+                sWave = ps2.WaveIdx;
+            }
+            if (sWave == curWave && sSlot != u32.MaxValue) {
+                u32 brReg = BcstAllocRegion(
+                    regions,
+                    st,
+                    text,
+                    diags,
+                    fnIdx,
+                    bodyRegId,
+                    BcastRegParBranch,
+                    BcastStratumS2,
+                    curWave.ClampTo<u16>(),
+                    1,
+                );
+
+                if (brReg != u32.MaxValue) {
+                    BcstEnqueueWork(
+                        workQ,
+                        st,
+                        text,
+                        diags,
+                        brReg,
+                        2,
+                        sSlot,
+                        u32.MaxValue,
+                        0,
+                        scopeHead,
+                        AddU32(depth, 1),
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                    );
+
+                    u32 argSlot = BcstPushArg(bArgs, st, text, diags, brReg, 1, 1);
+                    if (argSlot != u32.MaxValue) {
+                        if (bHead == u32.MaxValue) {
+                            bHead = argSlot;
+                        } else if (bTail != u32.MaxValue) {
+                            if (bArgs.TryGetAt(bTail, out var pa)) {
+                                pa.NextArg = argSlot;
+                            }
+                        }
+                        bTail = argSlot;
+                        bCount = AddU32(bCount, 1);
+                    }
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        if (bCount > 0) {
+            u8 flWave = BcastPackFlags(BcastStratumS2, 0, false, false, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpParNursery,
+                flWave,
+                BcstTyIdVoid,
+                bHead,
+                bCount,
+                curWave,
+                1,
+            );
+        }
+
+        curWave = AddU32(curWave, 1);
+    }
+}
+
+void BcstLowerOneFn(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffWaves waves,
+    in C23hProvenElide provenElide,
+    in BcastTypes types,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in BcstDynMethodMeta dynMeta,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    BcastFns fns,
+    BcastRegions regions,
+    BcastConsts consts,
+    BcastArgs bArgs,
+    BcastCols cols,
+    BcastDynCalls dynCalls,
+    u32 fnIdx,
+) {
+    using var scope = BcstVarScope.Init();
+    using var workQ = BcstRegWork.Init();
+    u32 declSlot = u32.MaxValue;
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
