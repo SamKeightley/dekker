@@ -4375,6 +4375,353 @@ void C23pEmitReduceBodyStmtList(
             C23hPushU64(outBuf, rm.ClauseIdx.ProvenTo<u64>());
             C23hEmitLn(outBuf, " = true; }");
             C23hEmitIndent(outBuf, pInd);
+            C23hPushStr(outBuf, "else { dk_lacc_");
+            C23hPushU64(outBuf, rm.ClauseIdx.ProvenTo<u64>());
+            C23hPushStr(outBuf, " = (");
+            C23hPushStr(outBuf, cTy);
+            C23hPushStr(outBuf, ")");
+            C23hPushStr(outBuf, mergeM);
+            C23hPushStr(outBuf, "(dk_lacc_");
+            C23hPushU64(outBuf, rm.ClauseIdx.ProvenTo<u64>());
+            C23hEmitLn(outBuf, ", dk_rv); }");
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "}");
+            cur = s.NextStmt;
+            continue;
+        }
+
+        if (s.Tag == StmtsTag.VarDecl) {
+            C23hEmitIndent(outBuf, indent);
+            if (s.VarType != 0) {
+                C23hEmitCTypeFromNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    s.TypeSlot,
+                    text.Get(s.VarType),
+                    outBuf,
+                );
+            } else {
+                u32 ik = C23pInferExprScalarKind(
+                    decls,
+                    members,
+                    exprs,
+                    aliases,
+                    cursors,
+                    locals,
+                    s.InitExpr,
+                    text,
+                    0,
+                );
+
+                C23hPushStr(outBuf, C23pScalarKindCType(ik));
+            }
+            C23hPushStr(outBuf, " ");
+            C23hPushStr(outBuf, text.Get(s.VarName));
+            C23hPushStr(outBuf, " = ");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, s.InitExpr, text, outBuf, 0);
+            C23hEmitLn(outBuf, ";");
+            C23pAddLocalVar(locals, s.VarName, s.VarType, s.TypeSlot, u32.MaxValue);
+        } else if (s.Tag == StmtsTag.Assign) {
+            bool didCursorSet = false;
+            if (s.TargetExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                    if (te.Tag == ExprsTag.Field && te.BaseExpr != u32.MaxValue) {
+                        if (exprs.TryGetAt(te.BaseExpr, out var be)) {
+                            if (be.Tag == ExprsTag.Ident) {
+                                u32 cIdx = C23pFindCursor(cursors, be.Sym);
+                                if (cIdx != u32.MaxValue) {
+                                    if (cursors.TryGetAt(cIdx, out var cv)) {
+                                        str regName = text.Get(cv.RegName);
+                                        str colName = text.Get(te.FieldName);
+                                        str regPtr = C23pCursorRegPtrName(cv.SlotKind);
+                                        str slotV = C23pCursorSlotVarName(cv.SlotKind);
+                                        C23hEmitIndent(outBuf, indent);
+                                        C23hPushStr(outBuf, "dk_");
+                                        C23hPushStr(outBuf, regName);
+                                        C23hPushStr(outBuf, "_set_");
+                                        C23hPushStr(outBuf, colName);
+                                        C23hPushStr(outBuf, "(");
+                                        C23hPushStr(outBuf, regPtr);
+                                        C23hPushStr(outBuf, ", ");
+                                        C23hPushStr(outBuf, slotV);
+                                        C23hPushStr(outBuf, ", ");
+                                        if (s.AssignOp == TokenKind.Assign) {
+                                            C23pEmitExpr(
+                                                decls,
+                                                args,
+                                                exprs,
+                                                typeNodes,
+                                                cursors,
+                                                s.ValueExpr,
+                                                text,
+                                                outBuf,
+                                                0,
+                                            );
+                                        } else {
+                                            C23hPushStr(outBuf, "(dk_");
+                                            C23hPushStr(outBuf, regName);
+                                            C23hPushStr(outBuf, "_get_");
+                                            C23hPushStr(outBuf, colName);
+                                            C23hPushStr(outBuf, "(");
+                                            C23hPushStr(outBuf, regPtr);
+                                            C23hPushStr(outBuf, ", ");
+                                            C23hPushStr(outBuf, slotV);
+                                            C23hPushStr(outBuf, ") ");
+                                            if (s.AssignOp == TokenKind.PlusEq) {
+                                                C23hPushStr(outBuf, "+");
+                                            } else if (s.AssignOp == TokenKind.MinusEq) {
+                                                C23hPushStr(outBuf, "-");
+                                            } else if (s.AssignOp == TokenKind.StarEq) {
+                                                C23hPushStr(outBuf, "*");
+                                            } else if (s.AssignOp == TokenKind.SlashEq) {
+                                                C23hPushStr(outBuf, "/");
+                                            } else if (s.AssignOp == TokenKind.PercentEq) {
+                                                C23hPushStr(outBuf, "%");
+                                            } else if (s.AssignOp == TokenKind.AmpEq) {
+                                                C23hPushStr(outBuf, "&");
+                                            } else if (s.AssignOp == TokenKind.PipeEq) {
+                                                C23hPushStr(outBuf, "|");
+                                            } else {
+                                                C23hPushStr(outBuf, "^");
+                                            }
+                                            C23hPushStr(outBuf, " (");
+                                            C23pEmitExpr(
+                                                decls,
+                                                args,
+                                                exprs,
+                                                typeNodes,
+                                                cursors,
+                                                s.ValueExpr,
+                                                text,
+                                                outBuf,
+                                                0,
+                                            );
+
+                                            C23hPushStr(outBuf, "))");
+                                        }
+                                        C23hEmitLn(outBuf, ");");
+                                        didCursorSet = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!didCursorSet) {
+                C23hEmitIndent(outBuf, indent);
+                C23pEmitExpr(decls, args, exprs, typeNodes, cursors, s.TargetExpr, text, outBuf, 0);
+                C23hPushStr(outBuf, " ");
+                C23pEmitAssignOp(s.AssignOp, outBuf);
+                C23hPushStr(outBuf, " ");
+                C23pEmitExpr(decls, args, exprs, typeNodes, cursors, s.ValueExpr, text, outBuf, 0);
+                C23hEmitLn(outBuf, ";");
+            }
+        } else if (s.Tag == StmtsTag.IfStmt) {
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "if (");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, s.CondExpr, text, outBuf, 0);
+            C23hEmitLn(outBuf, ") {");
+            C23pEmitReduceBodyStmtList(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                aliases,
+                cursors,
+                clauses,
+                locals,
+                s.ThenFirst,
+                AddU32(indent, 1),
+                text,
+                outBuf,
+                nextD,
+            );
+
+            if (s.ElseFirst != u32.MaxValue) {
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "} else {");
+                C23pEmitReduceBodyStmtList(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    aliases,
+                    cursors,
+                    clauses,
+                    locals,
+                    s.ElseFirst,
+                    AddU32(indent, 1),
+                    text,
+                    outBuf,
+                    nextD,
+                );
+            }
+
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "}");
+        } else if (s.Tag == StmtsTag.SwitchStmt) {
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "switch (");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, s.ScrutineeExpr, text, outBuf, 0);
+
+            C23hEmitLn(outBuf, ") {");
+            u32 curArm = s.ArmFirst;
+            u32 ag = 0;
+            while (curArm != u32.MaxValue && ag < 128) {
+                if (!arms.TryGetAt(curArm, out var arm)) {
+                    break;
+                }
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                if (arm.PatExpr == u32.MaxValue) {
+                    C23hEmitLn(outBuf, "default: {");
+                } else {
+                    C23hPushStr(outBuf, "case ");
+                    C23pEmitExpr(
+                        decls,
+                        args,
+                        exprs,
+                        typeNodes,
+                        cursors,
+                        arm.PatExpr,
+                        text,
+                        outBuf,
+                        0,
+                    );
+
+                    C23hEmitLn(outBuf, ": {");
+                }
+                C23pEmitReduceBodyStmtList(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    aliases,
+                    cursors,
+                    clauses,
+                    locals,
+                    arm.BodyFirst,
+                    AddU32(indent, 2),
+                    text,
+                    outBuf,
+                    nextD,
+                );
+
+                C23hEmitIndent(outBuf, AddU32(indent, 2));
+                C23hEmitLn(outBuf, "break;");
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                C23hEmitLn(outBuf, "}");
+                curArm = arm.NextArm;
+                ag = AddU32(ag, 1);
+            }
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "}");
+        } else if (s.Tag == StmtsTag.WhileStmt) {
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "while (");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, s.CondExpr, text, outBuf, 0);
+            C23hEmitLn(outBuf, ") {");
+            C23pEmitReduceBodyStmtList(
+                decls,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                aliases,
+                cursors,
+                clauses,
+                locals,
+                s.BodyFirst,
+                AddU32(indent, 1),
+                text,
+                outBuf,
+                nextD,
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "}");
+        } else if (s.Tag == StmtsTag.ExprStmt) {
+            C23hEmitIndent(outBuf, indent);
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, s.ExprSlot, text, outBuf, 0);
+            C23hEmitLn(outBuf, ";");
+        } else if (s.Tag == StmtsTag.ContinueStmt) {
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "continue;");
+        } else if (s.Tag == StmtsTag.BreakStmt) {
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "break;");
+        }
+        cur = s.NextStmt;
+    }
+}
+
+void C23pRefineReduceClauseTypesFromBody(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in C23hAliases aliases,
+    in C23pCursors cursors,
+    in C23pLocalVars locals,
+    C23pReduceClauses clauses,
+    u32 bodyFirst,
+    in Text text,
+) {
+    u32 cur = bodyFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        var rm = C23pMatchReduceUpdate(args, stmts, exprs, clauses, cur, text);
+        if (rm.Matched == 1) {
+            bool hasDeclaredType = false;
+            if (clauses.TryGetAt(rm.ClauseIdx, out var cl0)) {
+                u32 li = 0;
+                while (li < locals.LiveCount) {
+                    if (locals.TryGetAt(li, out var lv)) {
+                        if (lv.VarName == cl0.AccName && lv.TypeName != 0) {
+                            hasDeclaredType = true;
+                            break;
+                        }
+                    }
+                    li = AddU32(li, 1);
+                }
+            }
+            if (!hasDeclaredType) {
+                u32 inferredK = C23pInferExprScalarKind(
+                    decls,
+                    members,
+                    exprs,
+                    aliases,
+                    cursors,
+                    locals,
+                    rm.ContribExpr,
+                    text,
+                    0,
+                );
+
+                if (clauses.TryGetAt(rm.ClauseIdx, out var cl1)) {
+                    cl1.CTypeKind = inferredK;
+                }
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
     }
 }
 
@@ -4393,8 +4740,7 @@ pub void C23pEmitParReduceForeach(
     in Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ stmtSlot ^ indent ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
+    if (stmtSlot == u32.MaxValue) {
         return;
     }
 }
