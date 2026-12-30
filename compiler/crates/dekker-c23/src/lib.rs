@@ -14013,7 +14013,9 @@ fn emit_binary_expr(
                 emit_int_arith_for_expr(expr_id, op, rhs, &l, &r, combine_arith(lhs, rhs, ctx), ctx)
             }
         }
-        BinaryOp::Shl | BinaryOp::Shr => emit_int_arith(op, &l, &r, combine_arith(lhs, rhs, ctx)),
+        BinaryOp::Shl | BinaryOp::Shr => {
+            emit_int_arith_for_expr(expr_id, op, rhs, &l, &r, combine_arith(lhs, rhs, ctx), ctx)
+        }
         BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
             let op_s = match op {
                 BinaryOp::Eq => "==",
@@ -14509,6 +14511,63 @@ fn infer_pattern_err_c_type(expr_id: ExprId, res_c_ty: &str, ctx: &FnGenCtx<'_>)
 fn infer_try_ok_c_type(expr_id: ExprId, ctx: &FnGenCtx<'_>) -> String {
     let res_c_ty = infer_expr_c_type(expr_id, ctx);
     infer_pattern_ok_c_type(expr_id, &res_c_ty, ctx)
+}
+
+fn apply_assign_op_for_stmt(
+    stmt_id: StmtId,
+    op: AssignOp,
+    lhs: &str,
+    rhs: &str,
+    rhs_expr: ExprId,
+    dest_ty: &str,
+    ctx: &FnGenCtx<'_>,
+) -> String {
+    let Some(bin) = proven_emit::assign_op_to_binop(op) else {
+        return rhs.to_string();
+    };
+    if dest_ty == "dk_f64x2" {
+        return emit_f64x2_arith(bin, lhs, rhs);
+    }
+    let kind = c_type_arith_kind(dest_ty).unwrap_or(ArithKind::Unsigned { bits: 64 });
+    let (is_unsigned, bits) = match kind {
+        ArithKind::Float => return emit_int_arith(bin, lhs, rhs, kind),
+        ArithKind::Unsigned { bits } => (true, bits),
+        ArithKind::Signed { bits } => (false, bits),
+    };
+    let sp = stmt_span_pair(stmt_id, ctx);
+    if proven_emit::can_elide_binop_trap(bin, is_unsigned, |k| {
+        proven_emit::active_has_stmt_trap(stmt_id, sp, k)
+    }) {
+        let cty = arith_kind_c_type(kind);
+        let bits_s = format!("{bits}u");
+        if bin == BinaryOp::Div {
+            if let Some(plan) = proven_emit::active_span_div_plan(sp) {
+                if let Some(reduced) = proven_emit::format_div_strength_plan(
+                    &plan,
+                    bin,
+                    is_unsigned,
+                    cty,
+                    lhs,
+                    &bits_s,
+                    Some(bits),
+                ) {
+                    if matches!(
+                        ctx.module.arena.expr(unwrap_grouped_expr(rhs_expr, ctx)),
+                        Expr::IntLit(_)
+                    ) {
+                        return reduced;
+                    }
+                    return format!("((void)({rhs}), {reduced})");
+                }
+            }
+        }
+        if let Some(unchecked) =
+            proven_emit::format_unchecked_int_binop(bin, is_unsigned, cty, lhs, rhs, &bits_s)
+        {
+            return unchecked;
+        }
+    }
+    apply_assign_op(op, lhs, rhs, dest_ty)
 }
 
 fn apply_assign_op(op: AssignOp, lhs: &str, rhs: &str, dest_ty: &str) -> String {
@@ -15028,6 +15087,7 @@ i32 Main() {
             source_file: Some("examples\\ast_arena.dk".to_string()),
             library_mode: true,
             single_thread_deterministic: false,
+            proven_ops: None,
         };
         let lib_c = emit_c23_with_options(&module, &dir, &opts);
         assert!(lib_c.contains("#line "));
@@ -16868,6 +16928,7 @@ void Main() {
                 source_file: None,
                 library_mode: true,
                 single_thread_deterministic: false,
+                proven_ops: None,
             },
         );
         assert!(
@@ -17327,6 +17388,7 @@ pub u32 UseLocalPub() {
                 source_file: None,
                 library_mode: true,
                 single_thread_deterministic: false,
+                proven_ops: None,
             },
         );
         assert!(
@@ -19748,6 +19810,7 @@ i32 Main() {
                 source_file: None,
                 library_mode: false,
                 single_thread_deterministic: true,
+                proven_ops: None,
             },
         );
         let guard_pos = det_c23
