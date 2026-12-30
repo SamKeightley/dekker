@@ -4743,6 +4743,386 @@ pub void C23pEmitParReduceForeach(
     if (stmtSlot == u32.MaxValue) {
         return;
     }
+    if (!stmts.TryGetAt(stmtSlot, out var fe)) {
+        return;
+    }
+    if (fe.Tag != StmtsTag.ForeachStmt) {
+        return;
+    }
+    u32 attrGuard = attrs.LiveCount;
+    if (attrGuard == u32.MaxValue) {
+        return;
+    }
+
+    // 1. Scan enclosing function locals & body column references
+    using var locals = C23pLocalVars.Init();
+    C23pScanEnclosingLocals(decls, arms, stmts, exprs, stmtSlot, locals, text);
+
+    using var bodyCols = C23pColNames.Init();
+    C23pCollectColsInStmtList(args, arms, stmts, exprs, fe.BodyFirst, fe.LoopVar, bodyCols);
+
+    // 2. Resolve target region declaration
+    u32 regDecl = u32.MaxValue;
+    if (fe.RegionExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(fe.RegionExpr, out var re)) {
+            if (re.Tag == ExprsTag.Ident) {
+                u32 li = 0;
+                while (li < locals.LiveCount) {
+                    if (locals.TryGetAt(li, out var lv)) {
+                        if (lv.VarName == re.Sym && lv.RegDeclSlot != u32.MaxValue) {
+                            regDecl = lv.RegDeclSlot;
+                            break;
+                        }
+                    }
+                    li = AddU32(li, 1);
+                }
+            }
+        }
+    }
+    if (regDecl == u32.MaxValue) {
+        regDecl = C23pResolveRegionDeclFromExpr(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            fe.RegionExpr,
+            bodyCols,
+            text,
+        );
+    }
+
+    using var noCursors = C23pCursors.Init();
+    using var cursors = C23pCursors.Init();
+    C23pAddCursor(cursors, decls, members, text, fe.LoopVar, regDecl, 2);
+
+    // 3. Collect reduce clauses (`ArgLinks.FieldName`, `ArgLinks.ArgFlags`: 1..6)
+    using var clauses = C23pReduceClauses.Init();
+    u32 curR = fe.ReduceFirst;
+    u32 rGuard = 0;
+    while (curR != u32.MaxValue && rGuard < 32) {
+        if (!args.TryGetAt(curR, out var rl)) {
+            break;
+        }
+        if (clauses.LiveCount < 32 && rl.FieldName != 0) {
+            u32 cKind = 0;
+            u32 li2 = 0;
+            while (li2 < locals.LiveCount) {
+                if (locals.TryGetAt(li2, out var lv2)) {
+                    if (lv2.VarName == rl.FieldName && lv2.TypeName != 0) {
+                        cKind = C23pClassifyScalarKind(aliases, text, text.Get(lv2.TypeName));
+                        break;
+                    }
+                }
+                li2 = AddU32(li2, 1);
+            }
+            var cid = clauses.Spawn();
+            if (clauses.TryGet(cid, out var cl)) {
+                cl.AccName = rl.FieldName;
+                cl.OpCode = rl.ArgFlags;
+                cl.CTypeKind = cKind;
+            }
+        }
+        curR = rl.NextArg;
+        rGuard = AddU32(rGuard, 1);
+    }
+    C23pRefineReduceClauseTypesFromBody(
+        decls,
+        members,
+        args,
+        stmts,
+        exprs,
+        aliases,
+        cursors,
+        locals,
+        clauses,
+        fe.BodyFirst,
+        text,
+    );
+
+    bool mutatesReg = C23pBodyMutatesCursor(arms, stmts, exprs, fe.BodyFirst, fe.LoopVar);
+
+    // 4. Emit deterministic chunked parallel-reduction block (strict C11 + MSVC safe)
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "/* parallel foreach with deterministic chunked reduction */");
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "{");
+    u32 blk = AddU32(indent, 1);
+
+    C23hEmitIndent(outBuf, blk);
+    if (mutatesReg) {
+        C23hPushStr(outBuf, "DkRegion *dk_pr_reg = DK_REG_PTR(");
+    } else {
+        C23hPushStr(outBuf, "const DkRegion *dk_pr_reg = DK_REG_CPTR(");
+    }
+    C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, fe.RegionExpr, text, outBuf, 0);
+    C23hEmitLn(outBuf, ");");
+    C23hEmitIndent(outBuf, blk);
+    C23hEmitLn(outBuf, "const uint32_t dk_pr_lim = dk_region_scan_limit(dk_pr_reg);");
+    C23hEmitIndent(outBuf, blk);
+    C23hEmitLn(outBuf, "if (dk_pr_lim > 0u) {");
+    u32 wBlk = AddU32(blk, 1);
+
+    C23hEmitIndent(outBuf, wBlk);
+    C23hEmitLn(outBuf, "uint32_t dk_pr_nchunks = (dk_pr_lim + 63u) / 64u;");
+    C23hEmitIndent(outBuf, wBlk);
+    C23hEmitLn(outBuf, "if (dk_pr_nchunks > 64u) { dk_pr_nchunks = 64u; }");
+
+    u32 k = 0;
+    while (k < clauses.LiveCount) {
+        if (clauses.TryGetAt(k, out var clDecl)) {
+            C23hEmitIndent(outBuf, wBlk);
+            C23hPushStr(outBuf, C23pScalarKindCType(clDecl.CTypeKind));
+            C23hPushStr(outBuf, " dk_rchunk_");
+            C23hPushU64(outBuf, k.ProvenTo<u64>());
+            C23hEmitLn(outBuf, "[64];");
+            C23hEmitIndent(outBuf, wBlk);
+            C23hPushStr(outBuf, "bool dk_rhas_");
+            C23hPushU64(outBuf, k.ProvenTo<u64>());
+            C23hEmitLn(outBuf, "[64];");
+        }
+        k = AddU32(k, 1);
+    }
+
+    C23hEmitIndent(outBuf, wBlk);
+    C23hEmitLn(outBuf, "for (uint32_t dk_c = 0u; dk_c < dk_pr_nchunks; dk_c++) {");
+    u32 cBlk = AddU32(wBlk, 1);
+    C23hEmitIndent(outBuf, cBlk);
+    C23hEmitLn(
+        outBuf,
+        "const uint32_t dk_lo = (uint32_t)(((uint64_t)dk_pr_lim * (uint64_t)dk_c) / (uint64_t)dk_pr_nchunks);",
+    );
+
+    C23hEmitIndent(outBuf, cBlk);
+    C23hEmitLn(
+        outBuf,
+        "const uint32_t dk_hi = (uint32_t)(((uint64_t)dk_pr_lim * (uint64_t)(dk_c + 1u)) / (uint64_t)dk_pr_nchunks);",
+    );
+
+    k = 0;
+    while (k < clauses.LiveCount) {
+        if (clauses.TryGetAt(k, out var clInit)) {
+            C23hEmitIndent(outBuf, cBlk);
+            C23hPushStr(outBuf, C23pScalarKindCType(clInit.CTypeKind));
+            C23hPushStr(outBuf, " dk_lacc_");
+            C23hPushU64(outBuf, k.ProvenTo<u64>());
+            C23hPushStr(outBuf, " = ");
+            C23hPushStr(outBuf, C23pScalarKindZeroLit(clInit.CTypeKind));
+            C23hEmitLn(outBuf, ";");
+            C23hEmitIndent(outBuf, cBlk);
+            C23hPushStr(outBuf, "bool dk_lhas_");
+            C23hPushU64(outBuf, k.ProvenTo<u64>());
+            C23hEmitLn(outBuf, " = false;");
+        }
+        k = AddU32(k, 1);
+    }
+
+    C23hEmitIndent(outBuf, cBlk);
+    C23hEmitLn(outBuf, "for (uint32_t dk_s = dk_lo; dk_s < dk_hi; dk_s++) {");
+    u32 sBlk = AddU32(cBlk, 1);
+    C23hEmitIndent(outBuf, sBlk);
+    C23hEmitLn(outBuf, "if (!dk_region_slot_is_live(dk_pr_reg, dk_s)) { continue; }");
+    C23pEmitReduceBodyStmtList(
+        decls,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        aliases,
+        cursors,
+        clauses,
+        locals,
+        fe.BodyFirst,
+        sBlk,
+        text,
+        outBuf,
+        0,
+    );
+
+    C23hEmitIndent(outBuf, cBlk);
+    C23hEmitLn(outBuf, "}");
+
+    k = 0;
+    while (k < clauses.LiveCount) {
+        C23hEmitIndent(outBuf, cBlk);
+        C23hPushStr(outBuf, "dk_rchunk_");
+        C23hPushU64(outBuf, k.ProvenTo<u64>());
+        C23hPushStr(outBuf, "[dk_c] = dk_lacc_");
+        C23hPushU64(outBuf, k.ProvenTo<u64>());
+        C23hEmitLn(outBuf, ";");
+        C23hEmitIndent(outBuf, cBlk);
+        C23hPushStr(outBuf, "dk_rhas_");
+        C23hPushU64(outBuf, k.ProvenTo<u64>());
+        C23hPushStr(outBuf, "[dk_c] = dk_lhas_");
+        C23hPushU64(outBuf, k.ProvenTo<u64>());
+        C23hEmitLn(outBuf, ";");
+        k = AddU32(k, 1);
+    }
+
+    C23hEmitIndent(outBuf, wBlk);
+    C23hEmitLn(outBuf, "}");
+
+    // Strict ascending chunk-order merge `0..dk_pr_nchunks` for bit-exact determinism
+    if (clauses.LiveCount > 0) {
+        C23hEmitIndent(outBuf, wBlk);
+        C23hEmitLn(outBuf, "for (uint32_t dk_c = 0u; dk_c < dk_pr_nchunks; dk_c++) {");
+        u32 mBlk = AddU32(wBlk, 1);
+        k = 0;
+        while (k < clauses.LiveCount) {
+            if (clauses.TryGetAt(k, out var clM)) {
+                str accName = text.Get(clM.AccName);
+                str cTyM = C23pScalarKindCType(clM.CTypeKind);
+                str mergeM = C23pReduceMergeMacro(clM.OpCode);
+                C23hEmitIndent(outBuf, mBlk);
+                C23hPushStr(outBuf, "if (dk_rhas_");
+                C23hPushU64(outBuf, k.ProvenTo<u64>());
+                C23hPushStr(outBuf, "[dk_c]) { ");
+                C23hPushStr(outBuf, accName);
+                C23hPushStr(outBuf, " = (");
+                C23hPushStr(outBuf, cTyM);
+                C23hPushStr(outBuf, ")");
+                C23hPushStr(outBuf, mergeM);
+                C23hPushStr(outBuf, "(");
+                C23hPushStr(outBuf, accName);
+                C23hPushStr(outBuf, ", dk_rchunk_");
+                C23hPushU64(outBuf, k.ProvenTo<u64>());
+                C23hEmitLn(outBuf, "[dk_c]); }");
+            }
+            k = AddU32(k, 1);
+        }
+        C23hEmitIndent(outBuf, wBlk);
+        C23hEmitLn(outBuf, "}");
+    }
+
+    C23hEmitIndent(outBuf, blk);
+    C23hEmitLn(outBuf, "}");
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "}");
+}
+
+// ============================================================================
+// Section 6: Pipeline Kahn Waves, Auto-Cascade, Scratch Overlay & StreamWrite
+//            C23pEmitPipelineBody (Public Locked Entrypoint #5)
+// ============================================================================
+u32 C23pLookupWaveForStep(in DeffWaves waves, u32 pipeDeclSlot, u32 stepIdx) {
+    u32 i = 0;
+    while (i < waves.LiveCount) {
+        if (waves.TryGetAt(i, out var w)) {
+            if (w.PipelineDeclSlot == pipeDeclSlot && w.StepIdx == stepIdx) {
+                return w.WaveIdx;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId C23pFindPipeParamType(in Params params, u32 paramFirst, TextId argSym) {
+    if (argSym == 0) {
+        return 0;
+    }
+    u32 curP = paramFirst;
+    u32 guard = 0;
+    while (curP != u32.MaxValue && guard < 128) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (p.Name == argSym) {
+            return p.TypeName;
+        }
+        curP = p.NextParam;
+        guard = AddU32(guard, 1);
+    }
+    return 0;
+}
+
+u32 C23pCountPipeParamKind(in Decls decls, in Params params, u32 paramFirst, TextId regNameSym) {
+    u32 cnt = 0;
+    u32 curP = paramFirst;
+    u32 guard = 0;
+    while (curP != u32.MaxValue && guard < 128) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (
+            p.TypeName == regNameSym
+            && C23pFindRegionDeclBySym(decls, p.TypeName) != u32.MaxValue
+        ) {
+            cnt = AddU32(cnt, 1);
+        }
+        curP = p.NextParam;
+        guard = AddU32(guard, 1);
+    }
+    return cnt;
+}
+
+u32 C23pClassifyCalleeTrampoline(
+    in Decls decls,
+    in Params params,
+    u32 calleeDeclSlot,
+    u32 argCount,
+    in Text text,
+) {
+    if (calleeDeclSlot == u32.MaxValue) {
+        return 0;
+    }
+    if (!decls.TryGetAt(calleeDeclSlot, out var cd)) {
+        return 0;
+    }
+    u32 pFirst = u32.MaxValue;
+    u32 pCount = 0;
+    TextId typeParam = 0;
+    if (cd.Tag == DeclsTag.FnDecl) {
+        if (cd.RetErrType != 0 || !StrEq(text.Get(cd.RetType), "void")) {
+            return 0;
+        }
+        pFirst = cd.ParamFirst;
+        pCount = cd.ParamCount;
+        typeParam = cd.TypeParam;
+    } else if (cd.Tag == DeclsTag.PipelineDecl) {
+        pFirst = cd.ParamFirst;
+        pCount = cd.ParamCount;
+    } else {
+        return 0;
+    }
+    if (pCount != argCount) {
+        return 0;
+    }
+    if (pCount == 0) {
+        return 12;
+    }
+    if (pCount == 1) {
+        if (pFirst == u32.MaxValue) {
+            return 0;
+        }
+        if (!params.TryGetAt(pFirst, out var p0)) {
+            return 0;
+        }
+        bool isReg0 = C23pFindRegionDeclBySym(decls, p0.TypeName) != u32.MaxValue || (typeParam != 0 && p0.TypeName == typeParam);
+        if (!isReg0 || p0.ParamMode == 4) {
+            return 0;
+        }
+        if (p0.IsIn == 1) {
+            return 2;
+        }
+        return 1;
+    }
+    if (pCount == 2) {
+        if (pFirst == u32.MaxValue) {
+            return 0;
+        }
+        if (!params.TryGetAt(pFirst, out var q0)) {
+            return 0;
+        }
+        if (q0.NextParam == u32.MaxValue) {
+            return 0;
+        }
+        if (!params.TryGetAt(q0.NextParam, out var q1)) {
+            return 0;
+        }
+        bool isRegA = C23pFindRegionDeclBySym(decls, q0.TypeName) != u32.MaxValue || (typeParam != 0 && q0.TypeName == typeParam);
+        bool isRegB = C23pFindRegionDeclBySym(decls, q1.TypeName) != u32.MaxValue || (typeParam != 0 && q1.TypeName == typeParam);
 }
 
 pub void C23pEmitPipelineBody(
