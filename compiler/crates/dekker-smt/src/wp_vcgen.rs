@@ -1629,3 +1629,377 @@ fn preds_of(cfg: &SsaFnCfg, b: BlockId) -> Vec<BlockId> {
     }
     preds
 }
+
+fn edge_cond(cfg: &SsaFnCfg, pred: BlockId, dest: BlockId, enc: &mut ScriptEncoder) -> String {
+    let Some(block) = cfg.blocks.get(pred.0) else {
+        return "true".into();
+    };
+    match &block.term {
+        SsaTerminator::Branch {
+            cond,
+            then_bb,
+            else_bb,
+        } => {
+            if then_bb == else_bb {
+                return "true".into();
+            }
+            let c = enc.encode_bool(cond);
+            if *then_bb == dest {
+                c
+            } else if *else_bb == dest {
+                format!("(not {c})")
+            } else {
+                "true".into()
+            }
+        }
+        _ => "true".into(),
+    }
+}
+
+fn prev_edge_cond(
+    cfg: &SsaFnCfg,
+    pred: BlockId,
+    dest: BlockId,
+    prev_names: &BTreeSet<String>,
+    enc: &mut ScriptEncoder,
+) -> String {
+    let aux_start = enc.aux_asserts.len();
+    let raw = edge_cond(cfg, pred, dest, enc);
+    prevify_aux_slice(&mut enc.aux_asserts[aux_start..], prev_names);
+    prevify(&raw, prev_names)
+}
+
+fn encode_lia_goal(
+    site: &SsaCheckSite,
+    algebraic: bool,
+    extra_enc: Option<&str>,
+    smt: &mut String,
+) {
+    if algebraic {
+        smt.push_str("(assert (or (< lhs 0) (< rhs 1)))\n");
+        return;
+    }
+    match &site.kind {
+        SafetyCheckKind::ProvenConversion {
+            min_val, max_val, ..
+        } => {
+            let _ = writeln!(
+                smt,
+                "(assert (or (< lhs {}) (> lhs {})))",
+                fmt_int(*min_val),
+                fmt_int(*max_val)
+            );
+        }
+        SafetyCheckKind::SliceBounds { is_subslice: false } => {
+            smt.push_str("(assert (or (< lhs 0) (>= lhs rhs)))\n");
+        }
+        SafetyCheckKind::SliceBounds { is_subslice: true } => {
+            if let Some(cap_enc) = extra_enc {
+                let _ = writeln!(smt, "(declare-const cap Int)");
+                let _ = writeln!(smt, "(assert (= cap {cap_enc}))");
+                smt.push_str("(assert (or (< lhs 0) (< rhs 0) (> (+ lhs rhs) cap)))\n");
+            }
+        }
+        SafetyCheckKind::WireBounds { needed_bytes } => {
+            let _ = writeln!(
+                smt,
+                "(assert (or (< lhs 0) (> (+ lhs {needed_bytes}) rhs)))"
+            );
+        }
+        SafetyCheckKind::CallRequires | SafetyCheckKind::LoopInvariant { .. } => {
+            smt.push_str("(assert (not lhs))\n");
+        }
+        SafetyCheckKind::UnsignedUnderflow { .. } => {
+            smt.push_str("(assert (< lhs rhs))\n");
+        }
+        SafetyCheckKind::UnsignedOverflow {
+            op: UnsignedArithOp::Add,
+            bits,
+        } => {
+            let _ = writeln!(
+                smt,
+                "(assert (> (+ lhs rhs) {}))",
+                fmt_int(unsigned_max(*bits))
+            );
+        }
+        SafetyCheckKind::UnsignedOverflow {
+            op: UnsignedArithOp::Mul,
+            bits,
+        } => {
+            let _ = writeln!(
+                smt,
+                "(assert (> (* lhs rhs) {}))",
+                fmt_int(unsigned_max(*bits))
+            );
+        }
+        SafetyCheckKind::SignedOverflow { op, bits } => match op {
+            SignedArithOp::Neg => {
+                let _ = writeln!(smt, "(assert (= lhs {}))", fmt_int(signed_min(*bits)));
+            }
+            SignedArithOp::DivMinNegOne | SignedArithOp::RemMinNegOne => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (and (= lhs {}) (= rhs (- 1))))",
+                    fmt_int(signed_min(*bits))
+                );
+            }
+            SignedArithOp::Sub => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (< (- lhs rhs) {}) (> (- lhs rhs) {})))",
+                    fmt_int(signed_min(*bits)),
+                    fmt_int(signed_max(*bits))
+                );
+            }
+            SignedArithOp::Mul => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (< (* lhs rhs) {}) (> (* lhs rhs) {})))",
+                    fmt_int(signed_min(*bits)),
+                    fmt_int(signed_max(*bits))
+                );
+            }
+            SignedArithOp::Add => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (< (+ lhs rhs) {}) (> (+ lhs rhs) {})))",
+                    fmt_int(signed_min(*bits)),
+                    fmt_int(signed_max(*bits))
+                );
+            }
+        },
+        SafetyCheckKind::DivByZero { .. } => {
+            smt.push_str("(assert (= rhs 0))\n");
+        }
+        _ => smt.push_str("(assert true)\n"),
+    }
+}
+
+fn unsigned_max(bits: u32) -> i128 {
+    if bits >= 127 {
+        i128::MAX
+    } else {
+        (1i128 << bits) - 1
+    }
+}
+
+fn signed_min(bits: u32) -> i128 {
+    if bits == 0 {
+        0
+    } else if bits >= 128 {
+        i128::MIN
+    } else {
+        -(1i128 << (bits - 1))
+    }
+}
+
+fn signed_max(bits: u32) -> i128 {
+    if bits == 0 {
+        0
+    } else if bits >= 128 {
+        i128::MAX
+    } else {
+        (1i128 << (bits - 1)) - 1
+    }
+}
+
+fn encode_bv_goal(site: &SsaCheckSite, bits: u32, extra_enc: Option<&str>, smt: &mut String) {
+    match &site.kind {
+        SafetyCheckKind::UnsignedUnderflow { .. } => smt.push_str("(assert (bvult lhs rhs))\n"),
+        SafetyCheckKind::UnsignedOverflow {
+            op: UnsignedArithOp::Add,
+            ..
+        } => {
+            smt.push_str("(assert (bvult (bvadd lhs rhs) lhs))\n");
+        }
+        SafetyCheckKind::UnsignedOverflow {
+            op: UnsignedArithOp::Mul,
+            bits,
+        } => {
+            let _ = writeln!(
+                smt,
+                "(assert (bvugt (bvmul ((_ zero_extend {bits}) lhs) ((_ zero_extend {bits}) rhs)) ((_ zero_extend {bits}) {})))",
+                bv_max(*bits, false)
+            );
+        }
+        SafetyCheckKind::SignedOverflow { op, bits } => match op {
+            SignedArithOp::Neg => {
+                let _ = writeln!(smt, "(assert (= lhs {}))", bv_min(*bits));
+            }
+            SignedArithOp::DivMinNegOne | SignedArithOp::RemMinNegOne => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (and (= lhs {}) (= rhs {})))",
+                    bv_min(*bits),
+                    bv_all_ones(*bits)
+                );
+            }
+            SignedArithOp::Sub => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (bvslt (bvsub ((_ sign_extend 1) lhs) ((_ sign_extend 1) rhs)) {}) (bvsgt (bvsub ((_ sign_extend 1) lhs) ((_ sign_extend 1) rhs)) {})))",
+                    bv_min_ext(*bits),
+                    bv_max_ext(*bits)
+                );
+            }
+            SignedArithOp::Mul => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (bvslt (bvmul ((_ sign_extend {bits}) lhs) ((_ sign_extend {bits}) rhs)) ((_ sign_extend {bits}) {})) (bvsgt (bvmul ((_ sign_extend {bits}) lhs) ((_ sign_extend {bits}) rhs)) ((_ sign_extend {bits}) {}))))",
+                    bv_min(*bits),
+                    bv_max(*bits, true)
+                );
+            }
+            SignedArithOp::Add => {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (bvslt (bvadd ((_ sign_extend 1) lhs) ((_ sign_extend 1) rhs)) {}) (bvsgt (bvadd ((_ sign_extend 1) lhs) ((_ sign_extend 1) rhs)) {})))",
+                    bv_min_ext(*bits),
+                    bv_max_ext(*bits)
+                );
+            }
+        },
+        SafetyCheckKind::SliceBounds { is_subslice: false } => {
+            if expr_is_signed(&site.lhs) {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (bvslt lhs {}) (bvuge lhs rhs)))",
+                    bv_zero(bits)
+                );
+            } else {
+                smt.push_str("(assert (bvuge lhs rhs))\n");
+            }
+        }
+        SafetyCheckKind::SliceBounds { is_subslice: true } => {
+            if let Some(cap_enc) = extra_enc {
+                let _ = writeln!(smt, "(declare-const cap (_ BitVec {bits}))");
+                let _ = writeln!(smt, "(assert (= cap {cap_enc}))");
+                let mut disj = Vec::new();
+                if expr_is_signed(&site.lhs) {
+                    disj.push(format!("(bvslt lhs {})", bv_zero(bits)));
+                }
+                if site.rhs.as_ref().is_some_and(expr_is_signed) {
+                    disj.push(format!("(bvslt rhs {})", bv_zero(bits)));
+                }
+                if bits < 128 {
+                    disj.push("(bvugt (bvadd ((_ zero_extend 1) lhs) ((_ zero_extend 1) rhs)) ((_ zero_extend 1) cap))".to_string());
+                } else {
+                    disj.push(
+                        "(or (bvult (bvadd lhs rhs) lhs) (bvugt (bvadd lhs rhs) cap))".to_string(),
+                    );
+                }
+                if disj.len() == 1 {
+                    let _ = writeln!(smt, "(assert {})", disj[0]);
+                } else {
+                    let _ = writeln!(smt, "(assert (or {}))", disj.join(" "));
+                }
+            } else {
+                smt.push_str("(assert true)\n");
+            }
+        }
+        SafetyCheckKind::WireBounds { needed_bytes } => {
+            let mut disj = Vec::new();
+            if expr_is_signed(&site.lhs) {
+                disj.push(format!("(bvslt lhs {})", bv_zero(bits)));
+            }
+            if bits < 128 {
+                disj.push(format!(
+                    "(bvugt (bvadd ((_ zero_extend 1) lhs) {}) ((_ zero_extend 1) rhs))",
+                    bv_int_const(bits + 1, i128::from(*needed_bytes))
+                ));
+            } else {
+                let nb = bv_int_const(bits, i128::from(*needed_bytes));
+                disj.push(format!(
+                    "(or (bvult (bvadd lhs {nb}) lhs) (bvugt (bvadd lhs {nb}) rhs))"
+                ));
+            }
+            if disj.len() == 1 {
+                let _ = writeln!(smt, "(assert {})", disj[0]);
+            } else {
+                let _ = writeln!(smt, "(assert (or {}))", disj.join(" "));
+            }
+        }
+        SafetyCheckKind::DivByZero { .. } => {
+            let _ = writeln!(smt, "(assert (= rhs {}))", bv_zero(bits));
+        }
+        SafetyCheckKind::ShiftWidth { signed, bits, .. } => {
+            if *signed || site.rhs.as_ref().is_some_and(expr_is_signed) {
+                let _ = writeln!(
+                    smt,
+                    "(assert (or (bvslt rhs {}) (bvsge rhs {})))",
+                    bv_zero(*bits),
+                    bv_bits_const(*bits, *bits)
+                );
+            } else {
+                let _ = writeln!(smt, "(assert (bvuge rhs {}))", bv_bits_const(*bits, *bits));
+            }
+        }
+        SafetyCheckKind::ShiftOverflow { signed, bits } => {
+            if *signed {
+                let _ = writeln!(
+                    smt,
+                    "(assert (and (bvsge rhs {}) (bvslt rhs {}) (not (= (bvashr (bvshl lhs rhs) rhs) lhs))))",
+                    bv_zero(*bits),
+                    bv_bits_const(*bits, *bits)
+                );
+            } else {
+                let _ = writeln!(
+                    smt,
+                    "(assert (and (bvult rhs {}) (bvugt lhs (bvlshr {} rhs))))",
+                    bv_bits_const(*bits, *bits),
+                    bv_max(*bits, false)
+                );
+            }
+        }
+        SafetyCheckKind::BitBounds {
+            bits,
+            is_range: false,
+        } => {
+            let _ = writeln!(smt, "(assert (bvuge lhs {}))", bv_bits_const(*bits, *bits));
+        }
+        SafetyCheckKind::BitBounds {
+            bits,
+            is_range: true,
+        } => {
+            let _ = writeln!(
+                smt,
+                "(assert (or (bvugt rhs lhs) (bvuge lhs {})))",
+                bv_bits_const(*bits, *bits)
+            );
+        }
+        _ => smt.push_str("(assert true)\n"),
+    }
+}
+
+fn sort_is_signed(sort: &SsaSort) -> bool {
+    matches!(sort, SsaSort::Int { signed: true, .. })
+}
+
+fn expr_explicit_signedness(expr: &SsaExpr) -> Option<bool> {
+    match expr.sort() {
+        SsaSort::Int { signed, .. } => Some(signed),
+        _ => match expr {
+            SsaExpr::SpanLen(_)
+            | SsaExpr::ArenaUsed(_)
+            | SsaExpr::ArenaCap(_)
+            | SsaExpr::RegionMetric { .. } => Some(false),
+            SsaExpr::RegionSum { .. } => Some(true),
+            _ => None,
+        },
+    }
+}
+
+fn expr_is_signed(expr: &SsaExpr) -> bool {
+    if let Some(s) = expr_explicit_signedness(expr) {
+        return s;
+    }
+    match expr {
+        SsaExpr::IntConst(v) => *v < 0,
+        SsaExpr::Unary { rhs, .. } => expr_is_signed(rhs),
+        SsaExpr::Binary { lhs, rhs, .. } => pair_is_signed(lhs, rhs),
+        SsaExpr::Ite {
+            then_val, else_val, ..
+        } => pair_is_signed(then_val, else_val),
+        _ => false,
+    }
+}
