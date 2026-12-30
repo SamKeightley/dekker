@@ -18,14 +18,14 @@ using Dekker1.Token;
 // ============================================================================
 // Deduplicated Span<T> / ReadOnlySpan<T> element set
 [Static]
-region C23mSpanSet[256] {
+region C23mSpanSet[1_024] {
     TextId MangleSym;
     TextId ElemTypeSym;
 }
 
 // Validated wire struct layout cache
 [Static]
-region C23mWireCache[256] {
+region C23mWireCache[1_024] {
     u32 DeclSlot;
     u32 Valid;
     u32 TotalBytes;
@@ -70,7 +70,7 @@ region C23mFusedGroups[128] {
 
 // Deduplicated emitted region names & sum column names
 [Static]
-region C23mNameSet[256] {
+region C23mNameSet[2_048] {
     TextId NameSym;
 }
 
@@ -301,7 +301,7 @@ bool C23mNameSetInsert(C23mNameSet setReg, TextId sym) {
     if (C23mNameSetHas(setReg, sym)) {
         return false;
     }
-    if (setReg.LiveCount >= 256) {
+    if (setReg.LiveCount >= 2_048) {
         return false;
     }
     var id = setReg.Spawn();
@@ -702,7 +702,7 @@ void C23mRecordSpanElem(C23mSpanSet spanSet, in C23hAliases aliases, Text text, 
         }
         i = AddU32(i, 1);
     }
-    if (spanSet.LiveCount >= 256) {
+    if (spanSet.LiveCount >= 1_024) {
         return;
     }
     var id = spanSet.Spawn();
@@ -1279,7 +1279,7 @@ C23mWireLayout C23mComputeWireLayout(
         steps = AddU32(steps, 1);
     }
 
-    if (cache.LiveCount < 256) {
+    if (cache.LiveCount < 1_024) {
         var cid = cache.Spawn();
         if (cache.TryGet(cid, out var nc)) {
             nc.DeclSlot = declSlot;
