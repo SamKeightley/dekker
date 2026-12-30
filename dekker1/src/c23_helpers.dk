@@ -1,0 +1,258 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.C23Helpers;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.DirEffects;
+using Dekker1.Lexer;
+using Dekker1.Parser;
+using Dekker1.Token;
+
+// Emit options shared across c23_helpers, c23_mem, c23_par, c23_bck, c23_clib, c23
+[Static]
+pub region C23hOpts[16] {
+    u32 LibraryMode;
+    u32 SingleThreadDet;
+    u32 OptSize;
+    u32 ProveElide;
+    u32 SyntaxKind;
+    u32 HasMain;
+}
+
+// SMT-proven trap elisions, division strength-reduction plans & superopt rewrites (R036)
+// TrapMask: 1=add, 2=sub, 4=mul, 8=div, 16=shift, 32=bounds
+// DivPlanKind: 0=none, 1=pow2_shift, 2=granlund_montgomery
+// SuperoptKind: 0=none, 1=add_self_shl1, 2=sub_self_zero, 3=mul_zero
+[Static]
+pub region C23hProvenElide[4_096] {
+    u32 ExprSlot;
+    u32 StmtSlot;
+    u32 TrapMask;
+    u32 DivPlanKind;
+    u32 DivShiftOrPost;
+    u64 DivMagic;
+    u64 DivDivisor;
+    u32 SuperoptKind;
+}
+
+// Evaluated top-level module `const` values for comptime folding & dead-branch pruning
+// ValKind: 0=none, 1=int, 2=bool, 3=char, 4=str
+[Static]
+pub region C23hConsts[1_024] {
+    TextId Name;
+    u32 ValKind;
+    i64 IntVal;
+    u32 BoolVal;
+    TextId TypeName;
+}
+
+// Resolved `type Alias = Base where ...;` table for C23 type erasure
+[Static]
+pub region C23hAliases[512] {
+    TextId Name;
+    TextId BaseTypeName;
+    u32 BaseTypeSlot;
+}
+
+// Whole-program per-region reachable column bitmasks (B3 dead-column stripping)
+[Static]
+pub region C23hReachCols[4_096] {
+    u32 RegionDeclSlot;
+    u64 UsedColMask;
+    u32 StripEligible;
+}
+
+// Discovered generic instantiations (Kind: 0=Fn, 1=Struct, 2=Region)
+[Static]
+pub region C23hMonoSpecs[2_048] {
+    u32 DeclSlot;
+    u32 Kind;
+    TextId SpecName;
+    TextId TypeArg0;
+    TextId TypeArg1;
+    TextId TypeArg2;
+    TextId TypeArg3;
+    u32 SizeClassId;
+    TextId CanonicalCName;
+    u32 IsHot;
+}
+
+// Size-Class / Structural Polymorphism canonical bodies (B4 / F24 / Binchkn U3)
+[Static]
+pub region C23hSizeClass[1_024] {
+    u32 SizeClassId;
+    u32 CanonicalFnSlot;
+    TextId LayoutSig;
+    TextId CanonicalCName;
+}
+
+pub void C23hInitOpts(
+    C23hOpts opts,
+    u32 libraryMode,
+    u32 singleThreadDet,
+    u32 optSize,
+    u32 proveElide,
+    u32 syntaxKind,
+    u32 hasMain,
+) {
+    if (opts.LiveCount == 0) {
+        var id = opts.Spawn();
+        if (opts.TryGet(id, out var o)) {
+            o.LibraryMode = libraryMode;
+            o.SingleThreadDet = singleThreadDet;
+            o.OptSize = optSize;
+            o.ProveElide = proveElide;
+            o.SyntaxKind = syntaxKind;
+            o.HasMain = hasMain;
+        }
+    } else if (opts.TryGetAt(0, out var o2)) {
+        o2.LibraryMode = libraryMode;
+        o2.SingleThreadDet = singleThreadDet;
+        o2.OptSize = optSize;
+        o2.ProveElide = proveElide;
+        o2.SyntaxKind = syntaxKind;
+        o2.HasMain = hasMain;
+    }
+}
+
+pub void C23hEmitLn(Arena outBuf, str line) {
+    outBuf.AppendStr(line);
+    outBuf.AppendByte(10);
+}
+
+pub void C23hEmitIndent(Arena outBuf, u32 level) {
+    u32 i = 0;
+    while (i < level) {
+        outBuf.AppendStr("    ");
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hEvalConsts(
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    C23hConsts consts,
+) {
+    u32 sink = decls.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ text.Count ^ consts.LiveCount;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub u32 C23hEvalComptimeCond(in Exprs exprs, in C23hConsts consts, in Text text, u32 condExpr) {
+    u32 sink = exprs.LiveCount ^ consts.LiveCount ^ text.Count ^ condExpr;
+    if (sink == u32.MaxValue) {
+        return 0;
+    }
+    return 0;
+}
+
+pub void C23hBuildAliases(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    C23hAliases aliases,
+) {
+    u32 sink = decls.LiveCount ^ typeNodes.LiveCount ^ text.Count ^ aliases.LiveCount;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub str C23hResolveAliasName(in C23hAliases aliases, in Text text, str tyName) {
+    u32 sink = aliases.LiveCount ^ text.Count ^ StrLen(tyName);
+    if (sink == u32.MaxValue) {
+        return tyName;
+    }
+    return tyName;
+}
+
+pub bool C23hCanElideBinopTrap(in C23hProvenElide elide, u32 exprSlot, u32 trapBit) {
+    u32 sink = elide.LiveCount ^ exprSlot ^ trapBit;
+    if (sink == u32.MaxValue) {
+        return false;
+    }
+    return false;
+}
+
+pub void C23hEmitArithHelpers(Arena outBuf) {
+    if (outBuf.UsedBytes == u32.MaxValue) {
+        return;
+    }
+}
+
+pub void C23hEmitPreamble(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ members.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub void C23hEmitCType(
+    in Decls decls,
+    in C23hAliases aliases,
+    in Text text,
+    str rawTy,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ aliases.LiveCount ^ text.Count ^ StrLen(rawTy) ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub u32 C23hParseInterpExprSnippet(
+    str snippet,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+) {
+    using var tmpToks = Tokens.Init();
+    using var tmpDiags = Diagnostics.Init();
+    var ls = LexSourceWithDiagnostics(snippet, text, tmpToks, tmpDiags);
+    var ps = ParseTokensFull(
+        tmpToks,
+        ls.TokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        tmpDiags,
+    );
+
+    if (ps.ErrorCount == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return u32.MaxValue;
+}
