@@ -3400,6 +3400,386 @@ void C23mEmitSpecsArray(
     C23hPushStr(outBuf, "    const DkColSpec specs[DK_");
     C23hPushStr(outBuf, rName);
     C23hEmitLn(outBuf, "_COL_COUNT] = {");
+    u32 phys = 0;
+    while (phys < meta.PhysColCount) {
+        bool emitted = false;
+
+        // Check if this physical index is a fused word group
+        u32 gi = 0;
+        while (gi < fusedGroups.LiveCount) {
+            if (fusedGroups.TryGetAt(gi, out var grp)) {
+                if (grp.PhysIdx == phys) {
+                    C23hPushStr(outBuf, "        { sizeof(uint64_t), ");
+                    C23mEmitFusedGroupFlagsExpr(meta, grp.GroupFlags, outBuf);
+                    C23hPushStr(outBuf, " }");
+                    emitted = true;
+                    break;
+                }
+            }
+            gi = AddU32(gi, 1);
+        }
+        if (!emitted) {
+            u32 ci = 0;
+            while (ci < cols.LiveCount) {
+                if (cols.TryGetAt(ci, out var c)) {
+                    if (c.PhysIdx == phys && (c.ColFlags & 512) == 0) {
+                        C23hPushStr(outBuf, "        { ");
+                        if ((c.ColFlags & 8) != 0) {
+                            C23hPushStr(outBuf, "sizeof(DkForBlock64)");
+                        } else if ((c.ColFlags & 6) != 0) {
+                            C23hPushStr(outBuf, "sizeof(uint64_t)");
+                        } else {
+                            C23hPushStr(outBuf, "sizeof(");
+                            if ((c.ColFlags & 8192) != 0) {
+                                C23hPushStr(outBuf, text.Get(c.TypeName));
+                            } else {
+                                C23mEmitCTypeSubst(
+                                    decls,
+                                    typeNodes,
+                                    aliases,
+                                    text,
+                                    subst,
+                                    c.TypeSlot,
+                                    c.TypeName,
+                                    outBuf,
+                                );
+                            }
+
+                            C23hPushStr(outBuf, ")");
+                        }
+                        C23hPushStr(outBuf, ", ");
+                        C23mEmitColFlagsExpr(meta, c.ColFlags, c.PackedWidth, outBuf);
+                        C23hPushStr(outBuf, " }");
+                        emitted = true;
+                        break;
+                    }
+                }
+                ci = AddU32(ci, 1);
+            }
+        }
+        if (!emitted) {
+            C23hPushStr(outBuf, "        { 1u, DK_COL_NORMAL }");
+        }
+        if (AddU32(phys, 1) < meta.PhysColCount) {
+            C23hPushStr(outBuf, ",");
+        }
+        C23hEmitLn(outBuf, "");
+        phys = AddU32(phys, 1);
+    }
+    C23hEmitLn(outBuf, "    };");
+}
+
+void C23mEmitPostInitHooks(
+    C23mRegMeta meta,
+    in C23mRegCols cols,
+    in C23mFusedGroups fusedGroups,
+    in Text text,
+    Arena outBuf,
+) {
+    str rName = text.Get(meta.EmitName);
+    if (meta.IsPageFlip == 1) {
+        C23hEmitLn(outBuf, "    p->is_page_flip = true;");
+    }
+    if (meta.IsSnapshot == 1) {
+        C23hEmitLn(outBuf, "    p->is_snapshot = true;");
+    }
+    if (meta.IsInterned == 1) {
+        C23hEmitLn(
+            outBuf,
+            "    if (!dk_region_intern_init(p)) { dk_region_free(p); return false; }",
+        );
+    }
+
+    if (meta.IsAppendDelta == 1) {
+        C23hPushStr(outBuf, "    if (!dk_region_delta_init(p, ");
+        C23mPushU32(outBuf, meta.DeltaCap);
+        C23hEmitLn(outBuf, "u)) { dk_region_free(p); return false; }");
+    }
+    if (meta.IsHugePages == 1) {
+        C23hEmitLn(outBuf, "    (void)dk_region_advise_hugepages(p);");
+    }
+    u32 ci = 0;
+    while (ci < cols.LiveCount) {
+        if (cols.TryGetAt(ci, out var c)) {
+            if (c.PhysIdx != u32.MaxValue && (c.ColFlags & 512) == 0 && (c.ColFlags & 16) != 0) {
+                C23hPushStr(outBuf, "    (void)dk_region_advise_cold(p, (uint32_t)DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, text.Get(c.ColName));
+                C23hEmitLn(outBuf, ");");
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+    u32 gi = 0;
+    while (gi < fusedGroups.LiveCount) {
+        if (fusedGroups.TryGetAt(gi, out var grp)) {
+            if ((grp.GroupFlags & 1) != 0) {
+                C23hPushStr(outBuf, "    (void)dk_region_advise_cold(p, (uint32_t)DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_FUSED_");
+                C23hPushStr(outBuf, text.Get(grp.GroupName));
+                C23hEmitLn(outBuf, ");");
+            }
+        }
+        gi = AddU32(gi, 1);
+    }
+    if (meta.IsMte == 1) {
+        C23hPushStr(outBuf, "    p->mte_tag_seed = (uint32_t)((UINT64_C(0x");
+        C23mPushHexU64(outBuf, meta.SchemaHash);
+        C23hPushStr(outBuf, ") ^ (UINT64_C(0x");
+        C23mPushHexU64(outBuf, meta.SchemaHash);
+        C23hEmitLn(outBuf, ") >> 32)) | UINT64_C(1));");
+    }
+    if (meta.IsMpk == 1) {
+        C23hEmitLn(outBuf, "    (void)dk_mpk_protect_region(p);");
+    }
+}
+
+bool C23mHasPostInitHooks(C23mRegMeta meta, in C23mRegCols cols) {
+    if (
+        meta.IsPageFlip == 1
+        || meta.IsSnapshot == 1
+        || meta.IsInterned == 1
+        || meta.IsAppendDelta == 1
+    ) {
+        return true;
+    }
+    if (meta.IsHugePages == 1 || meta.IsMte == 1 || meta.IsMpk == 1) {
+        return true;
+    }
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if (c.PhysIdx != u32.MaxValue && (c.ColFlags & 16) != 0) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void C23mEmitInitCallExpr(C23mRegMeta meta, in Text text, Arena outBuf) {
+    str rName = text.Get(meta.EmitName);
+    u32 colArgCount = meta.PhysColCount;
+    if (colArgCount == 0) {
+        colArgCount = 1;
+    }
+    str monoStr = "false";
+    if (meta.IsMono == 1) {
+        monoStr = "true";
+    }
+    str frameStr = "false";
+    if (meta.IsFrame == 1) {
+        frameStr = "true";
+    }
+    if (meta.GuardMode == 0) {
+        if (meta.IsResizable == 1) {
+            C23hPushStr(outBuf, "dk_region_init_resizable(p, ");
+            C23hPushU64(outBuf, meta.CapVal);
+            C23hPushStr(outBuf, "u, ");
+            C23hPushU64(outBuf, meta.ResizableMax);
+            C23hPushStr(outBuf, "u, specs, ");
+            if (meta.PhysColCount == 0) {
+                C23hPushStr(outBuf, "1u");
+            } else {
+                C23hPushStr(outBuf, "DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_COUNT");
+            }
+            C23hPushStr(outBuf, ", eager_commit, ");
+            C23hPushStr(outBuf, monoStr);
+            C23hPushStr(outBuf, ", ");
+            C23hPushStr(outBuf, frameStr);
+            C23hPushStr(outBuf, ")");
+            return;
+        }
+        if (meta.IsFrame == 1) {
+            C23hPushStr(outBuf, "dk_region_init_frame(p, ");
+        } else if (meta.IsLinear == 1) {
+            C23hPushStr(outBuf, "dk_region_init_monotonic(p, ");
+        } else {
+            C23hPushStr(outBuf, "dk_region_init(p, ");
+        }
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hPushStr(outBuf, "u, specs, ");
+        if (meta.PhysColCount == 0) {
+            C23hPushStr(outBuf, "1u");
+        } else {
+            C23hPushStr(outBuf, "DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_COUNT");
+        }
+        C23hPushStr(outBuf, ", eager_commit)");
+        return;
+    }
+
+    str layoutStr = "DK_REGION_DETERMINISTIC";
+    if (meta.GuardMode == 1) {
+        layoutStr = "DK_REGION_HARDENED";
+    }
+    if (meta.IsResizable == 1) {
+        C23hPushStr(outBuf, "dk_region_init_resizable_layout(p, ");
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hPushStr(outBuf, "u, ");
+        C23hPushU64(outBuf, meta.ResizableMax);
+        C23hPushStr(outBuf, "u, specs, ");
+        if (meta.PhysColCount == 0) {
+            C23hPushStr(outBuf, "1u");
+        } else {
+            C23hPushStr(outBuf, "DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_COUNT");
+        }
+        C23hPushStr(outBuf, ", eager_commit, ");
+        C23hPushStr(outBuf, monoStr);
+        C23hPushStr(outBuf, ", ");
+        C23hPushStr(outBuf, frameStr);
+        C23hPushStr(outBuf, ", ");
+        C23hPushStr(outBuf, layoutStr);
+        C23hPushStr(outBuf, ")");
+    } else if (meta.IsLinear == 1) {
+        C23hPushStr(outBuf, "dk_region_init_linear_layout(p, ");
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hPushStr(outBuf, "u, ");
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hPushStr(outBuf, "u, specs, ");
+        if (meta.PhysColCount == 0) {
+            C23hPushStr(outBuf, "1u");
+        } else {
+            C23hPushStr(outBuf, "DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_COUNT");
+        }
+        C23hPushStr(outBuf, ", eager_commit, ");
+        C23hPushStr(outBuf, frameStr);
+        C23hPushStr(outBuf, ", false, ");
+        C23hPushStr(outBuf, layoutStr);
+        C23hPushStr(outBuf, ")");
+    } else {
+        C23hPushStr(outBuf, "dk_region_init_layout(p, ");
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hPushStr(outBuf, "u, specs, ");
+        if (meta.PhysColCount == 0) {
+            C23hPushStr(outBuf, "1u");
+        } else {
+            C23hPushStr(outBuf, "DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_COUNT");
+        }
+        C23hPushStr(outBuf, ", eager_commit, ");
+        C23hPushStr(outBuf, layoutStr);
+        C23hPushStr(outBuf, ")");
+    }
+    if (colArgCount == u32.MaxValue) {
+        return;
+    }
+}
+
+void C23mEmitAllPhysMaskHex(u32 physCount, Arena outBuf) {
+    u64 mask = u64.MaxValue;
+    if (physCount == 0) {
+        mask = 0;
+    } else if (physCount < 64) {
+        u64 one = 1;
+        mask = (one << physCount.ProvenTo<u64>()) - 1;
+    }
+    C23hPushStr(outBuf, "UINT64_C(0x");
+    C23mPushHexU64(outBuf, mask);
+    C23hPushStr(outBuf, ")");
+}
+
+void C23mEmitRegionInits(
+    C23mRegMeta meta,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    in C23mRegCols cols,
+    in C23mFusedGroups fusedGroups,
+    C23mSubst subst,
+    in Text text,
+    Arena outBuf,
+) {
+    str rName = text.Get(meta.EmitName);
+    str linkage = "DK_MAYBE_UNUSED static inline bool";
+    if (C23mIsLibraryMode(opts) && meta.IsPub == 1) {
+        linkage = "bool";
+    }
+
+    C23hPushStr(outBuf, linkage);
+    C23hPushStr(outBuf, " dk_init_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "(DkRegion *p, bool eager_commit) {");
+    C23mEmitSpecsArray(meta, decls, typeNodes, aliases, cols, fusedGroups, subst, text, outBuf);
+    if (C23mHasPostInitHooks(meta, cols)) {
+        C23hPushStr(outBuf, "    bool dk_ok = ");
+        C23mEmitInitCallExpr(meta, text, outBuf);
+        C23hEmitLn(outBuf, ";");
+        C23hEmitLn(outBuf, "    if (!dk_ok) { return false; }");
+        C23mEmitPostInitHooks(meta, cols, fusedGroups, text, outBuf);
+        C23hEmitLn(outBuf, "    return true;");
+    } else {
+        C23hPushStr(outBuf, "    return ");
+        C23mEmitInitCallExpr(meta, text, outBuf);
+        C23hEmitLn(outBuf, ";");
+    }
+    C23hEmitLn(outBuf, "}");
+
+    // [Stack] initializer when requested
+    if (meta.IsStack == 1 && meta.CapVal <= 64) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_init_stack_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "(DkRegion *p, void *buf, size_t buf_len) {");
+        C23mEmitSpecsArray(meta, decls, typeNodes, aliases, cols, fusedGroups, subst, text, outBuf);
+        if (meta.IsLinear == 1) {
+            C23hPushStr(outBuf, "    return dk_region_init_stack_linear(p, ");
+            C23hPushU64(outBuf, meta.CapVal);
+            C23hPushStr(outBuf, "u, specs, ");
+            if (meta.PhysColCount == 0) {
+                C23hPushStr(outBuf, "1u");
+            } else {
+                C23hPushStr(outBuf, "DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_COUNT");
+            }
+            if (meta.IsFrame == 1) {
+                C23hEmitLn(outBuf, ", buf, buf_len, true);");
+            } else {
+                C23hEmitLn(outBuf, ", buf, buf_len, false);");
+            }
+        } else {
+            C23hPushStr(outBuf, "    return dk_region_init_stack(p, ");
+            C23hPushU64(outBuf, meta.CapVal);
+            C23hPushStr(outBuf, "u, specs, ");
+            if (meta.PhysColCount == 0) {
+                C23hPushStr(outBuf, "1u");
+            } else {
+                C23hPushStr(outBuf, "DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_COUNT");
+            }
+            C23hEmitLn(outBuf, ", buf, buf_len);");
+        }
+        C23hEmitLn(outBuf, "}");
+    }
+
+    // M10 [Persistent] opener
+    if (meta.IsPersistent == 1) {
+        C23hPushStr(outBuf, linkage);
+        C23hPushStr(outBuf, " dk_open_persistent_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "(DkRegion *p, const char *path) {");
+        C23mEmitSpecsArray(meta, decls, typeNodes, aliases, cols, fusedGroups, subst, text, outBuf);
+        C23hEmitLn(outBuf, "    bool created = false;");
+        C23hPushStr(outBuf, "    if (!dk_region_open_persistent(p, path, UINT64_C(0x");
+        C23mPushHexU64(outBuf, meta.SchemaHash);
+        C23hPushStr(outBuf, "), ");
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hPushStr(outBuf, "u, specs, ");
+        if (meta.PhysColCount == 0) {
+            C23hPushStr(outBuf, "1u");
     }
 }
 
