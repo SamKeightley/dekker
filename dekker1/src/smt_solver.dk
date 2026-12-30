@@ -4191,6 +4191,386 @@ u32 SsolUfInternTerm(
     SsolUfTerms terms,
     SsolUfTermArgs termArgs,
     TextId sym,
+    TextId sortSym,
+    u32 argStart,
+    u32 argCount,
+) {
+    u32 i = 0;
+    while (i < terms.LiveCount) {
+        bool matched = false;
+        u32 exStart = 0;
+        if (terms.TryGetAt(i, out var t)) {
+            if (t.Sym == sym && t.SortSym == sortSym && t.ArgCount == argCount) {
+                matched = true;
+                exStart = t.ArgStart;
+            }
+        }
+        if (matched) {
+            bool argsEq = true;
+            u32 k = 0;
+            while (k < argCount) {
+                u32 a1 = 0;
+                u32 a2 = 1;
+                if (termArgs.TryGetAt(AddU32(exStart, k), out var ta1)) {
+                    a1 = ta1.TermId;
+                }
+                if (termArgs.TryGetAt(AddU32(argStart, k), out var ta2)) {
+                    a2 = ta2.TermId;
+                }
+                if (a1 != a2) {
+                    argsEq = false;
+                    break;
+                }
+                k = AddU32(k, 1);
+            }
+            if (argsEq) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (terms.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var tid = terms.Spawn();
+    if (terms.TryGet(tid, out var nt)) {
+        nt.Sym = sym;
+        nt.SortSym = sortSym;
+        nt.ArgStart = argStart;
+        nt.ArgCount = argCount;
+        return tid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolUfInternAtom(
+    SsolUfAtoms ufAtoms,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfTrail trail,
+    u32 kind,
+    u32 lhsRaw,
+    u32 rhsRaw,
+) {
+    u32 lhs = lhsRaw;
+    u32 rhs = rhsRaw;
+    if (kind == 0 && lhs > rhs) {
+        u32 tmp = lhs;
+        lhs = rhs;
+        rhs = tmp;
+    }
+    u32 i = 0;
+    while (i < ufAtoms.LiveCount) {
+        if (ufAtoms.TryGetAt(i, out var a)) {
+            if (a.Kind == kind && a.LhsTerm == lhs && a.RhsTerm == rhs) {
+                return a.Lit;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (ufAtoms.LiveCount >= 4_096) {
+        return 4_294_967_293;
+    }
+    u32 vLit = SsolCdclFreshVar(st, vars, heap, wh, trail);
+    if (vLit == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    var aid = ufAtoms.Spawn();
+    if (ufAtoms.TryGet(aid, out var na)) {
+        na.Kind = kind;
+        na.LhsTerm = lhs;
+        na.RhsTerm = rhs;
+        na.Lit = vLit;
+    }
+    return vLit;
+}
+
+TextId SsolUfTermSort(in SsolUfTerms terms, u32 tid) {
+    if (terms.TryGetAt(tid, out var t)) {
+        return t.SortSym;
+    }
+    return 0;
+}
+
+u32 SsolUfElabTerm(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    Text text,
+    SsolUfTerms terms,
+    SsolUfTermArgs termArgs,
+    SsolUfAtoms ufAtoms,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 sexpIdx,
+    u32 recDepth,
+) {
+    if (recDepth >= 64) {
+        return u32.MaxValue;
+    }
+    TextId aSym = SsolSexpAtom(sexps, sexpIdx);
+    if (aSym != 0) {
+        str aStr = text.Get(aSym);
+        if (StrEq(aStr, "true")) {
+            return 0;
+        }
+        if (StrEq(aStr, "false")) {
+            return 1;
+        }
+        u32 locIdx = SsolScopeFind(locals, localLen, aSym);
+        if (locIdx != u32.MaxValue) {
+            if (locals.TryGetAt(locIdx, out var le)) {
+                if (le.Kind == 1) {
+                    return le.RefA;
+                }
+            }
+        }
+        u32 dIdx = SsolFindDecl(decls, declStart, aSym);
+        if (dIdx == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        u32 dKind = 0;
+        u32 dRetKind = 0;
+        TextId dRetSym = 0;
+        u32 dPCnt = 0;
+        u32 dBody = u32.MaxValue;
+        if (decls.TryGetAt(dIdx, out var dd)) {
+            dKind = dd.Kind;
+            dRetKind = dd.RetSortKind;
+            dRetSym = dd.RetSortSym;
+            dPCnt = dd.ParamCount;
+            dBody = dd.BodySexp;
+        }
+        if (dKind == 0) {
+            TextId sortSym = 0;
+            if (dRetKind == 3) {
+                sortSym = dRetSym;
+            } else if (dRetKind != 0) {
+                return u32.MaxValue;
+            }
+            u32 tid = SsolUfInternTerm(terms, termArgs, aSym, sortSym, 0, 0);
+            if (tid != u32.MaxValue && sortSym == 0) {
+                SsolUfInternAtom(ufAtoms, st, vars, heap, wh, trail, 1, tid, 0);
+            }
+            return tid;
+        }
+        if (dKind == 2 && dPCnt == 0) {
+            if (SsolExpandContains(expSet, expLen, dIdx)) {
+                return u32.MaxValue;
+            }
+            if (!SsolExpandPush(expSet, expLen, dIdx)) {
+                return u32.MaxValue;
+            }
+            return SsolUfElabTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                terms,
+                termArgs,
+                ufAtoms,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                u32.MaxValue,
+                AddU32(expLen, 1),
+                0,
+                dBody,
+                AddU32(recDepth, 1),
+            );
+        }
+
+        return u32.MaxValue;
+    }
+
+    u32 listLen = SsolSexpListLen(sexps, sexpIdx);
+    if (listLen == u32.MaxValue || listLen < 2) {
+        return u32.MaxValue;
+    }
+    TextId opSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, sexpIdx, 0));
+    if (opSym == 0) {
+        return u32.MaxValue;
+    }
+    str op = text.Get(opSym);
+
+    if (StrEq(op, "ite") && listLen == 4) {
+        u32 cLit = SsolUfElabForm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        u32 tTerm = SsolUfElabTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 2),
+            AddU32(recDepth, 1),
+        );
+
+        u32 eTerm = SsolUfElabTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 3),
+            AddU32(recDepth, 1),
+        );
+
+        if (cLit == 4_294_967_293 || tTerm == u32.MaxValue || eTerm == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        TextId tSort = SsolUfTermSort(terms, tTerm);
+        if (tSort != SsolUfTermSort(terms, eTerm)) {
+            return u32.MaxValue;
+        }
+        if (tTerm == eTerm) {
+            return tTerm;
+        }
+        using var tmpName = Arena.Scratch(1.KB);
+        SmtcPushStr(tmpName, "__uf_ite_");
+        SmtcPushU64(tmpName, terms.LiveCount.ClampTo<u64>());
+        u32 freshT = SsolUfInternTerm(terms, termArgs, text.Intern(tmpName.AsStr()), tSort, 0, 0);
+        if (freshT == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        u32 eqT = SsolUfInternAtom(ufAtoms, st, vars, heap, wh, trail, 0, freshT, tTerm);
+        u32 eqE = SsolUfInternAtom(ufAtoms, st, vars, heap, wh, trail, 0, freshT, eTerm);
+        if (eqT == 4_294_967_293 || eqE == 4_294_967_293) {
+            return u32.MaxValue;
+        }
+        SsolCdclAdd2(st, wh, wn, clauses, lits, units, buf, SsolLitNeg(cLit), eqT);
+        SsolCdclAdd2(st, wh, wn, clauses, lits, units, buf, cLit, eqE);
+        return freshT;
+    }
+
+    u32 dIdx2 = SsolFindDecl(decls, declStart, opSym);
+    if (dIdx2 == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 fKind = 0;
+    u32 fRetKind = 0;
+    TextId fRetSym = 0;
+    u32 fPStart = 0;
+    u32 fPCnt = 0;
+    if (decls.TryGetAt(dIdx2, out var fd)) {
+        fKind = fd.Kind;
+        fRetKind = fd.RetSortKind;
+        fRetSym = fd.RetSortSym;
+        fPStart = fd.ParamStart;
+        fPCnt = fd.ParamCount;
+    }
+    if (fKind != 1 || AddU32(fPCnt, 1) != listLen) {
+        return u32.MaxValue;
+    }
+    TextId retSort = 0;
+    if (fRetKind == 3) {
+        retSort = fRetSym;
+    } else if (fRetKind != 0) {
+        return u32.MaxValue;
+    }
+
+    // Reserve arg slots first after elaborating all arguments into a small temp list
+    u32 argStart = termArgs.LiveCount;
+    u32 pi = 0;
+    while (pi < fPCnt) {
+        if (termArgs.LiveCount >= 8_192) {
+            return u32.MaxValue;
+        }
+        var ph = termArgs.Spawn();
+        if (termArgs.TryGet(ph, out var pe)) {
+            pe.TermId = 0;
+        }
+        pi = AddU32(pi, 1);
+    }
+    pi = 0;
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
