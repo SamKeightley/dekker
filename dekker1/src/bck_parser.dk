@@ -1530,6 +1530,386 @@ TextId BckParseTypeInner(
             text,
             TokenKind.LParen,
             "expected `(` in `fn` type",
+        )) {
+            while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RParen) {
+                u32 beforeP = BckParseGetPos(ps);
+                BckParseTypeInner(ps, ex, tokens, diags, text, false);
+                if (BckParseGetPos(ps) == beforeP) {
+                    break;
+                }
+                if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
+                    break;
+                }
+            }
+            BckParseExpectKind(
+                ps,
+                tokens,
+                diags,
+                text,
+                TokenKind.RParen,
+                "expected `)` in `fn` type",
+            );
+        }
+
+        if (BckParseEatKind(ps, tokens, TokenKind.Arrow)) {
+            BckParseTypeInner(ps, ex, tokens, diags, text, true);
+        }
+        bool fnOpt = BckParseEatKind(ps, tokens, TokenKind.Question);
+        if (allowErr && BckParseEatKind(ps, tokens, TokenKind.Bang)) {
+            var fnErrSym = BckParseTypeInner(ps, ex, tokens, diags, text, false);
+            if (ex.TryGetAt(0, out var xFnErr)) {
+                xFnErr.LastTypeErr = fnErrSym;
+            }
+        }
+        BckParseLeaveDepth(ex);
+        var fnSym = text.Intern("fn");
+        if (fnOpt) {
+            return BckParseMakeOptType(text, fnSym);
+        }
+        return fnSym;
+    }
+
+    TextId baseSym = emptySym;
+    if (BckParseEatKw(ps, tokens, text, "topology")) {
+        baseSym = text.Intern("topology");
+    } else {
+        baseSym = BckParseDottedPath(ps, tokens, diags, text, "expected type identifier");
+    }
+    var baseStr = text.Get(baseSym);
+
+    // Angle-bracket generic trap: `Slice<u8>` -> DK-E152 (E_ANGLE_GENERIC)
+    bool sawAngleGeneric = false;
+    if (BckParsePeekKind(ps, tokens) == TokenKind.LAngle) {
+        BckParseEmitAtCur(
+            ps,
+            tokens,
+            diags,
+            text,
+            "DK-E152",
+            "E_ANGLE_GENERIC",
+            "syntax",
+            "angle-bracket generics `T<...>` are forbidden in Clean C-Brace (`.bck`) syntax; use `T[...]`",
+            "use square brackets `T[Arg]` instead of angle brackets `T<Arg>`",
+            "replace `<...>` with `[...]`",
+        );
+
+        BckParseAdvance(ps);
+        sawAngleGeneric = true;
+        BckParseTypeArgsUntil(
+            ps,
+            ex,
+            tokens,
+            diags,
+            text,
+            TokenKind.RAngle,
+            "expected `>` closing generic arguments",
+        );
+    }
+
+    // `Option[Inner]` lowers directly to `Inner?`
+    if (
+        StrEq(baseStr, "Option")
+        && !sawAngleGeneric
+        && BckParsePeekKind(ps, tokens) == TokenKind.LBracket
+    ) {
+        BckParseAdvance(ps);
+        var innerSym = BckParseTypeInner(ps, ex, tokens, diags, text, false);
+        BckParseExpectKind(
+            ps,
+            tokens,
+            diags,
+            text,
+            TokenKind.RBracket,
+            "expected `]` closing `Option[...]`",
+        );
+
+        BckParseEatKind(ps, tokens, TokenKind.Question);
+        if (allowErr) {
+            if (ex.TryGetAt(0, out var xOpt)) {
+                xOpt.LastTypeIsOpt = 1;
+            }
+            if (BckParseEatKind(ps, tokens, TokenKind.Bang)) {
+                var optErrSym = BckParseTypeInner(ps, ex, tokens, diags, text, false);
+                if (ex.TryGetAt(0, out var xOptErr)) {
+                    xOptErr.LastTypeErr = optErrSym;
+                }
+            }
+        }
+        BckParseLeaveDepth(ex);
+        return BckParseMakeOptType(text, innerSym);
+    }
+
+    // Optional `@BrandOrState` before `[...]` (e.g. `Escrow@Created` or `Node @G2`)
+    if (BckParseEatKind(ps, tokens, TokenKind.At)) {
+        BckParseExpectIdent(
+            ps,
+            tokens,
+            diags,
+            text,
+            "expected brand or typestate identifier after `@`",
+        );
+    }
+
+    // Bracket `[...]`: unit algebra on numeric primitives, type/const args otherwise
+    if (BckParsePeekKind(ps, tokens) == TokenKind.LBracket) {
+        if (BckParseIsNumericPrim(baseStr)) {
+            BckParseBracketUnitExpr(ps, ex, tokens, diags, text);
+        } else {
+            BckParseAdvance(ps);
+            BckParseTypeArgsUntil(
+                ps,
+                ex,
+                tokens,
+                diags,
+                text,
+                TokenKind.RBracket,
+                "expected `]` closing type arguments",
+            );
+        }
+    }
+
+    // Optional `@BrandOrState` after `[...]` (e.g. `topology[TaskNode] @G`)
+    if (BckParseEatKind(ps, tokens, TokenKind.At)) {
+        BckParseExpectIdent(
+            ps,
+            tokens,
+            diags,
+            text,
+            "expected brand or typestate identifier after `@`",
+        );
+    }
+
+    // Optional postfix `?`
+    bool isOpt = BckParseEatKind(ps, tokens, TokenKind.Question);
+    if (allowErr && isOpt) {
+        if (ex.TryGetAt(0, out var xIsOpt)) {
+            xIsOpt.LastTypeIsOpt = 1;
+        }
+    }
+
+    // Fallible `! ErrType`
+    if (allowErr && BckParseEatKind(ps, tokens, TokenKind.Bang)) {
+        var errSym = BckParseTypeInner(ps, ex, tokens, diags, text, false);
+        if (ex.TryGetAt(0, out var xErr)) {
+            xErr.LastTypeErr = errSym;
+        }
+    }
+
+    BckParseLeaveDepth(ex);
+    if (isOpt) {
+        return BckParseMakeOptType(text, baseSym);
+    }
+    return baseSym;
+}
+
+TextId BckParseType(
+    ParseState ps,
+    BckParseExtra ex,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+) {
+    return BckParseTypeInner(ps, ex, tokens, diags, text, true);
+}
+
+// Parses declaration type/brand/const parameters `[T, @G, N : usize]` and traps `<...>` with DK-E152.
+TextId BckParseDeclTypeParams(
+    ParseState ps,
+    BckParseExtra ex,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+) {
+    TokenKind closeTok = TokenKind.Eof;
+    if (BckParseEatKind(ps, tokens, TokenKind.LBracket)) {
+        closeTok = TokenKind.RBracket;
+    } else if (BckParsePeekKind(ps, tokens) == TokenKind.LAngle) {
+        BckParseEmitAtCur(
+            ps,
+            tokens,
+            diags,
+            text,
+            "DK-E152",
+            "E_ANGLE_GENERIC",
+            "syntax",
+            "angle-bracket type parameters `<...>` are forbidden in Clean C-Brace (`.bck`) syntax; use `[...]`",
+            "use square brackets `[T]` instead of angle brackets `<T>`",
+            "replace `<...>` with `[...]`",
+        );
+
+        BckParseAdvance(ps);
+        closeTok = TokenKind.RAngle;
+    } else {
+        return 0;
+    }
+
+    TextId firstParam = 0;
+    while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != closeTok) {
+        if (BckParseEatKind(ps, tokens, TokenKind.At)) {
+            var bSym = BckParsePeekLex(ps, tokens);
+            if (!BckParseExpectIdent(
+                ps,
+                tokens,
+                diags,
+                text,
+                "expected brand parameter identifier",
+            )) {
+                break;
+            }
+            if (firstParam == 0) {
+                firstParam = bSym;
+            }
+        } else {
+            var pSym = BckParsePeekLex(ps, tokens);
+            if (!BckParseExpectIdent(
+                ps,
+                tokens,
+                diags,
+                text,
+                "expected type parameter identifier",
+            )) {
+                break;
+            }
+            if (firstParam == 0) {
+                firstParam = pSym;
+            }
+            if (BckParseEatKind(ps, tokens, TokenKind.Colon)) {
+                BckParseTypeInner(ps, ex, tokens, diags, text, false);
+            }
+        }
+        if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
+            break;
+        }
+    }
+    if (closeTok == TokenKind.RBracket) {
+        BckParseExpectKind(
+            ps,
+            tokens,
+            diags,
+            text,
+            TokenKind.RBracket,
+            "expected `]` closing type parameters",
+        );
+    } else {
+        BckParseExpectKind(
+            ps,
+            tokens,
+            diags,
+            text,
+            TokenKind.RAngle,
+            "expected `>` closing type parameters",
+        );
+    }
+
+    return firstParam;
+}
+
+// =========================================================================
+// Expressions
+// Precedence (lowest -> highest):
+//   `|> ?>` < `or` < `and` < `not` < `== != < > <= >=` < `..` < `+ -` < `* / %`
+//   < unary `- not` < postfix `. ~> @ () [] ?`
+// =========================================================================
+u32 BckParseExpr(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    if (!BckParseEnterDepth(ps, ex, tokens, diags, text)) {
+        return BckParseEmitIdent(exprs, text.Intern(""), BckParsePeekLine(ps, tokens));
+    }
+    u32 res = BckParsePipe(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+    BckParseLeaveDepth(ex);
+    return res;
+}
+
+u32 BckParsePipe(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    u32 lhs = BckParseOr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+    while (
+        BckParsePeekKind(ps, tokens) == TokenKind.PipeArrow
+        || BckParsePeekKind(ps, tokens) == TokenKind.QuestionGt
+    ) {
+        var opK = BckParsePeekKind(ps, tokens);
+        u32 line = BckParsePeekLine(ps, tokens);
+        BckParseAdvance(ps);
+        u32 rhs = BckParseOr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+        if (opK == TokenKind.QuestionGt) {
+            var tfId = exprs.Spawn(ExprsTag.TryFallbackExpr);
+            if (exprs.TryGet(tfId, out var tf)) {
+                tf.Line = line;
+                tf.LhsExpr = lhs;
+                tf.RhsExpr = rhs;
+            }
+            lhs = tfId.Slot;
+        } else {
+            var bId = exprs.Spawn(ExprsTag.Binary);
+            if (exprs.TryGet(bId, out var be)) {
+                be.Line = line;
+                be.OpKind = TokenKind.PipeArrow;
+                be.LhsExpr = lhs;
+                be.RhsExpr = rhs;
+            }
+            lhs = bId.Slot;
+        }
+    }
+    return lhs;
+}
+
+u32 BckParseOr(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    u32 lhs = BckParseAnd(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+    bool sawAnd = false;
+    if (ex.TryGetAt(0, out var x0)) {
+        if (x0.SawAndFlag == 1) {
+            sawAnd = true;
+        }
+    }
+    bool reportedMixed = false;
+    while (BckParseIsKw(ps, tokens, text, "or")) {
+        u32 orPos = BckParseGetPos(ps);
+        u32 orLine = BckParsePeekLineAt(tokens, orPos);
+        u32 orCol = BckParsePeekColAt(tokens, orPos);
+        u32 orStart = BckParsePeekOffAt(tokens, orPos);
+        u32 orEnd = BckParsePeekEndAt(tokens, orPos);
+        BckParseAdvance(ps);
+
+        u32 rhs = BckParseAnd(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+        bool rhsSawAnd = false;
+        if (ex.TryGetAt(0, out var x1)) {
+            if (x1.SawAndFlag == 1) {
+                rhsSawAnd = true;
+            }
+        }
+        if ((sawAnd || rhsSawAnd) && !reportedMixed) {
+            BckParseEmitDiag(
 pub ParseSummary ParseBckTokens(
     in Tokens tokens,
     u32 tokenCount,
