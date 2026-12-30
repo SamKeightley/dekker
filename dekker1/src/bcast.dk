@@ -781,6 +781,272 @@ u32 BcstRegisterOneDynTable(
                 ln,
                 1,
                 0,
+                1,
+                "Dyn<Proto, @G> requires an explicit non-empty `@Brand` parameter",
+                "provide a brand such as `@G` on the Dyn handle type",
+                "add `@G` brand parameter",
+            );
+        }
+
+        errs = AddU32(errs, 1);
+        validFlag = 0;
+    } else {
+        brandId = BcstBrandHash16(text.Get(brandSym));
+    }
+
+    u32 protoDecl = BcstFindInterfaceDecl(decls, text, protoSym);
+    if (protoDecl == u32.MaxValue) {
+        if (diags.LiveCount < 4_096) {
+            EmitDiag(
+                diags,
+                text,
+                "DK-E220",
+                "interface",
+                ln,
+                1,
+                0,
+                1,
+                "unknown interface/protocol referenced by `Dyn<Proto, @G>`",
+                "declare or import the interface before referencing it in `Dyn`",
+                "declare `interface Proto { ... }`",
+            );
+        }
+
+        errs = AddU32(errs, 1);
+        validFlag = 0;
+    } else if (reachable.LiveCount == decls.LiveCount && protoDecl < reachable.LiveCount) {
+        if (reachable.TryGetAt(protoDecl, out var rProto)) {
+            if (rProto.DeclSlot == u32.MaxValue) {
+                validFlag = 0;
+            }
+        }
+    }
+
+    u32 methodCount = 0;
+    if (protoDecl != u32.MaxValue) {
+        if (decls.TryGetAt(protoDecl, out var pd)) {
+            u32 curM = pd.MemberFirst;
+            u32 mGuard = 0;
+            while (curM != u32.MaxValue && mGuard < 128) {
+                if (!members.TryGetAt(curM, out var mm)) {
+                    break;
+                }
+                if (
+                    ((mm.MemberFlags & 256) != 0 || (mm.IsCase == 0 && mm.IsInclude == 0))
+                    && mm.Name != 0
+                    && methodCount < 128
+                ) {
+                    BcstIfaceMethodPush(ifaceMeths, methodCount, mm.Name, mm.TypeName, mm.TypeSlot);
+                    methodCount = AddU32(methodCount, 1);
+                }
+                curM = mm.NextMember;
+                mGuard = AddU32(mGuard, 1);
+            }
+        }
+    }
+
+    u32 implFirst = dynImpls.LiveCount;
+    var tid = dynTables.Spawn();
+    u32 tableId = tid.Slot;
+    if (dynTables.TryGet(tid, out var dt0)) {
+        dt0.ProtoDeclSlot = protoDecl;
+        dt0.ProtoName = protoSym;
+        dt0.BrandSym = brandSym;
+        dt0.BrandId = brandId;
+        dt0.ImplFirst = implFirst;
+        dt0.ImplCount = 0;
+        dt0.MethodCount = methodCount;
+        dt0.IsBckLink = isBck;
+        dt0.Valid = validFlag;
+    }
+
+    if (protoDecl == u32.MaxValue) {
+        return errs;
+    }
+
+    u32 seenCount = 0;
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.ImplementDecl && d.TargetType != 0) {
+                if (
+                    BcstSymMatches(text, d.ImplInterface, protoSym)
+                    || BcstSymMatches(text, d.Name, protoSym)
+                ) {
+                    u32 regSlot = BcstFindConcreteDynTarget(
+                        decls,
+                        attrs,
+                        text,
+                        d.TargetType,
+                        syntaxKind,
+                    );
+
+                    if (
+                        regSlot != u32.MaxValue
+                        && !BcstDynSeenHasSlot(seenTargets, seenCount, regSlot)
+                    ) {
+                        if (seenCount < 256) {
+                            BcstDynSeenPush(seenTargets, seenCount, regSlot, d.TargetType);
+                            seenCount = AddU32(seenCount, 1);
+                        }
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    if (seenCount == 0) {
+        di = 0;
+        while (di < decls.LiveCount) {
+            if (decls.TryGetAt(di, out var df)) {
+                if (
+                    df.Tag == DeclsTag.FnDecl
+                    && df.ImplInterface != 0
+                    && df.ImplTarget != 0
+                    && BcstSymMatches(text, df.ImplInterface, protoSym)
+                ) {
+                    u32 regSlot2 = BcstFindConcreteDynTarget(
+                        decls,
+                        attrs,
+                        text,
+                        df.ImplTarget,
+                        syntaxKind,
+                    );
+
+                    if (
+                        regSlot2 != u32.MaxValue
+                        && !BcstDynSeenHasSlot(seenTargets, seenCount, regSlot2)
+                    ) {
+                        if (seenCount < 256) {
+                            BcstDynSeenPush(seenTargets, seenCount, regSlot2, df.ImplTarget);
+                            seenCount = AddU32(seenCount, 1);
+                        }
+                    }
+                }
+            }
+            di = AddU32(di, 1);
+        }
+    }
+
+    u32 implCount = 0;
+    u32 ti = 0;
+    while (ti < seenCount) {
+        u32 curRegSlot = u32.MaxValue;
+        TextId curTargetSym = 0;
+        if (seenTargets.TryGetAt(ti, out var stEntry)) {
+            curRegSlot = stEntry.RegSlot;
+            curTargetSym = stEntry.TargetSym;
+        }
+        if (curRegSlot != u32.MaxValue) {
+            u32 tagNum = AddU32(implCount, 1);
+            if (tagNum > 65_535) {
+                validFlag = 0;
+                errs = AddU32(errs, 1);
+                break;
+            }
+            u16 implTag = tagNum.ClampTo<u16>();
+            u32 mi = 0;
+            while (mi < methodCount) {
+                TextId mName = 0;
+                if (ifaceMeths.TryGetAt(mi, out var im)) {
+                    mName = im.MethodName;
+                }
+                u32 targetFnDecl = BcstFindImplMethodDecl(
+                    decls,
+                    text,
+                    protoSym,
+                    curTargetSym,
+                    mName,
+                );
+
+                if (targetFnDecl == u32.MaxValue) {
+                    if (diags.LiveCount < 4_096) {
+                        EmitDiag(
+                            diags,
+                            text,
+                            "DK-E307",
+                            "interface",
+                            ln,
+                            1,
+                            0,
+                            1,
+                            "missing interface method implementation for bounded `Dyn<Proto, @G>` target",
+                            "implement every method declared in the interface for this concrete region",
+                            "add the missing interface method",
+                        );
+                    }
+
+                    errs = AddU32(errs, 1);
+                    validFlag = 0;
+                } else if (dynImpls.LiveCount >= BcstMaxDynImpls) {
+                    if (diags.LiveCount < 4_096) {
+                        EmitDiag(
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            ln,
+                            1,
+                            0,
+                            1,
+                            "BCAST Dyn impl table capacity exceeded (max 2048)",
+                            "reduce concrete Dyn implementations or interface method count",
+                            "",
+                        );
+                    }
+
+                    errs = AddU32(errs, 1);
+                    validFlag = 0;
+                    break;
+                } else {
+                    var iid = dynImpls.Spawn();
+                    if (dynImpls.TryGet(iid, out var imp)) {
+                        imp.TableId = tableId;
+                        imp.ImplTag = implTag;
+                        imp.ImplRegSlot = curRegSlot;
+                        imp.ImplRegName = curTargetSym;
+                        imp.MethodIdx = mi;
+                        imp.MethodName = mName;
+                        imp.TargetDeclSlot = targetFnDecl;
+                        imp.TargetBcastFn = u32.MaxValue;
+                    }
+                }
+                mi = AddU32(mi, 1);
+            }
+            implCount = AddU32(implCount, 1);
+        }
+        ti = AddU32(ti, 1);
+    }
+
+    if (implCount == 0) {
+        if (diags.LiveCount < 4_096) {
+            EmitDiag(
+                diags,
+                text,
+                "DK-E307",
+                "interface",
+                ln,
+                1,
+                0,
+                1,
+                "`Dyn<Proto, @G>` has zero bounded concrete region implementations",
+                "add at least one `implement Proto for ConcreteRegion` declaration",
+                "implement the interface for a concrete static region",
+            );
+        }
+
+        errs = AddU32(errs, 1);
+        validFlag = 0;
+    }
+
+    if (dynTables.TryGetAt(tableId, out var dtFin)) {
+        dtFin.ImplCount = implCount;
+        dtFin.Valid = validFlag;
+    }
+    return errs;
+}
+
 pub u32 BcastBuildDynTables(
     in Decls decls,
     in Params params,
@@ -794,10 +1060,11 @@ pub u32 BcastBuildDynTables(
     BcastDynTables dynTables,
     BcastDynImpls dynImpls,
 ) {
-    u32 touch = AddU32(
-        AddU32(decls.LiveCount, params.LiveCount),
-        AddU32(members.LiveCount, attrs.LiveCount),
-    );
+    using var ifaceMeths = BcstIfaceMethods.Init();
+    using var seenTargets = BcstDynSeenTarget.Init();
+    u32 totalErrs = 0;
+    u32 idx = 0;
+    u32 line = 1;
 
     touch = AddU32(touch, AddU32(typeNodes.LiveCount, reachable.LiveCount));
     touch = AddU32(touch, AddU32(syntaxKind, diags.LiveCount));
