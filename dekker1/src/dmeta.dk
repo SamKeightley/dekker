@@ -3771,35 +3771,74 @@ pub bool DmtaEncodeBinary(
 
     using var astInput = Arena.Scratch(256.KB);
     DmtaPushArenaRange(astInput, sec1, 0, sec1.UsedBytes);
+    DmtaPushArenaRange(astInput, ifaceInput, 0, ifaceInput.UsedBytes);
+    using var astSha32 = Arena.Scratch(4.KB);
+    DmtaSha256Arena(astInput, astInput.UsedBytes, astSha32);
+
+    using var emptyMerkle32 = Arena.Scratch(4.KB);
+    DmtaSha256Str("dekker:merkle:empty:v1", emptyMerkle32);
+
+    using var sec5 = Arena.Scratch(4.KB);
+    if (!DmtaPushArenaRange(sec5, emptyMerkle32, 0, 32)) {
+        return false;
+    }
+    if (!DmtaWriteU32Le(sec5, 0) || !DmtaWriteU32Le(sec5, 0)) {
+        return false;
+    }
+
+    // 7. Assemble 108-byte header + sections 0x01..0x05 + 0xFF trailing SHA-256
+    if (
+        !DmtaPushStrRaw(outBin, "DKMETA01")
+        || !DmtaWriteU32Le(outBin, effFlags)
+        || !DmtaPushArenaRange(outBin, astSha32, 0, 32)
+        || !DmtaPushArenaRange(outBin, ifaceSha32, 0, 32)
+        || !DmtaPushArenaRange(outBin, emptyMerkle32, 0, 32)
+    ) {
+        outBin.Reset();
+        return false;
+    }
+    if (
+        !DmtaWriteSection(outBin, 1, sec1)
+        || !DmtaWriteSection(outBin, 2, sec2)
+        || !DmtaWriteSection(outBin, 3, sec3)
+        || !DmtaWriteSection(outBin, 4, sec4)
+        || !DmtaWriteSection(outBin, 5, sec5)
+    ) {
+        outBin.Reset();
+        return false;
+    }
+
+    using var trailerDigest = Arena.Scratch(4.KB);
+    DmtaSha256Arena(outBin, outBin.UsedBytes, trailerDigest);
+    if (!DmtaWriteSection(outBin, 255, trailerDigest)) {
+        outBin.Reset();
+        return false;
+    }
+    return true;
 }
 
-pub DmtaSummary DmtaDecodeBinary(in Arena binBuf, Text text, Arena bckiOut) {
-    bckiOut.Reset();
-    var emptySym = text.Intern("");
-    if (binBuf.UsedBytes > u32.MaxValue) {
-        return DmtaSummary {
-            Ok = 0,
-            PackageName = emptySym,
-            Version = emptySym,
-            Namespace = emptySym,
-            Flags = 0,
-            ObligationCount = 0,
-            ProofMerkleHex = emptySym,
-            CapabilitiesCsv = emptySym,
-            ErrorCode = 1,
-        };
+// ============================================================================
+// `.bcki` Outline Emission from AST (`DmtaEmitBckiFromAst`) & Dmeta
+// ============================================================================
+void DmtaFormatAstType(
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId nameSym,
+    u32 typeSlot,
+    TextId errSym,
+    str fallbackName,
+    Arena outBuf,
+) {
+    using var tmp = Arena.Scratch(4.KB);
+    DmtaWriteTypeRefFromAst(tmp, typeNodes, text, nameSym, typeSlot, errSym, fallbackName);
+    using var cur = DmtaCursor.Init();
+    var cId = cur.Spawn();
+    if (cur.TryGet(cId, out var c)) {
+        c.Pos = 0;
+        c.Limit = tmp.UsedBytes;
+        c.ErrCode = 0;
     }
-    return DmtaSummary {
-        Ok = 0,
-        PackageName = emptySym,
-        Version = emptySym,
-        Namespace = emptySym,
-        Flags = 0,
-        ObligationCount = 0,
-        ProofMerkleHex = emptySym,
-        CapabilitiesCsv = emptySym,
-        ErrorCode = 1,
-    };
+    DmtaReadTypeRefFmt(tmp, cur, 0, outBuf);
 }
 
 pub void DmtaEmitBckiFromAst(
@@ -3816,9 +3855,40 @@ pub void DmtaEmitBckiFromAst(
     Arena outBuf,
 ) {
     outBuf.Reset();
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ fnEffects.LiveCount ^ text.Count ^ syntaxKind;
-    if (sink == u32.MaxValue && StrLen(text.Get(nsSym)) == 0) {
-        return;
+    using var scratchText = Text.Init(524_288);
+    using var explicitExports = DmtaStrSet.Init();
+    using var allExports = DmtaStrSet.Init();
+    using var modCaps = DmtaStrSet.Init();
+    using var regIdx = DmtaRegIndex.Init();
+    DmtaBuildRegIndex(decls, regIdx);
+
+    bool hasExplicitClause = syntaxKind == 1;
+    bool hasAnyPub = false;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if ((d.DeclFlags & 1) != 0) {
+                hasAnyPub = true;
+            }
+            if (d.Tag == DeclsTag.ModuleHeaderDecl) {
+                hasExplicitClause = true;
+                u32 curM = d.MemberFirst;
+                u32 guard = 0;
+                while (curM != u32.MaxValue && guard < 1024) {
+                    if (!members.TryGetAt(curM, out var em)) {
+                        break;
+                    }
+                    DmtaStrSetAddSorted(explicitExports, scratchText, text.Get(em.Name));
+                    DmtaStrSetAddSorted(allExports, scratchText, text.Get(em.Name));
+                    curM = em.NextMember;
+                    guard = AddU32(guard, 1);
+                }
+                DmtaCollectDeclCaps(decls, attrs, i, modCaps, text, scratchText);
+            } else if (d.Tag == DeclsTag.FnDecl || d.Tag == DeclsTag.PipelineDecl) {
+                DmtaCollectDeclCaps(decls, attrs, i, modCaps, text, scratchText);
+            }
+        }
+        i = AddU32(i, 1);
     }
 }
 
