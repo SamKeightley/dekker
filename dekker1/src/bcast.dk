@@ -2730,6 +2730,386 @@ bool BcstIsRegionDeclName(in Decls decls, in Text text, TextId sym) {
     str want = text.Get(sym);
     u32 i = 0;
     while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && (d.Name == sym || StrEq(text.Get(d.Name), want))) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+u32 BcstFindDynMetaEntry(in BcstDynMethodMeta meta, in Text text, u32 tableId, TextId methodSym) {
+    str want = text.Get(methodSym);
+    u32 i = 0;
+    while (i < meta.LiveCount) {
+        if (meta.TryGetAt(i, out var dm)) {
+            if (
+                dm.TableId == tableId
+                && (dm.MethodName == methodSym || StrEq(text.Get(dm.MethodName), want))
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u16 BcstDynMetaRetByIdx(in BcstDynMethodMeta meta, u32 tableId, u32 methodIdx) {
+    u32 i = 0;
+    while (i < meta.LiveCount) {
+        if (meta.TryGetAt(i, out var dm)) {
+            if (dm.TableId == tableId && dm.MethodIdx == methodIdx) {
+                return dm.RetTypeId;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return BcstTyIdVoid;
+}
+
+u32 BcstResolveDynPackTable(
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in BcstVarScope scope,
+    in BcstState st,
+    in Exprs exprs,
+    in ArgLinks args,
+    u32 argFirst,
+    in Text text,
+) {
+    if (st.TryGetAt(0, out var s0)) {
+        if (s0.ExpectedDynTable < dynTables.LiveCount) {
+            return s0.ExpectedDynTable;
+        }
+    }
+    if (argFirst != u32.MaxValue) {
+        if (args.TryGetAt(argFirst, out var al)) {
+            if (al.ExprSlot != u32.MaxValue) {
+                if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                    if (ae.Tag == ExprsTag.Ident) {
+                        TextId regCand = ae.Sym;
+                        u32 scCur = u32.MaxValue;
+                        if (st.TryGetAt(0, out var stS)) {
+                            scCur = stS.CurScopeHead;
+                        }
+                        u32 scG = 0;
+                        while (scCur != u32.MaxValue && scG < 256) {
+                            if (!scope.TryGetAt(scCur, out var se)) {
+                                break;
+                            }
+                            if (se.VarName == ae.Sym) {
+                                if (se.RegName != 0) {
+                                    regCand = se.RegName;
+                                }
+                                break;
+                            }
+                            scCur = se.PrevIdx;
+                            scG = AddU32(scG, 1);
+                        }
+                        str candStr = text.Get(regCand);
+                        u32 ii = 0;
+                        while (ii < dynImpls.LiveCount) {
+                            if (dynImpls.TryGetAt(ii, out var imp)) {
+                                if (
+                                    imp.ImplRegName == regCand
+                                    || StrEq(text.Get(imp.ImplRegName), candStr)
+                                ) {
+                                    return imp.TableId;
+                                }
+                            }
+                            ii = AddU32(ii, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    u32 ti = 0;
+    while (ti < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            if (dt.Valid == 1) {
+                return ti;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BcstLinkTrapOpKind(str methodStr) {
+    if (StrEq(methodStr, "Spawn")) {
+        return 0;
+    }
+    if (StrEq(methodStr, "TrySpawn")) {
+        return 1;
+    }
+    if (StrEq(methodStr, "Destroy")) {
+        return 2;
+    }
+    if (StrEq(methodStr, "Compact")) {
+        return 3;
+    }
+    if (StrEq(methodStr, "Get")) {
+        return 4;
+    }
+    if (StrEq(methodStr, "Release")) {
+        return 5;
+    }
+    if (
+        StrEq(methodStr, "Init")
+        || StrEq(methodStr, "FlipFrame")
+        || StrEq(methodStr, "Drop")
+        || StrEq(methodStr, "Freeze")
+        || StrEq(methodStr, "Reclaim")
+    ) {
+        return 6;
+    }
+    return u32.MaxValue;
+}
+
+u32 BcstLinkOptGetKind(str methodStr) {
+    if (StrEq(methodStr, "TryGet")) {
+        return 0;
+    }
+    if (StrEq(methodStr, "TryGetAt")) {
+        return 1;
+    }
+    if (StrEq(methodStr, "GetOpt") || StrEq(methodStr, "get")) {
+        return 2;
+    }
+    return u32.MaxValue;
+}
+
+bool BcstIsIoBuiltin(str fnStr) {
+    return StrEq(fnStr, "FsReadFile") || StrEq(fnStr, "FsWriteFile") || StrEq(fnStr, "FsWriteArena") || StrEq(fnStr, "Print") || StrEq(fnStr, "PrintStr") || StrEq(fnStr, "PrintU64") || StrEq(fnStr, "PrintI64") || StrEq(fnStr, "PrintF32") || StrEq(fnStr, "Assert") || StrEq(fnStr, "CliArgCount") || StrEq(fnStr, "CliArgAt");
+}
+
+u16 BcstBuiltinRetTy(str fnStr) {
+    if (StrEq(fnStr, "StrLen") || StrEq(fnStr, "CliArgCount")) {
+        return BcstTyIdU32;
+    }
+    if (StrEq(fnStr, "StrByteAt")) {
+        return BcstTyIdU8;
+    }
+    if (
+        StrEq(fnStr, "StrEq")
+        || StrEq(fnStr, "FsReadFile")
+        || StrEq(fnStr, "FsWriteFile")
+        || StrEq(fnStr, "FsWriteArena")
+    ) {
+        return BcstTyIdBool;
+    }
+    if (StrEq(fnStr, "CliArgAt")) {
+        return BcstTyIdStr;
+    }
+    return BcstTyIdVoid;
+}
+
+u32 BcstEmitBinaryNode(
+    in BcastTypes types,
+    in C23hProvenElide provenElide,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    TokenKind opKind,
+    u32 lhsNode,
+    u32 rhsNode,
+    u32 exprSlot,
+    u32 line,
+) {
+    bool noTrap = BcstIsExprProvenNoTrap(provenElide, st, exprSlot);
+    u16 resTy = BcstNodeTypeId(nodes, lhsNode);
+    bool isFloat = BcstTypeIsFloat(types, resTy);
+    bool isSigned = BcstTypeIsSigned(types, resTy);
+    if (resTy == BcstTyIdVoid) {
+        resTy = BcstTyIdU32;
+    }
+    u8 op = BcastOpAdd;
+    u32 subOp = 0;
+
+    if (opKind == TokenKind.Plus || opKind == TokenKind.PlusEq) {
+        op = BcastOpAdd;
+        if (isFloat) {
+            subOp = 3;
+        }
+    } else if (opKind == TokenKind.WrapAdd) {
+        op = BcastOpAdd;
+        subOp = 1;
+    } else if (opKind == TokenKind.SatAdd) {
+        op = BcastOpAdd;
+        subOp = 2;
+    } else if (opKind == TokenKind.Minus || opKind == TokenKind.MinusEq) {
+        op = BcastOpSub;
+        if (isFloat) {
+            subOp = 3;
+        }
+    } else if (opKind == TokenKind.WrapSub) {
+        op = BcastOpSub;
+        subOp = 1;
+    } else if (opKind == TokenKind.SatSub) {
+        op = BcastOpSub;
+        subOp = 2;
+    } else if (opKind == TokenKind.Star || opKind == TokenKind.StarEq) {
+        op = BcastOpMul;
+        if (isFloat) {
+            subOp = 3;
+        }
+    } else if (opKind == TokenKind.WrapMul) {
+        op = BcastOpMul;
+        subOp = 1;
+    } else if (opKind == TokenKind.SatMul) {
+        op = BcastOpMul;
+        subOp = 2;
+    } else if (opKind == TokenKind.Slash || opKind == TokenKind.SlashEq) {
+        op = BcastOpDiv;
+        if (isFloat) {
+            subOp = 4;
+        } else if (!isSigned) {
+            subOp = 1;
+        }
+    } else if (opKind == TokenKind.Percent || opKind == TokenKind.PercentEq) {
+        op = BcastOpDiv;
+        if (isSigned) {
+            subOp = 2;
+        } else {
+            subOp = 3;
+        }
+    } else if (opKind == TokenKind.Amp || opKind == TokenKind.AmpEq) {
+        op = BcastOpBitLogic;
+        subOp = 0;
+    } else if (opKind == TokenKind.Pipe || opKind == TokenKind.PipeEq) {
+        op = BcastOpBitLogic;
+        subOp = 1;
+    } else if (opKind == TokenKind.Caret || opKind == TokenKind.CaretEq) {
+        op = BcastOpBitLogic;
+        subOp = 2;
+    } else if (opKind == TokenKind.Shl) {
+        op = BcastOpBitLogic;
+        subOp = 3;
+    } else if (opKind == TokenKind.Shr) {
+        op = BcastOpBitLogic;
+        if (isSigned) {
+            subOp = 5;
+        } else {
+            subOp = 4;
+        }
+    } else if (opKind == TokenKind.AndAnd) {
+        op = BcastOpBitLogic;
+        subOp = 0;
+        resTy = BcstTyIdBool;
+    } else if (opKind == TokenKind.OrOr) {
+        op = BcastOpBitLogic;
+        subOp = 1;
+        resTy = BcstTyIdBool;
+    } else if (opKind == TokenKind.EqEq) {
+        op = BcastOpCmp;
+        resTy = BcstTyIdBool;
+        if (isFloat) {
+            subOp = 6;
+        }
+    } else if (opKind == TokenKind.NotEq) {
+        op = BcastOpCmp;
+        resTy = BcstTyIdBool;
+        if (isFloat) {
+            subOp = 7;
+        } else {
+            subOp = 1;
+        }
+    } else if (opKind == TokenKind.LAngle) {
+        op = BcastOpCmp;
+        resTy = BcstTyIdBool;
+        if (isFloat) {
+            subOp = 8;
+        } else if (isSigned) {
+            subOp = 2;
+        } else {
+            subOp = 4;
+        }
+    } else if (opKind == TokenKind.Le) {
+        op = BcastOpCmp;
+        resTy = BcstTyIdBool;
+        if (isFloat) {
+            subOp = 9;
+        } else if (isSigned) {
+            subOp = 3;
+        } else {
+            subOp = 5;
+        }
+    } else if (opKind == TokenKind.RAngle) {
+        op = BcastOpCmp;
+        resTy = BcstTyIdBool;
+        if (isFloat) {
+            subOp = 14;
+        } else if (isSigned) {
+            subOp = 10;
+        } else {
+            subOp = 12;
+        }
+    } else if (opKind == TokenKind.Ge) {
+        op = BcastOpCmp;
+        resTy = BcstTyIdBool;
+        if (isFloat) {
+            subOp = 15;
+        } else if (isSigned) {
+            subOp = 11;
+        } else {
+            subOp = 13;
+        }
+    } else {
+        op = BcastOpOp;
+        subOp = 7;
+    }
+
+    return BcstPushNodeChecked(
+        nodes,
+        st,
+        text,
+        diags,
+        op,
+        BcastPackFlags(BcastStratumS0, 0, true, false, false, noTrap),
+        resTy,
+        lhsNode,
+        rhsNode,
+        subOp,
+        line,
+    );
+}
+
+void BcstExprStackPush(BcstExprStack stk, u32 sp, u32 exprSlot, u32 depth) {
+    if (sp >= BcstMaxExprStack) {
+        return;
+    }
+    if (sp < stk.LiveCount) {
+        if (stk.TryGetAt(sp, out var fr)) {
+            fr.ExprSlot = exprSlot;
+            fr.Phase = 0;
+            fr.ValA = u32.MaxValue;
+            fr.ValB = u32.MaxValue;
+            fr.ValC = u32.MaxValue;
+            fr.ArgCur = u32.MaxValue;
+            fr.ArgHead = u32.MaxValue;
+            fr.ArgTail = u32.MaxValue;
+            fr.ArgCount = 0;
+            fr.Depth = depth;
+            fr.AuxA = 0;
+            fr.AuxB = u32.MaxValue;
+            fr.AuxSym = 0;
+        }
+    } else {
+        var sid = stk.Spawn();
+        if (stk.TryGet(sid, out var nfr)) {
+            nfr.ExprSlot = exprSlot;
+            nfr.Phase = 0;
+            nfr.ValA = u32.MaxValue;
+            nfr.ValB = u32.MaxValue;
+            nfr.ValC = u32.MaxValue;
+            nfr.ArgCur = u32.MaxValue;
+            nfr.ArgHead = u32.MaxValue;
+            nfr.ArgTail = u32.MaxValue;
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
