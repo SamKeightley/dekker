@@ -17857,3 +17857,383 @@ void C23fEmitCallExpr(
                 hoisted,
                 tenv,
                 st,
+                ce.BaseExpr,
+                text,
+            );
+
+            if (baseInf.DkType != 0 && StrEq(text.Get(baseInf.DkType), "str")) {
+                C23hPushStr(outBuf, "(DkRoSpan_u8){ .ptr = (const uint8_t *)(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), .len = dk_str_len(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ") }");
+                return;
+            }
+        }
+
+        // Qualified user function call `Ns.Mod.Fn(...)`
+        using var qPref = Arena.Scratch(256);
+        if (C23fFlattenFieldChain(exprs, text, ce.BaseExpr, qPref)) {
+            if (C23fIsNsSuffixMatch(text, C23fStNsSym(st), qPref.AsStr())) {
+                u32 qFn = C23fFindFnDeclSlot(decls, text, method);
+                if (qFn != u32.MaxValue) {
+                    C23fEmitResolvedFnCall(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        qFn,
+                        calleeSlot,
+                        argFirst,
+                        text,
+                        outBuf,
+                    );
+
+                    return;
+                }
+            }
+        }
+
+        if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str bName = text.Get(be.Sym);
+                if (StrEq(bName, "SliceRange") && StrEq(method, "New") && argCount == 2) {
+                    C23hPushStr(outBuf, "dk_slice_range_new((uint32_t)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        GetArgExprAt(args, argFirst, 0),
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushStr(outBuf, "), (uint32_t)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        GetArgExprAt(args, argFirst, 1),
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushStr(outBuf, "))");
+                    return;
+                }
+                if (StrEq(bName, "ChunkRange") && StrEq(method, "Empty") && argCount == 0) {
+                    C23hPushStr(
+                        outBuf,
+                        "(DkChunkRange){ .head = DK_ID_NONE, .tail = DK_ID_NONE, .len = 0u }",
+                    );
+
+                    return;
+                }
+
+                // Wire struct Encode / TryDecode (aligned with W1 `dk_wire_*_<S>` helpers)
+                TextId cleanWire = C23fStripName(text, C23fStNsSym(st), bName);
+                u32 wSlot = C23fFindWireStructSlot(decls, text, text.Get(cleanWire));
+                if (wSlot != u32.MaxValue) {
+                    str wName = text.Get(cleanWire);
+                    if (StrEq(method, "Encode") && argCount == 2) {
+                        u32 bufArg = GetArgExprAt(args, argFirst, 0);
+                        u32 valArg = GetArgExprAt(args, argFirst, 1);
+                        var bufInf = C23fInferExprInfo(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            bufArg,
+                            text,
+                        );
+
+                        if (bufInf.Kind == 3) {
+                            C23hPushStr(outBuf, "dk_wire_encode_span_");
+                            C23hPushStr(outBuf, wName);
+                            C23hPushByte(outBuf, 40);
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                bufArg,
+                                text,
+                                outBuf,
+                            );
+                        } else {
+                            C23hPushStr(outBuf, "dk_wire_encode_");
+                            C23hPushStr(outBuf, wName);
+                            C23hPushByte(outBuf, 40);
+                            if (exprs.TryGetAt(bufArg, out var bae)) {
+                                if (bae.Tag == ExprsTag.Ident) {
+                                    u32 bs = C23fFindActiveVar(vars, bae.Sym);
+                                    if (bs != u32.MaxValue) {
+                                        C23fEmitVarPtr(vars, text, bs, outBuf);
+                                    }
+                                }
+                            }
+                        }
+                        C23hPushStr(outBuf, ", ");
+                        C23fEmitExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            reachCols,
+                            monoSpecs,
+                            provenElide,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            valArg,
+                            text,
+                            outBuf,
+                        );
+
+                        C23hPushByte(outBuf, 41);
+                        return;
+                    }
+                    if (StrEq(method, "TryDecode") && (argCount == 2 || argCount == 3)) {
+                        u32 bufArg = GetArgExprAt(args, argFirst, 0);
+                        u32 offArg = u32.MaxValue;
+                        u32 outArg = GetArgExprAt(args, argFirst, 1);
+                        if (argCount == 3) {
+                            offArg = GetArgExprAt(args, argFirst, 1);
+                            outArg = GetArgExprAt(args, argFirst, 2);
+                        }
+                        var bufInf2 = C23fInferExprInfo(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            bufArg,
+                            text,
+                        );
+
+                        if (bufInf2.Kind == 3 || bufInf2.Kind == 4) {
+                            C23hPushStr(outBuf, "dk_wire_try_decode_span_");
+                            C23hPushStr(outBuf, wName);
+                            C23hPushByte(outBuf, 40);
+                            if (bufInf2.Kind == 3) {
+                                C23hPushStr(outBuf, "dk_span_as_ro_u8(");
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    bufArg,
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushByte(outBuf, 41);
+                            } else {
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    bufArg,
+                                    text,
+                                    outBuf,
+                                );
+                            }
+                        } else {
+                            C23hPushStr(outBuf, "dk_wire_try_decode_");
+                            C23hPushStr(outBuf, wName);
+                            C23hPushByte(outBuf, 40);
+                            if (exprs.TryGetAt(bufArg, out var bae2)) {
+                                if (bae2.Tag == ExprsTag.Ident) {
+                                    u32 bs2 = C23fFindActiveVar(vars, bae2.Sym);
+                                    if (bs2 != u32.MaxValue) {
+                                        C23fEmitVarPtr(vars, text, bs2, outBuf);
+                                    }
+                                }
+                            }
+                        }
+                        C23hPushStr(outBuf, ", ");
+                        if (offArg != u32.MaxValue) {
+                            C23hPushStr(outBuf, "(uint32_t)(");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                offArg,
+                                text,
+                                outBuf,
+                            );
+
+                            C23hPushByte(outBuf, 41);
+                        } else {
+                            C23hPushStr(outBuf, "0u");
+                        }
+                        C23hPushStr(outBuf, ", &");
+                        if (exprs.TryGetAt(outArg, out var ove)) {
+                            if (ove.Tag == ExprsTag.OutVar || ove.Tag == ExprsTag.Ident) {
+                                C23hPushStr(outBuf, text.Get(ove.Sym));
+                            }
