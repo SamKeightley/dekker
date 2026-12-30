@@ -1,0 +1,98 @@
+//! Stage 1 BCAST RVSDG -> Flat SoA SSA LIR Lowerer (Wave 0 Stub).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Lir;
+
+using Dekker1.Ast;
+using Dekker1.Bcast;
+using Dekker1.BcastIr;
+using Dekker1.C23Helpers;
+using Dekker1.Diag;
+using Dekker1.DirEffects;
+using Dekker1.LirIr;
+using Dekker1.Token;
+
+pub LirSummary LirLowerFromBcast(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in BcastNodes nodes,
+    in BcastFns bFns,
+    in BcastRegions bRegions,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    in BcastArgs bArgs,
+    in BcastCols bCols,
+    in BcastDynTables bDynTables,
+    in BcastDynImpls bDynImpls,
+    in BcastDynCalls bDynCalls,
+    Text text,
+    Diagnostics diags,
+    LirFns lFns,
+    LirBlocks lBlocks,
+    LirInsts lInsts,
+    LirOps lOps,
+    LirPhis lPhis,
+    LirPhiArgs lPhiArgs,
+    LirVRegs lVRegs,
+    LirCols lCols,
+    LirDynTables lDynTables,
+    LirDynImpls lDynImpls,
+    LirPreds lPreds,
+    LirSuccs lSuccs,
+    LirConsts lConsts,
+) {
+    u32 t1 = AddU32(
+        AddU32(decls.LiveCount, params.LiveCount),
+        AddU32(members.LiveCount, nodes.LiveCount),
+    );
+
+    u32 t2 = AddU32(
+        AddU32(bFns.LiveCount, bRegions.LiveCount),
+        AddU32(bTypes.LiveCount, bConsts.LiveCount),
+    );
+
+    u32 t3 = AddU32(
+        AddU32(bArgs.LiveCount, bCols.LiveCount),
+        AddU32(bDynTables.LiveCount, bDynImpls.LiveCount),
+    );
+
+    u32 t4 = AddU32(
+        AddU32(bDynCalls.LiveCount, diags.LiveCount),
+        AddU32(lFns.LiveCount, lBlocks.LiveCount),
+    );
+
+    u32 t5 = AddU32(
+        AddU32(lInsts.LiveCount, lOps.LiveCount),
+        AddU32(lPhis.LiveCount, lPhiArgs.LiveCount),
+    );
+
+    u32 t6 = AddU32(
+        AddU32(lVRegs.LiveCount, lCols.LiveCount),
+        AddU32(lDynTables.LiveCount, lDynImpls.LiveCount),
+    );
+
+    u32 t7 = AddU32(AddU32(lPreds.LiveCount, lSuccs.LiveCount), lConsts.LiveCount);
+    bool isOk = AddU32(AddU32(t1, t2), AddU32(t3, t4)) >= 0 && AddU32(AddU32(t5, t6), t7) >= 0 && StrLen(text.Get(0)) == 0;
+    return LirSummary {
+        Ok = isOk,
+        FnCount = lFns.LiveCount,
+        BlockCount = lBlocks.LiveCount,
+        InstCount = lInsts.LiveCount,
+        PhiCount = lPhis.LiveCount,
+        VRegCount = lVRegs.LiveCount,
+        LiveColCount = lCols.LiveCount,
+        StrippedFnCount = 0,
+        StrippedColCount = 0,
+        DynTableCount = lDynTables.LiveCount,
+        ElidedTrapCount = 0,
+        StreamStoreCount = 0,
+        ErrorCount = 0,
+    };
+}
