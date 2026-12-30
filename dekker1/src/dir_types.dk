@@ -3810,6 +3810,386 @@ DtypEvalRes DtypEvalConstExpr(
             return DtypEvalNone();
         }
         default: {
+            return DtypEvalNone();
+        }
+    }
+}
+
+DtypEvalRes DtypEvalModuleConstByIdx(
+    u32 cIdx,
+    in Decls decls,
+    in Exprs exprs,
+    DtypConsts consts,
+    in DtypLocals locals,
+    in DtypLocalVals lvals,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    bool reportErr,
+    u32 depth,
+) {
+    if (depth >= 48) {
+        return DtypEvalNone();
+    }
+    u32 curState = 0;
+    u32 dSlot = u32.MaxValue;
+    TextId cName = 0;
+    u32 valK = 0;
+    i64 iVal = 0;
+    u32 bVal = 0;
+    if (consts.TryGetAt(cIdx, out var c)) {
+        curState = c.EvalState;
+        dSlot = c.DeclSlot;
+        cName = c.Name;
+        valK = c.ValKind;
+        iVal = c.IntVal;
+        bVal = c.BoolVal;
+    } else {
+        return DtypEvalNone();
+    }
+    if (curState == 2) {
+        return DtypEvalRes { ValKind = valK, IntVal = iVal, BoolVal = bVal };
+    }
+    if (curState == 3) {
+        return DtypEvalNone();
+    }
+    u32 initExpr = u32.MaxValue;
+    u32 cLine = 1;
+    if (dSlot != u32.MaxValue) {
+        if (decls.TryGetAt(dSlot, out var cd)) {
+            initExpr = cd.BodyFirst;
+            cLine = cd.Line;
+        }
+    }
+    if (curState == 1) {
+        if (consts.TryGetAt(cIdx, out var cCyc)) {
+            cCyc.EvalState = 3;
+        }
+        if (reportErr) {
+            DtypEmitErrSym(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                cLine,
+                "cyclic `const` definition involving `",
+                cName,
+                "`",
+                "break the circular dependency between `const` declarations",
+                "remove the cyclic reference from the `const` initializer",
+            );
+        }
+
+        return DtypEvalNone();
+    }
+    if (consts.TryGetAt(cIdx, out var cMark)) {
+        cMark.EvalState = 1;
+    }
+    u32 errsBefore = 0;
+    if (st.TryGetAt(0, out var stB)) {
+        errsBefore = stB.ErrorCount;
+    }
+    var res = DtypEvalConstExpr(
+        initExpr,
+        decls,
+        exprs,
+        consts,
+        locals,
+        lvals,
+        text,
+        st,
+        diags,
+        reportErr,
+        AddU32(depth, 1),
+    );
+
+    u32 errsAfter = 0;
+    if (st.TryGetAt(0, out var stA)) {
+        errsAfter = stA.ErrorCount;
+    }
+    if (consts.TryGetAt(cIdx, out var cDone)) {
+        if (res.ValKind != 0) {
+            cDone.EvalState = 2;
+            cDone.ValKind = res.ValKind;
+            cDone.IntVal = res.IntVal;
+            cDone.BoolVal = res.BoolVal;
+        } else {
+            cDone.EvalState = 3;
+            if (reportErr && errsAfter == errsBefore) {
+                DtypEmitErrSym(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    cLine,
+                    "initializer of `const ",
+                    cName,
+                    "` is not a compile-time constant expression",
+                    "use only literals, other `const` values, and pure constant operators",
+                    "replace the initializer with a compile-time constant expression",
+                );
+            }
+        }
+    }
+
+    return res;
+}
+
+void DtypEvalAllModuleConsts(
+    in Decls decls,
+    in Exprs exprs,
+    DtypConsts consts,
+    in DtypLocals locals,
+    in DtypLocalVals lvals,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount && consts.LiveCount < 1020) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ConstDecl) {
+                var cid = consts.Spawn();
+                if (consts.TryGet(cid, out var c)) {
+                    c.Name = d.Name;
+                    c.DeclSlot = i;
+                    c.EvalState = 0;
+                    c.ValKind = 0;
+                    c.IntVal = 0;
+                    c.BoolVal = 0;
+                    c.TypeSlot = d.RetTypeSlot;
+                    c.TypeName = d.RetType;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 j = 0;
+    while (j < consts.LiveCount) {
+        DtypEvalModuleConstByIdx(j, decls, exprs, consts, locals, lvals, text, st, diags, true, 0);
+        j = AddU32(j, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Lexical Scope Management & Type Compatibility Engine
+// ---------------------------------------------------------------------------
+void DtypClearLocals(DtypState st, DtypLocals locals, DtypLocalVals lvals) {
+    u32 locLen = 0;
+    u32 lvalLen = 0;
+    if (st.TryGetAt(0, out var curSt)) {
+        locLen = curSt.LocLen;
+        lvalLen = curSt.LvalLen;
+        curSt.LocLen = 0;
+        curSt.LvalLen = 0;
+    }
+    u32 i = 0;
+    while (i < locLen && i < locals.LiveCount) {
+        if (locals.TryGetAt(i, out var loc)) {
+            loc.Depth = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    u32 j = 0;
+    while (j < lvalLen && j < lvals.LiveCount) {
+        if (lvals.TryGetAt(j, out var lv)) {
+            lv.Depth = 0;
+        }
+        j = AddU32(j, 1);
+    }
+}
+
+u32 DtypCurDepth(in DtypState st) {
+    if (st.TryGetAt(0, out var cur)) {
+        return cur.ScopeDepth;
+    }
+    return 1;
+}
+
+void DtypPushScope(DtypState st) {
+    if (st.TryGetAt(0, out var cur)) {
+        cur.ScopeDepth = AddU32(cur.ScopeDepth, 1);
+    }
+}
+
+void DtypPopScope(DtypState st, DtypLocals locals, DtypLocalVals lvals) {
+    u32 d = DtypCurDepth(st);
+    u32 locLen = 0;
+    u32 lvalLen = 0;
+    if (st.TryGetAt(0, out var curSt)) {
+        locLen = curSt.LocLen;
+        lvalLen = curSt.LvalLen;
+    }
+    while (locLen > 0) {
+        u32 idx = SubU32(locLen, 1);
+        if (locals.TryGetAt(idx, out var loc)) {
+            if (loc.Depth >= d) {
+                loc.Depth = 0;
+                locLen = idx;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    while (lvalLen > 0) {
+        u32 idx = SubU32(lvalLen, 1);
+        if (lvals.TryGetAt(idx, out var lv)) {
+            if (lv.Depth >= d) {
+                lv.Depth = 0;
+                lvalLen = idx;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if (st.TryGetAt(0, out var cur)) {
+        cur.LocLen = locLen;
+        cur.LvalLen = lvalLen;
+        if (cur.ScopeDepth > 1) {
+            cur.ScopeDepth = SubU32(cur.ScopeDepth, 1);
+        }
+    }
+}
+
+void DtypBindLocal(DtypLocals locals, DtypState st, TextId nameSym, DtypTy ty, u32 extraFlags) {
+    if (nameSym == 0) {
+        return;
+    }
+    u32 idx = 0;
+    u32 depthVal = 1;
+    if (st.TryGetAt(0, out var curSt)) {
+        idx = curSt.LocLen;
+        depthVal = curSt.ScopeDepth;
+    }
+    if (idx >= 8188) {
+        return;
+    }
+    u32 packedFlags = (extraFlags & 7) | (ty.InnerKind << 8);
+    if (idx < locals.LiveCount) {
+        if (locals.TryGetAt(idx, out var loc)) {
+            loc.Name = nameSym;
+            loc.Kind = ty.Kind;
+            loc.Bits = ty.Bits;
+            loc.Signed = ty.Signed;
+            loc.TypeName = ty.Name;
+            loc.ErrName = ty.ErrName;
+            loc.TypeSlot = ty.TypeSlot;
+            loc.UnitDimSlot = ty.UnitDimSlot;
+            loc.Flags = packedFlags;
+            loc.Depth = depthVal;
+        }
+    } else if (locals.LiveCount < 8188) {
+        var lid = locals.Spawn();
+        if (locals.TryGet(lid, out var loc)) {
+            loc.Name = nameSym;
+            loc.Kind = ty.Kind;
+            loc.Bits = ty.Bits;
+            loc.Signed = ty.Signed;
+            loc.TypeName = ty.Name;
+            loc.ErrName = ty.ErrName;
+            loc.TypeSlot = ty.TypeSlot;
+            loc.UnitDimSlot = ty.UnitDimSlot;
+            loc.Flags = packedFlags;
+            loc.Depth = depthVal;
+        }
+    }
+    if (st.TryGetAt(0, out var upSt)) {
+        upSt.LocLen = AddU32(idx, 1);
+    }
+}
+
+void DtypBindLocalVal(DtypLocalVals lvals, DtypState st, TextId nameSym, DtypEvalRes ev) {
+    if (nameSym == 0 || ev.ValKind == 0) {
+        return;
+    }
+    u32 idx = 0;
+    u32 depthVal = 1;
+    if (st.TryGetAt(0, out var curSt)) {
+        idx = curSt.LvalLen;
+        depthVal = curSt.ScopeDepth;
+    }
+    if (idx >= 1020) {
+        return;
+    }
+    if (idx < lvals.LiveCount) {
+        if (lvals.TryGetAt(idx, out var lv)) {
+            lv.Name = nameSym;
+            lv.Depth = depthVal;
+            lv.ValKind = ev.ValKind;
+            lv.IntVal = ev.IntVal;
+            lv.BoolVal = ev.BoolVal;
+        }
+    } else if (lvals.LiveCount < 1020) {
+        var vid = lvals.Spawn();
+        if (lvals.TryGet(vid, out var lv)) {
+            lv.Name = nameSym;
+            lv.Depth = depthVal;
+            lv.ValKind = ev.ValKind;
+            lv.IntVal = ev.IntVal;
+            lv.BoolVal = ev.BoolVal;
+        }
+    }
+    if (st.TryGetAt(0, out var upSt)) {
+        upSt.LvalLen = AddU32(idx, 1);
+    }
+}
+
+DtypTy DtypLocalToTy(in DtypLocals locals, u32 idx) {
+    if (locals.TryGetAt(idx, out var loc)) {
+        return DtypTy {
+            Kind = loc.Kind,
+            Bits = loc.Bits,
+            Signed = loc.Signed,
+            Name = loc.TypeName,
+            ErrName = loc.ErrName,
+            TypeSlot = loc.TypeSlot,
+            UnitDimSlot = loc.UnitDimSlot,
+            InnerKind = (loc.Flags >> 8) & 255,
+            Flags = loc.Flags & 7,
+        };
+    }
+    return DtypUnknownTy();
+}
+
+bool DtypIsIntLike(u32 k) {
+    return k == 3 || k == 19;
+}
+
+bool DtypIsFloatLike(u32 k) {
+    return k == 4 || k == 20;
+}
+
+bool DtypIsPrintableTy(DtypTy ty) {
+    if (ty.Kind == 0 || ty.Kind == 2 || ty.Kind == 3 || ty.Kind == 4 || ty.Kind == 5) {
+        return true;
+    }
+    if (ty.Kind == 9 || ty.Kind == 19 || ty.Kind == 20 || ty.Kind == 22 || ty.Kind == 23) {
+        return true;
+    }
+    return false;
+}
+
+DtypTy DtypUnwrapOptionalTy(
+    DtypTy optTy,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 line,
+) {
+    if (optTy.Kind != 16) {
+        return DtypUnknownTy();
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
