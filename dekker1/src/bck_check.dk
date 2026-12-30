@@ -8000,6 +8000,386 @@ bool BchkCheckStmt(
             }
 
             return false;
+        }
+        case StmtsTag.ExprStmt: {
+            BchkVal ev = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.ExprSlot,
+                0,
+                AddU32(depth, 1),
+            );
+
+            // Unused fallible `T ! E` result (`DK-E335` / `E_UNUSED_RESULT`)
+            if (BchkTyKind(tyPool, ev.TyIdx) == 20) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E335",
+                    "E_UNUSED_RESULT",
+                    line,
+                    "unused fallible `T ! E` result must be handled or propagated with `?`",
+                    "handle or propagate (`?`, `?>`, `match`) every `T ! E` fallible result",
+                    "append `?` or bind and handle the result",
+                );
+            }
+
+            return false;
+        }
+        case StmtsTag.ReturnStmt: {
+            u32 retOk = 0;
+            u32 retErr = 0;
+            if (ctx.TryGetAt(0, out var cr)) {
+                retOk = cr.CurRetOkTy;
+                retErr = cr.CurRetErrTy;
+            }
+            if (s.ValueExpr != u32.MaxValue) {
+                BchkVal rv = BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    s.ValueExpr,
+                    retOk,
+                    AddU32(depth, 1),
+                );
+
+                BchkConsumeExprIfAffine(exprs, ctx, locals, text, s.ValueExpr, false);
+
+                // 1. Slice-origin escape (`DK-E311` / `E_REF_ESCAPE`)
+                if (
+                    rv.OriginKind == 2
+                    && (BchkTypeCarriesSlice(tyPool, schemas, sfields, text, retOk, 0) || BchkTypeCarriesSlice(tyPool, schemas, sfields, text, rv.TyIdx, 0))
+                ) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E311",
+                        "E_REF_ESCAPE",
+                        line,
+                        "cannot return `Slice` referencing local storage from function",
+                        "keep `Slice[T]` borrows strictly within the lexical scope of their backing owner",
+                        "return an owned value or slice derived from a parameter",
+                    );
+
+                    return true;
+                }
+
+                // 2. Local pool brand escape (`DK-E330` / `E_BRAND`)
+                u32 locStart = 0;
+                if (ctx.TryGetAt(0, out var cb)) {
+                    locStart = cb.LocalStart;
+                }
+                u32 li = locStart;
+                while (li < locals.LiveCount) {
+                    if (locals.TryGetAt(li, out var loc)) {
+                        if (
+                            loc.Active == 1
+                            && loc.LocalBrand != 0
+                            && StrLen(text.Get(loc.LocalBrand)) > 0
+                        ) {
+                            if (BchkTypeMentionsBrand(
+                                tyPool,
+                                text,
+                                rv.TyIdx,
+                                text.Get(loc.LocalBrand),
+                                0,
+                            )) {
+                                BchkEmitDiag(
+                                    ctx,
+                                    diags,
+                                    text,
+                                    "DK-E330",
+                                    "E_BRAND",
+                                    line,
+                                    "branded `Link` from local `topology` pool cannot escape function",
+                                    "do not return links branded by a local pool",
+                                    "pass the `topology` pool in by `mut` parameter",
+                                );
+
+                                return true;
+                            }
+                        }
+                    }
+                    li = AddU32(li, 1);
+                }
+
+                // 3. Unwrap `T ! E` if returning Result directly from `-> T ! E`
+                BchkVal checkVal = rv;
+                if (retErr != 0 && BchkTyKind(tyPool, rv.TyIdx) == 20) {
+                    checkVal.TyIdx = BchkTyInner(tyPool, rv.TyIdx);
+                }
+                BchkVerifyAssignable(
+                    units,
+                    tyPool,
+                    schemas,
+                    sfields,
+                    ctx,
+                    text,
+                    diags,
+                    retOk,
+                    checkVal,
+                    line,
+                    0,
+                );
+            }
+
+            return true;
+        }
+        case StmtsTag.FailStmt: {
+            u32 retErr = 0;
+            if (ctx.TryGetAt(0, out var cf)) {
+                retErr = cf.CurRetErrTy;
+            }
+            if (s.ValueExpr != u32.MaxValue) {
+                BchkVal fv = BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    s.ValueExpr,
+                    retErr,
+                    AddU32(depth, 1),
+                );
+
+                if (
+                    fv.OriginKind == 2
+                    && BchkTypeCarriesSlice(tyPool, schemas, sfields, text, fv.TyIdx, 0)
+                ) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E311",
+                        "E_REF_ESCAPE",
+                        line,
+                        "cannot return local-backed `Slice` in `fail` error payload",
+                        "keep `Slice[T]` borrows within their backing owner's scope",
+                        "use owned data in error payload",
+                    );
+                }
+            }
+
+            return true;
+        }
+        case StmtsTag.WhenStmt: {
+            u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, 0);
+            BchkVal cv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.CondExpr,
+                boolTy,
+                AddU32(depth, 1),
+            );
+
+            if (cv.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E920",
+                    "E_SECRET_BRANCH",
+                    line,
+                    "cannot branch in `when` on `secret` condition",
+                    "never branch on `secret` data; use constant-time selection or `secret_eq`",
+                    "replace branch on `secret` data with constant-time selection",
+                );
+            }
+
+            u32 snapStart = BchkSnapMoves(ctx, locals, moveSnap);
+            u32 snapEnd = moveSnap.LiveCount;
+            u32 newDepth = 1;
+            if (ctx.TryGetAt(0, out var cd)) {
+                cd.ScopeDepth = AddU32(cd.ScopeDepth, 1);
+                newDepth = cd.ScopeDepth;
+            }
+            bool thenDiv = BchkCheckStmtList(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.ThenFirst,
+                AddU32(depth, 1),
+            );
+
+            BchkPopLocalsAtDepth(ctx, locals, newDepth);
+            if (ctx.TryGetAt(0, out var cd2)) {
+                cd2.ScopeDepth = SubU32(cd2.ScopeDepth, 1);
+            }
+            if (!thenDiv) {
+                BchkMergeBranchMoves(moveSnap, snapStart, snapEnd, locals);
+            }
+            BchkApplyMergedMoves(moveSnap, snapStart, snapEnd, locals);
+            return false;
+        }
+        case StmtsTag.IfStmt: {
+            u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, 0);
+            BchkVal cv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.CondExpr,
+                boolTy,
+                AddU32(depth, 1),
+            );
+
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
