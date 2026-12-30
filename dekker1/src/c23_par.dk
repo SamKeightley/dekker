@@ -3167,6 +3167,56 @@ void C23pEmitQueryAggStep(
     in Decls decls,
     in ArgLinks args,
     in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23pCursors aggCursors,
+    str aggOpStr,
+    u32 aggBody,
+    u32 accKind,
+    u32 innerIndent,
+    in Text text,
+    Arena outBuf,
+) {
+    if (StrEq(aggOpStr, "count")) {
+        C23hEmitIndent(outBuf, innerIndent);
+        C23hEmitLn(outBuf, "dk_q_cnt += 1u;");
+        return;
+    }
+    if (StrEq(aggOpStr, "any")) {
+        C23hEmitIndent(outBuf, innerIndent);
+        C23hPushStr(outBuf, "if (");
+        C23pEmitExpr(decls, args, exprs, typeNodes, aggCursors, aggBody, text, outBuf, 0);
+        C23hEmitLn(outBuf, ") { dk_q_any = true; break; }");
+        return;
+    }
+    str cTy = C23pScalarKindCType(accKind);
+    C23hEmitIndent(outBuf, innerIndent);
+    C23hPushStr(outBuf, "const ");
+    C23hPushStr(outBuf, cTy);
+    C23hPushStr(outBuf, " dk_qv = (");
+    C23hPushStr(outBuf, cTy);
+    C23hPushStr(outBuf, ")(");
+    C23pEmitExpr(decls, args, exprs, typeNodes, aggCursors, aggBody, text, outBuf, 0);
+    C23hEmitLn(outBuf, ");");
+    C23hEmitIndent(outBuf, innerIndent);
+    if (StrEq(aggOpStr, "max")) {
+        C23hEmitLn(
+            outBuf,
+            "if (!dk_q_found || dk_qv > dk_q_acc) { dk_q_acc = dk_qv; dk_q_found = true; }",
+        );
+    } else if (StrEq(aggOpStr, "min")) {
+        C23hEmitLn(
+            outBuf,
+            "if (!dk_q_found || dk_qv < dk_q_acc) { dk_q_acc = dk_qv; dk_q_found = true; }",
+        );
+    } else {
+        C23hPushStr(
+            outBuf,
+            "if (!dk_q_found) { dk_q_acc = dk_qv; dk_q_found = true; } else { dk_q_acc = (",
+        );
+
+        C23hPushStr(outBuf, cTy);
+        C23hEmitLn(outBuf, ")DK_REDUCE_MERGE_ADD(dk_q_acc, dk_qv); }");
+    }
 }
 
 pub void C23pEmitQueryExpr(
@@ -3183,8 +3233,7 @@ pub void C23pEmitQueryExpr(
     in Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ members.LiveCount ^ args.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ exprSlot ^ indent ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue && StrLen(text.Get(dstVar)) == 0) {
+    if (exprSlot == u32.MaxValue) {
         return;
     }
 }
