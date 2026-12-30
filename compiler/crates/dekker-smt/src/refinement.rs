@@ -1635,6 +1635,235 @@ fn expr_mutates_or_shadows_param(
         | Expr::OkVal(Some(inner))
         | Expr::ErrVal(inner) => expr_mutates_or_shadows_param(*inner, module, arena, name),
         Expr::IsPattern {
+            scrutinee, binding, ..
+        } => {
+            binding.is_some_and(|s| arena.text.resolve(s) == name)
+                || expr_mutates_or_shadows_param(*scrutinee, module, arena, name)
+        }
+        Expr::BitIndex { base, bit } => {
+            expr_mutates_or_shadows_param(*base, module, arena, name)
+                || expr_mutates_or_shadows_param(*bit, module, arena, name)
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            expr_mutates_or_shadows_param(*base, module, arena, name)
+                || expr_mutates_or_shadows_param(*hi, module, arena, name)
+                || expr_mutates_or_shadows_param(*lo, module, arena, name)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            expr_mutates_or_shadows_param(*lhs, module, arena, name)
+                || expr_mutates_or_shadows_param(*rhs, module, arena, name)
+        }
+        Expr::Call { callee, args } => {
+            if expr_mutates_or_shadows_param(*callee, module, arena, name) {
+                return true;
+            }
+            for (idx, &arg) in args.iter().enumerate() {
+                if expr_mutates_or_shadows_param(arg, module, arena, name) {
+                    return true;
+                }
+                if expr_roots_at_ident(arg, arena, name)
+                    && call_mutates_arg_at(*callee, idx, module, arena)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|&(_, val)| expr_mutates_or_shadows_param(val, module, arena, name)),
+        Expr::Switch { scrutinee, arms } => {
+            expr_mutates_or_shadows_param(*scrutinee, module, arena, name)
+                || arms.iter().any(|arm| {
+                    let pat_hits = match arm.pattern {
+                        SwitchPattern::Expr(p) => {
+                            expr_mutates_or_shadows_param(p, module, arena, name)
+                        }
+                        _ => arm
+                            .pattern
+                            .binding()
+                            .is_some_and(|s| arena.text.resolve(s) == name),
+                    };
+                    pat_hits || expr_mutates_or_shadows_param(arm.value, module, arena, name)
+                })
+        }
+        Expr::InterpStr(parts) => parts.iter().any(|part| match part {
+            dekker_front::ast::InterpPart::Expr(e) => {
+                expr_mutates_or_shadows_param(*e, module, arena, name)
+            }
+            dekker_front::ast::InterpPart::Literal(_) => false,
+        }),
+        Expr::Query { source, stages } => {
+            expr_mutates_or_shadows_param(*source, module, arena, name)
+                || stages.iter().any(|st| {
+                    arena.text.resolve(st.lambda_param) == name
+                        || st
+                            .second_param
+                            .is_some_and(|s| arena.text.resolve(s) == name)
+                        || st
+                            .rhs_region
+                            .is_some_and(|r| expr_mutates_or_shadows_param(r, module, arena, name))
+                        || expr_mutates_or_shadows_param(st.lambda_body, module, arena, name)
+                })
+        }
+        Expr::Lambda { params, body } => {
+            if params.iter().any(|p| arena.text.resolve(p.name) == name) {
+                return true;
+            }
+            match body {
+                LambdaBody::Expr(e) => expr_mutates_or_shadows_param(*e, module, arena, name),
+                LambdaBody::Block(stmts) => param_is_assigned(stmts, module, arena, name),
+            }
+        }
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::Ident(_)
+        | Expr::GenericInst { .. }
+        | Expr::OkVal(None) => false,
+    }
+}
+
+fn param_is_assigned(stmts: &[StmtId], module: &Module, arena: &AstArena, name: &str) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl {
+                name: decl_sym,
+                init,
+                ..
+            } => {
+                if arena.text.resolve(*decl_sym) == name
+                    || expr_mutates_or_shadows_param(*init, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if expr_roots_at_ident(*target, arena, name)
+                    || expr_mutates_or_shadows_param(*target, module, arena, name)
+                    || expr_mutates_or_shadows_param(*value, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                if expr_mutates_or_shadows_param(*e, module, arena, name) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if expr_mutates_or_shadows_param(*cond, module, arena, name)
+                    || param_is_assigned(then_body, module, arena, name)
+                    || param_is_assigned(else_body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::While { cond, body } => {
+                if expr_mutates_or_shadows_param(*cond, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if init.is_some_and(|i| param_is_assigned(&[i], module, arena, name))
+                    || cond.is_some_and(|c| expr_mutates_or_shadows_param(c, module, arena, name))
+                    || step.is_some_and(|s| param_is_assigned(&[s], module, arena, name))
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                if arena.text.resolve(*var) == name
+                    || expr_mutates_or_shadows_param(*start, module, arena, name)
+                    || expr_mutates_or_shadows_param(*end, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                reductions,
+                body,
+                ..
+            } => {
+                if arena.text.resolve(*var) == name
+                    || reductions.iter().any(|r| arena.text.resolve(r.acc) == name)
+                    || expr_mutates_or_shadows_param(*region_expr, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                if arena.text.resolve(*var) == name
+                    || expr_mutates_or_shadows_param(*init, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                    || param_is_assigned(else_body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                if expr_mutates_or_shadows_param(*scrutinee, module, arena, name)
+                    || arms.iter().any(|arm| {
+                        let pat_hits = match arm.pattern {
+                            SwitchPattern::Expr(p) => {
+                                expr_mutates_or_shadows_param(p, module, arena, name)
+                            }
+                            _ => arm
+                                .pattern
+                                .binding()
+                                .is_some_and(|s| arena.text.resolve(s) == name),
+                        };
+                        pat_hits || param_is_assigned(&arm.body, module, arena, name)
+                    })
+                {
+                    return true;
+                }
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                if expr_mutates_or_shadows_param(*region_expr, module, arena, name)
+                    || param_is_assigned(body, module, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
+                if param_is_assigned(body, module, arena, name) {
+                    return true;
+                }
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+    false
 }
 
 /// Checks refinement obligations for a compound assignment (`x += delta` or `x -= delta`).
