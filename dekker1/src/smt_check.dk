@@ -9876,6 +9876,329 @@ void SchkEmitOverlayGroupVc(
     while (i < ovlCols.LiveCount) {
         if (ovlCols.TryGetAt(i, out var oc)) {
             if (oc.Active == 1 && oc.GroupId == groupId) {
+                SmtcPushStr(smtBuf, "(declare-const first_");
+                SmtcPushU64(smtBuf, mIdx.ProvenTo<u64>());
+                SmtcPushStr(smtBuf, " Int)\n(declare-const last_");
+                SmtcPushU64(smtBuf, mIdx.ProvenTo<u64>());
+                SmtcPushStr(smtBuf, " Int)\n(declare-const bytes_");
+                SmtcPushU64(smtBuf, mIdx.ProvenTo<u64>());
+                SmtcPushStr(smtBuf, " Int)\n(assert (= first_");
+                SmtcPushU64(smtBuf, mIdx.ProvenTo<u64>());
+                SmtcPushByte(smtBuf, 32);
+                SmtcPushU64(smtBuf, SchkU32ToU64(oc.FirstWave));
+                SmtcPushStr(smtBuf, "))\n(assert (= last_");
+                SmtcPushU64(smtBuf, mIdx.ProvenTo<u64>());
+                SmtcPushByte(smtBuf, 32);
+                SmtcPushU64(smtBuf, SchkU32ToU64(oc.LastWave));
+                SmtcPushStr(smtBuf, "))\n(assert (= bytes_");
+                SmtcPushU64(smtBuf, mIdx.ProvenTo<u64>());
+                SmtcPushByte(smtBuf, 32);
+                SmtcPushU64(smtBuf, oc.ByteSize);
+                SmtcPushStr(smtBuf, "))\n");
+                mIdx = AddU32(mIdx, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    SmtcPushStr(smtBuf, "(assert (not (and");
+    u32 a = 0;
+    while (a < memberCount) {
+        SmtcPushStr(smtBuf, " (<= first_");
+        SmtcPushU64(smtBuf, a.ProvenTo<u64>());
+        SmtcPushStr(smtBuf, " last_");
+        SmtcPushU64(smtBuf, a.ProvenTo<u64>());
+        SmtcPushStr(smtBuf, ") (>= shared_bytes bytes_");
+        SmtcPushU64(smtBuf, a.ProvenTo<u64>());
+        SmtcPushByte(smtBuf, 41);
+        a = AddU32(a, 1);
+    }
+    a = 0;
+    while (a < memberCount) {
+        u32 b = AddU32(a, 1);
+        while (b < memberCount) {
+            SmtcPushStr(smtBuf, " (or (< last_");
+            SmtcPushU64(smtBuf, a.ProvenTo<u64>());
+            SmtcPushStr(smtBuf, " first_");
+            SmtcPushU64(smtBuf, b.ProvenTo<u64>());
+            SmtcPushStr(smtBuf, ") (< last_");
+            SmtcPushU64(smtBuf, b.ProvenTo<u64>());
+            SmtcPushStr(smtBuf, " first_");
+            SmtcPushU64(smtBuf, a.ProvenTo<u64>());
+            SmtcPushStr(smtBuf, "))");
+            b = AddU32(b, 1);
+        }
+        a = AddU32(a, 1);
+    }
+    SmtcPushStr(smtBuf, ")))\n(check-sat)\n");
+
+    using var descB = Arena.Scratch(1.KB);
+    SmtcPushStr(descB, "overlay group #");
+    SmtcPushU64(descB, groupId.ProvenTo<u64>());
+    SmtcPushStr(descB, " has disjoint wave intervals and sufficient shared_bytes");
+
+    SsolCheckVc(
+        smtBuf,
+        decls,
+        emptyParams,
+        members,
+        typeNodes,
+        pipeDeclIdx,
+        pipeNameSym,
+        "pipeline_overlay_disjoint",
+        descB.AsStr(),
+        u32.MaxValue,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        "pipeline overlay alias group failed wave disjointness or shared-buffer size check",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+void SchkVerifyPipelineOverlays(
+    in Decls decls,
+    in Params emptyParams,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffWaves waves,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    // Fast skip if there are neither `[Scratch]` columns nor `[Overlay]` attributes
+    bool hasScratchOrOverlay = false;
+    u32 ai = 0;
+    while (ai < attrs.LiveCount) {
+        if (attrs.TryGetAt(ai, out var a)) {
+            str an = text.Get(a.Name);
+            if (StrEq(an, "Scratch") || StrEq(an, "Overlay")) {
+                hasScratchOrOverlay = true;
+                break;
+            }
+        }
+        ai = AddU32(ai, 1);
+    }
+    if (!hasScratchOrOverlay) {
+        return;
+    }
+
+    u32 pIdx = 0;
+    while (pIdx < decls.LiveCount) {
+        if (decls.TryGetAt(pIdx, out var pd)) {
+            if (pd.Tag == DeclsTag.PipelineDecl) {
+                using var ovlCols = SchkOvlCols.Init();
+
+                // Collect all `[Scratch]` columns from regions in the module
+                u32 rIdx = 0;
+                while (rIdx < decls.LiveCount) {
+                    if (decls.TryGetAt(rIdx, out var rd)) {
+                        if (rd.Tag == DeclsTag.RegionDecl) {
+                            u64 cap = AstParseU64Lit(text.Get(rd.CapacityLit));
+                            if (cap == 0) {
+                                cap = 1;
+                            }
+                            u32 mCur = rd.MemberFirst;
+                            u32 mGuard = 0;
+                            while (mCur != u32.MaxValue && mGuard < 512) {
+                                if (!members.TryGetAt(mCur, out var m)) {
+                                    break;
+                                }
+                                if (
+                                    m.IsCase == 0
+                                    && m.IsInclude == 0
+                                    && AstFindMemberAttr(attrs, text, mCur, "Scratch") != u32.MaxValue
+                                ) {
+                                    if (ovlCols.LiveCount < 256) {
+                                        SchkTypeWrap mtw = SchkInspectTypeWrap(
+                                            decls,
+                                            typeNodes,
+                                            text,
+                                            m.TypeName,
+                                            m.TypeSlot,
+                                        );
+
+                                        u64 elemBytes = SchkScalarTypeByteSize(text.Get(mtw.BaseName));
+                                        u64 colBytes = cap;
+                                        if (elemBytes == 2) {
+                                            if (cap <= (u64.MaxValue >> 1)) {
+                                                colBytes = cap << 1;
+                                            } else {
+                                                colBytes = u64.MaxValue;
+                                            }
+                                        } else if (elemBytes == 4) {
+                                            if (cap <= (u64.MaxValue >> 2)) {
+                                                colBytes = cap << 2;
+                                            } else {
+                                                colBytes = u64.MaxValue;
+                                            }
+                                        } else if (elemBytes == 8) {
+                                            if (cap <= (u64.MaxValue >> 3)) {
+                                                colBytes = cap << 3;
+                                            } else {
+                                                colBytes = u64.MaxValue;
+                                            }
+                                        }
+                                        var oid = ovlCols.Spawn();
+                                        if (ovlCols.TryGet(oid, out var oc)) {
+                                            oc.RegName = rd.Name;
+                                            oc.ColName = m.Name;
+                                            oc.GroupName = 0;
+                                            oc.FirstWave = 0;
+                                            oc.LastWave = 0;
+                                            oc.ByteSize = colBytes;
+                                            oc.GroupId = u32.MaxValue;
+                                            oc.Active = 0;
+                                        }
+                                    }
+                                }
+                                mCur = m.NextMember;
+                                mGuard = AddU32(mGuard, 1);
+                            }
+                        }
+                    }
+                    rIdx = AddU32(rIdx, 1);
+                }
+
+                // Scan every wave step belonging to this pipeline to establish `[FirstWave, LastWave]`
+                u32 wi = 0;
+                while (wi < waves.LiveCount) {
+                    if (waves.TryGetAt(wi, out var w)) {
+                        if (w.PipelineDeclSlot == pIdx && w.StepName != 0) {
+                            u32 fnSlot = SchkFindFreeFnDecl(decls, w.StepName);
+                            if (fnSlot != u32.MaxValue) {
+                                if (decls.TryGetAt(fnSlot, out var sfn)) {
+                                    SchkScanStmtsForOvlCols(
+                                        sfn.BodyFirst,
+                                        args,
+                                        stmts,
+                                        exprs,
+                                        w.WaveIdx,
+                                        ovlCols,
+                                        0,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    wi = AddU32(wi, 1);
+                }
+
+                // Check explicit `[Overlay(...)]` attribute on this pipeline (forces listed columns into one group)
+                u32 nextGroupId = 0;
+                u32 ovlAttr = AstFindDeclAttr(attrs, text, pIdx, "Overlay");
+                if (ovlAttr != u32.MaxValue) {
+                    str rawOvl = AstAttrRaw(attrs, text, ovlAttr);
+                    u32 oi = 0;
+                    u32 matchedOvl = 0;
+                    while (oi < ovlCols.LiveCount) {
+                        if (ovlCols.TryGetAt(oi, out var oc)) {
+                            if (oc.Active == 1 && SmtcStrContains(rawOvl, text.Get(oc.ColName))) {
+                                oc.GroupId = nextGroupId;
+                                matchedOvl = AddU32(matchedOvl, 1);
+                            }
+                        }
+                        oi = AddU32(oi, 1);
+                    }
+                    if (matchedOvl >= 2) {
+                        SchkEmitOverlayGroupVc(
+                            pIdx,
+                            pd.Name,
+                            nextGroupId,
+                            ovlCols,
+                            decls,
+                            emptyParams,
+                            members,
+                            typeNodes,
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                        );
+
+                        nextGroupId = AddU32(nextGroupId, 1);
+                    }
+                }
+
+                // Greedy interval coloring for remaining active `[Scratch]` columns
+                u32 ci = 0;
+                while (ci < ovlCols.LiveCount) {
+                    bool needAssign = false;
+                    u32 cFirst = 0;
+                    u32 cLast = 0;
+                    if (ovlCols.TryGetAt(ci, out var curOc)) {
+                        if (curOc.Active == 1 && curOc.GroupId == u32.MaxValue) {
+                            needAssign = true;
+                            cFirst = curOc.FirstWave;
+                            cLast = curOc.LastWave;
+                        }
+                    }
+                    if (needAssign) {
+                        u32 chosenG = u32.MaxValue;
+                        u32 g = 0;
+                        while (g < nextGroupId) {
+                            bool fitsG = true;
+                            u32 kj = 0;
+                            while (kj < ovlCols.LiveCount) {
+                                if (ovlCols.TryGetAt(kj, out var oth)) {
+                                    if (oth.Active == 1 && oth.GroupId == g) {
+                                        if (!(cLast < oth.FirstWave || oth.LastWave < cFirst)) {
+                                            fitsG = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                kj = AddU32(kj, 1);
+                            }
+                            if (fitsG) {
+                                chosenG = g;
+                                break;
+                            }
+                            g = AddU32(g, 1);
+                        }
+                        if (chosenG == u32.MaxValue) {
+                            chosenG = nextGroupId;
+                            nextGroupId = AddU32(nextGroupId, 1);
+                        }
+                        if (ovlCols.TryGetAt(ci, out var curOc2)) {
+                            curOc2.GroupId = chosenG;
+                        }
+                    }
+                    ci = AddU32(ci, 1);
+                }
+
+                u32 gEmit = 0;
+                while (gEmit < nextGroupId) {
+                    SchkEmitOverlayGroupVc(
+                        pIdx,
+                        pd.Name,
+                        gEmit,
+                        ovlCols,
+                        decls,
+                        emptyParams,
+                        members,
+                        typeNodes,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+
+                    gEmit = AddU32(gEmit, 1);
+                }
+            }
+        }
+        pIdx = AddU32(pIdx, 1);
     }
 }
 
