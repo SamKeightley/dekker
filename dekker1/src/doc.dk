@@ -12414,6 +12414,386 @@ void DocRenderRegionMdAttrs(
     in DocCols cols,
     in Text text,
     u32 ri,
+    Arena mdBuf,
+) {
+    if (!regs.TryGetAt(ri, out var r)) {
+        return;
+    }
+    bool allScratch = DocRegionAllPhysScratch(cols, r.ColStart, r.ColCount);
+    using var ab = Arena.Scratch(2.KB);
+    bool any = false;
+    if ((r.Flags1 & 2) != 0) {
+        DocBufPushStr(ab, "`[Static]`");
+        any = true;
+    }
+    if ((r.Flags1 & 8) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Monotonic]`");
+        any = true;
+    } else if ((r.Flags1 & 16) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Monotonic]` *(inferred)*");
+        any = true;
+    }
+    if ((r.Flags1 & 32) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Frame]`");
+        any = true;
+    }
+    if ((r.Flags1 & 64) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[StrictEpoch]`");
+        any = true;
+    }
+    if ((r.Flags1 & 128) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[PageFlip]`");
+        any = true;
+    }
+    if ((r.Flags1 & 512) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Snapshot]`");
+        any = true;
+    }
+    if ((r.Flags1 & 1024) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Interned]`");
+        any = true;
+    }
+    if ((r.Flags1 & 2048) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        if ((r.Flags1 & 134_217_728) != 0) {
+            DocBufPushStr(ab, "`[AppendDelta(");
+            DocAppendU32Dec(ab, r.DeltaCap);
+            DocBufPushStr(ab, ")]`");
+        } else {
+            DocBufPushStr(ab, "`[AppendDelta]`");
+        }
+        any = true;
+    }
+    if ((r.Flags1 & 4_194_304) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        if ((r.Flags1 & 268_435_456) != 0) {
+            DocBufPushStr(ab, "`[Resizable(");
+            DocAppendU32Dec(ab, r.ResMaxCap);
+            DocBufPushStr(ab, ")]`");
+        } else {
+            DocBufPushStr(ab, "`[Resizable]`");
+        }
+        any = true;
+    }
+    if ((r.Flags1 & 8_388_608) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Tmr]`");
+        any = true;
+    }
+    if ((r.Flags1 & 16_777_216) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Gpu]`");
+        any = true;
+    }
+    if ((r.Flags1 & 33_554_432) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Scrambled]`");
+        any = true;
+    }
+    if ((r.Flags1 & 1_073_741_824) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Scrub(");
+        DocBufPushStr(ab, text.Get(r.ScrubPeriod));
+        DocBufPushStr(ab, ")]`");
+        any = true;
+    }
+    if ((r.Flags1 & 8192) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Persistent]`");
+        any = true;
+    }
+    if ((r.Flags1 & 32768) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[SharedCap]`");
+        any = true;
+    } else if ((r.Flags1 & 16384) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[SharedMem]`");
+        any = true;
+    }
+    if (r.GuardMode == 1) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[HardenedGuard]`");
+        any = true;
+    } else if (r.GuardMode == 2) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[DeterministicAddr]`");
+        any = true;
+    }
+    if ((r.Flags1 & 65536) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Mpk]`");
+        any = true;
+    }
+    if ((r.Flags1 & 131072) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Mte]`");
+        any = true;
+    }
+    if ((r.Flags1 & 524288) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[PinL2]`");
+        any = true;
+    }
+    if ((r.Flags1 & 1_048_576) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Tcm]`");
+        any = true;
+    }
+    if ((r.Flags1 & 2_097_152) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[HugePages]`");
+        any = true;
+    }
+    if ((r.Flags1 & 536_870_912) != 0) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[AoSoA(");
+        DocAppendU32Dec(ab, r.AoSoATile);
+        DocBufPushStr(ab, ")]`");
+        any = true;
+    }
+    if (allScratch) {
+        DocAppendMdAttrSep(ab, any);
+        DocBufPushStr(ab, "`[Scratch]`");
+        any = true;
+    }
+    if (any) {
+        DocBufPushStr(mdBuf, "- **Attributes:** ");
+        DocBufPushRange(mdBuf, ab, 0, ab.UsedBytes);
+        DocBufPushStr(mdBuf, "\n\n");
+    }
+}
+
+void DocRenderRegionHtmlBadges(
+    in DocRegions regs,
+    in DocCols cols,
+    in Text text,
+    u32 ri,
+    Arena mainHtmlBuf,
+) {
+    if (!regs.TryGetAt(ri, out var r)) {
+        return;
+    }
+    bool allScratch = DocRegionAllPhysScratch(cols, r.ColStart, r.ColCount);
+    if ((r.Flags1 & 2) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Static</span>");
+    }
+    if ((r.Flags1 & 8) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">Monotonic</span>");
+    } else if ((r.Flags1 & 16) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">Monotonic (inferred)</span>");
+    }
+    if ((r.Flags1 & 32) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-env\">Frame</span>");
+    }
+    if ((r.Flags1 & 64) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">StrictEpoch</span>");
+    }
+    if ((r.Flags1 & 128) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">PageFlip</span>");
+    }
+    if ((r.Flags1 & 512) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Snapshot</span>");
+    }
+    if ((r.Flags1 & 1024) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Interned</span>");
+    }
+    if ((r.Flags1 & 2048) != 0) {
+        if ((r.Flags1 & 134_217_728) != 0) {
+            DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">AppendDelta(");
+            DocAppendU32Dec(mainHtmlBuf, r.DeltaCap);
+            DocBufPushStr(mainHtmlBuf, ")</span>");
+        } else {
+            DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">AppendDelta</span>");
+        }
+    }
+    if ((r.Flags1 & 4_194_304) != 0) {
+        if ((r.Flags1 & 268_435_456) != 0) {
+            DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Resizable(");
+            DocAppendU32Dec(mainHtmlBuf, r.ResMaxCap);
+            DocBufPushStr(mainHtmlBuf, ")</span>");
+        } else {
+            DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Resizable</span>");
+        }
+    }
+    if ((r.Flags1 & 8_388_608) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">Tmr</span>");
+    }
+    if ((r.Flags1 & 16_777_216) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Gpu</span>");
+    }
+    if ((r.Flags1 & 33_554_432) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">Scrambled</span>");
+    }
+    if ((r.Flags1 & 1_073_741_824) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Scrub(");
+        DocAppendHtmlEscStr(mainHtmlBuf, text.Get(r.ScrubPeriod));
+        DocBufPushStr(mainHtmlBuf, ")</span>");
+    }
+    if ((r.Flags1 & 8192) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Persistent</span>");
+    }
+    if ((r.Flags1 & 32768) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">SharedCap</span>");
+    } else if ((r.Flags1 & 16384) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">SharedMem</span>");
+    }
+    if (r.GuardMode == 1) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">HardenedGuard</span>");
+    } else if (r.GuardMode == 2) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">DeterministicAddr</span>");
+    }
+    if ((r.Flags1 & 65536) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">Mpk</span>");
+    }
+    if ((r.Flags1 & 131072) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">Mte</span>");
+    }
+    if ((r.Flags1 & 524288) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">PinL2</span>");
+    }
+    if ((r.Flags1 & 1_048_576) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Tcm</span>");
+    }
+    if ((r.Flags1 & 2_097_152) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">HugePages</span>");
+    }
+    if ((r.Flags1 & 536_870_912) != 0) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">AoSoA(");
+        DocAppendU32Dec(mainHtmlBuf, r.AoSoATile);
+        DocBufPushStr(mainHtmlBuf, ")</span>");
+    }
+    if (allScratch) {
+        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-mem\">Scratch</span>");
+    }
+}
+
+void DocFormatColType(
+    in CastTypes types,
+    in DocCols cols,
+    in Text text,
+    u32 colAbsIdx,
+    Arena outBuf,
+) {
+    if (!cols.TryGetAt(colAbsIdx, out var c)) {
+        return;
+    }
+    if ((c.ColFlags & 4096) != 0) {
+        DocBufPushStr(outBuf, "ghost ");
+    }
+    if (c.TySlot != u32.MaxValue) {
+        CastFormatTypeRef(types, text, c.TySlot, outBuf);
+    } else {
+        DocBufPushStr(outBuf, text.Get(c.SynthTyName));
+    }
+}
+
+void DocRenderRegionColMdRow(
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocCols cols,
+    in DocColAux colAux,
+    in Text text,
+    u32 colAbsIdx,
+    Arena mdBuf,
+) {
+    if (!cols.TryGetAt(colAbsIdx, out var c)) {
+        return;
+    }
+    u32 derivedExpr = u32.MaxValue;
+    TextId latKind = 0;
+    u32 latArgsFirst = u32.MaxValue;
+    if (colAux.TryGetAt(colAbsIdx, out var aux)) {
+        derivedExpr = aux.DerivedExpr;
+        latKind = aux.LatKind;
+        latArgsFirst = aux.LatArgsFirst;
+    }
+    using var tyBuf = Arena.Scratch(1.KB);
+    DocFormatColType(types, cols, text, colAbsIdx, tyBuf);
+
+    DocBufPushStr(mdBuf, "| `");
+    DocBufPushStr(mdBuf, text.Get(c.Name));
+    DocBufPushStr(mdBuf, "` | `");
+    DocBufPushRange(mdBuf, tyBuf, 0, tyBuf.UsedBytes);
+    DocBufPushStr(mdBuf, "` | ");
+
+    if ((c.ColFlags & 8192) != 0 && derivedExpr != u32.MaxValue) {
+        using var exprBuf = Arena.Scratch(4.KB);
+        CastFormatExprCanonical(exprs, eaux, meta, text, derivedExpr, exprBuf);
+        DocBufPushStr(mdBuf, "derived (0-byte virtual) `= ");
+        DocBufPushMdPipeEscRange(mdBuf, exprBuf, 0, exprBuf.UsedBytes);
+        DocBufPushByte(mdBuf, 96);
+    } else if ((c.ColFlags & 4096) != 0) {
+        DocBufPushStr(mdBuf, "ghost (0-byte verification-only)");
+    } else if ((c.ColFlags & 1) != 0) {
+        DocBufPushStr(mdBuf, "TMR (3-bank), align ");
+        DocAppendU32Dec(mdBuf, c.Align);
+    } else {
+        DocBufPushStr(mdBuf, "SoA, align ");
+        DocAppendU32Dec(mdBuf, c.Align);
+    }
+
+    if ((c.ColFlags & 16384) != 0) {
+        DocBufPushStr(mdBuf, ", `[CascadeFrom(");
+        DocBufPushStr(mdBuf, text.Get(c.CascadeFrom));
+        DocBufPushStr(mdBuf, ")]`");
+    }
+    if ((c.ColFlags & 2) != 0) {
+        DocBufPushStr(mdBuf, ", `[Cold]`");
+    }
+    if ((c.ColFlags & 4) != 0) {
+        DocBufPushStr(mdBuf, ", `[BitPacked]`");
+    }
+    if ((c.ColFlags & 8) != 0) {
+        DocBufPushStr(mdBuf, ", `[PackedBits(");
+        DocAppendU32Dec(mdBuf, c.PackedBits);
+        DocBufPushStr(mdBuf, ")]`");
+    }
+    if ((c.ColFlags & 16) != 0) {
+        if (c.CompressMode == 2) {
+            DocBufPushStr(mdBuf, ", `[Compressed(FoR)]`");
+        } else if (c.CompressMode == 3) {
+            DocBufPushStr(mdBuf, ", `[Compressed(Delta)]`");
+        } else {
+            DocBufPushStr(mdBuf, ", `[Compressed]`");
+        }
+    }
+    if ((c.ColFlags & 32) != 0) {
+        DocBufPushStr(mdBuf, ", `[AoSoA(");
+        DocAppendU32Dec(mdBuf, c.AoSoATile);
+        DocBufPushStr(mdBuf, ")]`");
+    }
+    if ((c.ColFlags & 64) != 0) {
+        DocBufPushStr(mdBuf, ", `[FuseBits(");
+        DocBufPushStr(mdBuf, text.Get(c.FuseGroup));
+        DocBufPushStr(mdBuf, ")]`");
+    }
+    if ((c.ColFlags & 128) != 0) {
+        DocBufPushStr(mdBuf, ", `[Scratch]`");
+    }
+    if ((c.ColFlags & 256) != 0) {
+        DocBufPushStr(mdBuf, ", `[PinL2]`");
+    }
+    if ((c.ColFlags & 512) != 0) {
+        DocBufPushStr(mdBuf, ", `[Tcm]`");
+    }
+    if ((c.ColFlags & 1024) != 0) {
+        DocBufPushStr(mdBuf, ", `[Mpk]`");
+    }
+    if ((c.ColFlags & 2048) != 0) {
+        DocBufPushStr(mdBuf, ", `[Diff]`");
+    }
+    if ((c.ColFlags & 65536) != 0) {
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
