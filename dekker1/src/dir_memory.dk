@@ -5710,6 +5710,386 @@ DmemExprVal DmemCheckExpr(
             );
 
             if (inner.LocalIdx != u32.MaxValue) {
+                if (locals.TryGetAt(inner.LocalIdx, out var mLoc)) {
+                    mLoc.MoveState = 2;
+                    if (mLoc.VarKind == 1) {
+                        DmemInvalidateSpansForOwner(locals, mLoc.Name);
+                    }
+                }
+            }
+            inner.WasMovedExpr = 1;
+            inner.LocalIdx = u32.MaxValue;
+            return inner;
+        }
+        case ExprsTag.IndexExpr: {
+            var lhsVal = DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.LhsExpr,
+                AddU32(depth, 1),
+            );
+
+            var rhsVal = DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+
+            if (lhsVal.VarKind == 1) {
+                u32 rf = DmemRegFlags(regInfo, lhsVal.RegName);
+                bool alwaysSafe = (rf & (1 | 2 | 64 | 8192)) != 0;
+                if (!alwaysSafe && rhsVal.VarKind == 2) {
+                    bool alreadyStale = (rhsVal.HandleFlags & (128 | 256)) != 0;
+                    if (!alreadyStale && (rhsVal.HandleFlags & 1) == 0) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E318",
+                            "handle",
+                            e.Line,
+                            "unproven handle `",
+                            rhsVal.SourceVar,
+                            "` cannot directly index non-`[Monotonic]` region",
+                            "validate with `TryGet(id, out var e)` or `with (var e = r.Get(id))`, or pass `ProvenId<R>`",
+                            "",
+                        );
+                    }
+                }
+
+                var curV = DmemEmptyExprVal();
+                curV.VarKind = 6;
+                curV.RegName = lhsVal.RegName;
+                curV.SourceVar = lhsVal.SourceVar;
+                curV.IsReadOnly = lhsVal.IsReadOnly;
+                return curV;
+            }
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.Field: {
+            var baseVal = DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.BaseExpr,
+                AddU32(depth, 1),
+            );
+
+            if (baseVal.VarKind == 6) {
+                // If cursor came from a reclaimed region, emit DK-E321
+                if (baseVal.SourceVar != 0) {
+                    u32 regLocIdx = DmemFindLocal(locals, baseVal.SourceVar);
+                    if (regLocIdx != u32.MaxValue) {
+                        if (locals.TryGetAt(regLocIdx, out var rLoc)) {
+                            if (rLoc.PhaseState == 2) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E321",
+                                    "phase",
+                                    e.Line,
+                                    "cursor access on reclaimed region `",
+                                    rLoc.Name,
+                                    "`",
+                                    "do not access region cursors after `Reclaim()`",
+                                    "",
+                                );
+                            }
+                        }
+                    }
+                }
+
+                u32 colSlot = DmemFindRegionColumn(
+                    decls,
+                    members,
+                    regInfo,
+                    baseVal.RegName,
+                    e.FieldName,
+                );
+
+                if (colSlot != u32.MaxValue) {
+                    if (members.TryGetAt(colSlot, out var cm)) {
+                        return DmemExprValFromType(
+                            decls,
+                            typeNodes,
+                            regInfo,
+                            text,
+                            cm.TypeSlot,
+                            cm.TypeName,
+                        );
+                    }
+                }
+            }
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.Call: {
+            return DmemCheckCallExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.CalleeExpr,
+                e.ArgFirst,
+                e.Line,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.Unary: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.Binary: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.LhsExpr,
+                AddU32(depth, 1),
+            );
+
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.NumericConversion: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.ConversionSource,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.OkVal: {
+            return DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.InnerExpr,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.ErrVal: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.InnerExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.TryOp: {
+            var innerT = DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
