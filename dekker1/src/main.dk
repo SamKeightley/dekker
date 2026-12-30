@@ -3718,17 +3718,330 @@ i32 AppRunFmt(u32 argc) {
     if (checkOnly && needsFmt) {
         return 1;
     }
-    bool asHtml = WantsHtml(outPath);
-    using var docBuf = Arena.Scratch(512.KB);
-    if (!EmitDocs(
-        srcBuf.AsStr(),
-        filePath,
+    return 0;
+}
+
+[Capability(Fs)]
+i32 AppRunView(u32 argc) {
+    str target = "";
+    u32 targetStyle = 0;
+    using var flagVal = Arena.Scratch(4.KB);
+    u32 i = 2;
+    while (i < argc) {
+        var a = CliArgAt(i);
+        if (StrEq(a, "--c-style")) {
+            targetStyle = 1;
+        } else if (StrEq(a, "--bck-style")) {
+            targetStyle = 2;
+        } else if (StrEq(a, "--style")) {
+            if (AddU32(i, 1) >= argc) {
+                PrintStr("error: `--style` requires `classic` or `clean`");
+                return 2;
+            }
+            u32 sv = AppParseStyleVal(CliArgAt(AddU32(i, 1)));
+            if (sv == 0) {
+                PrintStr("error: invalid `--style` value (expected `classic` or `clean`)");
+                return 2;
+            }
+            targetStyle = sv;
+            i = AddU32(i, 2);
+            continue;
+        } else if (StrEq(a, "--style=")) {
+            PrintStr("error: `--style` requires `classic` or `clean`");
+            return 2;
+        } else if (AppExtractFlagValue(a, "--style=", flagVal)) {
+            u32 sv2 = AppParseStyleVal(flagVal.AsStr());
+            if (sv2 == 0) {
+                PrintStr("error: invalid `--style` value (expected `classic` or `clean`)");
+                return 2;
+            }
+            targetStyle = sv2;
+        } else if (StrLen(a) > 0 && StrByteAt(a, 0) == 45) {
+            PrintStr("error: unknown view flag");
+            return 2;
+        } else if (StrLen(target) == 0) {
+            target = a;
+        } else {
+            PrintStr("error: `view` accepts exactly one input target");
+            return 2;
+        }
+        i = AddU32(i, 1);
+    }
+    if (StrLen(target) == 0) {
+        PrintStr("error: `dekker1 view` requires a `<file.dk|file.bck|dekker.toml>` target");
+        return 2;
+    }
+    if (targetStyle == 0) {
+        PrintStr("error: `dekker1 view` requires `--style=classic|clean` (or `--c-style` / `--bck-style`)");
+        return 2;
+    }
+    using var resolved = Arena.Scratch(4.KB);
+    str viewPath = target;
+    if (AppResolveManifestArg(target, resolved)) {
+        using var text = Text.Init(65_536);
+        using var mFiles = AppTargetList.Init();
+        using var mTitle = Arena.Scratch(1.KB);
+        using var mStem = Arena.Scratch(1.KB);
+        if (!AppExpandManifestTargets(resolved.AsStr(), mFiles, text, mTitle, mStem)) {
+            return 1;
+        }
+        if (mFiles.LiveCount == 0) {
+            PrintStr("[ERROR] Manifest contains no modules");
+            return 1;
+        }
+        u32 lastIdx = SubU32(mFiles.LiveCount, 1);
+        if (mFiles.TryGetAt(lastIdx, out var lf)) {
+            resolved.Reset();
+            resolved.AppendStr(text.Get(lf.Path));
+            viewPath = resolved.AsStr();
+        }
+    }
+    using var rawSrc = Arena.Scratch(4.MB);
+    using var viewOut = Arena.Scratch(4.MB);
+    if (!AppFormatOrConvertFile(viewPath, false, targetStyle, rawSrc, viewOut)) {
+        return 1;
+    }
+    AppPrintExactArena(viewOut);
+    return 0;
+}
+
+// Lightweight namespace scan for multi-module `doc` TOC & single-file package title
+void AppPeekModuleNs(in Arena cleanSrc, bool isBck, Arena nsOut) {
+    nsOut.Reset();
+    using var text = Text.Init(1_048_576);
+    using var tokens = Tokens.Init();
+    using var diags = Diagnostics.Init();
+    u32 tokCount = 0;
+    if (isBck) {
+        var lsB = LexBckArena(cleanSrc, text, tokens, diags);
+        tokCount = lsB.TokenCount;
+    } else {
+        var lsC = LexArena(cleanSrc, text, tokens, diags);
+        tokCount = lsC.TokenCount;
+    }
+    u32 i = 0;
+    while (i < tokCount) {
+        if (tokens.TryGetAt(i, out var t)) {
+            var lex = text.Get(t.Lexeme);
+            bool isNsKw = (!isBck && t.Kind == TokenKind.Keyword && StrEq(lex, "namespace")) || (isBck && (t.Kind == TokenKind.Keyword || t.Kind == TokenKind.Ident) && StrEq(lex, "module"));
+            if (isNsKw) {
+                u32 j = AddU32(i, 1);
+                bool expectSeg = true;
+                while (j < tokCount) {
+                    if (tokens.TryGetAt(j, out var nt)) {
+                        if (expectSeg) {
+                            if (nt.Kind == TokenKind.Ident || nt.Kind == TokenKind.Keyword) {
+                                nsOut.AppendStr(text.Get(nt.Lexeme));
+                                expectSeg = false;
+                            } else {
+                                break;
+                            }
+                        } else if (nt.Kind == TokenKind.Dot) {
+                            nsOut.AppendByte(46);
+                            expectSeg = true;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                    j = AddU32(j, 1);
+                }
+                if (nsOut.UsedBytes > 0) {
+                    return;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    nsOut.AppendStr("App");
+}
+
+// Frame-isolated Classic `.dk` documentation streamer (`Cast*` slabs isolated from `Dekker1.Ast`)
+u32 AppDocClassicModuleStream(
+    in Arena cleanSrc,
+    str filePath,
+    u32 existingItems,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var text = Text.Init(8_388_608);
+    using var tokens = Tokens.Init();
+    using var diags = Diagnostics.Init();
+    using var cmts = CastComments.Init();
+    using var cAttrs = CastAttrs.Init();
+    using var cAargs = CastAttrArgs.Init();
+    using var cTypes = CastTypes.Init();
+    using var cMeta = CastMeta.Init();
+    using var cContracts = CastContracts.Init();
+    using var cDecls = CastDecls.Init();
+    using var cMembers = CastMembers.Init();
+    using var cStmts = CastStmts.Init();
+    using var cExprs = CastExprs.Init();
+    using var cEaux = CastExprAux.Init();
+
+    var lexStats = LexArena(cleanSrc, text, tokens, diags);
+    if (lexStats.UnknownCount > 0 || DiagErrorCount(diags) > 0) {
+        return u32.MaxValue;
+    }
+    if (!CastExtractComments(cleanSrc, cmts)) {
+        return u32.MaxValue;
+    }
+    var cmod = CastParseClassic(
+        cleanSrc,
         tokens,
         lexStats.TokenCount,
         text,
+        cAttrs,
+        cAargs,
+        cTypes,
+        cMeta,
+        cContracts,
+        cDecls,
+        cMembers,
+        cStmts,
+        cExprs,
+        cEaux,
+    );
+
+    if (!cmod.Ok) {
+        return u32.MaxValue;
+    }
+    return DocAppendClassicModule(
+        cleanSrc,
+        filePath,
+        cmod,
+        cmts,
+        cAttrs,
+        cAargs,
+        cTypes,
+        cMeta,
+        cContracts,
+        cDecls,
+        cMembers,
+        cStmts,
+        cExprs,
+        cEaux,
+        text,
+        existingItems,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
+}
+
+// Frame-isolated Clean `.bck` documentation validator + streamer
+u32 AppDocCleanBckModuleStream(
+    in Arena cleanSrc,
+    str filePath,
+    bool runDir,
+    u32 existingItems,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var text = Text.Init(4_194_304);
+    using var tokens = Tokens.Init();
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var diags = Diagnostics.Init();
+
+    var lexStats = LexBckArena(cleanSrc, text, tokens, diags);
+    var ast = ParseBckTokensFull(
+        tokens,
+        lexStats.TokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        diags,
+    );
+
+    if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+        using var srcCopy = Arena.Scratch(4.MB);
+        u32 n = cleanSrc.UsedBytes;
+        u32 i = 0;
+        while (i < n && AddU32(srcCopy.UsedBytes, 1) < srcCopy.CapacityBytes) {
+            srcCopy.AppendByte(cleanSrc.ByteAt(i));
+            i = AddU32(i, 1);
+        }
+        EmitRenderedDiags(diags, text, filePath, srcCopy.AsStr(), 0);
+        return u32.MaxValue;
+    }
+    if (runDir) {
+        using var fnEffects = DeffFnEffects.Init();
+        using var fnHashes = DeffFnHashes.Init();
+        using var reachable = DeffReachable.Init();
+        using var waves = DeffWaves.Init();
+        using var holes = BchkHoles.Init();
+        var dir = AnalyzeModuleDirFull(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            ast.SyntaxKind,
+            ast.ProfileName,
+            ast.PolicyNoDynGrowth,
+            ast.PolicyDeterministic,
+            fnEffects,
+            fnHashes,
+            reachable,
+            waves,
+            holes,
+            text,
+            diags,
+        );
+
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            using var srcCopy2 = Arena.Scratch(4.MB);
+            u32 n2 = cleanSrc.UsedBytes;
+            u32 j = 0;
+            while (j < n2 && AddU32(srcCopy2.UsedBytes, 1) < srcCopy2.CapacityBytes) {
+                srcCopy2.AppendByte(cleanSrc.ByteAt(j));
+                j = AddU32(j, 1);
+            }
+            EmitRenderedDiags(diags, text, filePath, srcCopy2.AsStr(), 0);
+            return u32.MaxValue;
+        }
+    }
+    return DocAppendCleanBckModule(
+        cleanSrc,
+        filePath,
         decls,
         params,
         members,
+        attrs,
+        typeNodes,
+        contracts,
+        stmts,
+        exprs,
+        args,
+        arms,
         ast.Namespace,
         docBuf,
         asHtml,
