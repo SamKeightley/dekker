@@ -11,7 +11,385 @@ using Dekker1.Ast;
 using Dekker1.Diag;
 using Dekker1.Token;
 
-// Stage 1 DIR memory safety pass (M1-M24, protocols, ProvenId, Compact, affine OwnedId/Region, Span escape, silicon layout) (P4.2 Wave 1 W3)
+// ============================================================================
+// Stage 1 DIR Memory Safety & Silicon Layout Pass (`Dmem*`)
+// Covers M1-M24: P1.7 protocols, P2.1/P2.3 ProvenId & TrySpawn, P2.2/P2.3 Frame/
+// StrictEpoch/Monotonic/Resizable, P2.4 Compact, P2.5 affine OwnedId/OwnedRegion/
+// PageFlip & Span non-escape, P2.6 CascadeFrom/derived/Interned/Snapshot, and
+// P2.7 PackedBits/FuseBits/migrate/phase/HardenedGuard/Persistent/SharedMem.
+// ============================================================================
+// Single-slot pass counters and policy flags
+[Static]
+region DmemState[16] {
+    u32 ErrCount;
+    u32 PolicyNoDyn;
+    u32 PolicyDet;
+}
+
+// Indexed region metadata table
+// Flags bitmask:
+//   1=Monotonic, 2=Frame, 4=StrictEpoch, 8=Resizable, 16=Static, 32=PageFlip,
+//   64=Interned, 128=Snapshot, 256=Persistent, 512=SharedMem, 1024=SharedCap,
+//   2048=HardenedGuard, 4096=DeterministicAddr, 8192=AppendDelta, 16384=Tmr,
+//   32768=BitPacked, 65536=HasCompressed, 131072=HasAoSoA, 262144=Tcm,
+//   524288=HasPhase, 1048576=OwnedIsland
+[Static]
+region DmemRegInfo[1_024] {
+    u32 DeclSlot;
+    TextId Name;
+    u32 Line;
+    u32 MemberFirst;
+    u32 Flags;
+    TextId PhaseName;
+    TextId StageName;
+    u32 PhaseOrder;
+}
+
+// Cross-region foreign-key dependency edges (DepRegion holds Id<TargetRegion>)
+[Static]
+region DmemRegDep[2_048] {
+    TextId DepRegion;
+    TextId TargetRegion;
+    u32 IsCascade;
+}
+
+// Protocol finite-state machine states
+[Static]
+region DmemProtoState[1_024] {
+    TextId ProtoName;
+    TextId StateName;
+    u32 IsInitial;
+    u32 IsTerminal;
+    u32 OutEdgeCount;
+    u32 Line;
+}
+
+// Protocol finite-state machine edges
+[Static]
+region DmemProtoEdge[2_048] {
+    TextId ProtoName;
+    TextId FromState;
+    TextId EventName;
+    TextId ToState;
+    u32 Line;
+}
+
+// Phase declaration stages in linear order
+[Static]
+region DmemPhaseStage[512] {
+    TextId PhaseName;
+    TextId StageName;
+    u32 OrderIdx;
+}
+
+// Per-region derived-column scratch for 3-color cycle detection
+[Static]
+region DmemDerivedCol[1_024] {
+    TextId ColName;
+    u32 ExprSlot;
+    u32 Line;
+    u32 Color;
+}
+
+// Per-region [FuseBits(Group)] accumulator
+[Static]
+region DmemFuseGroup[512] {
+    TextId GroupName;
+    u32 TotalBits;
+    u32 LastLine;
+}
+
+// Per-function analysis context (single live slot)
+[Static]
+region DmemFnCtx[16] {
+    u32 DeclSlot;
+    u32 ScopeDepth;
+    u32 ForeachDepth;
+    u32 ParallelDepth;
+    u32 HasCapFs;
+    u32 IsTransitionFn;
+    TextId TransProto;
+    TextId TransToState;
+    u32 TransToTerm;
+}
+
+// Per-function lexical variable tracking slab
+// VarKind: 0=other, 1=region, 2=handle, 3=span, 4=arena, 5=channel, 6=cursor, 7=pool
+// HandleFlags: 1=Proven, 2=Opt, 4=Res, 8=AffineOwnedId, 16=ProtoOwnedId,
+//              64=IsFrame, 128=StaleFrame, 256=StaleCompact, 512=StaleDestroy,
+//              1024=OptWasProven
+// MoveState: 0=none, 1=Live, 2=Moved, 3=Empty
+// AffineKind: 0=none, 1=OwnedId, 2=OwnedRegion, 3=PageFlip, 4=ProtoOwnedId
+// PhaseState: 0=Active, 1=Frozen, 2=Reclaimed
+[Static]
+region DmemLocals[4_096] {
+    TextId Name;
+    u32 ScopeDepth;
+    u32 Active;
+    u32 Line;
+    u32 VarKind;
+    TextId RegName;
+    u32 IsReadOnly;
+    u32 HandleFlags;
+    u32 MoveState;
+    u32 AffineKind;
+    TextId ProtoName;
+    TextId ProtoState;
+    u32 AutoDrop;
+    u32 SpanOwnerDepth;
+    TextId SpanOwnerVar;
+    u32 SpanInvalidated;
+    u32 PhaseState;
+    TextId SourceRegVar;
+}
+
+// Stack-allocated snapshots for branch state save/restore/merge
+[Static]
+region DmemBranchSnap[8_192] {
+    u32 LocalIdx;
+    u32 MoveState;
+    u32 HandleFlags;
+    u32 PhaseState;
+    u32 SpanOwnerDepth;
+    u32 SpanInvalidated;
+    TextId ProtoState;
+}
+
+// Active defer blocks per scope depth
+[Static]
+region DmemDeferStack[256] {
+    u32 ScopeDepth;
+    u32 BodyFirst;
+    u32 Line;
+    u32 Active;
+}
+
+// Active snapshot(region) nesting stack
+[Static]
+region DmemSnapStack[64] {
+    TextId RegVar;
+    TextId RegType;
+    u32 Active;
+}
+
+// Per-Compact() call seen dependent region arguments
+[Static]
+region DmemCompactSeen[128] {
+    TextId ArgVarName;
+    TextId ArgRegType;
+}
+
+// Unpacked semantic summary of a TypeNode / TypeName
+struct DmemTypeInfo {
+    u32 VarKind;
+    TextId RegName;
+    u32 IsReadOnly;
+    u32 IsOpt;
+    u32 IsRes;
+    u32 HandleFlags;
+    u32 AffineKind;
+    TextId ProtoName;
+    TextId ProtoState;
+}
+
+// Expression evaluation summary
+struct DmemExprVal {
+    u32 VarKind;
+    TextId RegName;
+    TextId SourceVar;
+    u32 LocalIdx;
+    u32 IsReadOnly;
+    u32 HandleFlags;
+    u32 AffineKind;
+    TextId ProtoName;
+    TextId ProtoState;
+    u32 SpanOwnerDepth;
+    TextId SpanOwnerVar;
+    u32 SpanInvalidated;
+    u32 WasMovedExpr;
+}
+
+// ============================================================================
+// Diagnostic & String Helpers
+// ============================================================================
+u32 DmemSafeLine(u32 line) {
+    if (line == 0) {
+        return 1;
+    }
+    return line;
+}
+
+void DmemEmit(
+    DmemState ms,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str message,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount >= 256) {
+        return;
+    }
+    EmitDiag(diags, text, code, category, DmemSafeLine(line), 1, 0, 1, message, hint, repair);
+    if (ms.TryGetAt(0, out var st)) {
+        st.ErrCount = AddU32(st.ErrCount, 1);
+    }
+}
+
+void DmemEmitSym(
+    DmemState ms,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str prefix,
+    TextId nameSym,
+    str suffix,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount >= 256) {
+        return;
+    }
+    using var msgBuf = Arena.Scratch(1.KB);
+    msgBuf.AppendStr(prefix);
+    if (nameSym != 0) {
+        msgBuf.AppendStr(text.Get(nameSym));
+    }
+    msgBuf.AppendStr(suffix);
+    EmitDiag(
+        diags,
+        text,
+        code,
+        category,
+        DmemSafeLine(line),
+        1,
+        0,
+        1,
+        msgBuf.AsStr(),
+        hint,
+        repair,
+    );
+
+    if (ms.TryGetAt(0, out var st)) {
+        st.ErrCount = AddU32(st.ErrCount, 1);
+    }
+}
+
+bool DmemIsSpaceByte(u8 ch) {
+    return ch == 32 || ch == 9 || ch == 10 || ch == 13;
+}
+
+bool DmemIsDigitByte(u8 ch) {
+    return ch >= 48 && ch <= 57;
+}
+
+TextId DmemInternTrimmed(Text text, str raw) {
+    u32 len = StrLen(raw);
+    u32 lo = 0;
+    while (lo < len && DmemIsSpaceByte(StrByteAt(raw, lo))) {
+        lo = AddU32(lo, 1);
+    }
+    u32 hi = len;
+    while (hi > lo && DmemIsSpaceByte(StrByteAt(raw, SubU32(hi, 1)))) {
+        hi = SubU32(hi, 1);
+    }
+    if (lo == 0 && hi == len) {
+        return text.Intern(raw);
+    }
+    using var buf = Arena.Scratch(512);
+    u32 i = lo;
+    while (i < hi) {
+        buf.AppendByte(StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(buf.AsStr());
+}
+
+u32 DmemFindByte(str raw, u8 needle) {
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(raw, i) == needle) {
+            return i;
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId DmemInternDotPrefix(Text text, str raw) {
+    u32 dotIdx = DmemFindByte(raw, 46);
+    if (dotIdx == u32.MaxValue) {
+        return 0;
+    }
+    u32 lo = 0;
+    while (lo < dotIdx && DmemIsSpaceByte(StrByteAt(raw, lo))) {
+        lo = AddU32(lo, 1);
+    }
+    u32 hi = dotIdx;
+    while (hi > lo && DmemIsSpaceByte(StrByteAt(raw, SubU32(hi, 1)))) {
+        hi = SubU32(hi, 1);
+    }
+    if (lo >= hi) {
+        return 0;
+    }
+    using var buf = Arena.Scratch(512);
+    u32 i = lo;
+    while (i < hi) {
+        buf.AppendByte(StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(buf.AsStr());
+}
+
+TextId DmemInternDotSuffix(Text text, str raw) {
+    u32 dotIdx = DmemFindByte(raw, 46);
+    if (dotIdx == u32.MaxValue) {
+        return 0;
+    }
+    u32 len = StrLen(raw);
+    u32 lo = AddU32(dotIdx, 1);
+    while (lo < len && DmemIsSpaceByte(StrByteAt(raw, lo))) {
+        lo = AddU32(lo, 1);
+    }
+    u32 hi = len;
+    while (hi > lo && DmemIsSpaceByte(StrByteAt(raw, SubU32(hi, 1)))) {
+        hi = SubU32(hi, 1);
+    }
+    if (lo >= hi) {
+        return 0;
+    }
+    using var buf = Arena.Scratch(512);
+    u32 i = lo;
+    while (i < hi) {
+        buf.AppendByte(StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(buf.AsStr());
+}
+
+bool DmemRawContainsWord(str raw, str target) {
+    u32 rawLen = StrLen(raw);
+    u32 tLen = StrLen(target);
+    if (tLen == 0 || rawLen < tLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (AddU32(i, tLen) <= rawLen) {
+        bool matched = true;
+        u32 j = 0;
+        while (j < tLen) {
+            if (StrByteAt(raw, AddU32(i, j)) != StrByteAt(target, j)) {
+                matched = false;
+                break;
+            }
+            j = AddU32(j, 1);
+        }
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
