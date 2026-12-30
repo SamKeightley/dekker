@@ -9130,6 +9130,386 @@ DtypTy DtypCheckExpr(
                                         aliases,
                                         gparams,
                                         udecls,
+                                        dims,
+                                        text,
+                                        st,
+                                        diags,
+                                        fm.TypeSlot,
+                                        fm.TypeName,
+                                        e.Line,
+                                        0,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                DtypTy fGot = DtypCheckExpr(
+                    fl.ExprSlot,
+                    fWant,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                if (fWant.Kind != 0 && fWant.Kind != 23) {
+                    DtypCheckAssignCompat(
+                        fWant,
+                        fGot,
+                        fl.ExprSlot,
+                        e.Line,
+                        exprs,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                    );
+                }
+
+                curF = fl.NextArg;
+                steps = AddU32(steps, 1);
+            }
+            return targetStruct;
+        }
+        case ExprsTag.LambdaExpr: {
+            if (e.ArgCount > 0 && e.TypeSlot == u32.MaxValue && expected.Kind != 18) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    e.Line,
+                    "untyped closure parameter(s) require explicit types or a contextual `fn(...) -> R` type",
+                    "annotate the binding with `fn(...) -> R` or add explicit parameter types",
+                    "provide a `fn(...) -> R` type annotation",
+                );
+
+                return DtypMakeTy(18, 0, 0, 0);
+            }
+            u32 sigSlot = e.TypeSlot;
+            if (sigSlot == u32.MaxValue && expected.Kind == 18) {
+                sigSlot = expected.TypeSlot;
+            }
+            return DtypTy {
+                Kind = 18,
+                Bits = 0,
+                Signed = 0,
+                Name = 0,
+                ErrName = 0,
+                TypeSlot = sigSlot,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 0,
+                Flags = 0,
+            };
+        }
+        case ExprsTag.SwitchExpr: {
+            DtypTy scrutTy = DtypCheckExpr(
+                e.ScrutineeExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypCheckSwitchExhaustive(
+                scrutTy,
+                e.ArgFirst,
+                e.Line,
+                decls,
+                members,
+                arms,
+                exprs,
+                text,
+                st,
+                diags,
+            );
+
+            DtypTy accTy = DtypUnknownTy();
+            bool sawNoneArm = false;
+            u32 curArm = e.ArgFirst;
+            u32 aSteps = 0;
+            while (curArm != u32.MaxValue && aSteps < 256) {
+                if (!arms.TryGetAt(curArm, out var arm)) {
+                    break;
+                }
+                DtypPushScope(st);
+                if (arm.BindVar != 0) {
+                    DtypTy bindTy = DtypUnknownTy();
+                    if (arm.PatKind == 4 && scrutTy.Kind == 16) {
+                        bindTy = DtypUnwrapOptionalTy(
+                            scrutTy,
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            e.Line,
+                        );
+                    } else if (arm.PatKind == 2 && scrutTy.Kind == 17) {
+                        bindTy = DtypUnwrapResultOkTy(
+                            scrutTy,
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            e.Line,
+                        );
+                    } else if (arm.PatKind == 3 && scrutTy.Kind == 17 && scrutTy.ErrName != 0) {
+                        bindTy = DtypResolveBaseScalarOrDecl(
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            scrutTy.ErrName,
+                            e.Line,
+                            0,
+                        );
+                    }
+
+                    DtypBindLocal(locals, st, arm.BindVar, bindTy, 0);
+                }
+                DtypTy armExp = expected;
+                if (armExp.Kind == 0 && accTy.Kind != 0 && accTy.Kind != 19 && accTy.Kind != 21) {
+                    armExp = accTy;
+                }
+                DtypTy armTy = DtypCheckExpr(
+                    arm.BodyFirst,
+                    armExp,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPopScope(st, locals, lvals);
+                if (armTy.Kind == 21) {
+                    sawNoneArm = true;
+                } else if (accTy.Kind == 0 || accTy.Kind == 21) {
+                    accTy = armTy;
+                } else if (accTy.Kind == 19 && (armTy.Kind == 3 || armTy.Kind == 19)) {
+                    if (armTy.Kind == 3) {
+                        accTy = armTy;
+                    }
+                } else if (accTy.Kind == 20 && armTy.Kind == 4) {
+                    accTy = armTy;
+                } else if (armTy.Kind != 0) {
+                    DtypCheckAssignCompat(
+                        accTy,
+                        armTy,
+                        arm.BodyFirst,
+                        e.Line,
+                        exprs,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                    );
+                }
+
+                curArm = arm.NextArm;
+                aSteps = AddU32(aSteps, 1);
+            }
+            if (sawNoneArm && accTy.Kind != 0 && accTy.Kind != 16 && accTy.Kind != 21) {
+                return DtypTy {
+                    Kind = 16,
+                    Bits = accTy.Bits,
+                    Signed = accTy.Signed,
+                    Name = accTy.Name,
+                    ErrName = 0,
+                    TypeSlot = accTy.TypeSlot,
+                    UnitDimSlot = accTy.UnitDimSlot,
+                    InnerKind = accTy.Kind,
+                    Flags = 0,
+                };
+            }
+            return accTy;
+        }
+        case ExprsTag.OkVal: {
+            DtypTy okInner = DtypVoidTy();
+            if (e.InnerExpr != u32.MaxValue) {
+                DtypTy okWant = DtypUnknownTy();
+                if (expected.Kind == 17) {
+                    okWant = DtypUnwrapResultOkTy(
+                        expected,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        e.Line,
+                    );
+                }
+
+                okInner = DtypCheckExpr(
+                    e.InnerExpr,
+                    okWant,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                if (okWant.Kind != 0) {
+                    DtypCheckAssignCompat(
+                        okWant,
+                        okInner,
+                        e.InnerExpr,
+                        e.Line,
+                        exprs,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                    );
+                }
+            }
+
+            return DtypTy {
+                Kind = 17,
+                Bits = okInner.Bits,
+                Signed = okInner.Signed,
+                Name = okInner.Name,
+                ErrName = 0,
+                TypeSlot = u32.MaxValue,
+                UnitDimSlot = okInner.UnitDimSlot,
+                InnerKind = okInner.Kind,
+                Flags = 0,
+            };
+        }
+        case ExprsTag.ErrVal: {
+            DtypTy errInner = DtypCheckExpr(
+                e.InnerExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypTy {
+                Kind = 17,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
