@@ -3020,6 +3020,386 @@ C23mRegMeta C23mBuildRegMeta(
     u32 isPersistent = 0;
     u32 isSharedMem = 0;
     u32 isSharedCap = 0;
+    u32 isMpk = 0;
+    u32 isMte = 0;
+    u32 isPinL2 = 0;
+    u32 isTcm = 0;
+    u32 isHuge = 0;
+    u32 colorStride = 0;
+    u32 guardMode = 0;
+
+    if (declSlot != u32.MaxValue) {
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Tmr")) {
+            isTmr = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "StrictEpoch")) {
+            isStrict = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Frame") && isStrict == 0) {
+            isFrame = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Monotonic")) {
+            isExpMono = 1;
+        }
+        if (
+            C23hHasRegionAttr(attrs, text, declSlot, "Resizable")
+            || C23hHasRegionAttr(attrs, text, declSlot, "Dynamic")
+        ) {
+            isResizable = 1;
+            resizMax = C23mParseOptionalAttrU64(
+                consts,
+                text,
+                C23hGetDeclAttrArgs(attrs, text, declSlot, "Resizable"),
+            );
+        }
+
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Static")) {
+            isStatic = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Stack")) {
+            isStack = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "PageFlip")) {
+            isPageFlip = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "OwnedIsland")) {
+            isOwned = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Snapshot")) {
+            isSnapshot = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Interned")) {
+            isInterned = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "AppendDelta")) {
+            isAppendDelta = 1;
+            u64 d64 = C23mParseOptionalAttrU64(
+                consts,
+                text,
+                C23hGetDeclAttrArgs(attrs, text, declSlot, "AppendDelta"),
+            );
+
+            if (d64 > 0 && d64 <= 1048576) {
+                deltaCap = d64.ProvenTo<u32>();
+            }
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Replicated")) {
+            isReplicated = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Persistent")) {
+            isPersistent = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "SharedMem")) {
+            isSharedMem = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "SharedCap")) {
+            isSharedCap = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Mpk")) {
+            isMpk = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Mte")) {
+            isMte = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "PinL2")) {
+            isPinL2 = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "Tcm")) {
+            isTcm = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "HugePages")) {
+            isHuge = 1;
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "CacheColor")) {
+            u64 cs = C23mParseOptionalAttrU64(
+                consts,
+                text,
+                C23hGetDeclAttrArgs(attrs, text, declSlot, "CacheColor"),
+            );
+
+            if (cs >= 1 && cs <= 127) {
+                colorStride = cs.ProvenTo<u32>();
+            } else {
+                colorStride = 3;
+            }
+        }
+        if (C23hHasRegionAttr(attrs, text, declSlot, "HardenedGuard")) {
+            guardMode = 1;
+        } else if (C23hHasRegionAttr(attrs, text, declSlot, "DeterministicAddr")) {
+            guardMode = 2;
+        }
+    }
+
+    // Determine linear (monotonic / frame) vs epoch-tracked mode
+    u32 isLinear = 0;
+    bool disqual = isStrict == 1 || isSnapshot == 1 || isAppendDelta == 1 || isPersistent == 1;
+    bool disqual2 = isSharedMem == 1 || isSharedCap == 1 || isPageFlip == 1 || isOwned == 1;
+    if (!disqual && !disqual2) {
+        if (isFrame == 1 || isExpMono == 1 || isInterned == 1) {
+            isLinear = 1;
+        } else if (declSlot != u32.MaxValue && !(C23mIsLibraryMode(opts) && isPub == 1)) {
+            if (C23hIsRegionAutoMonotonicWithParams(
+                decls,
+                params,
+                members,
+                args,
+                stmts,
+                exprs,
+                attrs,
+                text,
+                declSlot,
+            )) {
+                isLinear = 1;
+            }
+        }
+    }
+    u32 isMono = 0;
+    if (isLinear == 1 && isFrame == 0) {
+        isMono = 1;
+    }
+
+    return C23mRegMeta {
+        DeclSlot = declSlot,
+        EmitName = emitNameSym,
+        CapVal = capVal,
+        ResizableMax = resizMax,
+        DeltaCap = deltaCap,
+        IsVariant = isVariant,
+        IsTmr = isTmr,
+        IsPub = isPub,
+        IsStrictEpoch = isStrict,
+        IsFrame = isFrame,
+        IsLinear = isLinear,
+        IsMono = isMono,
+        IsResizable = isResizable,
+        IsStatic = isStatic,
+        IsStack = isStack,
+        IsPageFlip = isPageFlip,
+        IsOwnedIsland = isOwned,
+        IsSnapshot = isSnapshot,
+        IsInterned = isInterned,
+        IsAppendDelta = isAppendDelta,
+        IsReplicated = isReplicated,
+        IsPersistent = isPersistent,
+        IsSharedMem = isSharedMem,
+        IsSharedCap = isSharedCap,
+        IsMpk = isMpk,
+        IsMte = isMte,
+        IsPinL2 = isPinL2,
+        IsTcm = isTcm,
+        IsHugePages = isHuge,
+        CacheColorStride = colorStride,
+        GuardMode = guardMode,
+        HasPhase = hasPhase,
+        PhysColCount = 0,
+        SchemaHash = 0,
+    };
+}
+
+u64 C23mComputeSchemaHash(str rName, u64 capVal, in C23mRegCols cols, in Text text) {
+    u64 h = C23mFnvInit();
+    h = C23mFnvMixStr(h, rName);
+    h = C23mFnvMixU64(h, capVal);
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if (c.PhysIdx != u32.MaxValue) {
+                h = C23mFnvMixStr(h, text.Get(c.ColName));
+                h = C23mFnvMixStr(h, text.Get(c.TypeName));
+                h = C23mFnvMixU64(h, c.ColFlags.ProvenTo<u64>());
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (h == 0) {
+        return 1;
+    }
+    return h;
+}
+
+void C23mEmitColFlagsExpr(C23mRegMeta meta, u32 colFlags, u32 packedW, Arena outBuf) {
+    u32 emitted = 0;
+    if ((colFlags & 1) != 0) {
+        C23hPushStr(outBuf, "DK_COL_TMR");
+        emitted = 1;
+    }
+    if ((colFlags & 2) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_BITPACKED");
+        emitted = 1;
+    }
+    if ((colFlags & 4) != 0 && (colFlags & 512) == 0 && packedW > 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_PACKED_BITS_W(");
+        C23mPushU32(outBuf, packedW);
+        C23hPushStr(outBuf, "u)");
+        emitted = 1;
+    }
+    if ((colFlags & 8) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_COMPRESSED");
+        emitted = 1;
+    }
+    if ((colFlags & 16) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_COLD");
+        emitted = 1;
+    }
+    if ((colFlags & 32) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_PIN_L2");
+        emitted = 1;
+    }
+    if ((colFlags & 64) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_TCM");
+        emitted = 1;
+    }
+    if ((colFlags & 128) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_MPK");
+        emitted = 1;
+    }
+    if ((colFlags & 256) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_AOSOA16");
+        emitted = 1;
+    }
+    if ((colFlags & 512) != 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_FUSED_BITS");
+        emitted = 1;
+    }
+    if (meta.CacheColorStride > 0) {
+        if (emitted == 1) {
+            C23hPushStr(outBuf, " | ");
+        }
+        C23hPushStr(outBuf, "DK_COL_COLOR_STRIDE(");
+        C23mPushU32(outBuf, meta.CacheColorStride);
+        C23hPushStr(outBuf, "u)");
+        emitted = 1;
+    }
+    if (emitted == 0) {
+        C23hPushStr(outBuf, "DK_COL_NORMAL");
+    }
+}
+
+void C23mEmitFusedGroupFlagsExpr(C23mRegMeta meta, u32 grpFlags, Arena outBuf) {
+    C23hPushStr(outBuf, "DK_COL_FUSED_BITS");
+    if ((grpFlags & 1) != 0) {
+        C23hPushStr(outBuf, " | DK_COL_COLD");
+    }
+    if (meta.IsPinL2 == 1 || (grpFlags & 2) != 0) {
+        C23hPushStr(outBuf, " | DK_COL_PIN_L2");
+    }
+    if (meta.IsTcm == 1 || (grpFlags & 4) != 0) {
+        C23hPushStr(outBuf, " | DK_COL_TCM");
+    }
+    if (meta.IsMpk == 1 || (grpFlags & 8) != 0) {
+        C23hPushStr(outBuf, " | DK_COL_MPK");
+    }
+    if (meta.CacheColorStride > 0) {
+        C23hPushStr(outBuf, " | DK_COL_COLOR_STRIDE(");
+        C23mPushU32(outBuf, meta.CacheColorStride);
+        C23hPushStr(outBuf, "u)");
+    }
+}
+
+void C23mEmitRegionEnum(
+    C23mRegMeta meta,
+    in C23mRegCols cols,
+    in C23mFusedGroups fusedGroups,
+    in Text text,
+    Arena outBuf,
+) {
+    str rName = text.Get(meta.EmitName);
+    C23hPushStr(outBuf, "/* Region ");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "[");
+    C23hPushU64(outBuf, meta.CapVal);
+    C23hEmitLn(outBuf, "] */");
+    C23hEmitLn(outBuf, "enum {");
+
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if (c.PhysIdx != u32.MaxValue) {
+                C23hPushStr(outBuf, "    DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, text.Get(c.ColName));
+                C23hPushStr(outBuf, " = ");
+                C23mPushU32(outBuf, c.PhysIdx);
+                C23hEmitLn(outBuf, ",");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    u32 g = 0;
+    while (g < fusedGroups.LiveCount) {
+        if (fusedGroups.TryGetAt(g, out var grp)) {
+            C23hPushStr(outBuf, "    DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_FUSED_");
+            C23hPushStr(outBuf, text.Get(grp.GroupName));
+            C23hPushStr(outBuf, " = ");
+            C23mPushU32(outBuf, grp.PhysIdx);
+            C23hEmitLn(outBuf, ",");
+        }
+        g = AddU32(g, 1);
+    }
+
+    C23hPushStr(outBuf, "    DK_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_COL_COUNT = ");
+    C23mPushU32(outBuf, meta.PhysColCount);
+    C23hEmitLn(outBuf, ",");
+    C23hPushStr(outBuf, "    DK_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_NCOLS = ");
+    C23mPushU32(outBuf, meta.PhysColCount);
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "};");
+}
+
+void C23mEmitSpecsArray(
+    C23mRegMeta meta,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23mRegCols cols,
+    in C23mFusedGroups fusedGroups,
+    C23mSubst subst,
+    in Text text,
+    Arena outBuf,
+) {
+    str rName = text.Get(meta.EmitName);
+    if (meta.PhysColCount == 0) {
+        C23hEmitLn(outBuf, "    const DkColSpec specs[1] = { { 1u, DK_COL_NORMAL } };");
+        return;
+    }
+    C23hPushStr(outBuf, "    const DkColSpec specs[DK_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_COL_COUNT] = {");
     }
 }
 
