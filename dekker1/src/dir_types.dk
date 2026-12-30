@@ -770,6 +770,386 @@ u32 DtypFindFnDecl(in Decls decls, Text text, TextId nameSym) {
     return u32.MaxValue;
 }
 
+u32 DtypFindLatticeDecl(in Decls decls, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.LatticeDecl && (d.Name == nameSym || d.Name == baseSym)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindImplMethod(in Decls decls, Text text, TextId targetSym, TextId methodSym) {
+    TextId targetBase = DtypStripQualSym(text, targetSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.FnDecl
+                && d.Name == methodSym
+                && (d.ImplTarget == targetSym || d.ImplTarget == targetBase)
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindImplMethodForIface(
+    in Decls decls,
+    Text text,
+    TextId ifaceSym,
+    TextId targetSym,
+    TextId methodSym,
+) {
+    TextId ifaceBase = DtypStripQualSym(text, ifaceSym);
+    TextId targetBase = DtypStripQualSym(text, targetSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.Name == methodSym) {
+                bool tgtOk = (d.ImplTarget == targetSym || d.ImplTarget == targetBase);
+                bool ifOk = (d.ImplInterface == ifaceSym || d.ImplInterface == ifaceBase);
+                if (tgtOk && ifOk) {
+                    return i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindMemberInChain(
+    in Decls decls,
+    in Members members,
+    Text text,
+    u32 memberFirst,
+    TextId fieldSym,
+    u32 depth,
+) {
+    if (depth >= 8) {
+        return u32.MaxValue;
+    }
+    u32 cur = memberFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 512) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.IsCase == 0 && m.IsInclude == 0 && m.Name == fieldSym) {
+            return cur;
+        }
+        if (m.IsInclude == 1) {
+            u32 colDecl = DtypFindColumnsDecl(decls, text, m.Name);
+            if (colDecl != u32.MaxValue) {
+                if (decls.TryGetAt(colDecl, out var cd)) {
+                    u32 found = DtypFindMemberInChain(
+                        decls,
+                        members,
+                        text,
+                        cd.MemberFirst,
+                        fieldSym,
+                        AddU32(depth, 1),
+                    );
+
+                    if (found != u32.MaxValue) {
+                        return found;
+                    }
+                }
+            }
+        }
+        cur = m.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypCountGenericParams(in TypeNodes typeNodes, u32 genericFirst) {
+    u32 count = 0;
+    u32 cur = genericFirst;
+    while (cur != u32.MaxValue && count < 64) {
+        if (typeNodes.TryGetAt(cur, out var tn)) {
+            count = AddU32(count, 1);
+            cur = tn.NextType;
+        } else {
+            break;
+        }
+    }
+    return count;
+}
+
+bool DtypDeclHasGenericParamName(in TypeNodes typeNodes, u32 genericFirst, TextId sym) {
+    u32 cur = genericFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 64) {
+        if (typeNodes.TryGetAt(cur, out var tn)) {
+            if (tn.Name == sym) {
+                return true;
+            }
+            cur = tn.NextType;
+            steps = AddU32(steps, 1);
+        } else {
+            break;
+        }
+    }
+    return false;
+}
+
+bool DtypIsBuiltinGenericName(str s) {
+    if (StrEq(s, "Id") || StrEq(s, "ProvenId") || StrEq(s, "OwnedId") || StrEq(s, "SliceRange")) {
+        return true;
+    }
+    if (
+        StrEq(s, "Span")
+        || StrEq(s, "ReadOnlySpan")
+        || StrEq(s, "Channel")
+        || StrEq(s, "OwnedRegion")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(s, "ChunkPool")
+        || StrEq(s, "ChunkRange")
+        || StrEq(s, "SliceBuilder")
+        || StrEq(s, "Link")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool DtypIsActiveGenericTypeParam(in DtypGenericParams gparams, TextId sym) {
+    u32 i = 0;
+    while (i < gparams.LiveCount) {
+        if (gparams.TryGetAt(i, out var gp)) {
+            if (gp.Active == 1 && gp.Name == sym && gp.IsConst == 0) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool DtypIsActiveGenericConstParam(in DtypGenericParams gparams, TextId sym) {
+    u32 i = 0;
+    while (i < gparams.LiveCount) {
+        if (gparams.TryGetAt(i, out var gp)) {
+            if (gp.Active == 1 && gp.Name == sym && gp.IsConst == 1) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void DtypSetGenParamSlot(DtypGenericParams gparams, u32 idx, TextId nameSym, u32 isConstFlag) {
+    if (idx >= 60) {
+        return;
+    }
+    if (idx < gparams.LiveCount) {
+        if (gparams.TryGetAt(idx, out var egp)) {
+            egp.Name = nameSym;
+            egp.IsConst = isConstFlag;
+            egp.Active = 1;
+        }
+    } else if (gparams.LiveCount < 60) {
+        var gid = gparams.Spawn();
+        if (gparams.TryGet(gid, out var gp)) {
+            gp.Name = nameSym;
+            gp.IsConst = isConstFlag;
+            gp.Active = 1;
+        }
+    }
+}
+
+void DtypLoadGenericParams(
+    in TypeNodes typeNodes,
+    u32 genericFirst,
+    TextId legacyTypeParam,
+    DtypGenericParams gparams,
+) {
+    u32 writeIdx = 0;
+    u32 cur = genericFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 60 && writeIdx < 60) {
+        if (typeNodes.TryGetAt(cur, out var tn)) {
+            u32 isC = 0;
+            if ((tn.Flags & 32) != 0) {
+                isC = 1;
+            }
+            DtypSetGenParamSlot(gparams, writeIdx, tn.Name, isC);
+            writeIdx = AddU32(writeIdx, 1);
+            cur = tn.NextType;
+            steps = AddU32(steps, 1);
+        } else {
+            break;
+        }
+    }
+    if (genericFirst == u32.MaxValue && legacyTypeParam != 0 && writeIdx < 60) {
+        DtypSetGenParamSlot(gparams, writeIdx, legacyTypeParam, 0);
+        writeIdx = AddU32(writeIdx, 1);
+    }
+    while (writeIdx < gparams.LiveCount) {
+        if (gparams.TryGetAt(writeIdx, out var rem)) {
+            rem.Active = 0;
+        }
+        writeIdx = AddU32(writeIdx, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Physical Unit Abelian Dimension Algebra & Resolution (DK-E312)
+// ---------------------------------------------------------------------------
+u32 DtypDimSpawnSingle(DtypDimPool dims, u32 baseIdx, i32 expVal) {
+    if (expVal == 0 || dims.LiveCount >= 2040) {
+        return u32.MaxValue;
+    }
+    var did = dims.Spawn();
+    if (dims.TryGet(did, out var d)) {
+        d.Base0 = baseIdx;
+        d.Exp0 = expVal;
+        d.Base1 = u32.MaxValue;
+        d.Exp1 = 0;
+        d.Base2 = u32.MaxValue;
+        d.Exp2 = 0;
+        d.Base3 = u32.MaxValue;
+        d.Exp3 = 0;
+        return did.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypDimSpawn4(
+    DtypDimPool dims,
+    u32 b0,
+    i32 e0,
+    u32 b1,
+    i32 e1,
+    u32 b2,
+    i32 e2,
+    u32 b3,
+    i32 e3,
+) {
+    if (b0 == u32.MaxValue && b1 == u32.MaxValue && b2 == u32.MaxValue && b3 == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (dims.LiveCount >= 2040) {
+        return u32.MaxValue;
+    }
+    var did = dims.Spawn();
+    if (dims.TryGet(did, out var d)) {
+        d.Base0 = b0;
+        d.Exp0 = e0;
+        d.Base1 = b1;
+        d.Exp1 = e1;
+        d.Base2 = b2;
+        d.Exp2 = e2;
+        d.Base3 = b3;
+        d.Exp3 = e3;
+        return did.Slot;
+    }
+    return u32.MaxValue;
+}
+
+bool DtypDimEq(in DtypDimPool dims, u32 aSlot, u32 bSlot) {
+    if (aSlot == bSlot) {
+        return true;
+    }
+    if (aSlot == u32.MaxValue || bSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!dims.TryGetAt(aSlot, out var a)) {
+        return false;
+    }
+    if (!dims.TryGetAt(bSlot, out var b)) {
+        return false;
+    }
+    if (a.Base0 != b.Base0 || a.Exp0 != b.Exp0) {
+        return false;
+    }
+    if (a.Base1 != b.Base1 || a.Exp1 != b.Exp1) {
+        return false;
+    }
+    if (a.Base2 != b.Base2 || a.Exp2 != b.Exp2) {
+        return false;
+    }
+    return a.Base3 == b.Base3 && a.Exp3 == b.Exp3;
+}
+
+u32 DtypDimAddTerm(DtypDimPool dims, u32 dimSlot, u32 baseIdx, i32 addExp) {
+    if (baseIdx == u32.MaxValue || addExp == 0) {
+        return dimSlot;
+    }
+    if (dimSlot == u32.MaxValue) {
+        return DtypDimSpawnSingle(dims, baseIdx, addExp);
+    }
+    u32 b0 = u32.MaxValue;
+    i32 e0 = 0;
+    u32 b1 = u32.MaxValue;
+    i32 e1 = 0;
+    u32 b2 = u32.MaxValue;
+    i32 e2 = 0;
+    u32 b3 = u32.MaxValue;
+    i32 e3 = 0;
+    if (dims.TryGetAt(dimSlot, out var cur)) {
+        b0 = cur.Base0;
+        e0 = cur.Exp0;
+        b1 = cur.Base1;
+        e1 = cur.Exp1;
+        b2 = cur.Base2;
+        e2 = cur.Exp2;
+        b3 = cur.Base3;
+        e3 = cur.Exp3;
+    }
+    bool merged = false;
+    if (b0 == baseIdx) {
+        e0 = e0 + addExp;
+        merged = true;
+    } else if (b1 == baseIdx) {
+        e1 = e1 + addExp;
+        merged = true;
+    } else if (b2 == baseIdx) {
+        e2 = e2 + addExp;
+        merged = true;
+    } else if (b3 == baseIdx) {
+        e3 = e3 + addExp;
+        merged = true;
+    }
+    if (!merged) {
+        if (b0 == u32.MaxValue) {
+            b0 = baseIdx;
+            e0 = addExp;
+        } else if (b1 == u32.MaxValue) {
+            b1 = baseIdx;
+            e1 = addExp;
+        } else if (b2 == u32.MaxValue) {
+            b2 = baseIdx;
+            e2 = addExp;
+        } else if (b3 == u32.MaxValue) {
+            b3 = baseIdx;
+            e3 = addExp;
+        }
+    }
+    if (e0 == 0) {
+        b0 = u32.MaxValue;
+    }
+    if (e1 == 0) {
+        b1 = u32.MaxValue;
+    }
+    if (e2 == 0) {
+        b2 = u32.MaxValue;
+    }
+    if (e3 == 0) {
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
