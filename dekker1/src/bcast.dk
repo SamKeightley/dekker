@@ -3870,6 +3870,386 @@ u32 BcstLowerExpr(
                 }
 
                 doneFrame = true;
+            }
+            case ExprsTag.Ident: {
+                var vi = BcstScopeLookup(scope, st, e.Sym);
+                tyTmp = BcstTyIdU32;
+                if (vi.Found == 1) {
+                    tyTmp = vi.TypeId;
+                    t1 = vi.NodeId;
+                } else if (e.TypeSlot != u32.MaxValue) {
+                    tyTmp = BcstResolveTypeId(types, typeNodes, dynTables, 0, e.TypeSlot, text);
+                }
+                resNode = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpSymRef,
+                    flTmp,
+                    tyTmp,
+                    BcstSymKey32(text, e.Sym),
+                    t1,
+                    u32.MaxValue,
+                    line,
+                );
+
+                doneFrame = true;
+            }
+            case ExprsTag.OutVar: {
+                flTmp = BcastPackFlags(BcastStratumS0, 0, false, false, false, false);
+                resNode = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpSymRef,
+                    flTmp,
+                    BcstTyIdHandle,
+                    BcstSymKey32(text, e.Sym),
+                    u32.MaxValue,
+                    1,
+                    line,
+                );
+
+                doneFrame = true;
+            }
+            case ExprsTag.HoleExpr: {
+                resNode = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpHole,
+                    flTmp,
+                    0,
+                    line,
+                    BcstSymKey32(text, e.Raw),
+                    0,
+                    line,
+                );
+
+                doneFrame = true;
+            }
+            case ExprsTag.Unary: {
+                if (phase == 0) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        BcstEmitErrLeaf(
+                            st,
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            line,
+                            "BCAST expression depth exceeded",
+                            0,
+                        );
+
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.RhsExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    tyTmp = BcstNodeTypeId(nodes, valA);
+                    if (e.OpKind == TokenKind.Tilde) {
+                        resNode = BcstPushNodeChecked(
+                            nodes,
+                            st,
+                            text,
+                            diags,
+                            BcastOpBitLogic,
+                            flTmp,
+                            tyTmp,
+                            valA,
+                            u32.MaxValue,
+                            6,
+                            line,
+                        );
+                    } else if (e.OpKind == TokenKind.Bang) {
+                        resNode = BcstPushNodeChecked(
+                            nodes,
+                            st,
+                            text,
+                            diags,
+                            BcastOpBitLogic,
+                            flTmp,
+                            BcstTyIdBool,
+                            valA,
+                            u32.MaxValue,
+                            6,
+                            line,
+                        );
+                    } else {
+                        t1 = 0;
+                        if (BcstTypeIsFloat(types, tyTmp)) {
+                            t1 = 1;
+                        }
+                        resNode = BcstPushNodeChecked(
+                            nodes,
+                            st,
+                            text,
+                            diags,
+                            BcastOpOp,
+                            flTmp,
+                            tyTmp,
+                            valA,
+                            0,
+                            t1,
+                            line,
+                        );
+                    }
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.Binary: {
+                if (phase == 0) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        BcstEmitErrLeaf(
+                            st,
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            line,
+                            "BCAST expression depth exceeded",
+                            0,
+                        );
+
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.LhsExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else if (phase == 1) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        BcstEmitErrLeaf(
+                            st,
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            line,
+                            "BCAST expression depth exceeded",
+                            0,
+                        );
+
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 2);
+                        BcstExprStackPush(stk, sp, e.RhsExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    resNode = BcstEmitBinaryNode(
+                        types,
+                        provenElide,
+                        st,
+                        text,
+                        diags,
+                        nodes,
+                        e.OpKind,
+                        valA,
+                        valB,
+                        eSlot,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.Field: {
+                if (phase == 0) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        BcstEmitErrLeaf(
+                            st,
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            line,
+                            "BCAST expression depth exceeded",
+                            0,
+                        );
+
+                        doneFrame = true;
+                    } else {
+                        t1 = 0;
+                        t2 = u32.MaxValue;
+                        t3 = e.BaseExpr;
+                        if (e.BaseExpr != u32.MaxValue) {
+                            if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                                if (be.Tag == ExprsTag.Ident) {
+                                    var viF = BcstScopeLookup(scope, st, be.Sym);
+                                    if (viF.Found == 1 && viF.VarKind == 2 && viF.RegName != 0) {
+                                        t2 = BcstFindCol(cols, text, viF.RegName, e.FieldName);
+                                        if (t2 != u32.MaxValue) {
+                                            t1 = 2;
+                                        }
+                                    }
+                                } else if (
+                                    be.Tag == ExprsTag.IndexExpr
+                                    && be.LhsExpr != u32.MaxValue
+                                ) {
+                                    if (exprs.TryGetAt(be.LhsExpr, out var re)) {
+                                        if (re.Tag == ExprsTag.Ident) {
+                                            var rvi = BcstScopeLookup(scope, st, re.Sym);
+                                            TextId rName = 0;
+                                            if (rvi.Found == 1 && rvi.RegName != 0) {
+                                                rName = rvi.RegName;
+                                            } else if (BcstIsRegionDeclName(decls, text, re.Sym)) {
+                                                rName = re.Sym;
+                                            }
+                                            if (rName != 0) {
+                                                t2 = BcstFindCol(cols, text, rName, e.FieldName);
+                                                if (t2 != u32.MaxValue) {
+                                                    t1 = 1;
+                                                    t3 = be.RhsExpr;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (stk.TryGetAt(curIdx, out var ff)) {
+                            ff.Phase = 1;
+                            ff.AuxA = t1;
+                            ff.AuxB = t2;
+                        }
+                        BcstExprStackPush(stk, sp, t3, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    if ((auxA == 1 || auxA == 2) && auxB < cols.LiveCount) {
+                        t1 = 0;
+                        tyTmp = BcstTyIdU32;
+                        if (cols.TryGetAt(auxB, out var c)) {
+                            tyTmp = c.TypeId;
+                            if (c.IsLive == 1 && c.IsGhost == 0) {
+                                t1 = 1;
+                                c.IsRead = 1;
+                            }
+                        }
+                        if (t1 == 1) {
+                            t2 = 0;
+                            if (auxA == 1) {
+                                t2 = 1;
+                            }
+                            flTmp = BcastPackFlags(
+                                BcastStratumS1,
+                                0,
+                                false,
+                                false,
+                                false,
+                                BcstIsExprProvenNoTrap(provenElide, st, eSlot),
+                            );
+
+                            resNode = BcstPushNodeChecked(
+                                nodes,
+                                st,
+                                text,
+                                diags,
+                                BcastOpLoadCol,
+                                flTmp,
+                                tyTmp,
+                                auxB,
+                                valA,
+                                t2,
+                                line,
+                            );
+                        } else {
+                            resNode = BcstPushNodeChecked(
+                                nodes,
+                                st,
+                                text,
+                                diags,
+                                BcastOpHole,
+                                flTmp,
+                                tyTmp,
+                                line,
+                                auxB,
+                                0,
+                                line,
+                            );
+                        }
+                    } else {
+                        tyTmp = BcstTyIdU32;
+                        if (e.TypeSlot != u32.MaxValue) {
+                            tyTmp = BcstResolveTypeId(
+                                types,
+                                typeNodes,
+                                dynTables,
+                                0,
+                                e.TypeSlot,
+                                text,
+                            );
+                        }
+
+                        resNode = BcstPushNodeChecked(
+                            nodes,
+                            st,
+                            text,
+                            diags,
+                            BcastOpField,
+                            flTmp,
+                            tyTmp,
+                            valA,
+                            BcstSymKey32(text, e.FieldName),
+                            0,
+                            line,
+                        );
+                    }
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.OptField: {
+                if (phase == 0) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.BaseExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpField,
+                        flTmp,
+                        BcstTyIdU32,
+                        valA,
+                        BcstSymKey32(text, e.FieldName),
+                        1,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.NumericConversion: {
+                if (phase == 0) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.ConversionSource, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    u16 srcTy = BcstNodeTypeId(nodes, valA);
+                    tyTmp = BcstResolveTypeId(
+                        types,
+                        typeNodes,
+                        dynTables,
+                        e.ConversionTarget,
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
