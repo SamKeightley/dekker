@@ -6091,6 +6091,386 @@ bool SsolLinEqual(in SsolLinExprs exprs, in SsolLinTerms terms, u32 aId, u32 bId
             lb = tb.CoeffLo;
         }
         if (va != vb || na != nb || ha != hb || la != lb) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+SsolI128Res SsolLinEval(
+    in SsolLinExprs exprs,
+    in SsolLinTerms terms,
+    in SsolLiaVars liaVars,
+    u32 linId,
+) {
+    u32 tStart = 0;
+    u32 tCnt = 0;
+    SmtcI128 acc = SmtcI128Zero();
+    if (exprs.TryGetAt(linId, out var le)) {
+        tStart = le.TermStart;
+        tCnt = le.TermCount;
+        acc = SsolNorm128(le.ConstNeg, le.ConstHi, le.ConstLo);
+    } else {
+        return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u32 i = 0;
+    while (i < tCnt) {
+        u32 vid = 0;
+        SmtcI128 cf = SmtcI128Zero();
+        if (terms.TryGetAt(AddU32(tStart, i), out var tm)) {
+            vid = tm.VarId;
+            cf = SsolNorm128(tm.CoeffNeg, tm.CoeffHi, tm.CoeffLo);
+        }
+        SmtcI128 vv = SmtcI128Zero();
+        if (liaVars.TryGetAt(vid, out var lv)) {
+            vv = SsolNorm128(lv.ValNeg, lv.ValHi, lv.ValLo);
+        }
+        SsolI128Res prod = SsolI128MulChk(cf, vv);
+        if (prod.Valid == 0) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        SsolI128Res nxt = SsolI128AddChk(acc, prod.Val);
+        if (nxt.Valid == 0) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        acc = nxt.Val;
+        i = AddU32(i, 1);
+    }
+    return SsolI128Res { Valid = 1, Val = acc };
+}
+
+u32 SsolLiaNodeNew(SsolLiaNodes nodes, u32 kind, u32 a, u32 b) {
+    if (nodes.LiveCount >= 32_768) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var nd)) {
+        nd.Kind = kind;
+        nd.A = a;
+        nd.B = b;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolLiaNodeBin(SsolLiaNodes nodes, SsolLiaArgs nArgs, u32 kind, u32 n0, u32 n1) {
+    if (n0 == u32.MaxValue || n1 == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (nArgs.LiveCount >= 65_534) {
+        return u32.MaxValue;
+    }
+    u32 start = nArgs.LiveCount;
+    var a0 = nArgs.Spawn();
+    if (nArgs.TryGet(a0, out var e0)) {
+        e0.NodeId = n0;
+    }
+    var a1 = nArgs.Spawn();
+    if (nArgs.TryGet(a1, out var e1)) {
+        e1.NodeId = n1;
+    }
+    return SsolLiaNodeNew(nodes, kind, start, 2);
+}
+
+bool SsolLiaPushSide(SsolLiaCtx ctx, SsolLiaNodes nodes, SsolLiaArgs nArgs, u32 sideNode) {
+    if (sideNode == u32.MaxValue) {
+        return false;
+    }
+    u32 prev = u32.MaxValue;
+    if (ctx.TryGetAt(0, out var c)) {
+        prev = c.SideRoot;
+    }
+    u32 nextRoot = sideNode;
+    if (prev != u32.MaxValue) {
+        nextRoot = SsolLiaNodeBin(nodes, nArgs, 6, prev, sideNode);
+        if (nextRoot == u32.MaxValue) {
+            return false;
+        }
+    }
+    if (ctx.TryGetAt(0, out var c2)) {
+        c2.SideRoot = nextRoot;
+    }
+    return true;
+}
+
+u32 SsolLiaAllocAuxInt(SsolLiaCtx ctx, SsolLiaVars liaVars, Text text) {
+    u32 cnt = 0;
+    u32 auxSeq = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        cnt = c.VarCount;
+        auxSeq = c.AuxNext;
+    }
+    if (cnt >= 512) {
+        return u32.MaxValue;
+    }
+    using var nb = Arena.Scratch(1.KB);
+    SmtcPushStr(nb, "__lia_aux_");
+    SmtcPushU64(nb, auxSeq.ClampTo<u64>());
+    TextId sym = text.Intern(nb.AsStr());
+    if (cnt < liaVars.LiveCount) {
+        if (liaVars.TryGetAt(cnt, out var ex)) {
+            ex.Name = sym;
+            ex.DeclIdx = u32.MaxValue;
+            ex.IsAux = 1;
+            ex.ValNeg = 0;
+            ex.ValHi = 0;
+            ex.ValLo = 0;
+        }
+    } else if (liaVars.LiveCount < 512) {
+        var vid = liaVars.Spawn();
+        if (liaVars.TryGet(vid, out var nw)) {
+            nw.Name = sym;
+            nw.DeclIdx = u32.MaxValue;
+            nw.IsAux = 1;
+            nw.ValNeg = 0;
+            nw.ValHi = 0;
+            nw.ValLo = 0;
+        }
+    } else {
+        return u32.MaxValue;
+    }
+    if (ctx.TryGetAt(0, out var c2)) {
+        c2.VarCount = AddU32(cnt, 1);
+        c2.AuxNext = AddU32(auxSeq, 1);
+    }
+    return cnt;
+}
+
+u32 SsolLiaFindIntVar(in SsolLiaVars liaVars, u32 varCount, TextId sym) {
+    u32 i = 0;
+    while (i < varCount) {
+        if (liaVars.TryGetAt(i, out var v)) {
+            if (v.IsAux == 0 && v.Name == sym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolLiaFindBoolVar(in SsolLiaBools liaBools, u32 boolCount, TextId sym) {
+    u32 i = 0;
+    while (i < boolCount) {
+        if (liaBools.TryGetAt(i, out var b)) {
+            if (b.Name == sym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+// opKind: 0='<=', 1='<', 2='>=', 3='>', 4='='
+u32 SsolLiaMakeCmp(
+    SsolLinExprs linExprs,
+    SsolLinTerms linTerms,
+    SsolLiaNodes nodes,
+    u32 opKind,
+    u32 aLin,
+    u32 bLin,
+) {
+    if (aLin == u32.MaxValue || bLin == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (opKind == 4) {
+        u32 dEq = SsolLinAddSub(linExprs, linTerms, aLin, bLin, true);
+        if (dEq == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        return SsolLiaNodeNew(nodes, 4, dEq, 0);
+    }
+    if (opKind == 0) {
+        u32 dLe = SsolLinAddSub(linExprs, linTerms, aLin, bLin, true);
+        if (dLe == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        return SsolLiaNodeNew(nodes, 3, dLe, 0);
+    }
+    if (opKind == 1) {
+        u32 dLt = SsolLinAddSub(linExprs, linTerms, aLin, bLin, true);
+        if (dLt == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        u32 dLt1 = SsolLinAddConst(linExprs, linTerms, dLt, SmtcI128FromU64(1));
+        if (dLt1 == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        return SsolLiaNodeNew(nodes, 3, dLt1, 0);
+    }
+    if (opKind == 2) {
+        u32 dGe = SsolLinAddSub(linExprs, linTerms, bLin, aLin, true);
+        if (dGe == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        return SsolLiaNodeNew(nodes, 3, dGe, 0);
+    }
+    u32 dGt = SsolLinAddSub(linExprs, linTerms, bLin, aLin, true);
+    if (dGt == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 dGt1 = SsolLinAddConst(linExprs, linTerms, dGt, SmtcI128FromU64(1));
+    if (dGt1 == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return SsolLiaNodeNew(nodes, 3, dGt1, 0);
+}
+
+u32 SsolLiaElabLetBinds(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    Text text,
+    SsolLiaCtx ctx,
+    SsolLiaVars liaVars,
+    in SsolLiaBools liaBools,
+    SsolLinExprs linExprs,
+    SsolLinTerms linTerms,
+    SsolLiaNodes nodes,
+    SsolLiaArgs nArgs,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 scopeBase,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 bindsIdx,
+    u32 recDepth,
+) {
+    u32 bCnt = SsolSexpListLen(sexps, bindsIdx);
+    if (bCnt == u32.MaxValue || bCnt == 0) {
+        return 4_294_967_294;
+    }
+    u32 newEnv = localLen;
+    u32 bCur = u32.MaxValue;
+    if (sexps.TryGetAt(bindsIdx, out var bn)) {
+        bCur = bn.FirstChild;
+    }
+    while (bCur != u32.MaxValue) {
+        if (SsolSexpListLen(sexps, bCur) != 2) {
+            return 4_294_967_294;
+        }
+        TextId bName = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, bCur, 0));
+        if (bName == 0) {
+            return 4_294_967_294;
+        }
+        u32 dup = newEnv;
+        u32 dSteps = 0;
+        while (dup != localLen && dup != u32.MaxValue && dSteps < 512) {
+            if (locals.TryGetAt(dup, out var de)) {
+                if (de.Name == bName) {
+                    return 4_294_967_294;
+                }
+                dup = de.Prev;
+            } else {
+                break;
+            }
+            dSteps = AddU32(dSteps, 1);
+        }
+        u32 rhsIdx = SsolSexpChildAt(sexps, bCur, 1);
+        u32 snapVar = 0;
+        u32 snapSide = u32.MaxValue;
+        if (ctx.TryGetAt(0, out var cSnap)) {
+            snapVar = cSnap.VarCount;
+            snapSide = cSnap.SideRoot;
+        }
+        u32 asLin = SsolLiaElabLin(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            ctx,
+            liaVars,
+            liaBools,
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            rhsIdx,
+            AddU32(recDepth, 1),
+        );
+
+        if (asLin != u32.MaxValue) {
+            newEnv = SsolScopeBind(locals, newEnv, bName, 1, asLin, 0);
+            if (newEnv == 4_294_967_294) {
+                return 4_294_967_294;
+            }
+        } else {
+            if (ctx.TryGetAt(0, out var cRest)) {
+                cRest.VarCount = snapVar;
+                cRest.SideRoot = snapSide;
+            }
+            u32 asForm = SsolLiaElabForm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                ctx,
+                liaVars,
+                liaBools,
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                rhsIdx,
+                AddU32(recDepth, 1),
+            );
+
+            if (asForm == u32.MaxValue) {
+                return 4_294_967_294;
+            }
+            newEnv = SsolScopeBind(locals, newEnv, bName, 0, asForm, 0);
+            if (newEnv == 4_294_967_294) {
+                return 4_294_967_294;
+            }
+        }
+        if (sexps.TryGetAt(bCur, out var bcn)) {
+            bCur = bcn.NextSibling;
+        } else {
+            break;
+        }
+    }
+    return newEnv;
+}
+
+u32 SsolLiaPrepCallLocals(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    Text text,
+    SsolLiaCtx ctx,
+    SsolLiaVars liaVars,
+    in SsolLiaBools liaBools,
+    SsolLinExprs linExprs,
+    SsolLinTerms linTerms,
+    SsolLiaNodes nodes,
+    SsolLiaArgs nArgs,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 scopeBase,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 pStart,
+    u32 pCnt,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
