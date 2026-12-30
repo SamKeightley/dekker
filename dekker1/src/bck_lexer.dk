@@ -10,28 +10,53 @@ namespace Dekker1.BckLexer;
 using Dekker1.Diag;
 using Dekker1.Token;
 
-// Stage 1 Clean C-Brace (.bck) LL(1) lexer entrypoint (fleshed out in PR A Wave 1)
-pub LexStats LexBckSource(str src, Text text, Tokens tokens, Diagnostics diags) {
-    u32 srcLen = StrLen(src);
-    var eofSym = text.Intern("");
-    var tokId = tokens.Spawn();
-    if (tokens.TryGet(tokId, out var t)) {
-        t.Kind = TokenKind.Eof;
-        t.Lexeme = eofSym;
-        t.Offset = srcLen;
-        t.Len = 0;
-        t.Line = 1;
-        t.Col = 1;
+// Mutable single-slot lexer cursor state for Clean C-Brace (.bck) LL(1) lexing
+[Static]
+region BckLexState[16] {
+    u32 TokCount;
+    u32 LastSlot;
+    u32 LastWasNewline;
+    u32 LastWasCont;
+    u32 ParenDepth;
+    u32 BracketDepth;
+    u32 KeywordCount;
+    u32 IdentCount;
+    u32 LiteralCount;
+    u32 ForeignIdiomCount;
+    u32 UnknownCount;
+    u32 LineCount;
+    u32 Overflowed;
+}
+
+void BckLexInitState(BckLexState ls) {
+    var slotId = ls.Spawn();
+    if (ls.TryGet(slotId, out var st)) {
+        st.TokCount = 0;
+        st.LastSlot = u32.MaxValue;
+        st.LastWasNewline = 0;
+        st.LastWasCont = 0;
+        st.ParenDepth = 0;
+        st.BracketDepth = 0;
+        st.KeywordCount = 0;
+        st.IdentCount = 0;
+        st.LiteralCount = 0;
+        st.ForeignIdiomCount = 0;
+        st.UnknownCount = 0;
+        st.LineCount = 1;
+        st.Overflowed = 0;
     }
-    if (diags.LiveCount > u32.MaxValue) {
+}
+
+LexStats BckLexFinishStats(in BckLexState ls) {
+    if (ls.TryGetAt(0, out var st)) {
         return LexStats {
-            TokenCount = 0,
-            KeywordCount = 0,
-            IdentCount = 0,
-            LiteralCount = 0,
-            ForeignIdiomCount = 0,
-            UnknownCount = 0,
-            LineCount = 1,
+            TokenCount = st.TokCount,
+            KeywordCount = st.KeywordCount,
+            IdentCount = st.IdentCount,
+            LiteralCount = st.LiteralCount,
+            ForeignIdiomCount = st.ForeignIdiomCount,
+            UnknownCount = st.UnknownCount,
+            LineCount = st.LineCount,
         };
     }
     return LexStats {
