@@ -1099,3 +1099,366 @@ fn infer_max_slice_len(func: &FnDecl, module: &Module, dir: &DirModule) -> usize
     }
     cap.min(HARD_MAX_SLICE_LEN)
 }
+
+fn scan_small_consts_stmts(stmts: &[StmtId], arena: &AstArena, max_small: &mut usize) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => scan_small_consts_expr(*init, arena, max_small),
+            Stmt::Assign { target, value, .. } => {
+                scan_small_consts_expr(*target, arena, max_small);
+                scan_small_consts_expr(*value, arena, max_small);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                scan_small_consts_expr(*e, arena, max_small)
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                scan_small_consts_expr(*cond, arena, max_small);
+                scan_small_consts_stmts(then_body, arena, max_small);
+                scan_small_consts_stmts(else_body, arena, max_small);
+            }
+            Stmt::While { cond, body } => {
+                scan_small_consts_expr(*cond, arena, max_small);
+                scan_small_consts_stmts(body, arena, max_small);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                scan_small_consts_expr(*start, arena, max_small);
+                scan_small_consts_expr(*end, arena, max_small);
+                scan_small_consts_stmts(body, arena, max_small);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(s) = init {
+                    scan_small_consts_stmts(&[*s], arena, max_small);
+                }
+                if let Some(c) = cond {
+                    scan_small_consts_expr(*c, arena, max_small);
+                }
+                if let Some(s) = step {
+                    scan_small_consts_stmts(&[*s], arena, max_small);
+                }
+                scan_small_consts_stmts(body, arena, max_small);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                scan_small_consts_expr(*scrutinee, arena, max_small);
+                for arm in arms {
+                    scan_small_consts_stmts(&arm.body, arena, max_small);
+                }
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                scan_small_consts_expr(*init, arena, max_small);
+                scan_small_consts_stmts(body, arena, max_small);
+                scan_small_consts_stmts(else_body, arena, max_small);
+            }
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body) => {
+                scan_small_consts_stmts(body, arena, max_small);
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn scan_small_consts_expr(eid: ExprId, arena: &AstArena, max_small: &mut usize) {
+    match arena.expr(eid) {
+        Expr::IntLit(s) => {
+            if let Some((v, _)) = parse_int_literal(s) {
+                if (0..=512).contains(&v) {
+                    *max_small = (*max_small).max(v as usize);
+                }
+            }
+        }
+        Expr::Grouped(i)
+        | Expr::Unary { rhs: i, .. }
+        | Expr::Field { base: i, .. }
+        | Expr::OptionalField { base: i, .. }
+        | Expr::Try(i)
+        | Expr::Ref(i)
+        | Expr::Move(i)
+        | Expr::OkVal(Some(i))
+        | Expr::ErrVal(i)
+        | Expr::NumericConversion { receiver: i, .. } => {
+            scan_small_consts_expr(*i, arena, max_small);
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            scan_small_consts_expr(*lhs, arena, max_small);
+            scan_small_consts_expr(*rhs, arena, max_small);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            scan_small_consts_expr(*base, arena, max_small);
+            scan_small_consts_expr(*hi, arena, max_small);
+            scan_small_consts_expr(*lo, arena, max_small);
+        }
+        Expr::Call { callee, args } => {
+            scan_small_consts_expr(*callee, arena, max_small);
+            for &a in args {
+                scan_small_consts_expr(a, arena, max_small);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Initial Seeds & SMT Model Decoding
+// ---------------------------------------------------------------------------
+
+fn build_boundary_seeds(
+    params: &[FuzzParam],
+    wire_sizes: &[usize],
+    max_slice_len: usize,
+) -> Vec<Seed> {
+    let mut seeds = Vec::new();
+    let modes = [0usize, 1, 2, 3, 4];
+    for mode in modes {
+        let mut values = BTreeMap::new();
+        for p in params {
+            let val = match &p.spec {
+                ParamSpec::Int(spec) => {
+                    let v = match mode {
+                        0 => 0,
+                        1 => 1,
+                        2 => spec.max_i128(),
+                        3 => spec.min_i128(),
+                        _ => {
+                            if spec.is_signed() {
+                                -1
+                            } else {
+                                spec.max_i128() / 2
+                            }
+                        }
+                    };
+                    SeedVal::Int(*spec, v)
+                }
+                ParamSpec::Bool => SeedVal::Bool(mode % 2 == 1),
+                ParamSpec::ByteSlice => {
+                    let len = match mode {
+                        0 => 0,
+                        1 => 1,
+                        2 => 4,
+                        3 => 8,
+                        _ => wire_sizes.first().copied().unwrap_or(16),
+                    }
+                    .min(max_slice_len);
+                    SeedVal::Bytes(vec![0u8; len])
+                }
+                ParamSpec::WireStruct { name, fields } => {
+                    let mut fmap = BTreeMap::new();
+                    for (fnm, fspec) in fields {
+                        let fv = match fspec {
+                            ParamFieldSpec::Bool => SeedVal::Bool(mode % 2 == 1),
+                            ParamFieldSpec::Int(spec) => {
+                                let v = match mode {
+                                    0 => 0,
+                                    1 => 1,
+                                    2 => spec.max_i128(),
+                                    3 => spec.min_i128(),
+                                    _ => 2,
+                                };
+                                SeedVal::Int(*spec, v)
+                            }
+                        };
+                        fmap.insert(fnm.clone(), fv);
+                    }
+                    SeedVal::WireStruct {
+                        name: name.clone(),
+                        fields: fmap,
+                    }
+                }
+            };
+            values.insert(p.name.clone(), val);
+        }
+        seeds.push(Seed { values });
+    }
+    seeds
+}
+
+fn gen_prng_seed(params: &[FuzzParam], rng: &mut SplitMix64, max_slice_len: usize) -> Seed {
+    let mut values = BTreeMap::new();
+    for p in params {
+        let val = match &p.spec {
+            ParamSpec::Int(spec) => {
+                let raw = rng.next_u64();
+                let picked = match raw & 3 {
+                    0 => spec.decode_u64_bits(raw >> 2),
+                    1 => spec.clamp_i128(i128::from((raw >> 2) & 0xFF)),
+                    2 => spec.clamp_i128(i128::from((raw >> 2) & 0xFFFF)),
+                    _ => {
+                        if spec.is_signed() {
+                            spec.clamp_i128(-i128::from((raw >> 2) & 0xFF))
+                        } else {
+                            spec.max_i128() - i128::from((raw >> 2) & 0xFF).min(spec.max_i128())
+                        }
+                    }
+                };
+                SeedVal::Int(*spec, picked)
+            }
+            ParamSpec::Bool => SeedVal::Bool((rng.next_u64() & 1) == 1),
+            ParamSpec::ByteSlice => {
+                let len = rng.next_range(max_slice_len.min(32) + 1);
+                let mut bs = Vec::with_capacity(len);
+                for _ in 0..len {
+                    bs.push((rng.next_u64() & 0xFF) as u8);
+                }
+                SeedVal::Bytes(bs)
+            }
+            ParamSpec::WireStruct { name, fields } => {
+                let mut fmap = BTreeMap::new();
+                for (fnm, fspec) in fields {
+                    let fv = match fspec {
+                        ParamFieldSpec::Bool => SeedVal::Bool((rng.next_u64() & 1) == 1),
+                        ParamFieldSpec::Int(spec) => {
+                            SeedVal::Int(*spec, spec.decode_u64_bits(rng.next_u64()))
+                        }
+                    };
+                    fmap.insert(fnm.clone(), fv);
+                }
+                SeedVal::WireStruct {
+                    name: name.clone(),
+                    fields: fmap,
+                }
+            }
+        };
+        values.insert(p.name.clone(), val);
+    }
+    Seed { values }
+}
+
+fn solve_initial_contract_seed(
+    params: &[FuzzParam],
+    req_sym: &[String],
+    max_slice_len: usize,
+    max_solver_ms: Option<u32>,
+) -> Option<Seed> {
+    if req_sym.is_empty() {
+        return None;
+    }
+    let mut script = String::new();
+    script.push_str("(set-logic QF_BV)\n");
+    write_param_decls(&mut script, params, &BTreeSet::new(), max_slice_len);
+    for r in req_sym {
+        let _ = writeln!(script, "(assert {r})");
+    }
+    script.push_str("(check-sat)\n");
+    let (answer, model_opt, _) = crate::interpret_smt2_limited(&script, max_solver_ms);
+    if answer == SmtAnswer::Sat {
+        model_opt.and_then(|m| decode_model_to_seed(params, &m, None, max_slice_len))
+    } else {
+        None
+    }
+}
+
+fn write_param_decls(
+    script: &mut String,
+    params: &[FuzzParam],
+    byte_decls: &BTreeSet<String>,
+    max_slice_len: usize,
+) {
+    for p in params {
+        match &p.spec {
+            ParamSpec::Int(spec) => {
+                let _ = writeln!(
+                    script,
+                    "(declare-const {} (_ BitVec {}))",
+                    p.smt_sym,
+                    spec.bits()
+                );
+            }
+            ParamSpec::Bool => {
+                let _ = writeln!(script, "(declare-const {} Bool)", p.smt_sym);
+            }
+            ParamSpec::ByteSlice => {
+                let len_sym = format!("len_{}", p.smt_sym);
+                let _ = writeln!(script, "(declare-const {len_sym} (_ BitVec 64))");
+                let _ = writeln!(
+                    script,
+                    "(assert (bvule {len_sym} {}))",
+                    format_bv_const(64, max_slice_len as u128)
+                );
+            }
+            ParamSpec::WireStruct { fields, .. } => {
+                for (fnm, fspec) in fields {
+                    let fsym = format!("wf_{}_{}", p.smt_sym, sanitize_smt_ident(fnm));
+                    match fspec {
+                        ParamFieldSpec::Bool => {
+                            let _ = writeln!(script, "(declare-const {fsym} Bool)");
+                        }
+                        ParamFieldSpec::Int(spec) => {
+                            let _ = writeln!(
+                                script,
+                                "(declare-const {fsym} (_ BitVec {}))",
+                                spec.bits()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for bsym in byte_decls {
+        let _ = writeln!(script, "(declare-const {bsym} (_ BitVec 8))");
+    }
+}
+
+fn build_path_flip_smt(
+    params: &[FuzzParam],
+    req_sym: &[String],
+    prefix: &[PathCond],
+    target: &PathCond,
+    all_byte_decls: &BTreeSet<String>,
+    max_slice_len: usize,
+) -> String {
+    let mut script = String::new();
+    script.push_str("(set-logic QF_BV)\n");
+
+    let mut needed_bytes = BTreeSet::new();
+    for bsym in all_byte_decls {
+        let referenced = req_sym.iter().any(|r| smt_contains_ident(r, bsym))
+            || prefix.iter().any(|p| smt_contains_ident(&p.sym_pred, bsym))
+            || smt_contains_ident(&target.sym_pred, bsym);
+        if referenced {
+            needed_bytes.insert(bsym.clone());
+        }
+    }
+
+    write_param_decls(&mut script, params, &needed_bytes, max_slice_len);
+
+    for r in req_sym {
+        let _ = writeln!(script, "(assert {r})");
+    }
+    for pc in prefix {
+        if pc.taken {
+            let _ = writeln!(script, "(assert {})", pc.sym_pred);
+        } else {
+            let _ = writeln!(script, "(assert (not {}))", pc.sym_pred);
+        }
+    }
+    if target.taken {
+        let _ = writeln!(script, "(assert (not {}))", target.sym_pred);
+    } else {
+        let _ = writeln!(script, "(assert {})", target.sym_pred);
+    }
+    script.push_str("(check-sat)\n");
+    script
+}
