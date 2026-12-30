@@ -4178,6 +4178,386 @@ void SspcEmitMaxUlpFailure(
         reasonStr,
         u32.MaxValue,
         u32.MaxValue,
+        fnDeclIdx,
+        u32.MaxValue,
+        text,
+        obs,
+    );
+}
+
+pub void SspcVerifyFnMaxUlp(
+    u32 fnDeclSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (fnDeclSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(fnDeclSlot, out var fnDecl)) {
+        return;
+    }
+    if (fnDecl.Tag != DeclsTag.FnDecl) {
+        return;
+    }
+    SspcMaxUlpSpec spec = SspcParseMaxUlpSpec(attrs, text, fnDeclSlot);
+    if (spec.Present == 0) {
+        return;
+    }
+    TextId subjSym = SspcFnSubject(decls, fnDeclSlot, text);
+    if (spec.Valid == 0) {
+        SspcEmitMaxUlpFailure(fnDeclSlot, subjSym, 0, text.Get(spec.ErrMsg), text, obs);
+        return;
+    }
+    if (fnDecl.IsTodo == 1) {
+        SspcEmitMaxUlpFailure(
+            fnDeclSlot,
+            subjSym,
+            spec.Limit,
+            "cannot certify [MaxUlp] on todo body",
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    SmtcAliasUnwrap retUw = SmtcUnwrapAliasType(
+        decls,
+        typeNodes,
+        text,
+        fnDecl.RetType,
+        fnDecl.RetTypeSlot,
+    );
+
+    str retStr = text.Get(retUw.BaseTypeName);
+    bool retIsF32 = StrEq(retStr, "f32");
+    bool retIsF64 = StrEq(retStr, "f64");
+    if ((!retIsF32 && !retIsF64) || fnDecl.RetErrType != 0) {
+        SspcEmitMaxUlpFailure(
+            fnDeclSlot,
+            subjSym,
+            spec.Limit,
+            "[MaxUlp] requires a direct f32 or f64 return type",
+            text,
+            obs,
+        );
+
+        return;
+    }
+    if (spec.AutoF64x2 == 1 && !retIsF64) {
+        SspcEmitMaxUlpFailure(
+            fnDeclSlot,
+            subjSym,
+            spec.Limit,
+            "[AutoF64x2] requires an f64 return type",
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    u32 bodyPrec = 1;
+    u32 retPrec = 1;
+    u32 retIsF32Flag = 0;
+    if (retIsF32) {
+        bodyPrec = 0;
+        retPrec = 0;
+        retIsF32Flag = 1;
+    } else if (spec.AutoF64x2 == 1) {
+        bodyPrec = 2;
+        retPrec = 1;
+    }
+
+    using var ulpVars = SspcUlpVars.Init();
+    using var retSites = SspcUlpRetSites.Init();
+
+    // Register float parameters
+    u32 pCur = fnDecl.ParamFirst;
+    u32 pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        if (pr.ParamMode == 2 || pr.ParamMode == 3) {
+            SspcEmitMaxUlpFailure(
+                fnDeclSlot,
+                subjSym,
+                spec.Limit,
+                "cannot certify [MaxUlp] with ref/out parameter",
+                text,
+                obs,
+            );
+
+            return;
+        }
+        SmtcAliasUnwrap pUw = SmtcUnwrapAliasType(decls, typeNodes, text, pr.TypeName, pr.TypeSlot);
+        str pStr = text.Get(pUw.BaseTypeName);
+        if (StrEq(pStr, "f32") || StrEq(pStr, "f64")) {
+            u32 pPrec = 1;
+            if (StrEq(pStr, "f32")) {
+                pPrec = 0;
+            } else if (spec.AutoF64x2 == 1) {
+                pPrec = 2;
+            }
+            if (ulpVars.LiveCount < 256) {
+                var vid = ulpVars.Spawn();
+                if (ulpVars.TryGet(vid, out var uv)) {
+                    uv.Name = pr.Name;
+                    uv.HasLo = 0;
+                    uv.HasHi = 0;
+                    uv.Prec = pPrec;
+                    uv.Lo = SspcDyZero();
+                    uv.Hi = SspcDyZero();
+                    uv.AbsErr = SspcDyZero();
+                }
+            }
+        }
+        pCur = pr.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
+    // Extract parameter interval bounds strictly from top-level `&&` requires clauses
+    u32 cIdx = 0;
+    while (cIdx < contracts.LiveCount) {
+        if (contracts.TryGetAt(cIdx, out var c)) {
+            if (c.OwnerKind == 0 && c.OwnerSlot == fnDeclSlot && c.Kind == 0) {
+                SspcSeedRequiresConjunct(exprs, text, ulpVars, c.ExprSlot, 0);
+            }
+        }
+        cIdx = AddU32(cIdx, 1);
+    }
+
+    // Every float parameter MUST have finite [lo, hi] with lo <= hi
+    u32 vi = 0;
+    while (vi < ulpVars.LiveCount) {
+        if (ulpVars.TryGetAt(vi, out var uvChk)) {
+            if (
+                uvChk.HasLo == 0
+                || uvChk.HasHi == 0
+                || uvChk.Lo.Valid == 0
+                || uvChk.Hi.Valid == 0
+                || SspcDyCmp(uvChk.Lo, uvChk.Hi) > 0
+            ) {
+                SspcEmitMaxUlpFailure(
+                    fnDeclSlot,
+                    subjSym,
+                    spec.Limit,
+                    "cannot certify [MaxUlp]: float parameter has no finite input interval",
+                    text,
+                    obs,
+                );
+
+                return;
+            }
+        }
+        vi = AddU32(vi, 1);
+    }
+
+    // Evaluate body intervals & rounding error
+    SspcUlpBlockRes bRes = SspcEvalUlpBlock(
+        decls,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        ulpVars,
+        retSites,
+        fnDecl.BodyFirst,
+        bodyPrec,
+        retPrec,
+        0,
+    );
+
+    if (bRes.Valid == 0) {
+        SspcEmitMaxUlpFailure(fnDeclSlot, subjSym, spec.Limit, text.Get(bRes.ErrMsg), text, obs);
+        return;
+    }
+    if (retSites.LiveCount == 0) {
+        SspcEmitMaxUlpFailure(
+            fnDeclSlot,
+            subjSym,
+            spec.Limit,
+            "cannot certify [MaxUlp]: function has no floating-point return",
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    // Select worst ULP ratio across all return sites
+    SspcDyadic worstErr = SspcDyZero();
+    SspcDyadic worstUnit = SspcDyPow2(0);
+    bool haveWorst = false;
+    u32 ri = 0;
+    while (ri < retSites.LiveCount) {
+        if (retSites.TryGetAt(ri, out var rs)) {
+            SspcDyadic ulpU = SspcReturnUlpUnit(rs.Lo, rs.Hi, retIsF32Flag);
+            if (ulpU.Valid == 0 || ulpU.Sig == 0) {
+                SspcEmitMaxUlpFailure(
+                    fnDeclSlot,
+                    subjSym,
+                    spec.Limit,
+                    "cannot certify [MaxUlp]: invalid return ULP unit",
+                    text,
+                    obs,
+                );
+
+                return;
+            }
+            if (!haveWorst || SspcRatioGreater(rs.AbsErr, ulpU, worstErr, worstUnit)) {
+                worstErr = rs.AbsErr;
+                worstUnit = ulpU;
+                haveWorst = true;
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+
+    // Emit witness-carrying scaled integer QF_LIA certificate via SsolCheckVc
+    SspcUlpRatio ratio = SspcScaleUlpRatio(worstErr, worstUnit);
+    using var smtBuf = Arena.Scratch(2.KB);
+    using var descBuf = Arena.Scratch(512);
+    using var cexBuf = Arena.Scratch(512);
+    SmtcPushStr(smtBuf, "; Dekker MaxUlp VC in `");
+    SspcPushSanitizedComment(smtBuf, text.Get(subjSym));
+    SmtcPushStr(smtBuf, "`\n(set-logic QF_LIA)\n");
+    SmtcPushStr(smtBuf, "(declare-const computed_ulp_num Int)\n");
+    SmtcPushStr(smtBuf, "(declare-const ulp_den Int)\n");
+    SmtcPushStr(smtBuf, "(declare-const max_ulp_limit Int)\n");
+    SmtcPushStr(smtBuf, "(assert (= computed_ulp_num ");
+    SmtcFmtSmtInt(ratio.Num, smtBuf);
+    SmtcPushStr(smtBuf, "))\n(assert (= ulp_den ");
+    SmtcFmtSmtInt(ratio.Den, smtBuf);
+    SmtcPushStr(smtBuf, "))\n(assert (= max_ulp_limit ");
+    SmtcPushU64(smtBuf, spec.Limit.ClampTo<u64>());
+    SmtcPushStr(smtBuf, "))\n(assert (> computed_ulp_num (* ");
+    SmtcPushU64(smtBuf, spec.Limit.ClampTo<u64>());
+    SmtcPushStr(smtBuf, " ulp_den)))\n(check-sat)\n");
+
+    SmtcPushStr(descBuf, "`");
+    SmtcPushStr(descBuf, text.Get(subjSym));
+    SmtcPushStr(descBuf, "` satisfies `[MaxUlp(");
+    SmtcPushU64(descBuf, spec.Limit.ClampTo<u64>());
+    SmtcPushStr(descBuf, ")]`");
+
+    SmtcPushStr(cexBuf, "computed ULP rounding drift exceeds [MaxUlp(");
+    SmtcPushU64(cexBuf, spec.Limit.ClampTo<u64>());
+    SmtcPushStr(cexBuf, ")]");
+
+    SsolCheckVc(
+        smtBuf,
+        decls,
+        params,
+        members,
+        typeNodes,
+        fnDeclSlot,
+        subjSym,
+        "max_ulp",
+        descBuf.AsStr(),
+        u32.MaxValue,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        cexBuf.AsStr(),
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    u32 keepUnused = AddU32(args.LiveCount, arms.LiveCount);
+    if (keepUnused == u32.MaxValue) {
+        return;
+    }
+}
+
+// ============================================================================
+// Section 4: Compositional `requires(...)` Emission & Fixed-Point Reconciler
+// ============================================================================
+bool SspcIsRequiresTriviallyTrue(
+    in Decls decls,
+    in Params params,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 fnDeclIdx,
+    u32 reqExprIdx,
+) {
+    if (reqExprIdx == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(reqExprIdx, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.BoolLit && e.BoolVal != 0) {
+        return true;
+    }
+    if (e.Tag == ExprsTag.Binary && e.OpKind == TokenKind.Ge) {
+        bool rhsZero = false;
+        if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+            if (re.Tag == ExprsTag.IntLit && StrEq(text.Get(re.Raw), "0")) {
+                rhsZero = true;
+            }
+        }
+        if (rhsZero) {
+            if (exprs.TryGetAt(e.LhsExpr, out var le)) {
+                if (le.Tag == ExprsTag.Ident) {
+                    if (decls.TryGetAt(fnDeclIdx, out var fd)) {
+                        u32 pCur = fd.ParamFirst;
+                        u32 pGuard = 0;
+                        while (pCur != u32.MaxValue && pGuard < 64) {
+                            if (!params.TryGetAt(pCur, out var pr)) {
+                                break;
+                            }
+                            if (pr.Name == le.Sym) {
+                                SmtcAliasUnwrap uw = SmtcUnwrapAliasType(
+                                    decls,
+                                    typeNodes,
+                                    text,
+                                    pr.TypeName,
+                                    pr.TypeSlot,
+                                );
+
+                                SmtcIntRange ir = SmtcIntTypeRange(text.Get(uw.BaseTypeName));
+                                return ir.Valid == 1 && ir.IsSigned == 0;
+                            }
+                            pCur = pr.NextParam;
+                            pGuard = AddU32(pGuard, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool SspcCallMatchesFn(
+    in Decls decls,
+    in Exprs exprs,
+    in Text text,
+    in SspcReqLocalTys localTys,
+    u32 localTyLen,
+    u32 calleeExprIdx,
+    TextId targetName,
+    TextId targetImplTy,
+    TextId curImplTy,
+) {
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
