@@ -4549,41 +4549,241 @@ bool AppArenaSliceEq(in Arena buf, u32 start, u32 end, str lit) {
         return false;
     }
     u32 i = 0;
-    while (i < tokCount) {
-        if (tokens.TryGetAt(i, out var t)) {
-            var lex = text.Get(t.Lexeme);
-            bool isNsKw = (!isBck && t.Kind == TokenKind.Keyword && StrEq(lex, "namespace")) || (isBck && (t.Kind == TokenKind.Keyword || t.Kind == TokenKind.Ident) && StrEq(lex, "module"));
-            if (isNsKw) {
-                u32 j = AddU32(i, 1);
-                bool expectSeg = true;
-                while (j < tokCount) {
-                    if (tokens.TryGetAt(j, out var nt)) {
-                        if (expectSeg) {
-                            if (nt.Kind == TokenKind.Ident || nt.Kind == TokenKind.Keyword) {
-                                nsOut.AppendStr(text.Get(nt.Lexeme));
-                                expectSeg = false;
-                            } else {
-                                break;
-                            }
-                        } else if (nt.Kind == TokenKind.Dot) {
-                            nsOut.AppendByte(46);
-                            expectSeg = true;
-                        } else {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                    j = AddU32(j, 1);
-                }
-                if (nsOut.UsedBytes > 0) {
-                    return;
-                }
-            }
+    while (i < litLen) {
+        u32 p = AddU32(start, i);
+        if (p >= buf.UsedBytes) {
+            return false;
+        }
+        if (buf.ByteAt(p) != StrByteAt(lit, i)) {
+            return false;
         }
         i = AddU32(i, 1);
     }
-    nsOut.AppendStr("App");
+    return true;
+}
+
+u32 AppSkipWsAndComments(in Arena buf, u32 pos) {
+    u32 len = buf.UsedBytes;
+    while (pos < len) {
+        u8 b = buf.ByteAt(pos);
+        if (b == 32 || b == 9 || b == 10 || b == 13) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 47 && AddU32(pos, 1) < len) {
+            u8 b1 = buf.ByteAt(AddU32(pos, 1));
+            if (b1 == 47) {
+                pos = CastAdvanceLineComment(buf, len, pos);
+                continue;
+            }
+            if (b1 == 42) {
+                pos = CastAdvanceBlockComment(buf, len, pos);
+                continue;
+            }
+        }
+        break;
+    }
+    return pos;
+}
+
+u32 AppSkipBalancedDelim(in Arena buf, u32 pos, u8 openCh, u8 closeCh) {
+    u32 len = buf.UsedBytes;
+    if (pos >= len || buf.ByteAt(pos) != openCh) {
+        return pos;
+    }
+    u32 depth = 1;
+    pos = AddU32(pos, 1);
+    while (pos < len && depth > 0) {
+        u8 b = buf.ByteAt(pos);
+        if (b == 34 || b == 39) {
+            pos = CastAdvanceQuoted(buf, len, pos, b);
+            continue;
+        }
+        if (b == 47 && AddU32(pos, 1) < len) {
+            u8 b1 = buf.ByteAt(AddU32(pos, 1));
+            if (b1 == 47) {
+                pos = CastAdvanceLineComment(buf, len, pos);
+                continue;
+            }
+            if (b1 == 42) {
+                pos = CastAdvanceBlockComment(buf, len, pos);
+                continue;
+            }
+        }
+        if (b == openCh) {
+            depth = AddU32(depth, 1);
+        } else if (b == closeCh) {
+            depth = SubU32(depth, 1);
+        }
+        pos = AddU32(pos, 1);
+    }
+    return pos;
+}
+
+bool AppHasClassicMainDecl(in Arena buf) {
+    u32 len = buf.UsedBytes;
+    u32 pos = CastSkipBom(buf);
+    u32 braceDepth = 0;
+    u32 bracketDepth = 0;
+    u8 prevTok = 0;
+    while (pos < len) {
+        u8 b = buf.ByteAt(pos);
+        if (b == 32 || b == 9 || b == 10 || b == 13) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 34 || b == 39) {
+            pos = CastAdvanceQuoted(buf, len, pos, b);
+            prevTok = b;
+            continue;
+        }
+        if (b == 47 && AddU32(pos, 1) < len) {
+            u8 b1 = buf.ByteAt(AddU32(pos, 1));
+            if (b1 == 47) {
+                pos = CastAdvanceLineComment(buf, len, pos);
+                continue;
+            }
+            if (b1 == 42) {
+                pos = CastAdvanceBlockComment(buf, len, pos);
+                continue;
+            }
+        }
+        if (b == 123) {
+            braceDepth = AddU32(braceDepth, 1);
+            prevTok = b;
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 125) {
+            if (braceDepth > 0) {
+                braceDepth = SubU32(braceDepth, 1);
+            }
+            prevTok = b;
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 91) {
+            bracketDepth = AddU32(bracketDepth, 1);
+            prevTok = b;
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 93) {
+            if (bracketDepth > 0) {
+                bracketDepth = SubU32(bracketDepth, 1);
+            }
+            prevTok = b;
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (AppIsAsciiIdentStart(b)) {
+            u32 s = pos;
+            while (pos < len && AppIsAsciiIdentCont(buf.ByteAt(pos))) {
+                pos = AddU32(pos, 1);
+            }
+            if (
+                braceDepth == 0
+                && bracketDepth == 0
+                && prevTok != 46
+                && AppArenaSliceEq(buf, s, pos, "Main")
+            ) {
+                u32 after = AppSkipWsAndComments(buf, pos);
+                if (after < len && buf.ByteAt(after) == 40) {
+                    return true;
+                }
+            }
+            prevTok = 65;
+            continue;
+        }
+        prevTok = b;
+        pos = AddU32(pos, 1);
+    }
+    return false;
+}
+
+// Zero-allocation O(header) namespace scanner for multi-module `doc` TOC & single-file package title
+bool AppPeekModuleNs(in Arena cleanSrc, bool isBck, Arena nsOut) {
+    nsOut.Reset();
+    u32 len = cleanSrc.UsedBytes;
+    u32 pos = AppSkipWsAndComments(cleanSrc, CastSkipBom(cleanSrc));
+    if (isBck) {
+        while (pos < len && cleanSrc.ByteAt(pos) == 64) {
+            pos = AppSkipWsAndComments(cleanSrc, AddU32(pos, 1));
+            if (pos < len && AppIsAsciiIdentStart(cleanSrc.ByteAt(pos))) {
+                while (pos < len && AppIsAsciiIdentCont(cleanSrc.ByteAt(pos))) {
+                    pos = AddU32(pos, 1);
+                }
+            }
+            pos = AppSkipWsAndComments(cleanSrc, pos);
+            if (pos < len && cleanSrc.ByteAt(pos) == 40) {
+                pos = AppSkipBalancedDelim(cleanSrc, pos, 40, 41);
+            }
+            pos = AppSkipWsAndComments(cleanSrc, pos);
+        }
+    } else {
+        while (pos < len && cleanSrc.ByteAt(pos) == 91) {
+            pos = AppSkipBalancedDelim(cleanSrc, pos, 91, 93);
+            pos = AppSkipWsAndComments(cleanSrc, pos);
+        }
+    }
+
+    if (pos < len && AppIsAsciiIdentStart(cleanSrc.ByteAt(pos))) {
+        u32 kwStart = pos;
+        while (pos < len && AppIsAsciiIdentCont(cleanSrc.ByteAt(pos))) {
+            pos = AddU32(pos, 1);
+        }
+        bool isNsKw = (!isBck && AppArenaSliceEq(cleanSrc, kwStart, pos, "namespace")) || (isBck && AppArenaSliceEq(cleanSrc, kwStart, pos, "module"));
+        if (isNsKw) {
+            pos = AppSkipWsAndComments(cleanSrc, pos);
+            bool anySeg = false;
+            while (pos < len && AppIsAsciiIdentStart(cleanSrc.ByteAt(pos))) {
+                u32 segStart = pos;
+                while (pos < len && AppIsAsciiIdentCont(cleanSrc.ByteAt(pos))) {
+                    pos = AddU32(pos, 1);
+                }
+                u32 k = segStart;
+                while (k < pos) {
+                    if (AddU32(nsOut.UsedBytes, 1) >= nsOut.CapacityBytes) {
+                        nsOut.Reset();
+                        return false;
+                    }
+                    nsOut.AppendByte(cleanSrc.ByteAt(k));
+                    k = AddU32(k, 1);
+                }
+                anySeg = true;
+                pos = AppSkipWsAndComments(cleanSrc, pos);
+                if (pos < len && cleanSrc.ByteAt(pos) == 46) {
+                    u32 afterDot = AppSkipWsAndComments(cleanSrc, AddU32(pos, 1));
+                    if (afterDot < len && AppIsAsciiIdentStart(cleanSrc.ByteAt(afterDot))) {
+                        if (AddU32(nsOut.UsedBytes, 1) >= nsOut.CapacityBytes) {
+                            nsOut.Reset();
+                            return false;
+                        }
+                        nsOut.AppendByte(46);
+                        pos = afterDot;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if (anySeg) {
+                return true;
+            }
+        }
+    }
+
+    if (isBck) {
+        return true;
+    }
+    if (AppHasClassicMainDecl(cleanSrc)) {
+        if (AddU32(3, 1) >= nsOut.CapacityBytes) {
+            return false;
+        }
+        nsOut.AppendStr("App");
+    }
+    return true;
 }
 
 // Frame-isolated Classic `.dk` documentation streamer (`Cast*` slabs isolated from `Dekker1.Ast`)
@@ -4839,7 +5039,12 @@ i32 AppRunDoc(u32 argc) {
                 PrintStr("error: missing path after `-o` / `--output`");
                 return 2;
             }
-            outArg = CliArgAt(AddU32(i, 1));
+            var nextOut = CliArgAt(AddU32(i, 1));
+            if (StrLen(nextOut) == 0 || StrByteAt(nextOut, 0) == 45) {
+                PrintStr("error: missing path after `-o` / `--output`");
+                return 2;
+            }
+            outArg = nextOut;
             i = AddU32(i, 2);
             continue;
         } else if (StrEq(a, "--output=")) {
@@ -4883,8 +5088,11 @@ i32 AppRunDoc(u32 argc) {
         } else if (StrLen(a) > 0 && StrByteAt(a, 0) == 45) {
             PrintStr("error: unknown doc flag");
             return 2;
-        } else {
+        } else if (StrLen(target) == 0) {
             target = a;
+        } else {
+            PrintStr("error: `doc` accepts at most one input target");
+            return 2;
         }
         i = AddU32(i, 1);
     }
@@ -4928,6 +5136,10 @@ i32 AppRunDoc(u32 argc) {
         }
         modCount = modList.LiveCount;
         DocBeginBundle(pkgTitleBuf.AsStr(), modCount, mdBuf, sidebarBuf, mainHtmlBuf, searchBuf);
+        if (AppBufTruncated(mdBuf) || AppBufTruncated(searchBuf)) {
+            PrintStr("[ERROR] Documentation output exceeded buffer capacity");
+            return 1;
+        }
         if (modCount > 1) {
             u32 ti = 0;
             while (ti < modCount) {
@@ -4939,18 +5151,33 @@ i32 AppRunDoc(u32 argc) {
                         PrintStr(mp);
                         return 1;
                     }
+                    if (AppBufTruncated(rawSrc)) {
+                        PrintStr("[ERROR] Module source exceeds 4 MB buffer");
+                        return 1;
+                    }
                     bool mIsBck = PathEndsWithBck(mp);
                     if (mIsBck) {
                         AppNormalizeCrlf(rawSrc, cleanSrc);
                     } else {
                         AppCopyWithoutBom(rawSrc, cleanSrc);
                     }
-                    AppPeekModuleNs(cleanSrc, mIsBck, nsPeekBuf);
+                    if (!AppPeekModuleNs(cleanSrc, mIsBck, nsPeekBuf)) {
+                        PrintStr("[ERROR] Module namespace exceeds 1 KB buffer");
+                        return 1;
+                    }
                     DocAppendMdTocEntry(nsPeekBuf.AsStr(), mp, mdBuf);
+                    if (AppBufTruncated(mdBuf) || AppBufTruncated(searchBuf)) {
+                        PrintStr("[ERROR] Documentation output exceeded buffer capacity");
+                        return 1;
+                    }
                 }
                 ti = AddU32(ti, 1);
             }
             DocEndMdToc(mdBuf);
+            if (AppBufTruncated(mdBuf) || AppBufTruncated(searchBuf)) {
+                PrintStr("[ERROR] Documentation output exceeded buffer capacity");
+                return 1;
+            }
         }
         u32 mi = 0;
         while (mi < modCount) {
@@ -5018,10 +5245,20 @@ i32 AppRunDoc(u32 argc) {
                 return 1;
             }
         }
-        AppPeekModuleNs(cleanSrc, isBck, pkgTitleBuf);
-        AppAppendSanitizedStem(target, stemBuf);
+        if (!AppPeekModuleNs(cleanSrc, isBck, pkgTitleBuf)) {
+            PrintStr("[ERROR] Module namespace exceeds 1 KB buffer");
+            return 1;
+        }
+        if (!AppAppendSanitizedStem(target, stemBuf)) {
+            PrintStr("[ERROR] Output stem exceeds 1 KB buffer");
+            return 1;
+        }
         modCount = 1;
         DocBeginBundle(pkgTitleBuf.AsStr(), 1, mdBuf, sidebarBuf, mainHtmlBuf, searchBuf);
+        if (AppBufTruncated(mdBuf) || AppBufTruncated(searchBuf)) {
+            PrintStr("[ERROR] Documentation output exceeded buffer capacity");
+            return 1;
+        }
         if (isBck) {
             itemCount = AppDocCleanBckModuleStream(
                 cleanSrc,
@@ -5063,7 +5300,13 @@ i32 AppRunDoc(u32 argc) {
         PrintStr("[ERROR] Failed to finalize HTML documentation bundle");
         return 1;
     }
-    if (AppBufTruncated(mdBuf) || AppBufTruncated(htmlBuf) || AppBufTruncated(searchBuf)) {
+    if (
+        AppBufTruncated(mdBuf)
+        || AppBufTruncated(sidebarBuf)
+        || AppBufTruncated(mainHtmlBuf)
+        || AppBufTruncated(searchBuf)
+        || AppBufTruncated(htmlBuf)
+    ) {
         PrintStr("[ERROR] Documentation output exceeded buffer capacity");
         return 1;
     }
