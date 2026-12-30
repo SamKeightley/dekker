@@ -3092,10 +3092,190 @@ pub void C23hEmitPreamble(
     in Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ members.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
+    var fl = C23hScanHeaderFlagsBase(decls, members, attrs, typeNodes, text);
+    C23hEmitPreambleBody(fl, opts, outBuf);
+}
+
+// ============================================================================
+// 7. Type, Region Attribute & Interp Snippet Helpers
+// ============================================================================
+bool C23hIsIdentOrDigit(u8 b) {
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+void C23hEmitMangledRaw(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (C23hIsIdentOrDigit(b)) {
+            C23hPushByte(outBuf, b);
+        } else {
+            C23hPushByte(outBuf, 95);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hMangleTypeAtom(in C23hAliases aliases, in Text text, str rawTy, Arena outBuf) {
+    u32 len = StrLen(rawTy);
+    u32 sIdx = 0;
+    while (sIdx < len && StrByteAt(rawTy, sIdx) == 32) {
+        sIdx = AddU32(sIdx, 1);
+    }
+    u32 eIdx = len;
+    while (eIdx > sIdx && StrByteAt(rawTy, SubU32(eIdx, 1)) == 32) {
+        eIdx = SubU32(eIdx, 1);
+    }
+    using var trimBuf = Arena.Scratch(1.KB);
+    C23hPushSlice(trimBuf, rawTy, sIdx, eIdx);
+    using var resBuf = Arena.Scratch(1.KB);
+    C23hResolveAliasToArena(aliases, text, trimBuf.AsStr(), resBuf);
+    str norm = resBuf.AsStr();
+    if (StrEq(norm, "byte")) {
+        C23hPushStr(outBuf, "u8");
         return;
     }
+    using var tailBuf = Arena.Scratch(1.KB);
+    C23hStripLastDotSegment(norm, tailBuf);
+    C23hEmitMangledRaw(tailBuf.AsStr(), outBuf);
+}
+
+bool C23hStartsWithGeneric(str s, str prefix) {
+    u32 pLen = StrLen(prefix);
+    u32 sLen = StrLen(s);
+    if (sLen < pLen) {
+        return false;
+    }
+    if (!C23hSliceEqLit(s, 0, pLen, prefix)) {
+        return false;
+    }
+    if (sLen == pLen) {
+        return true;
+    }
+    u8 nextB = StrByteAt(s, pLen);
+    return nextB == 60 || nextB == 46;
+}
+
+bool C23hIsIdBaseStr(str s) {
+    if (C23hStartsWithGeneric(s, "Id")) {
+        return true;
+    }
+    if (C23hStartsWithGeneric(s, "ProvenId")) {
+        return true;
+    }
+    return C23hStartsWithGeneric(s, "OwnedId");
+}
+
+bool C23hStrEqTagSuffix(str candidate, str baseName) {
+    u32 cLen = StrLen(candidate);
+    u32 bLen = StrLen(baseName);
+    if (cLen != AddU32(bLen, 3)) {
+        return false;
+    }
+    if (
+        StrByteAt(candidate, bLen) != 84
+        || StrByteAt(candidate, AddU32(bLen, 1)) != 97
+        || StrByteAt(candidate, AddU32(bLen, 2)) != 103
+    ) {
+        return false;
+    }
+    u32 idx = 0;
+    while (idx < bLen) {
+        if (StrByteAt(candidate, idx) != StrByteAt(baseName, idx)) {
+            return false;
+        }
+        idx = AddU32(idx, 1);
+    }
+    return true;
+}
+
+u32 C23hFindDeclaredNamedKind(in Decls decls, in Text text, str name) {
+    // Returns: 0=none, 1=struct/enum/variant/schema/tag (emit name), 2=region (emit DkRegion)
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            str dn = text.Get(d.Name);
+            if (
+                d.Tag == DeclsTag.StructDecl
+                || d.Tag == DeclsTag.EnumDecl
+                || d.Tag == DeclsTag.VariantDecl
+                || d.Tag == DeclsTag.SchemaDecl
+            ) {
+                if (StrEq(dn, name)) {
+                    return 1;
+                }
+            } else if (d.Tag == DeclsTag.RegionDecl) {
+                if (StrEq(dn, name)) {
+                    return 2;
+                }
+                if (d.IsVariant == 1 && C23hStrEqTagSuffix(name, dn)) {
+                    return 1;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+u32 C23hFindTopLevelBang(str s) {
+    u32 len = StrLen(s);
+    u32 angleDepth = 0;
+    u32 parenDepth = 0;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b == 60) {
+            angleDepth = AddU32(angleDepth, 1);
+        } else if (b == 62 && angleDepth > 0) {
+            angleDepth = SubU32(angleDepth, 1);
+        } else if (b == 40) {
+            parenDepth = AddU32(parenDepth, 1);
+        } else if (b == 41 && parenDepth > 0) {
+            parenDepth = SubU32(parenDepth, 1);
+        } else if (b == 33 && angleDepth == 0 && parenDepth == 0) {
+            return i;
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+void C23hEmitSpanGenericType(
+    in C23hAliases aliases,
+    in Text text,
+    str raw,
+    u32 prefixLen,
+    bool isReadOnly,
+    Arena outBuf,
+) {
+    if (isReadOnly) {
+        C23hPushStr(outBuf, "DkRoSpan_");
+    } else {
+        C23hPushStr(outBuf, "DkSpan_");
+    }
+    u32 len = StrLen(raw);
+    if (len > AddU32(prefixLen, 2) && StrByteAt(raw, prefixLen) == 60) {
+        u32 endIdx = SubU32(len, 1);
+        if (StrByteAt(raw, endIdx) == 62) {
+            using var elemBuf = Arena.Scratch(1.KB);
+            C23hPushSlice(elemBuf, raw, AddU32(prefixLen, 1), endIdx);
+            C23hMangleTypeAtom(aliases, text, elemBuf.AsStr(), outBuf);
+            return;
+        }
+    }
+    C23hPushStr(outBuf, "u8");
 }
 
 pub void C23hEmitCType(
@@ -3105,8 +3285,17 @@ pub void C23hEmitCType(
     str rawTy,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ aliases.LiveCount ^ text.Count ^ StrLen(rawTy) ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
+    u32 rawLen = StrLen(rawTy);
+    u32 sIdx = 0;
+    while (sIdx < rawLen && StrByteAt(rawTy, sIdx) == 32) {
+        sIdx = AddU32(sIdx, 1);
+    }
+    u32 eIdx = rawLen;
+    while (eIdx > sIdx && StrByteAt(rawTy, SubU32(eIdx, 1)) == 32) {
+        eIdx = SubU32(eIdx, 1);
+    }
+    if (sIdx >= eIdx) {
+        C23hPushStr(outBuf, "uint32_t");
         return;
     }
 }
