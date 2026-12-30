@@ -2673,6 +2673,386 @@ SssaInterval SssaRefineFromFact(
                     cur,
                     SssaInterval {
                         HasLo = 1,
+                        Lo = SmtcI128Add(lb.Lo, one),
+                        HasHi = 0,
+                        Hi = SmtcI128Zero(),
+                    },
+                );
+            }
+
+            if (op == 9 && lb.HasLo == 1) {
+                return SssaIntersectInterval(
+                    cur,
+                    SssaInterval { HasLo = 1, Lo = lb.Lo, HasHi = 0, Hi = SmtcI128Zero() },
+                );
+            }
+        }
+    }
+
+    return cur;
+}
+
+SssaInterval SssaEvalInterval(
+    in SssaTerms terms,
+    in SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 factCount,
+    u32 termIdx,
+    u32 skipDefSsaId,
+    u32 depth,
+) {
+    if (termIdx == u32.MaxValue || depth >= 8) {
+        return SssaEmptyInterval();
+    }
+    if (!terms.TryGetAt(termIdx, out var t)) {
+        return SssaEmptyInterval();
+    }
+    if (t.Kind == 0 || t.Kind == 6) {
+        SmtcI128 v = SssaI128Make(t.ConstNeg, t.ConstHi, t.ConstLo);
+        return SssaInterval { HasLo = 1, Lo = v, HasHi = 1, Hi = v };
+    }
+    if (t.Kind == 2) {
+        u32 ssaId = t.Lhs;
+        SssaInterval iv = SssaSsaBaseInterval(ssaDecls, ssaId);
+        if (ssaId != skipDefSsaId) {
+            if (ssaDecls.TryGetAt(ssaId, out var d)) {
+                if (d.DefKind == 1 && d.DefTerm != u32.MaxValue) {
+                    SssaInterval dIv = SssaEvalInterval(
+                        terms,
+                        ssaDecls,
+                        facts,
+                        factCount,
+                        d.DefTerm,
+                        skipDefSsaId,
+                        AddU32(depth, 1),
+                    );
+
+                    iv = SssaIntersectInterval(iv, dIv);
+                } else if (d.DefKind == 2 && d.DefAux > 0 && d.DefTerm != u32.MaxValue) {
+                    SssaInterval lIv = SssaEvalInterval(
+                        terms,
+                        ssaDecls,
+                        facts,
+                        factCount,
+                        d.DefTerm,
+                        skipDefSsaId,
+                        AddU32(depth, 1),
+                    );
+
+                    if (
+                        lIv.HasLo == 1
+                        && lIv.Lo.Neg == 0
+                        && lIv.HasHi == 1
+                        && lIv.Hi.Neg == 0
+                        && lIv.Hi.Hi == 0
+                    ) {
+                        SssaInterval qIv = SssaInterval {
+                            HasLo = 1,
+                            Lo = SssaI128DivU64(lIv.Lo, d.DefAux),
+                            HasHi = 1,
+                            Hi = SssaI128DivU64(lIv.Hi, d.DefAux),
+                        };
+                        iv = SssaIntersectInterval(iv, qIv);
+                    }
+                } else if (d.DefKind == 3 && d.DefAux > 0) {
+                    SssaInterval rIv = SssaInterval {
+                        HasLo = 1,
+                        Lo = SmtcI128Zero(),
+                        HasHi = 1,
+                        Hi = SmtcI128FromU64(d.DefAux - 1),
+                    };
+                    iv = SssaIntersectInterval(iv, rIv);
+                }
+            }
+        }
+        u32 fIdx = 0;
+        while (fIdx < factCount) {
+            if (facts.TryGetAt(fIdx, out var f)) {
+                iv = SssaRefineFromFact(terms, ssaDecls, ssaId, f.TermIdx, skipDefSsaId, iv);
+            }
+            fIdx = AddU32(fIdx, 1);
+        }
+        return iv;
+    }
+    if (t.Kind == 3 && t.Op == 2) {
+        SssaInterval ri = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            factCount,
+            t.Lhs,
+            skipDefSsaId,
+            AddU32(depth, 1),
+        );
+
+        SssaInterval outIv = SssaEmptyInterval();
+        if (ri.HasHi == 1) {
+            outIv.HasLo = 1;
+            outIv.Lo = SmtcI128Neg(ri.Hi);
+        }
+        if (ri.HasLo == 1) {
+            outIv.HasHi = 1;
+            outIv.Hi = SmtcI128Neg(ri.Lo);
+        }
+        return outIv;
+    }
+    if (t.Kind == 4) {
+        SssaInterval li = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            factCount,
+            t.Lhs,
+            skipDefSsaId,
+            AddU32(depth, 1),
+        );
+
+        SssaInterval ri = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            factCount,
+            t.Rhs,
+            skipDefSsaId,
+            AddU32(depth, 1),
+        );
+
+        if (t.Op == 1) {
+            SssaInterval sumIv = SssaEmptyInterval();
+            if (li.HasLo == 1 && ri.HasLo == 1 && li.Lo.Hi == 0 && ri.Lo.Hi == 0) {
+                sumIv.HasLo = 1;
+                sumIv.Lo = SmtcI128Add(li.Lo, ri.Lo);
+            }
+            if (li.HasHi == 1 && ri.HasHi == 1 && li.Hi.Hi == 0 && ri.Hi.Hi == 0) {
+                sumIv.HasHi = 1;
+                sumIv.Hi = SmtcI128Add(li.Hi, ri.Hi);
+            }
+            return sumIv;
+        }
+        if (t.Op == 2) {
+            SssaInterval difIv = SssaEmptyInterval();
+            if (li.HasLo == 1 && ri.HasHi == 1 && li.Lo.Hi == 0 && ri.Hi.Hi == 0) {
+                difIv.HasLo = 1;
+                difIv.Lo = SmtcI128Sub(li.Lo, ri.Hi);
+            }
+            if (li.HasHi == 1 && ri.HasLo == 1 && li.Hi.Hi == 0 && ri.Lo.Hi == 0) {
+                difIv.HasHi = 1;
+                difIv.Hi = SmtcI128Sub(li.Hi, ri.Lo);
+            }
+            return difIv;
+        }
+        if (t.Op == 3) {
+            if (li.HasLo == 1 && li.HasHi == 1 && ri.HasLo == 1 && ri.HasHi == 1) {
+                SmtcI128Parse p1 = SssaI128MulExact(li.Lo, ri.Lo);
+                SmtcI128Parse p2 = SssaI128MulExact(li.Lo, ri.Hi);
+                SmtcI128Parse p3 = SssaI128MulExact(li.Hi, ri.Lo);
+                SmtcI128Parse p4 = SssaI128MulExact(li.Hi, ri.Hi);
+                if (p1.Valid == 1 && p2.Valid == 1 && p3.Valid == 1 && p4.Valid == 1) {
+                    SmtcI128 mn = SssaI128Min(
+                        SssaI128Min(p1.Val, p2.Val),
+                        SssaI128Min(p3.Val, p4.Val),
+                    );
+
+                    SmtcI128 mx = SssaI128Max(
+                        SssaI128Max(p1.Val, p2.Val),
+                        SssaI128Max(p3.Val, p4.Val),
+                    );
+
+                    return SssaInterval { HasLo = 1, Lo = mn, HasHi = 1, Hi = mx };
+                }
+            }
+            return SssaEmptyInterval();
+        }
+    }
+    if (t.Kind == 5) {
+        SssaInterval ti = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            factCount,
+            t.Lhs,
+            skipDefSsaId,
+            AddU32(depth, 1),
+        );
+
+        SssaInterval ei = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            factCount,
+            t.Rhs,
+            skipDefSsaId,
+            AddU32(depth, 1),
+        );
+
+        SssaInterval uIv = SssaEmptyInterval();
+        if (ti.HasLo == 1 && ei.HasLo == 1) {
+            uIv.HasLo = 1;
+            uIv.Lo = SssaI128Min(ti.Lo, ei.Lo);
+        }
+        if (ti.HasHi == 1 && ei.HasHi == 1) {
+            uIv.HasHi = 1;
+            uIv.Hi = SssaI128Max(ti.Hi, ei.Hi);
+        }
+        return uIv;
+    }
+    return SssaEmptyInterval();
+}
+
+// Airtight Tier-0 relational guard checks against active `SssaFacts`
+bool SssaFactsEntailGe(
+    in SssaTerms terms,
+    in SssaFacts facts,
+    u32 factCount,
+    u32 lhsTerm,
+    u32 rhsTerm,
+) {
+    if (SssaTermsEqual(terms, lhsTerm, rhsTerm, 0)) {
+        return true;
+    }
+    u32 i = 0;
+    while (i < factCount) {
+        if (facts.TryGetAt(i, out var f)) {
+            if (terms.TryGetAt(f.TermIdx, out var ft)) {
+                if (ft.Kind == 4) {
+                    if (ft.Op == 11 || ft.Op == 10 || ft.Op == 6) {
+                        if (
+                            SssaTermsEqual(terms, ft.Lhs, lhsTerm, 0)
+                            && SssaTermsEqual(terms, ft.Rhs, rhsTerm, 0)
+                        ) {
+                            return true;
+                        }
+                    }
+                    if (ft.Op == 9 || ft.Op == 8 || ft.Op == 6) {
+                        if (
+                            SssaTermsEqual(terms, ft.Lhs, rhsTerm, 0)
+                            && SssaTermsEqual(terms, ft.Rhs, lhsTerm, 0)
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool SssaIsSubFromMax(
+    in SssaTerms terms,
+    in SssaSsaDecls ssaDecls,
+    u32 exprTerm,
+    u32 subRhsTerm,
+    SmtcI128 maxVal,
+) {
+    if (!terms.TryGetAt(exprTerm, out var et)) {
+        return false;
+    }
+    if (et.Kind == 4 && et.Op == 2) {
+        if (SssaTermsEqual(terms, et.Rhs, subRhsTerm, 0)) {
+            SmtcI128Parse mc = SssaTryConstI128(terms, ssaDecls, et.Lhs, u32.MaxValue, 0);
+            if (mc.Valid == 1 && mc.Val.Neg == 0 && SmtcI128Cmp(mc.Val, maxVal) <= 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool SssaFactsEntailAddSafe(
+    in SssaTerms terms,
+    in SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 factCount,
+    u32 aTerm,
+    u32 bTerm,
+    SmtcI128 maxVal,
+) {
+    u32 i = 0;
+    while (i < factCount) {
+        if (facts.TryGetAt(i, out var f)) {
+            if (terms.TryGetAt(f.TermIdx, out var ft)) {
+                if (ft.Kind == 4 && (ft.Op == 9 || ft.Op == 8)) {
+                    if (
+                        SssaTermsEqual(terms, ft.Lhs, aTerm, 0)
+                        && SssaIsSubFromMax(terms, ssaDecls, ft.Rhs, bTerm, maxVal)
+                    ) {
+                        return true;
+                    }
+                    if (
+                        SssaTermsEqual(terms, ft.Lhs, bTerm, 0)
+                        && SssaIsSubFromMax(terms, ssaDecls, ft.Rhs, aTerm, maxVal)
+                    ) {
+                        return true;
+                    }
+                } else if (ft.Kind == 4 && (ft.Op == 11 || ft.Op == 10)) {
+                    if (
+                        SssaTermsEqual(terms, ft.Rhs, aTerm, 0)
+                        && SssaIsSubFromMax(terms, ssaDecls, ft.Lhs, bTerm, maxVal)
+                    ) {
+                        return true;
+                    }
+                    if (
+                        SssaTermsEqual(terms, ft.Rhs, bTerm, 0)
+                        && SssaIsSubFromMax(terms, ssaDecls, ft.Lhs, aTerm, maxVal)
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool SssaFactsEntailNonZero(
+    in SssaTerms terms,
+    in SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 factCount,
+    u32 valTerm,
+) {
+    SmtcI128 zero = SmtcI128Zero();
+    u32 i = 0;
+    while (i < factCount) {
+        if (facts.TryGetAt(i, out var f)) {
+            if (terms.TryGetAt(f.TermIdx, out var ft)) {
+                if (ft.Kind == 4 && (ft.Op == 7 || ft.Op == 10 || ft.Op == 8)) {
+                    if (SssaTermsEqual(terms, ft.Lhs, valTerm, 0)) {
+                        SmtcI128Parse rc = SssaTryConstI128(
+                            terms,
+                            ssaDecls,
+                            ft.Rhs,
+                            u32.MaxValue,
+                            0,
+                        );
+
+                        if (rc.Valid == 1 && SmtcI128Cmp(rc.Val, zero) == 0) {
+                            return true;
+                        }
+                    }
+                    if (SssaTermsEqual(terms, ft.Rhs, valTerm, 0)) {
+                        SmtcI128Parse lc = SssaTryConstI128(
+                            terms,
+                            ssaDecls,
+                            ft.Lhs,
+                            u32.MaxValue,
+                            0,
+                        );
+
+                        if (lc.Valid == 1 && SmtcI128Cmp(lc.Val, zero) == 0) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
