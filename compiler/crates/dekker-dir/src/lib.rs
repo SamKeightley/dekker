@@ -8087,6 +8087,386 @@ fn compute_canonical_ast_sha256(
     sha256::sha256_hex(canonical.as_bytes())
 }
 
+/// Canonical SHA-256 of one function declaration, including its body.
+pub fn canonical_fn_decl_sha256(module: &Module, func: &FnDecl) -> String {
+    let mut canonical = String::new();
+    push_fn_decl(&mut canonical, &module.arena, func);
+    sha256::sha256_hex(canonical.as_bytes())
+}
+
+/// Canonical SHA-256 of proof-relevant module context and callee interfaces.
+///
+/// Preserves compositional caller proof caching (`C5`) when a contracted
+/// (`!contracts.is_empty()` or refined return type) non-ghost, non-float function's
+/// internal implementation changes without altering its signature, effects,
+/// call-graph structure, or synthesized return refinements, while invalidating on
+/// any change to `interface` contracts, `ghost` function bodies, `f32`/`f64`
+/// callee bodies, contract-free helper return refinements / called helper bodies,
+/// `wire_layouts`, `impl_method_effects`, region/column attributes (`[PackedBits]`,
+/// etc.), mutual-recursion call-graph edges, or Phase U1 `.bck` metadata.
+pub fn canonical_proof_interface_sha256(module: &Module, dir: &DirModule) -> String {
+    let mut canonical = String::new();
+    canonical.push_str("dekker-proof-iface-v2\n");
+
+    let _ = writeln!(canonical, "style:{:?}", module.syntax_style);
+    canonical.push_str("profile:");
+    match module.profile {
+        Some(ExecProfile::Freestanding) => canonical.push_str("freestanding"),
+        Some(ExecProfile::Systems) => canonical.push_str("systems"),
+        Some(ExecProfile::App) => canonical.push_str("app"),
+        Some(ExecProfile::Script) => canonical.push_str("script"),
+        None => canonical.push_str("none"),
+    }
+    canonical.push('\n');
+
+    push_len_str(&mut canonical, &module.namespace);
+    push_len_str(&mut canonical, &dir.namespace);
+    canonical.push('\n');
+
+    let _ = write!(canonical, "exports[{}](", module.exports.len());
+    for (exp, _) in &module.exports {
+        push_len_str(&mut canonical, exp);
+    }
+    canonical.push_str(")\n");
+
+    let _ = write!(canonical, "usings[{}](", module.usings.len());
+    for (path, alias, _) in &module.usings {
+        push_len_str(&mut canonical, path);
+        push_opt_str(&mut canonical, alias.as_deref());
+    }
+    canonical.push_str(")\n");
+
+    push_len_str(&mut canonical, &dir.policy.environment);
+    let _ = write!(
+        canonical,
+        "det={};ct={};ndg={};stack={:?};solver_ms={:?};forbid[{}](",
+        u8::from(dir.policy.deterministic),
+        u8::from(dir.policy.constant_time),
+        u8::from(dir.policy.no_dynamic_growth),
+        dir.policy.max_stack_bytes,
+        dir.policy.max_solver_ms,
+        dir.policy.forbid_capabilities.len()
+    );
+    for cap in &dir.policy.forbid_capabilities {
+        push_len_str(&mut canonical, cap);
+    }
+    canonical.push_str(")\n");
+
+    for unit in &module.units {
+        let _ = write!(canonical, "unit:pub={}:", u8::from(unit.is_pub));
+        push_len_str(&mut canonical, &unit.name);
+        push_opt_str(&mut canonical, unit.expr.as_deref());
+        canonical.push('\n');
+    }
+
+    for ta in &module.type_aliases {
+        let _ = write!(canonical, "type:pub={}:", u8::from(ta.is_pub));
+        push_attrs(&mut canonical, &ta.attrs);
+        push_len_str(&mut canonical, &ta.name);
+        push_type_ref(&mut canonical, &ta.base_ty);
+        canonical.push('\n');
+    }
+    for (alias_name, resolved) in &dir.type_aliases {
+        canonical.push_str("dir_alias:");
+        push_len_str(&mut canonical, alias_name);
+        push_type_ref(&mut canonical, &resolved.base_ty);
+        let _ = write!(canonical, "preds[{}](", resolved.predicates.len());
+        for pred in &resolved.predicates {
+            push_len_str(&mut canonical, pred);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for c in &module.consts {
+        let _ = write!(canonical, "const:pub={}:", u8::from(c.is_pub));
+        push_len_str(&mut canonical, &c.name);
+        push_type_ref(&mut canonical, &c.ty);
+        push_expr(&mut canonical, &module.arena, c.init);
+        canonical.push('\n');
+    }
+    for (cname, cval) in &dir.const_values {
+        canonical.push_str("const_val:");
+        push_len_str(&mut canonical, cname);
+        match cval {
+            comptime::ConstValue::Int(n) => {
+                let _ = writeln!(canonical, "int:{n}");
+            }
+            comptime::ConstValue::Bool(b) => {
+                let _ = writeln!(canonical, "bool:{}", u8::from(*b));
+            }
+        }
+    }
+
+    for en in &module.enums {
+        let _ = write!(canonical, "enum:pub={}:", u8::from(en.is_pub));
+        push_attrs(&mut canonical, &en.attrs);
+        push_len_str(&mut canonical, &en.name);
+        push_opt_str(&mut canonical, en.backing_ty.as_deref());
+        let _ = write!(canonical, "vars[{}](", en.variants.len());
+        for var in &en.variants {
+            push_len_str(&mut canonical, &var.name);
+            match var.value {
+                Some(v) => {
+                    let _ = write!(canonical, "1:{v};");
+                }
+                None => canonical.push_str("0;"),
+            }
+        }
+        canonical.push_str(")\n");
+    }
+
+    for st in &module.structs {
+        let _ = write!(
+            canonical,
+            "struct:pub={}:wire={}:",
+            u8::from(st.is_pub),
+            u8::from(st.is_wire)
+        );
+        push_attrs(&mut canonical, &st.attrs);
+        push_len_str(&mut canonical, &st.name);
+        let _ = write!(canonical, "gparams[{}](", st.generic_params.len());
+        for gp in &st.generic_params {
+            push_len_str(&mut canonical, &gp.format_dekker());
+        }
+        canonical.push(')');
+        let _ = write!(canonical, "fields[{}](", st.fields.len());
+        for field in &st.fields {
+            push_attrs(&mut canonical, &field.attrs);
+            push_len_str(&mut canonical, &field.name);
+            push_type_ref(&mut canonical, &field.ty);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (wname, wlayout) in &dir.wire_layouts {
+        push_wire_layout(&mut canonical, wname, wlayout);
+    }
+
+    for schema in &module.columns {
+        let _ = write!(canonical, "columns:pub={}:", u8::from(schema.is_pub));
+        push_attrs(&mut canonical, &schema.attrs);
+        push_len_str(&mut canonical, &schema.name);
+        let _ = write!(canonical, "cols[{}](", schema.columns.len());
+        for col in &schema.columns {
+            push_column_decl_full(&mut canonical, &module.arena, col);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for iface in &module.interfaces {
+        let _ = write!(canonical, "interface:pub={}:", u8::from(iface.is_pub));
+        push_attrs(&mut canonical, &iface.attrs);
+        push_len_str(&mut canonical, &iface.name);
+        let _ = write!(canonical, "methods[{}](", iface.methods.len());
+        for m in &iface.methods {
+            push_attrs(&mut canonical, &m.attrs);
+            push_type_ref(&mut canonical, &m.ret_ty);
+            push_len_str(&mut canonical, &m.name);
+            push_params(&mut canonical, &m.params);
+            push_effects(&mut canonical, &m.effects);
+            push_contracts(&mut canonical, &module.arena, &m.contracts);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for proto in &module.protocols {
+        let _ = write!(canonical, "protocol:pub={}:", u8::from(proto.is_pub));
+        push_attrs(&mut canonical, &proto.attrs);
+        push_len_str(&mut canonical, &proto.name);
+        let _ = write!(canonical, "states[{}](", proto.states.len());
+        for st in &proto.states {
+            push_attrs(&mut canonical, &st.attrs);
+            push_len_str(&mut canonical, &st.name);
+            let _ = write!(canonical, "tr[{}](", st.transitions.len());
+            for tr in &st.transitions {
+                push_len_str(&mut canonical, &tr.event);
+                push_len_str(&mut canonical, &tr.target);
+            }
+            canonical.push(')');
+        }
+        canonical.push_str(")\n");
+    }
+
+    for ph in &module.phases {
+        let _ = write!(canonical, "phase:pub={}:", u8::from(ph.is_pub));
+        push_attrs(&mut canonical, &ph.attrs);
+        push_len_str(&mut canonical, &ph.name);
+        let _ = write!(canonical, "stages[{}](", ph.stages.len());
+        for st in &ph.stages {
+            push_len_str(&mut canonical, st);
+        }
+        canonical.push_str(")\n");
+    }
+
+    // Phase U1 `.bck` declarations & arena side-tables (unconditional for `.bck` & mixed packages)
+    for st in &module.states {
+        canonical.push_str("state_set:");
+        push_len_str(&mut canonical, &st.name);
+        let _ = write!(canonical, "states[{}](", st.states.len());
+        for s in &st.states {
+            push_len_str(&mut canonical, s);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for var in &module.variants {
+        let _ = write!(canonical, "value_variant:pub={}:", u8::from(var.is_pub));
+        push_attrs(&mut canonical, &var.attrs);
+        push_len_str(&mut canonical, &var.name);
+        let _ = write!(canonical, "tparams[{}](", var.type_params.len());
+        for tp in &var.type_params {
+            push_len_str(&mut canonical, tp);
+        }
+        canonical.push(')');
+        let _ = write!(canonical, "arms[{}](", var.arms.len());
+        for arm in &var.arms {
+            push_len_str(&mut canonical, &arm.name);
+            let _ = write!(canonical, "fields[{}](", arm.fields.len());
+            for (fname, fty) in &arm.fields {
+                push_len_str(&mut canonical, fname);
+                push_type_ref(&mut canonical, fty);
+            }
+            canonical.push(')');
+        }
+        canonical.push_str(")\n");
+    }
+
+    for eff in &module.effects {
+        let _ = write!(canonical, "effect_decl:pub={}:", u8::from(eff.is_pub));
+        push_attrs(&mut canonical, &eff.attrs);
+        push_len_str(&mut canonical, &eff.name);
+        let _ = write!(canonical, "tparams[{}](", eff.type_params.len());
+        for tp in &eff.type_params {
+            push_len_str(&mut canonical, tp);
+        }
+        canonical.push(')');
+        let _ = write!(canonical, "methods[{}](", eff.methods.len());
+        for m in &eff.methods {
+            push_attrs(&mut canonical, &m.attrs);
+            push_type_ref(&mut canonical, &m.ret_ty);
+            push_len_str(&mut canonical, &m.name);
+            push_params(&mut canonical, &m.params);
+            push_effects(&mut canonical, &m.effects);
+            push_contracts(&mut canonical, &module.arena, &m.contracts);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (sname, smeta) in &module.arena.bck_schema_meta {
+        let _ = write!(
+            canonical,
+            "bck_schema_meta:schema={}:",
+            u8::from(smeta.is_schema)
+        );
+        push_len_str(&mut canonical, sname);
+        if let Some((base, picks)) = &smeta.pick_source {
+            canonical.push_str("pick=1:");
+            push_len_str(&mut canonical, base);
+            let _ = write!(canonical, "[{}](", picks.len());
+            for p in picks {
+                push_len_str(&mut canonical, p);
+            }
+            canonical.push(')');
+        } else {
+            canonical.push_str("pick=0;");
+        }
+        push_contracts(&mut canonical, &module.arena, &smeta.invariants);
+        let _ = write!(canonical, "fmeta[{}](", smeta.field_meta.len());
+        for (fname, fmeta) in &smeta.field_meta {
+            push_len_str(&mut canonical, fname);
+            push_bck_type_meta(&mut canonical, &fmeta.type_meta);
+            let _ = write!(canonical, "since={:?};", fmeta.since_version);
+            match fmeta.default_init {
+                Some(eid) => {
+                    canonical.push_str("def=1:");
+                    push_expr(&mut canonical, &module.arena, eid);
+                }
+                None => canonical.push_str("def=0;"),
+            }
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (fname, fmeta) in &module.arena.bck_fn_meta {
+        canonical.push_str("bck_fn_meta:");
+        push_len_str(&mut canonical, fname);
+        let _ = write!(
+            canonical,
+            "tail={}:isr={:?}:stack={:?}:scratch={:?}:tpr[{}](",
+            u8::from(fmeta.is_tail),
+            fmeta.isr_vector,
+            fmeta.isr_max_stack,
+            fmeta.max_scratch,
+            fmeta.type_params_raw.len(),
+        );
+        for tp in &fmeta.type_params_raw {
+            push_len_str(&mut canonical, tp);
+        }
+        let _ = write!(canonical, ")brands[{}](", fmeta.brands.len());
+        for b in &fmeta.brands {
+            push_len_str(&mut canonical, b);
+        }
+        let _ = write!(canonical, ")using[{}](", fmeta.using_caps.len());
+        for u in &fmeta.using_caps {
+            push_len_str(&mut canonical, u);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for ((fname, pidx), pmeta) in &module.arena.bck_param_meta {
+        canonical.push_str("bck_param_meta:");
+        push_len_str(&mut canonical, fname);
+        let _ = write!(
+            canonical,
+            "idx={pidx}:flag={}:",
+            u8::from(pmeta.is_named_flag)
+        );
+        push_bck_type_meta(&mut canonical, &pmeta.type_meta);
+        match pmeta.default_init {
+            Some(eid) => {
+                canonical.push_str("def=1:");
+                push_expr(&mut canonical, &module.arena, eid);
+            }
+            None => canonical.push_str("def=0;"),
+        }
+        canonical.push('\n');
+    }
+
+    for (fname, rmeta) in &module.arena.bck_ret_meta {
+        canonical.push_str("bck_ret_meta:");
+        push_len_str(&mut canonical, fname);
+        push_bck_type_meta(&mut canonical, rmeta);
+        canonical.push('\n');
+    }
+
+    // Regions: both AST region declarations (including column attrs & derived exprs) and lowered DirRegion layout
+    for reg in &module.regions {
+        let _ = write!(
+            canonical,
+            "region_ast:pub={}:var={}:cap={}:",
+            u8::from(reg.is_pub),
+            u8::from(reg.is_variant),
+            reg.capacity
+        );
+        push_attrs(&mut canonical, &reg.attrs);
+        push_len_str(&mut canonical, &reg.name);
+        let _ = write!(canonical, "gparams[{}](", reg.generic_params.len());
+        for gp in &reg.generic_params {
+            push_len_str(&mut canonical, &gp.format_dekker());
+        }
+        canonical.push(')');
+        push_opt_str(&mut canonical, reg.capacity_const.as_deref());
+        match &reg.phase {
+            Some((ph, st)) => {
+                canonical.push_str("phase=1:");
+                push_len_str(&mut canonical, ph);
+                push_len_str(&mut canonical, st);
+            }
+            None => canonical.push_str("phase=0;"),
+        }
+        push_region_members_full(&mut canonical, &module.arena, &reg.members);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
