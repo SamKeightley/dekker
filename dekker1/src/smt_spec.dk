@@ -8463,6 +8463,7 @@ SspcEqExprRes SspcEqEvalExpr(
             exprs,
             attrs,
             typeNodes,
+            contracts,
             meta,
             locals,
             retLocals,
@@ -8497,7 +8498,9 @@ SspcEqExprRes SspcEqEvalCallExpr(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
+    in Contracts contracts,
     SspcEqMeta meta,
     SspcEqLocals locals,
     SspcEqRetLocals retLocals,
@@ -8555,7 +8558,9 @@ SspcEqExprRes SspcEqEvalCallExpr(
                         arms,
                         stmts,
                         exprs,
+                        attrs,
                         typeNodes,
+                        contracts,
                         meta,
                         locals,
                         retLocals,
@@ -8579,7 +8584,39 @@ SspcEqExprRes SspcEqEvalCallExpr(
                     if (hRes.Val.Valid == 0) {
                         return hRes;
                     }
+                    u32 methodKind = 1;
+                    if (StrEq(mName, "TryGetAt")) {
+                        methodKind = 2;
+                    }
+                    SspcEqVal hVal = hRes.Val;
+                    if (hVal.Kind == 5) {
+                        if (
+                            hVal.IsSigned == 0
+                            || hVal.ConstVal < 0
+                            || hVal.ConstVal > 4_294_967_295
+                        ) {
+                            return SspcEqExprRes {
+                                Val = SspcEqValErr(
+                                    1,
+                                    text.Intern("out-of-range region index literal in equivalence check"),
+                                ),
+                                St = st,
+                            };
+                        }
+                        hVal = SspcEqCoerceInt(meta, declBuf, assertBuf, text, hVal, 0, 32);
+                    }
+                    if ((hVal.Kind != 0 && hVal.Kind != 4) || hVal.SmtExpr == 0) {
+                        return SspcEqExprRes {
+                            Val = SspcEqValErr(
+                                1,
+                                text.Intern("unsupported region handle/index in equivalence check"),
+                            ),
+                            St = st,
+                        };
+                    }
+                    TextId handleSym = hVal.SmtExpr;
                     TextId okSym = 0;
+                    bool handleMismatch = false;
                     u32 hLen = 0;
                     if (meta.TryGetAt(0, out var mh)) {
                         hLen = mh.HandleLen;
@@ -8588,6 +8625,17 @@ SspcEqExprRes SspcEqEvalCallExpr(
                     while (hi < hLen && hi < handles.LiveCount) {
                         if (handles.TryGetAt(hi, out var h)) {
                             if (h.RegIdx == regV.RegIdx) {
+                                if (h.HasHandle == 0) {
+                                    h.HandleSmt = handleSym;
+                                    h.HandleMethod = methodKind;
+                                    h.HasHandle = 1;
+                                } else if (
+                                    h.HandleMethod != methodKind
+                                    || !StrEq(text.Get(h.HandleSmt), text.Get(handleSym))
+                                ) {
+                                    handleMismatch = true;
+                                    break;
+                                }
                                 if (h.TryGetOkSmt == 0) {
                                     using var okN = Arena.Scratch(64);
                                     SmtcPushStr(okN, "tryget_ok_");
@@ -8600,6 +8648,15 @@ SspcEqExprRes SspcEqEvalCallExpr(
                             }
                         }
                         hi = AddU32(hi, 1);
+                    }
+                    if (handleMismatch) {
+                        return SspcEqExprRes {
+                            Val = SspcEqValErr(
+                                1,
+                                text.Intern("mismatched or multiple region handles/indices in verify equivalence"),
+                            ),
+                            St = st,
+                        };
                     }
                     if (okSym != 0) {
                         SspcEqSetCursor(meta, cursors, outCursorSym, regV.RegIdx);
@@ -8643,7 +8700,9 @@ SspcEqExprRes SspcEqEvalCallExpr(
                         arms,
                         stmts,
                         exprs,
+                        attrs,
                         typeNodes,
+                        contracts,
                         meta,
                         locals,
                         retLocals,
@@ -8685,7 +8744,21 @@ SspcEqExprRes SspcEqEvalCallExpr(
             u32 helperDecl = SspcFindFreeFnByName(decls, ceIdent.Sym);
             if (helperDecl != u32.MaxValue && depth < 12) {
                 if (decls.TryGetAt(helperDecl, out var hd)) {
-                    if (hd.IsTodo == 0 && hd.ParamCount == argCount) {
+                    if (hd.IsTodo == 0 && hd.ParamCount == argCount && hd.ParamCount <= 32) {
+                        if (
+                            SspcFnHasAmbientCaps(decls, attrs, text, helperDecl)
+                            || SspcEqHelperHasRefOut(params, hd.ParamFirst)
+                            || SspcEqHelperHasRequires(contracts, helperDecl)
+                            || hd.RetErrType != 0
+                        ) {
+                            return SspcEqExprRes {
+                                Val = SspcEqValErr(
+                                    1,
+                                    text.Intern("helper call with capabilities, ref/out params, or requires unsupported in equivalence check"),
+                                ),
+                                St = st,
+                            };
+                        }
                         SspcEqVal hRetTy = SspcEqClassifyType(
                             decls,
                             typeNodes,
@@ -8772,7 +8845,9 @@ SspcEqExprRes SspcEqEvalCallExpr(
                                     arms,
                                     stmts,
                                     exprs,
+                                    attrs,
                                     typeNodes,
+                                    contracts,
                                     meta,
                                     locals,
                                     retLocals,
@@ -8890,7 +8965,9 @@ SspcEqExprRes SspcEqEvalCallExpr(
                                     arms,
                                     stmts,
                                     exprs,
+                                    attrs,
                                     typeNodes,
+                                    contracts,
                                     meta,
                                     locals,
                                     retLocals,
@@ -9585,7 +9662,9 @@ SspcEqExecState SspcEqExecAssignIdent(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
+    in Contracts contracts,
     SspcEqMeta meta,
     SspcEqLocals locals,
     SspcEqRetLocals retLocals,
@@ -9621,7 +9700,9 @@ SspcEqExecState SspcEqExecAssignIdent(
         arms,
         stmts,
         exprs,
+        attrs,
         typeNodes,
+        contracts,
         meta,
         locals,
         retLocals,
@@ -9649,7 +9730,7 @@ SspcEqExecState SspcEqExecAssignIdent(
         return st;
     }
     SspcEqVal nextV = vr.Val;
-    if (assignOp == TokenKind.Assign) {
+    if (assignOp == TokenKind.Assign || assignOp == TokenKind.LeftArrow) {
         if (curV.Kind == 0) {
             nextV = SspcEqCoerceInt(
                 meta,
@@ -9663,7 +9744,10 @@ SspcEqExecState SspcEqExecAssignIdent(
         }
     } else {
         TokenKind binOp = TokenKind.Plus;
-        if (assignOp == TokenKind.MinusEq) {
+        bool validAssignOp = true;
+        if (assignOp == TokenKind.PlusEq) {
+            binOp = TokenKind.Plus;
+        } else if (assignOp == TokenKind.MinusEq) {
             binOp = TokenKind.Minus;
         } else if (assignOp == TokenKind.StarEq) {
             binOp = TokenKind.Star;
@@ -9677,6 +9761,14 @@ SspcEqExecState SspcEqExecAssignIdent(
             binOp = TokenKind.Pipe;
         } else if (assignOp == TokenKind.CaretEq) {
             binOp = TokenKind.Caret;
+        } else {
+            validAssignOp = false;
+        }
+        if (!validAssignOp) {
+            st.Valid = 0;
+            st.IsUnsupported = 1;
+            st.ErrMsg = text.Intern("unsupported compound assignment operator in equivalence check");
+            return st;
         }
         nextV = SspcEqEvalBinary(meta, declBuf, assertBuf, text, binOp, curV, vr.Val, st, st);
 
@@ -9712,7 +9804,9 @@ SspcEqExecState SspcEqExecAssignField(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
+    in Contracts contracts,
     SspcEqMeta meta,
     SspcEqLocals locals,
     SspcEqRetLocals retLocals,
@@ -9788,7 +9882,9 @@ SspcEqExecState SspcEqExecAssignField(
         arms,
         stmts,
         exprs,
+        attrs,
         typeNodes,
+        contracts,
         meta,
         locals,
         retLocals,
@@ -9816,7 +9912,7 @@ SspcEqExecState SspcEqExecAssignField(
         return st;
     }
     SspcEqVal nextC = vrC.Val;
-    if (assignOp == TokenKind.Assign) {
+    if (assignOp == TokenKind.Assign || assignOp == TokenKind.LeftArrow) {
         if (curC.Kind == 0) {
             nextC = SspcEqCoerceInt(
                 meta,
@@ -9830,12 +9926,31 @@ SspcEqExecState SspcEqExecAssignField(
         }
     } else {
         TokenKind binOpC = TokenKind.Plus;
-        if (assignOp == TokenKind.MinusEq) {
+        bool validAssignOpC = true;
+        if (assignOp == TokenKind.PlusEq) {
+            binOpC = TokenKind.Plus;
+        } else if (assignOp == TokenKind.MinusEq) {
             binOpC = TokenKind.Minus;
         } else if (assignOp == TokenKind.StarEq) {
             binOpC = TokenKind.Star;
         } else if (assignOp == TokenKind.SlashEq) {
             binOpC = TokenKind.Slash;
+        } else if (assignOp == TokenKind.PercentEq) {
+            binOpC = TokenKind.Percent;
+        } else if (assignOp == TokenKind.AmpEq) {
+            binOpC = TokenKind.Amp;
+        } else if (assignOp == TokenKind.PipeEq) {
+            binOpC = TokenKind.Pipe;
+        } else if (assignOp == TokenKind.CaretEq) {
+            binOpC = TokenKind.Caret;
+        } else {
+            validAssignOpC = false;
+        }
+        if (!validAssignOpC) {
+            st.Valid = 0;
+            st.IsUnsupported = 1;
+            st.ErrMsg = text.Intern("unsupported compound assignment operator in equivalence check");
+            return st;
         }
         nextC = SspcEqEvalBinary(meta, declBuf, assertBuf, text, binOpC, curC, vrC.Val, st, st);
 
@@ -9851,6 +9966,12 @@ SspcEqExecState SspcEqExecAssignField(
         );
 
         st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, trC2);
+    }
+    if (nextC.Valid == 0) {
+        st.Valid = 0;
+        st.IsUnsupported = nextC.IsUnsupported;
+        st.ErrMsg = nextC.ErrMsg;
+        return st;
     }
     SspcEqVal finC = SspcEqMkIteVal(meta, declBuf, assertBuf, text, act, nextC, curC);
     if (cols.TryGetAt(colIdx, out var colW)) {
@@ -9868,7 +9989,9 @@ SspcEqExecState SspcEqExecStmts(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
+    in Contracts contracts,
     SspcEqMeta meta,
     SspcEqLocals locals,
     SspcEqRetLocals retLocals,
@@ -9950,7 +10073,9 @@ SspcEqExecState SspcEqExecStmts(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -10013,7 +10138,9 @@ SspcEqExecState SspcEqExecStmts(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -10045,7 +10172,9 @@ SspcEqExecState SspcEqExecStmts(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -10084,7 +10213,9 @@ SspcEqExecState SspcEqExecStmts(
                 arms,
                 stmts,
                 exprs,
+                attrs,
                 typeNodes,
+                contracts,
                 meta,
                 locals,
                 retLocals,
@@ -10122,7 +10253,9 @@ SspcEqExecState SspcEqExecStmts(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -10186,7 +10319,9 @@ SspcEqExecState SspcEqExecStmts(
                 arms,
                 stmts,
                 exprs,
+                attrs,
                 typeNodes,
+                contracts,
                 meta,
                 locals,
                 retLocals,
@@ -10233,7 +10368,9 @@ SspcEqExecState SspcEqExecStmts(
                         arms,
                         stmts,
                         exprs,
+                        attrs,
                         typeNodes,
+                        contracts,
                         meta,
                         locals,
                         retLocals,
@@ -10260,7 +10397,9 @@ SspcEqExecState SspcEqExecStmts(
                         arms,
                         stmts,
                         exprs,
+                        attrs,
                         typeNodes,
+                        contracts,
                         meta,
                         locals,
                         retLocals,
@@ -10320,7 +10459,9 @@ SspcEqExecState SspcEqExecStmts(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -10381,7 +10522,9 @@ SspcEqExecState SspcEqExecStmts(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -10439,7 +10582,9 @@ SspcEqExecState SspcEqExecStmts(
                 arms,
                 stmts,
                 exprs,
+                attrs,
                 typeNodes,
+                contracts,
                 meta,
                 locals,
                 retLocals,
@@ -10468,7 +10613,9 @@ SspcEqExecState SspcEqExecStmts(
                 arms,
                 stmts,
                 exprs,
+                attrs,
                 typeNodes,
+                contracts,
                 meta,
                 locals,
                 retLocals,
@@ -10539,7 +10686,9 @@ SspcEqExecState SspcEqExecStmts(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -10739,6 +10888,7 @@ SspcEqBool SspcEqEvalFnRequires(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
     in Contracts contracts,
     SspcEqMeta meta,
@@ -10780,7 +10930,9 @@ SspcEqBool SspcEqEvalFnRequires(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -11112,6 +11264,8 @@ void SspcVerifyEquivalencePair(
                     h.RegTypeName = pTy.SmtExpr;
                     h.HandleSmt = 0;
                     h.TryGetOkSmt = 0;
+                    h.HasHandle = 0;
+                    h.HandleMethod = 0;
                 }
                 if (meta.TryGetAt(0, out var mh)) {
                     mh.HandleLen = AddU32(mh.HandleLen, 1);
@@ -11152,6 +11306,7 @@ void SspcVerifyEquivalencePair(
         arms,
         stmts,
         exprs,
+        attrs,
         typeNodes,
         contracts,
         meta,
@@ -11230,7 +11385,9 @@ void SspcVerifyEquivalencePair(
         arms,
         stmts,
         exprs,
+        attrs,
         typeNodes,
+        contracts,
         meta,
         locals,
         retLocals,
@@ -11425,6 +11582,7 @@ void SspcVerifyEquivalencePair(
         arms,
         stmts,
         exprs,
+        attrs,
         typeNodes,
         contracts,
         meta,
@@ -11477,7 +11635,9 @@ void SspcVerifyEquivalencePair(
         arms,
         stmts,
         exprs,
+        attrs,
         typeNodes,
+        contracts,
         meta,
         locals,
         retLocals,
@@ -11727,23 +11887,67 @@ void SspcVerifyEquivalencePair(
     }
 
     using var smt2 = Arena.Scratch(64.KB);
-    SmtcPushStr(smt2, "; Dekker Equivalence Claim: ");
-    SspcPushSanitizedComment(smt2, descStr);
-    SmtcPushStr(smt2, "\n; verify equivalence(");
-    SspcPushSanitizedComment(smt2, refName);
-    SmtcPushStr(smt2, ", ");
-    SspcPushSanitizedComment(smt2, optName);
-    SmtcPushStr(smt2, ")\n(set-logic QF_BV)\n");
-    SmtcPushStr(smt2, declBuf.AsStr());
-    SmtcPushStr(smt2, assertBuf.AsStr());
-    if (!(reqRef.HasConst == 1 && reqRef.ConstVal != 0)) {
-        SmtcPushStr(smt2, "(assert ");
-        SmtcPushStr(smt2, text.Get(reqRef.SmtExpr));
-        SmtcPushStr(smt2, ")\n");
+    bool smtOk = true;
+    if (!SmtcPushStr(smt2, "; Dekker Equivalence Claim: ")) {
+        smtOk = false;
     }
-    SmtcPushStr(smt2, "(assert ");
-    SmtcPushStr(smt2, text.Get(divCond.SmtExpr));
-    SmtcPushStr(smt2, ")\n(check-sat)\n");
+    SspcPushSanitizedComment(smt2, descStr);
+    if (!SmtcPushStr(smt2, "\n; verify equivalence(")) {
+        smtOk = false;
+    }
+    SspcPushSanitizedComment(smt2, refName);
+    if (!SmtcPushStr(smt2, ", ")) {
+        smtOk = false;
+    }
+    SspcPushSanitizedComment(smt2, optName);
+    if (!SmtcPushStr(smt2, ")\n(set-logic QF_BV)\n")) {
+        smtOk = false;
+    }
+    if (!SmtcPushStr(smt2, declBuf.AsStr())) {
+        smtOk = false;
+    }
+    if (!SmtcPushStr(smt2, assertBuf.AsStr())) {
+        smtOk = false;
+    }
+    if (!(reqRef.HasConst == 1 && reqRef.ConstVal != 0)) {
+        if (!SmtcPushStr(smt2, "(assert ")) {
+            smtOk = false;
+        }
+        if (!SmtcPushStr(smt2, text.Get(reqRef.SmtExpr))) {
+            smtOk = false;
+        }
+        if (!SmtcPushStr(smt2, ")\n")) {
+            smtOk = false;
+        }
+    }
+    if (!SmtcPushStr(smt2, "(assert ")) {
+        smtOk = false;
+    }
+    if (!SmtcPushStr(smt2, text.Get(divCond.SmtExpr))) {
+        smtOk = false;
+    }
+    if (!SmtcPushStr(smt2, ")\n(check-sat)\n")) {
+        smtOk = false;
+    }
+
+    if (
+        !smtOk
+        || SspcBufTruncated(declBuf)
+        || SspcBufTruncated(assertBuf)
+        || SspcBufTruncated(smt2)
+    ) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            2,
+            "SMT-LIB2 encoding buffer exceeded (fail-closed)",
+            text,
+            obs,
+        );
+
+        return;
+    }
 
     SsolCheckVc(
         smt2,
@@ -11765,6 +11969,42 @@ void SspcVerifyEquivalencePair(
         text,
         obs,
         scratchModel,
+    );
+}
+
+void SspcEmitBckVerifyFail(
+    u32 verifyDeclIdx,
+    TextId vName,
+    str vNameStr,
+    u32 exprSlot,
+    u32 stmtSlot,
+    str reasonStr,
+    Text text,
+    SmtcObligations obs,
+) {
+    using var failSmt = Arena.Scratch(1.KB);
+    SmtcPushStr(failSmt, "; Dekker .bck verify check in `");
+    SspcPushSanitizedComment(failSmt, vNameStr);
+    SmtcPushStr(failSmt, "`: ");
+    SspcPushSanitizedComment(failSmt, reasonStr);
+    SmtcPushStr(
+        failSmt,
+        "\n(set-logic QF_BV)\n(declare-const check_holds Bool)\n(assert (not check_holds))\n(check-sat)\n",
+    );
+
+    SspcAddDirectObligation(
+        failSmt,
+        vName,
+        "bck_verify_check",
+        vNameStr,
+        2,
+        reasonStr,
+        exprSlot,
+        stmtSlot,
+        verifyDeclIdx,
+        u32.MaxValue,
+        text,
+        obs,
     );
 }
 
@@ -11827,19 +12067,6 @@ void SspcVerifyBckDecl(
         Trapped = SspcEqBoolConst(text, 0),
         HasRetVal = 0,
         RetVal = SspcEqValErr(0, 0),
-    };
-
-    SspcEqVal unitTy = SspcEqVal {
-        Valid = 1,
-        IsUnsupported = 0,
-        Kind = 2,
-        SmtExpr = 0,
-        Bits = 0,
-        IsSigned = 0,
-        HasConst = 0,
-        ConstVal = 0,
-        RegIdx = u32.MaxValue,
-        ErrMsg = 0,
     };
 
     u32 cur = vd.BodyFirst;
@@ -11943,7 +12170,6 @@ void SspcVerifyBckDecl(
 
             if (!handledEquiv) {
                 SspcEqExecState chkSt = st;
-                chkSt.Trapped = SspcEqBoolConst(text, 0);
                 SspcEqExprRes cr = SspcEqEvalExpr(
                     decls,
                     params,
@@ -11952,7 +12178,9 @@ void SspcVerifyBckDecl(
                     arms,
                     stmts,
                     exprs,
+                    attrs,
                     typeNodes,
+                    contracts,
                     meta,
                     locals,
                     retLocals,
@@ -11973,45 +12201,58 @@ void SspcVerifyBckDecl(
                 );
 
                 if (cr.Val.Valid == 0 || cr.Val.Kind != 1) {
-                    using var failSmt = Arena.Scratch(1.KB);
-                    SmtcPushStr(failSmt, "; Dekker .bck verify check in `");
-                    SspcPushSanitizedComment(failSmt, vNameStr);
-                    SmtcPushStr(
-                        failSmt,
-                        "`\n(set-logic QF_BV)\n(declare-const check_holds Bool)\n(assert (not check_holds))\n(check-sat)\n",
-                    );
-
-                    SspcAddDirectObligation(
-                        failSmt,
+                    SspcEmitBckVerifyFail(
+                        verifyDeclIdx,
                         vName,
-                        "bck_verify_check",
                         vNameStr,
-                        2,
-                        "failed to encode .bck check expression",
                         chkExpr,
                         cur,
-                        verifyDeclIdx,
-                        u32.MaxValue,
+                        "failed to encode .bck check expression",
                         text,
                         obs,
                     );
                 } else {
                     using var smt2 = Arena.Scratch(64.KB);
-                    SmtcPushStr(smt2, "; Dekker .bck verify check in `");
+                    bool smtOk = true;
+                    if (!SmtcPushStr(smt2, "; Dekker .bck verify check in `")) {
+                        smtOk = false;
+                    }
                     SspcPushSanitizedComment(smt2, vNameStr);
-                    SmtcPushStr(smt2, "`\n(set-logic QF_BV)\n");
-                    SmtcPushStr(smt2, declBuf.AsStr());
-                    SmtcPushStr(smt2, assertBuf.AsStr());
+                    if (!SmtcPushStr(smt2, "`\n(set-logic QF_BV)\n")) {
+                        smtOk = false;
+                    }
+                    if (!SmtcPushStr(smt2, declBuf.AsStr())) {
+                        smtOk = false;
+                    }
+                    if (!SmtcPushStr(smt2, assertBuf.AsStr())) {
+                        smtOk = false;
+                    }
                     if (cr.St.Trapped.HasConst == 1 && cr.St.Trapped.ConstVal == 0) {
-                        SmtcPushStr(smt2, "(assert (not ");
-                        SmtcPushStr(smt2, text.Get(cr.Val.SmtExpr));
-                        SmtcPushStr(smt2, "))\n(check-sat)\n");
+                        if (!SmtcPushStr(smt2, "(assert (not ")) {
+                            smtOk = false;
+                        }
+                        if (!SmtcPushStr(smt2, text.Get(cr.Val.SmtExpr))) {
+                            smtOk = false;
+                        }
+                        if (!SmtcPushStr(smt2, "))\n(check-sat)\n")) {
+                            smtOk = false;
+                        }
                     } else {
-                        SmtcPushStr(smt2, "(assert (or ");
-                        SmtcPushStr(smt2, text.Get(cr.St.Trapped.SmtExpr));
-                        SmtcPushStr(smt2, " (not ");
-                        SmtcPushStr(smt2, text.Get(cr.Val.SmtExpr));
-                        SmtcPushStr(smt2, ")))\n(check-sat)\n");
+                        if (!SmtcPushStr(smt2, "(assert (or ")) {
+                            smtOk = false;
+                        }
+                        if (!SmtcPushStr(smt2, text.Get(cr.St.Trapped.SmtExpr))) {
+                            smtOk = false;
+                        }
+                        if (!SmtcPushStr(smt2, " (not ")) {
+                            smtOk = false;
+                        }
+                        if (!SmtcPushStr(smt2, text.Get(cr.Val.SmtExpr))) {
+                            smtOk = false;
+                        }
+                        if (!SmtcPushStr(smt2, ")))\n(check-sat)\n")) {
+                            smtOk = false;
+                        }
                     }
                     SsolCheckVc(
                         smt2,
