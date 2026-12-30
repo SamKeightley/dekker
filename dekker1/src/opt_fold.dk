@@ -1,0 +1,301 @@
+//! Stage 1 LIR Constant Folding, Copy-Chase, CSE & U4 Superopt Helpers (P5.2).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.OptFold;
+
+using Dekker1.LirIr;
+using Dekker1.OptUtil;
+using Dekker1.Token;
+
+pub struct OptConstRes {
+    bool Found;
+    u64 Val;
+}
+
+pub struct OptPow2Res {
+    bool IsPow2;
+    u32 Shift;
+}
+
+pub OptConstRes OptTryConstInt(
+    in LirVRegs vregs,
+    in LirInsts insts,
+    in LirConsts consts,
+    u32 vregId,
+) {
+    OptConstRes miss = OptConstRes { Found = false, Val = 0 };
+    if (vregId >= vregs.LiveCount) {
+        return miss;
+    }
+    u8 defKind = 0;
+    u32 defIdx = u32.MaxValue;
+    if (vregs.TryGetAt(vregId, out var vr)) {
+        defKind = vr.DefKind;
+        defIdx = vr.DefIdx;
+    }
+    if (defKind != LirDefInst || defIdx >= insts.LiveCount) {
+        return miss;
+    }
+    u8 op = 0;
+    u32 cIdx = u32.MaxValue;
+    if (insts.TryGetAt(defIdx, out var ins)) {
+        op = ins.Op;
+        cIdx = ins.SrcA;
+    }
+    if (op != LirOpConstInt || cIdx >= consts.LiveCount) {
+        return miss;
+    }
+    if (consts.TryGetAt(cIdx, out var c)) {
+        return OptConstRes { Found = true, Val = c.IntVal };
+    }
+    return miss;
+}
+
+pub u32 OptInternIntConst(LirConsts consts, u8 ty, u64 val) {
+    u32 n = consts.LiveCount;
+    u32 scanStart = 0;
+    if (n > 64) {
+        scanStart = SubU32(n, 64);
+    }
+    u32 i = scanStart;
+    while (i < n) {
+        if (consts.TryGetAt(i, out var c)) {
+            if (c.Kind == 0 && c.Ty == ty && c.IntVal == val) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (consts.LiveCount >= 131_072) {
+        return u32.MaxValue;
+    }
+    var cid = consts.Spawn();
+    if (consts.TryGet(cid, out var nc)) {
+        nc.Kind = 0;
+        nc.IntVal = val;
+        nc.Sym = 0;
+        nc.Ty = ty;
+    }
+    return cid.Slot;
+}
+
+pub OptPow2Res OptCheckPow2(u64 v) {
+    if (v < 2 || (v & (v - 1)) != 0) {
+        return OptPow2Res { IsPow2 = false, Shift = 0 };
+    }
+    u32 sh = 0;
+    u64 cur = v;
+    while (cur > 1 && sh < 63) {
+        cur = cur >> 1;
+        sh = AddU32(sh, 1);
+    }
+    return OptPow2Res { IsPow2 = true, Shift = sh };
+}
+
+pub OptConstRes OptEvalConstBin(u8 op, u8 ty, u64 a, u64 b) {
+    OptConstRes miss = OptConstRes { Found = false, Val = 0 };
+    if (ty < LirTyI8 || ty > LirTyI64) {
+        return miss;
+    }
+    u64 mask = OptTyMaskU64(ty);
+    u64 ma = a & mask;
+    u64 mb = b & mask;
+    u32 bits = OptTyBits(ty);
+    if (op == LirOpAdd && ma <= u64.MaxValue - mb) {
+        return OptConstRes { Found = true, Val = (ma + mb) & mask };
+    }
+    if (op == LirOpSub && ma >= mb) {
+        return OptConstRes { Found = true, Val = (ma - mb) & mask };
+    }
+    if (op == LirOpMul && ma <= 4_294_967_295 && mb <= 4_294_967_295) {
+        return OptConstRes { Found = true, Val = (ma * mb) & mask };
+    }
+    if (op == LirOpUDiv && mb != 0) {
+        return OptConstRes { Found = true, Val = (ma / mb) & mask };
+    }
+    if (op == LirOpURem && mb != 0) {
+        return OptConstRes { Found = true, Val = (ma % mb) & mask };
+    }
+    if (op == LirOpAnd) {
+        return OptConstRes { Found = true, Val = (ma & mb) & mask };
+    }
+    if (op == LirOpOr) {
+        return OptConstRes { Found = true, Val = (ma | mb) & mask };
+    }
+    if (op == LirOpXor) {
+        return OptConstRes { Found = true, Val = (ma ^ mb) & mask };
+    }
+    if (op == LirOpShl) {
+        if (mb < 32 && ma <= 4_294_967_295) {
+            if (mb < bits.ProvenTo<u64>()) {
+                return OptConstRes { Found = true, Val = (ma << mb) & mask };
+            }
+        }
+        return miss;
+    }
+    if (op == LirOpLShr) {
+        if (mb < 64 && mb < bits.ProvenTo<u64>()) {
+            return OptConstRes { Found = true, Val = (ma >> mb) & mask };
+        }
+        return miss;
+    }
+    if (op == LirOpICmpEq) {
+        u64 eq = 0;
+        if (ma == mb) {
+            eq = 1;
+        }
+        return OptConstRes { Found = true, Val = eq };
+    }
+    if (op == LirOpICmpNe) {
+        u64 ne = 0;
+        if (ma != mb) {
+            ne = 1;
+        }
+        return OptConstRes { Found = true, Val = ne };
+    }
+    if (op == LirOpICmpULt) {
+        u64 lt = 0;
+        if (ma < mb) {
+            lt = 1;
+        }
+        return OptConstRes { Found = true, Val = lt };
+    }
+    if (op == LirOpICmpULe) {
+        u64 le = 0;
+        if (ma <= mb) {
+            le = 1;
+        }
+        return OptConstRes { Found = true, Val = le };
+    }
+    return miss;
+}
+
+pub bool OptTrySuperoptBitwise(in LirVRegs vregs, LirInsts insts, u32 idx, u8 op, u32 sa, u32 sb) {
+    if (op != LirOpAdd || sa >= vregs.LiveCount || sb >= vregs.LiveCount) {
+        return false;
+    }
+    u8 dkA = 0;
+    u32 diA = u32.MaxValue;
+    if (vregs.TryGetAt(sa, out var va)) {
+        dkA = va.DefKind;
+        diA = va.DefIdx;
+    }
+    u8 dkB = 0;
+    u32 diB = u32.MaxValue;
+    if (vregs.TryGetAt(sb, out var vb)) {
+        dkB = vb.DefKind;
+        diB = vb.DefIdx;
+    }
+    if (
+        dkA != LirDefInst
+        || dkB != LirDefInst
+        || diA >= insts.LiveCount
+        || diB >= insts.LiveCount
+    ) {
+        return false;
+    }
+    u8 opA = 0;
+    u32 xA = 0;
+    u32 yA = 0;
+    if (insts.TryGetAt(diA, out var ia)) {
+        opA = ia.Op;
+        xA = ia.SrcA;
+        yA = ia.SrcB;
+    }
+    u8 opB = 0;
+    u32 xB = 0;
+    u32 yB = 0;
+    if (insts.TryGetAt(diB, out var ib)) {
+        opB = ib.Op;
+        xB = ib.SrcA;
+        yB = ib.SrcB;
+    }
+    bool samePair = (xA == xB && yA == yB) || (xA == yB && yA == xB);
+    if (!samePair) {
+        return false;
+    }
+
+    // U4: (x & y) + (x ^ y) -> x | y
+    if ((opA == LirOpAnd && opB == LirOpXor) || (opA == LirOpXor && opB == LirOpAnd)) {
+        if (insts.TryGetAt(idx, out var dst)) {
+            dst.Op = LirOpOr;
+            dst.SrcA = xA;
+            dst.SrcB = yA;
+            return true;
+        }
+    }
+
+    // U4: (x & y) + (x | y) -> x + y
+    if ((opA == LirOpAnd && opB == LirOpOr) || (opA == LirOpOr && opB == LirOpAnd)) {
+        if (insts.TryGetAt(idx, out var dst)) {
+            dst.Op = LirOpAdd;
+            dst.SrcA = xA;
+            dst.SrcB = yA;
+            return true;
+        }
+    }
+    return false;
+}
+
+pub bool OptInstCanCse(u8 op) {
+    if (!OptOpIsPure(op)) {
+        return false;
+    }
+    return op != LirOpConstInt && op != LirOpConstF32 && op != LirOpConstF64 && op != LirOpConstStr && op != LirOpCopy && op != LirOpParam;
+}
+
+pub bool OptOpClobbersCol(u8 op) {
+    if (op == LirOpStore || op == LirOpStoreNt || op == LirOpStoreCol || op == LirOpStoreColNt) {
+        return true;
+    }
+    return op == LirOpDpsWrite || op == LirOpCall || op == LirOpCallReg || op == LirOpDynDispatch;
+}
+
+pub u32 OptChaseCopy(in LirVRegs vregs, in LirInsts insts, u32 useBlock, u32 vregId) {
+    u32 cur = vregId;
+    u32 hops = 0;
+    while (hops < 8 && cur < vregs.LiveCount) {
+        u8 dk = 0;
+        u32 di = u32.MaxValue;
+        u32 db = u32.MaxValue;
+        u8 curTy = 0;
+        if (vregs.TryGetAt(cur, out var vr)) {
+            dk = vr.DefKind;
+            di = vr.DefIdx;
+            db = vr.DefBlock;
+            curTy = vr.Ty;
+        }
+        if (dk != LirDefInst || di >= insts.LiveCount) {
+            break;
+        }
+        u8 op = 0;
+        u32 src = u32.MaxValue;
+        if (insts.TryGetAt(di, out var ins)) {
+            op = ins.Op;
+            src = ins.SrcA;
+        }
+        if (op != LirOpCopy || src >= vregs.LiveCount) {
+            break;
+        }
+        u8 srcDk = 0;
+        u32 srcDb = u32.MaxValue;
+        u8 srcTy = 0;
+        if (vregs.TryGetAt(src, out var svr)) {
+            srcDk = svr.DefKind;
+            srcDb = svr.DefBlock;
+            srcTy = svr.Ty;
+        }
+        if (srcTy != curTy || (srcDk != LirDefParam && srcDb != useBlock && srcDb != db)) {
+            break;
+        }
+        cur = src;
+        hops = AddU32(hops, 1);
+    }
+    return cur;
+}
