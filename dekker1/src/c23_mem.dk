@@ -6480,8 +6480,384 @@ pub void C23mEmitAllRegions(
     Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ consts.LiveCount ^ aliases.LiveCount ^ reachCols.LiveCount ^ monoSpecs.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
+    using var emittedNames = C23mNameSet.Init();
+    using var sumCols = C23mNameSet.Init();
+    C23mCollectSumCols(exprs, args, text, sumCols);
+
+    var emptySub = C23mEmptySubst();
+
+    // 1. Emit all concrete (non-generic) declared regions
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && d.GenericFirst == u32.MaxValue) {
+                if (C23mNameSetInsert(emittedNames, d.Name)) {
+                    C23mEmitOneRegionFull(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        opts,
+                        sumCols,
+                        dIdx,
+                        d.Name,
+                        0,
+                        0,
+                        emptySub,
+                        text,
+                        outBuf,
+                    );
+                }
+            }
+        }
+
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // 2. Emit monomorphized generic region instantiations (C23hMonoSpecs Kind == 2)
+    u32 mIdx = 0;
+    while (mIdx < monoSpecs.LiveCount) {
+        if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+            if (ms.Kind == 2 && ms.SpecName != 0 && C23mNameSetInsert(emittedNames, ms.SpecName)) {
+                u32 targetSlot = ms.DeclSlot;
+                u64 capOv = 0;
+                u32 forceOwn = 0;
+                var sub = C23mBuildSubstForMono(
+                    decls,
+                    typeNodes,
+                    targetSlot,
+                    ms.TypeArg0,
+                    ms.TypeArg1,
+                    ms.TypeArg2,
+                    ms.TypeArg3,
+                );
+
+                if (targetSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(targetSlot, out var td)) {
+                        if (td.Tag == DeclsTag.ColumnsDecl) {
+                            forceOwn = 1;
+                            capOv = C23mEvalCapU64(consts, text, emptySub, ms.TypeArg1);
+                        }
+                    }
+                }
+                C23mEmitOneRegionFull(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    opts,
+                    sumCols,
+                    targetSlot,
+                    ms.SpecName,
+                    capOv,
+                    forceOwn,
+                    sub,
+                    text,
+                    outBuf,
+                );
+            }
+        }
+
+        mIdx = AddU32(mIdx, 1);
+    }
+
+    // 3. Synthesize any `OwnedRegion<Schema, Cap>` island types discovered in TypeNodes (Kind == 13)
+    u32 tIdx = 0;
+    while (tIdx < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(tIdx, out var tn)) {
+            if (tn.Kind == 13) {
+                u32 a0Slot = AstTypeArgAt(typeNodes, tIdx, 0);
+                u32 a1Slot = AstTypeArgAt(typeNodes, tIdx, 1);
+                if (a0Slot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(a0Slot, out var schemaTn)) {
+                        str schemaName = text.Get(schemaTn.Name);
+                        u32 schDecl = C23mFindColumnsDecl(decls, text, schemaName);
+                        if (schDecl == u32.MaxValue) {
+                            schDecl = C23mFindRegionDecl(decls, text, schemaName);
+                        }
+                        if (schDecl != u32.MaxValue) {
+                            u64 capVal = 0;
+                            using var synthName = Arena.Scratch(256);
+                            C23hPushStr(synthName, "OwnedRegion__");
+                            C23hPushStr(synthName, schemaName);
+                            if (a1Slot != u32.MaxValue) {
+                                if (typeNodes.TryGetAt(a1Slot, out var capTn)) {
+                                    capVal = C23mEvalCapU64(consts, text, emptySub, capTn.Name);
+                                    C23hPushStr(synthName, "__");
+                                    C23hPushU64(synthName, capVal);
+                                }
+                            }
+                            TextId synthSym = text.Intern(synthName.AsStr());
+                            if (C23mNameSetInsert(emittedNames, synthSym)) {
+                                C23mEmitOneRegionFull(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    stmts,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    opts,
+                                    sumCols,
+                                    schDecl,
+                                    synthSym,
+                                    capVal,
+                                    1,
+                                    emptySub,
+                                    text,
+                                    outBuf,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        tIdx = AddU32(tIdx, 1);
+    }
+
+    // 4. Emit cross-region FK compaction helpers now that all column enums exist
+    C23mEmitCrossRegionCompactHelpers(decls, members, typeNodes, text, outBuf);
+
+    // 5. Emit expression-aware `add`/`transform` helpers for `migrate region` declarations
+    C23mEmitMigrationExprHelpers(
+        decls,
+        members,
+        args,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        text,
+        outBuf,
+    );
+}
+
+// ============================================================================
+// 6. Live Schema Evolution Migration Emitter (`C23mEmitMigrations`, F17)
+// ============================================================================
+pub void C23mEmitMigrations(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    Text text,
+    Arena outBuf,
+) {
+    using var emptyConsts = C23hConsts.Init();
+    using var emptyReach = C23hReachCols.Init();
+    var emptySub = C23mEmptySubst();
+
+    str linkage = "DK_MAYBE_UNUSED static inline bool";
+    if (C23mIsLibraryMode(opts)) {
+        linkage = "bool";
+    }
+
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var md)) {
+            if (md.Tag == DeclsTag.MigrateDecl) {
+                str srcName = text.Get(md.Name);
+                str dstName = text.Get(md.TargetType);
+                u32 srcSlot = C23mFindRegionDecl(decls, text, srcName);
+                u32 dstSlot = C23mFindRegionDecl(decls, text, dstName);
+                if (srcSlot != u32.MaxValue && dstSlot != u32.MaxValue) {
+                    using var dstCols = C23mRegCols.Init();
+                    using var dstFused = C23mFusedGroups.Init();
+                    u32 dstIsMpk = 0;
+                    if (C23hHasRegionAttr(attrs, text, dstSlot, "Mpk")) {
+                        dstIsMpk = 1;
+                    }
+                    u32 dstPhysCount = C23mCollectRegionCols(
+                        decls,
+                        members,
+                        attrs,
+                        emptyConsts,
+                        aliases,
+                        emptyReach,
+                        dstSlot,
+                        md.TargetType,
+                        emptySub,
+                        0,
+                        0,
+                        0,
+                        0,
+                        dstIsMpk,
+                        text,
+                        dstCols,
+                        dstFused,
+                    );
+
+                    C23hPushStr(outBuf, linkage);
+                    C23hPushStr(outBuf, " dk_migrate_");
+                    C23hPushStr(outBuf, srcName);
+                    C23hPushStr(outBuf, "_to_");
+                    C23hPushStr(outBuf, dstName);
+                    C23hEmitLn(
+                        outBuf,
+                        "(const DkRegion * restrict src, DkRegion * restrict dst) {",
+                    );
+
+                    C23hEmitLn(
+                        outBuf,
+                        "    if (!src || !dst || !src->vm_base || !dst->vm_base) { return false; }",
+                    );
+
+                    if (dstIsMpk == 1) {
+                        C23hPushStr(outBuf, "    DkMpkScope dk_mig_mpk = dk_mpk_scope_enter(dst, ");
+                        C23mEmitAllPhysMaskHex(dstPhysCount, outBuf);
+                        C23hEmitLn(outBuf, ");");
+                        C23hEmitLn(
+                            outBuf,
+                            "    dk_assert(dk_mig_mpk.active, \"mpk scope enter\");",
+                        );
+                    }
+
+                    // Emit uniform live-slot loop supporting both monotonic/frame and epoch-tracked src
+                    C23hEmitLn(
+                        outBuf,
+                        "    bool dk_lin = (src->is_monotonic || src->is_frame || !src->liveness);",
+                    );
+
+                    C23hEmitLn(
+                        outBuf,
+                        "    uint32_t dk_limit = dk_lin ? src->live_count : src->capacity;",
+                    );
+
+                    C23hEmitLn(outBuf, "    for (uint32_t slot = 0u; slot < dk_limit; slot++) {");
+                    C23hEmitLn(
+                        outBuf,
+                        "        if (!dk_lin && !((src->liveness[slot >> 6] >> (slot & 63u)) & 1ULL)) { continue; }",
+                    );
+
+                    C23hEmitLn(outBuf, "        DkId dk_dst_id = dk_region_try_spawn(dst);");
+                    if (dstIsMpk == 1) {
+                        C23hEmitLn(
+                            outBuf,
+                            "        if (dk_dst_id == DK_ID_NONE) { dk_mpk_scope_exit(&dk_mig_mpk); return false; }",
+                        );
+                    } else {
+                        C23hEmitLn(
+                            outBuf,
+                            "        if (dk_dst_id == DK_ID_NONE) { return false; }",
+                        );
+                    }
+
+                    C23hEmitLn(
+                        outBuf,
+                        "        uint32_t dk_d = (dst->is_monotonic || dst->is_frame) ? dk_id_slot_monotonic(dk_dst_id) : dk_id_slot(dk_dst_id);",
+                    );
+
+                    C23hEmitLn(outBuf, "        (void)dk_d;");
+
+                    u32 curC = md.MemberFirst;
+                    u32 steps = 0;
+                    while (curC != u32.MaxValue && steps < 256) {
+                        if (!members.TryGetAt(curC, out var cl)) {
+                            break;
+                        }
+                        if ((cl.MemberFlags & 8) != 0) {
+                            // keep Col
+                            str colStr = text.Get(cl.Name);
+                            C23hPushStr(outBuf, "        dk_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_set_");
+                            C23hPushStr(outBuf, colStr);
+                            C23hPushStr(outBuf, "(dst, dk_d, dk_");
+                            C23hPushStr(outBuf, srcName);
+                            C23hPushStr(outBuf, "_get_");
+                            C23hPushStr(outBuf, colStr);
+                            C23hEmitLn(outBuf, "(src, slot));");
+                        } else if ((cl.MemberFlags & 32) != 0) {
+                            // rename Old -> New
+                            str fromStr = text.Get(cl.Name);
+                            str toStr = text.Get(cl.ExtraSym);
+                            if (StrLen(toStr) == 0) {
+                                toStr = text.Get(cl.TypeName);
+                            }
+                            C23hPushStr(outBuf, "        dk_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_set_");
+                            C23hPushStr(outBuf, toStr);
+                            C23hPushStr(outBuf, "(dst, dk_d, dk_");
+                            C23hPushStr(outBuf, srcName);
+                            C23hPushStr(outBuf, "_get_");
+                            C23hPushStr(outBuf, fromStr);
+                            C23hEmitLn(outBuf, "(src, slot));");
+                        } else if ((cl.MemberFlags & 64) != 0) {
+                            // add Col = expr
+                            str addCol = text.Get(cl.Name);
+                            C23hPushStr(outBuf, "#ifdef DK_MIG_EXPR_");
+                            C23hPushStr(outBuf, srcName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, addCol);
+                            C23hEmitLn(outBuf, "_DEFINED");
+                            C23hPushStr(outBuf, "        dk_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_set_");
+                            C23hPushStr(outBuf, addCol);
+                            C23hPushStr(outBuf, "(dst, dk_d, dk_mig_expr_");
+                            C23hPushStr(outBuf, srcName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, addCol);
+                            C23hEmitLn(outBuf, "(src, slot));");
+                            C23hEmitLn(outBuf, "#else");
+                            using var zCty = Arena.Scratch(256);
+                            u32 zIdx = 0;
+                            bool hasZ = false;
+                            while (zIdx < dstCols.LiveCount) {
+                                if (dstCols.TryGetAt(zIdx, out var dc)) {
+                                    if (dc.ColName == cl.Name) {
+                                        C23hEmitCTypeFromNode(
+                                            decls,
+                                            typeNodes,
+                                            aliases,
+                                            text,
+                                            dc.TypeSlot,
+                                            text.Get(dc.TypeName),
+                                            zCty,
+                                        );
+
+                                        hasZ = true;
+                                        break;
+                                    }
+                                }
+                                zIdx = AddU32(zIdx, 1);
+                            }
+                            if (hasZ) {
+                                C23hPushStr(outBuf, "        { ");
+                                C23hPushStr(outBuf, zCty.AsStr());
+                                C23hPushStr(outBuf, " dk_z; memset(&dk_z, 0, sizeof(dk_z)); dk_");
+                                C23hPushStr(outBuf, dstName);
+                                C23hPushStr(outBuf, "_set_");
+                                C23hPushStr(outBuf, addCol);
         return;
     }
 }
