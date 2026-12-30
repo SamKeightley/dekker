@@ -11790,6 +11790,99 @@ void DtypCheckOneFnDecl(
             decls,
             params,
             members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            0,
+        );
+    }
+
+    // Validate function-level contracts (`requires`/`ensures`/`invariant`/`decreases`)
+    DtypCheckOwnerContracts(
+        0,
+        declSlot,
+        retTy,
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        consts,
+        aliases,
+        locals,
+        lvals,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        0,
+    );
+
+    if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 1) {
+        return;
+    }
+    u32 bodyHead = u32.MaxValue;
+    if (d.Tag == DeclsTag.FnDecl) {
+        bodyHead = d.BodyFirst;
+    } else if (d.Tag == DeclsTag.PipelineDecl) {
+        bodyHead = d.BodyFirst;
+    } else if (d.Tag == DeclsTag.LatticeDecl) {
+        bodyHead = d.BodyFirst;
+    }
+    DtypPushScope(st);
+    DtypCheckStmtChain(
+        bodyHead,
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        consts,
+        aliases,
+        locals,
+        lvals,
+        gparams,
+        udecls,
+        dims,
+        retBox,
+        text,
+        st,
+        diags,
+        0,
+    );
+
+    DtypPopScope(st, locals, lvals);
+}
+
+// ---------------------------------------------------------------------------
+// 14. Public Entry Point (Locked P4.2 Contract)
+// ---------------------------------------------------------------------------
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
