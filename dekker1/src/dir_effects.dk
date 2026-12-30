@@ -2326,6 +2326,386 @@ void DeffWalkExprEffects(
                     buckets,
                     nextLinks,
                     regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    ml.ExprSlot,
+                    walkMode,
+                    nextD,
+                );
+
+                curM = ml.NextArg;
+                mGuard = AddU32(mGuard, 1);
+            }
+        }
+        case ExprsTag.SwitchExpr: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.ScrutineeExpr,
+                walkMode,
+                nextD,
+            );
+
+            u32 curArm = e.ArgFirst;
+            u32 armG = 0;
+            while (curArm != u32.MaxValue && armG < 128) {
+                if (!arms.TryGetAt(curArm, out var arm)) {
+                    break;
+                }
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    arm.PatExpr,
+                    walkMode,
+                    nextD,
+                );
+
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    arm.BodyFirst,
+                    walkMode,
+                    nextD,
+                );
+
+                curArm = arm.NextArm;
+                armG = AddU32(armG, 1);
+            }
+        }
+        case ExprsTag.Query: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.SourceExpr,
+                walkMode,
+                nextD,
+            );
+
+            TextId qReg = DeffResolveExprRegionVar(exprs, scope, st, e.SourceExpr);
+            if (qReg != 0) {
+                DeffAccAddRead(st, DeffRegBaseBit(regs, qReg));
+            }
+            if (e.WhereBody != u32.MaxValue) {
+                u32 qMark = DeffScopeMark(st);
+                if (qReg != 0 && e.WhereParam != 0) {
+                    DeffScopePush(scope, st, e.WhereParam, qReg, 2, 1);
+                }
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    e.WhereBody,
+                    walkMode,
+                    nextD,
+                );
+
+                DeffScopeRestore(st, qMark);
+            }
+            if (e.AggBody != u32.MaxValue) {
+                u32 aMark = DeffScopeMark(st);
+                if (qReg != 0 && e.AggParam != 0) {
+                    DeffScopePush(scope, st, e.AggParam, qReg, 2, 1);
+                }
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    e.AggBody,
+                    walkMode,
+                    nextD,
+                );
+
+                DeffScopeRestore(st, aMark);
+            }
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void DeffWalkOneStmtEffects(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges edges,
+    DeffBindScope scope,
+    DeffBindScope tryGetScratch,
+    DeffState st,
+    Text text,
+    u32 callerFnIdx,
+    u32 stmtIdx,
+    u32 walkMode,
+    u32 depth,
+) {
+    if (stmtIdx == u32.MaxValue || depth >= 64) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtIdx, out var s)) {
+        return;
+    }
+    if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                s.InitExpr,
+                walkMode,
+                nextD,
+            );
+
+            DeffBindVarDecl(
+                decls,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                scope,
+                st,
+                s.VarName,
+                s.VarType,
+                s.InitExpr,
+                text,
+            );
+        }
+        case StmtsTag.Assign: {
+            bool targetHandled = false;
+            if (s.TargetExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                    if (te.Tag == ExprsTag.Field) {
+                        TextId curReg = DeffResolveExprCursorReg(exprs, scope, st, te.BaseExpr);
+                        if (curReg != 0) {
+                            u64 bMask = DeffLookupColBit(regs, cols, curReg, te.FieldName);
+                            if (bMask == 0) {
+                                bMask = DeffRegAllMask(regs, curReg);
+                            }
+                            DeffAccAddWrite(st, bMask);
+                            if (s.AssignOp != TokenKind.Assign) {
+                                DeffAccAddRead(st, bMask);
+                            }
+                            targetHandled = true;
+                        } else if (te.BaseExpr != u32.MaxValue) {
+                            if (exprs.TryGetAt(te.BaseExpr, out var tbe)) {
+                                if (tbe.Tag == ExprsTag.IndexExpr) {
+                                    TextId idxReg = DeffResolveExprRegionVar(
+                                        exprs,
+                                        scope,
+                                        st,
+                                        tbe.LhsExpr,
+                                    );
+
+                                    if (idxReg != 0) {
+                                        u64 bMask = DeffLookupColBit(
+                                            regs,
+                                            cols,
+                                            idxReg,
+                                            te.FieldName,
+                                        );
+
+                                        if (bMask == 0) {
+                                            bMask = DeffRegAllMask(regs, idxReg);
+                                        }
+                                        DeffAccAddWrite(st, bMask);
+                                        if (s.AssignOp != TokenKind.Assign) {
+                                            DeffAccAddRead(st, bMask);
+                                        }
+                                        DeffWalkExprEffects(
+                                            decls,
+                                            params,
+                                            args,
+                                            arms,
+                                            stmts,
+                                            exprs,
+                                            buckets,
+                                            nextLinks,
+                                            regs,
+                                            cols,
+                                            fnEffects,
+                                            declToFn,
+                                            edges,
+                                            scope,
+                                            st,
+                                            text,
+                                            callerFnIdx,
+                                            tbe.RhsExpr,
+                                            walkMode,
+                                            nextD,
+                                        );
+
+                                        targetHandled = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!targetHandled) {
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    s.TargetExpr,
+                    walkMode,
+                    nextD,
+                );
+            }
+
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                s.ValueExpr,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
