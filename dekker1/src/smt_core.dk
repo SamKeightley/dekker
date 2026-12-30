@@ -1,0 +1,201 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.SmtCore;
+
+using Dekker1.Ast;
+using Dekker1.Dmeta;
+using Dekker1.Manifest;
+using Dekker1.Token;
+
+// Exact sign-magnitude 128-bit integer (Neg=0 for >= 0, Neg=1 for < 0; -0 normalized to +0)
+pub struct SmtcI128 {
+    u32 Neg;
+    u64 Hi;
+    u64 Lo;
+}
+
+pub struct SmtcI128Parse {
+    u32 Valid;
+    SmtcI128 Val;
+}
+
+pub struct SmtcIntRange {
+    u32 Valid;
+    u32 Bits;
+    u32 IsSigned;
+    SmtcI128 Min;
+    SmtcI128 Max;
+}
+
+pub struct SmtcAliasUnwrap {
+    TextId BaseTypeName;
+    u32 BaseTypeSlot;
+    u32 Depth;
+}
+
+// Prover execution options
+// Mode: 0=release, 1=dev
+pub struct SmtcOptions {
+    u32 Mode;
+    u32 MaxSolverMs;
+    u32 HasMaxSolverMs;
+    u32 MaxDecisions;
+    u32 EmitElide;
+    u32 SyntaxKind;
+    u32 PolicyDet;
+    u32 PolicyNoDyn;
+    u32 PolicyCt;
+    u32 MaxStackBytes;
+    u32 HasMaxStack;
+    u64 MaxMemoryBytes;
+    u32 HasMaxMemory;
+}
+
+// Solver result: Answer 0=Unsat, 1=Sat, 2=Unknown, 3=FuelExhausted
+pub struct SmtcSolveRes {
+    u32 Answer;
+    u32 ModelStart;
+    u32 ModelCount;
+}
+
+// Static memory/stack budget summary (R044 / M12)
+pub struct SmtcBudgetRes {
+    u64 PeakStackBytes;
+    u32 MaxStackLimit;
+    u32 HasMaxStack;
+    u64 MaxMemLimit;
+    u32 HasMaxMem;
+    u32 HasRecursion;
+    u64 RegionBytes;
+    u64 ScratchBytes;
+    u64 TotalMemBytes;
+    u32 StackOk;
+    u32 MemOk;
+    TextId PeakFnName;
+    TextId FailReason;
+}
+
+// Canonical per-obligation table (sized 32_768 for 30-module dekker1 self-verification)
+// Status: 0=Proven, 1=CheckedTrap, 2=Failed, 3=Unimplemented
+// AuxSlot: callee DeclSlot / ContractSlot for O(1) call_requires reconciliation
+[Static]
+pub region SmtcObligations[32_768] {
+    TextId Subject;
+    TextId Kind;
+    TextId Desc;
+    u32 Status;
+    TextId Solver;
+    TextId Smt2HashHex;
+    TextId CexText;
+    u32 ExprSlot;
+    u32 StmtSlot;
+    u32 DeclSlot;
+    u32 AuxSlot;
+    u32 DevTrappable;
+    u32 TrapBit;
+}
+
+// Concrete SAT witness bindings returned by smt_solver.dk
+[Static]
+pub region SmtcModel[2_048] {
+    TextId VarName;
+    TextId ValText;
+    u32 IsBool;
+    i64 IntVal;
+    u32 IsU64;
+    u64 U64Val;
+}
+
+// Per-function proof outcome table (sized 8_192 for 30-module dekker1)
+[Static]
+pub region SmtcFnProven[8_192] {
+    u32 DeclSlot;
+    TextId Subject;
+    u32 AllProven;
+    u32 IsTodo;
+    u32 HasFailedReq;
+}
+
+// SMT-proven R036 elision/div-plan/superopt records (mirrors C23hProvenElide)
+// TrapMask: 1=add, 2=sub, 4=mul, 8=div, 16=shift, 32=bounds
+// DivPlanKind: 0=none, 1=pow2_shift, 2=granlund_montgomery
+// SuperoptKind: 0=none, 1=add_self_shl1, 2=sub_self_zero, 3=mul_zero
+[Static]
+pub region SmtcElide[4_096] {
+    u32 ExprSlot;
+    u32 StmtSlot;
+    u32 TrapMask;
+    u32 DivPlanKind;
+    u32 DivShiftOrPost;
+    u64 DivMagic;
+    u64 DivDivisor;
+    u32 SuperoptKind;
+}
+
+// Flattened refinement predicates extracted from a TypeRef/TypeAliasDecl chain
+[Static]
+pub region SmtcRefPreds[256] {
+    u32 PredExprSlot;
+    TextId RawPred;
+    TextId BaseTypeName;
+}
+
+// Private index table for O(N log N) deterministic heapsort in RFC-6962 Merkle hashing
+[Static]
+region SmtcSortIdx[32_768] {
+    u32 Idx;
+}
+
+[Static]
+region SmtcDepSortIdx[64] {
+    u32 Idx;
+}
+
+[Static]
+region SmtcCapSet[128] {
+    TextId CapName;
+}
+
+// ============================================================================
+// Capacity-Guarded Arena & String Utilities
+// ============================================================================
+pub bool SmtcPushByte(Arena buf, u8 b) {
+    if (buf.UsedBytes >= buf.CapacityBytes) {
+        return false;
+    }
+    buf.AppendByte(b);
+    return true;
+}
+
+pub bool SmtcPushStr(Arena buf, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return true;
+    }
+    if (len > SubU32(buf.CapacityBytes, buf.UsedBytes)) {
+        return false;
+    }
+    buf.AppendStr(s);
+    return true;
+}
+
+pub bool SmtcPushU64(Arena buf, u64 v) {
+    if (SubU32(buf.CapacityBytes, buf.UsedBytes) < 24) {
+        return false;
+    }
+    buf.AppendU64(v);
+    return true;
+}
+
+u8 SmtcHexDigit(u32 v) {
+    u32 d = v & 15;
+    if (d < 10) {
+        return AddU32(48, d).ClampTo<u8>();
+    }
+    return AddU32(87, d).ClampTo<u8>();
+}
