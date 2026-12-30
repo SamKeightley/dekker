@@ -9069,7 +9069,8 @@ void ParseTopDecl(
 
                 break;
             }
-            u32 mAttrs = ParseAttrLists(ps, tokens, text, decls);
+            u32 mAttrMark = ClsGetPendingAttrLen(aux);
+            u32 mAttrs = ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, aux);
             u32 mCapFs = 0;
             if (ps.TryGetAt(0, out var stM)) {
                 mCapFs = stM.LastHasCapFs;
@@ -9084,10 +9085,18 @@ void ParseTopDecl(
                 decls,
                 stmts,
                 exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                pendAttrs,
+                pendContracts,
                 diags,
                 aux,
+                mAttrMark,
                 mAttrs,
                 mCapFs,
+                0,
+                iName,
                 tName,
             );
 
@@ -9102,17 +9111,26 @@ void ParseTopDecl(
             "expected `}` closing implement block",
         );
 
-        var dId = decls.Spawn(DeclsTag.ImplementDecl);
-        if (decls.TryGet(dId, out var d)) {
-            d.Name = iName;
-            d.Line = line;
-            d.AttrCount = attrCount;
-            d.HasCapFs = 0;
-            d.TargetType = tName;
-            d.MethodCount = mCount;
-        }
-        if (ps.TryGetAt(0, out var st)) {
-            st.ImplementCount = AddU32(st.ImplementCount, 1);
+        if (decls.LiveCount < 16384) {
+            var dId = decls.Spawn(DeclsTag.ImplementDecl);
+            if (decls.TryGet(dId, out var d)) {
+                d.Name = iName;
+                d.Line = line;
+                d.AttrCount = attrCount;
+                d.HasCapFs = 0;
+                d.DeclFlags = pubFlag;
+                d.RetTypeSlot = u32.MaxValue;
+                d.GenericFirst = u32.MaxValue;
+                d.ImplInterface = iName;
+                d.TargetType = tName;
+                d.MethodCount = mCount;
+            }
+            ClsFlushPendingAttrs(pendAttrs, aux, attrs, attrMark, 1, dId.Slot);
+            if (ps.TryGetAt(0, out var st)) {
+                st.ImplementCount = AddU32(st.ImplementCount, 1);
+            }
+        } else {
+            ClsSetPendingAttrLen(aux, attrMark);
         }
         return;
     }
@@ -9128,29 +9146,58 @@ void ParseTopDecl(
             params,
             args,
             arms,
+            decls,
             stmts,
             exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            pendAttrs,
+            pendContracts,
             diags,
             aux,
         );
 
         u32 paramCount = CountParamChain(params, paramFirst);
         u32 sStart = stmts.LiveCount;
-        u32 bodyFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+        u32 bodyFirst = ParseBlock(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+        );
+
         var stepsR = SliceRange.New(sStart, SubU32(stmts.LiveCount, sStart));
-        var dId = decls.Spawn(DeclsTag.PipelineDecl);
-        if (decls.TryGet(dId, out var d)) {
-            d.Name = pName;
-            d.Line = line;
-            d.AttrCount = attrCount;
-            d.HasCapFs = 0;
-            d.ParamCount = paramCount;
-            d.ParamFirst = paramFirst;
-            d.BodyFirst = bodyFirst;
-            d.Steps = stepsR;
-        }
-        if (ps.TryGetAt(0, out var st)) {
-            st.PipelineCount = AddU32(st.PipelineCount, 1);
+        if (decls.LiveCount < 16384) {
+            var dId = decls.Spawn(DeclsTag.PipelineDecl);
+            if (decls.TryGet(dId, out var d)) {
+                d.Name = pName;
+                d.Line = line;
+                d.AttrCount = attrCount;
+                d.HasCapFs = 0;
+                d.DeclFlags = pubFlag;
+                d.RetTypeSlot = u32.MaxValue;
+                d.GenericFirst = u32.MaxValue;
+                d.ImplInterface = 0;
+                d.ParamCount = paramCount;
+                d.ParamFirst = paramFirst;
+                d.BodyFirst = bodyFirst;
+                d.Steps = stepsR;
+            }
+            ClsFlushPendingAttrs(pendAttrs, aux, attrs, attrMark, 1, dId.Slot);
+            if (ps.TryGetAt(0, out var st)) {
+                st.PipelineCount = AddU32(st.PipelineCount, 1);
+            }
+        } else {
+            ClsSetPendingAttrLen(aux, attrMark);
         }
         return;
     }
@@ -9256,17 +9303,26 @@ void ParseTopDecl(
             "expected `}` closing claim block",
         );
 
-        var dId = decls.Spawn(DeclsTag.ClaimDecl);
-        if (decls.TryGet(dId, out var d)) {
-            d.Name = desc;
-            d.Line = line;
-            d.AttrCount = attrCount;
-            d.HasCapFs = 0;
-            d.VerifyCount = vCount;
-            d.MemberFirst = vHead;
-        }
-        if (ps.TryGetAt(0, out var st)) {
-            st.ClaimCount = AddU32(st.ClaimCount, 1);
+        if (decls.LiveCount < 16384) {
+            var dId = decls.Spawn(DeclsTag.ClaimDecl);
+            if (decls.TryGet(dId, out var d)) {
+                d.Name = desc;
+                d.Line = line;
+                d.AttrCount = attrCount;
+                d.HasCapFs = 0;
+                d.DeclFlags = pubFlag;
+                d.RetTypeSlot = u32.MaxValue;
+                d.GenericFirst = u32.MaxValue;
+                d.ImplInterface = 0;
+                d.VerifyCount = vCount;
+                d.MemberFirst = vHead;
+            }
+            ClsFlushPendingAttrs(pendAttrs, aux, attrs, attrMark, 1, dId.Slot);
+            if (ps.TryGetAt(0, out var st)) {
+                st.ClaimCount = AddU32(st.ClaimCount, 1);
+            }
+        } else {
+            ClsSetPendingAttrLen(aux, attrMark);
         }
         return;
     }
@@ -9286,15 +9342,24 @@ void ParseTopDecl(
             decls,
             stmts,
             exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            pendAttrs,
+            pendContracts,
             diags,
             aux,
+            attrMark,
             attrCount,
             hasCapFs,
+            pubFlag,
+            0,
             0,
         );
 
         return;
     }
+    ClsSetPendingAttrLen(aux, attrMark);
     ClsEmitDiagAt(
         ps,
         tokens,
@@ -9376,8 +9441,47 @@ pub ParseSummary ParseTokensWithDiagnostics(
     Exprs exprs,
     Diagnostics diags,
 ) {
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    return ParseTokensFull(
+        tokens,
+        tokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        diags,
+    );
+}
+
+pub ParseSummary ParseTokensFull(
+    in Tokens tokens,
+    u32 tokenCount,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    Diagnostics diags,
+) {
     using var ps = ParseState.Init();
     using var aux = ClsAux.Init();
+    using var pendAttrs = ClsPendingAttrs.Init();
+    using var pendContracts = ClsPendingContracts.Init();
     var emptySym = text.Intern("");
     u32 clampedCount = tokenCount;
     if (clampedCount > tokens.LiveCount) {
@@ -9404,6 +9508,7 @@ pub ParseSummary ParseTokensWithDiagnostics(
             break;
         }
         u32 beforePos = GetPos(ps);
+        ClsSetPendingRAngle(aux, 0);
         ParseTopDecl(
             ps,
             tokens,
@@ -9415,6 +9520,11 @@ pub ParseSummary ParseTokensWithDiagnostics(
             decls,
             stmts,
             exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            pendAttrs,
+            pendContracts,
             diags,
             aux,
         );
