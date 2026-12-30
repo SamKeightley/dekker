@@ -1115,3 +1115,203 @@ pub bool LirFormatText(
                                     return false;
                                 }
                             }
+                            if (
+                                ins.Extra != u32.MaxValue
+                                && (ins.Op == 63 || ins.Op == 51 || ins.Op == 57 || ins.Op == 58 || ins.Op == 67)
+                            ) {
+                                if (!LiriPushStr(outBuf, ", ")) {
+                                    return false;
+                                }
+                                if (ins.Op == 63) {
+                                    if (!LiriPushStr(outBuf, "bb")) {
+                                        return false;
+                                    }
+                                } else if (!LiriPushStr(outBuf, "%v")) {
+                                    return false;
+                                }
+
+                                if (!LiriPushU32(outBuf, ins.Extra)) {
+                                    return false;
+                                }
+                            }
+                            if (ins.OpCount > 0) {
+                                if (!LiriPushStr(outBuf, " [")) {
+                                    return false;
+                                }
+                                u32 oi = 0;
+                                while (oi < ins.OpCount) {
+                                    if (oi > 0) {
+                                        if (!LiriPushStr(outBuf, ", ")) {
+                                            return false;
+                                        }
+                                    }
+                                    if (ops.TryGetAt(AddU32(ins.OpFirst, oi), out var opItem)) {
+                                        if (opItem.Kind == 0) {
+                                            if (!LiriPushStr(outBuf, "%v")) {
+                                                return false;
+                                            }
+                                            if (!LiriPushU32(outBuf, opItem.VRegOrVal)) {
+                                                return false;
+                                            }
+                                        } else if (opItem.Kind == 1) {
+                                            if (!LiriPushStr(outBuf, "bb")) {
+                                                return false;
+                                            }
+                                            if (!LiriPushU32(outBuf, opItem.VRegOrVal)) {
+                                                return false;
+                                            }
+                                        } else {
+                                            if (!LiriPushU32(outBuf, opItem.VRegOrVal)) {
+                                                return false;
+                                            }
+                                            if (!LiriPushStr(outBuf, "=>bb")) {
+                                                return false;
+                                            }
+                                            if (!LiriPushU32(outBuf, opItem.AuxBlockOrTag)) {
+                                                return false;
+                                            }
+                                        }
+                                    }
+                                    oi = AddU32(oi, 1);
+                                }
+                                if (!LiriPushByte(outBuf, 93)) {
+                                    return false;
+                                }
+                            }
+                            if (!LiriPushByte(outBuf, 10)) {
+                                return false;
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+            if (!LiriPushStr(outBuf, "}\n")) {
+                return false;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    return true;
+}
+
+pub bool LirFormatSummaryJson(LirSummary sum, LirVerifyReport ver, Arena outBuf) {
+    if (!LiriPushStr(outBuf, "{\"ok\":")) {
+        return false;
+    }
+    if (sum.Ok && ver.Ok) {
+        if (!LiriPushStr(outBuf, "true")) {
+            return false;
+        }
+    } else if (!LiriPushStr(outBuf, "false")) {
+        return false;
+    }
+
+    if (!LiriPushStr(outBuf, ",\"fns\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.FnCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"blocks\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.BlockCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"insts\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.InstCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"phis\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.PhiCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"vregs\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.VRegCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"live_cols\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.LiveColCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"stripped_fns\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.StrippedFnCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"stripped_cols\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.StrippedColCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"dyn_tables\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.DynTableCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"elided_traps\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.ElidedTrapCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"stream_stores\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.StreamStoreCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"verify\":{\"ok\":")) {
+        return false;
+    }
+    if (ver.Ok) {
+        if (!LiriPushStr(outBuf, "true")) {
+            return false;
+        }
+    } else if (!LiriPushStr(outBuf, "false")) {
+        return false;
+    }
+
+    if (!LiriPushStr(outBuf, ",\"errors\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.ErrorCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"checked_fns\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.CheckedFns)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"checked_blocks\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.CheckedBlocks)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"checked_insts\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.CheckedInsts)) {
+        return false;
+    }
+    return LiriPushStr(outBuf, "}}");
+}
+
+claim "DEKKER1-LIR-01: Stage 1 SoA SSA LIR is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.LirIr, Deterministic && NoDynamicGrowth);
+}
