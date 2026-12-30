@@ -1,6 +1,12 @@
-//! Builtin SMT-LIB2 parser and QF_BV / QF_LIA / QF_BOOL solver engine.
+#![forbid(unsafe_code)]
 
+//! Builtin SMT-LIB2 parser and QF_BV / QF_LIA / QF_BOOL CDCL(T) solver engine.
+
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use super::rat::{format_smt_int, LiaSolveResult, LinConstraintKind, NamedLinConstraint, Rat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SmtAnswer {
@@ -14,14 +20,28 @@ pub(crate) fn interpret_smt2(script: &str) -> SmtAnswer {
     interpret_smt2_with_model(script).0
 }
 
+#[cfg(test)]
 pub(crate) fn interpret_smt2_with_model(
     script: &str,
 ) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
-    let cleaned = strip_smt_comments(script);
-    let Some(parsed) = parse_smt_script(&cleaned) else {
-        if let Ok(commands) = super::sexpr::parse(&cleaned) {
+    interpret_smt2_with_model_deadline(script, None)
+}
+
+pub(crate) fn interpret_smt2_with_model_deadline(
+    script: &str,
+    deadline: Option<Instant>,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return (SmtAnswer::Unknown, None);
+    }
+    let Some(parsed) = parse_smt_script(script) else {
+        if let Ok(commands) = super::sexpr::parse(script) {
             if super::uf::has_qf_uf_logic(&commands) {
-                return match super::uf::solve_commands(&commands, MAX_CDCL_CONFLICTS) {
+                return match super::uf::solve_commands_with_deadline(
+                    &commands,
+                    MAX_CDCL_CONFLICTS,
+                    deadline,
+                ) {
                     super::Result::Sat(model) => (SmtAnswer::Sat, Some(model.values)),
                     super::Result::Unsat => (SmtAnswer::Unsat, None),
                     super::Result::Unknown => (SmtAnswer::Unknown, None),
@@ -34,35 +54,24 @@ pub(crate) fn interpret_smt2_with_model(
         return (SmtAnswer::Unknown, None);
     }
     if super::is_pure_boolean(&parsed) {
-        return match super::solve_boolean(&parsed, MAX_CDCL_CONFLICTS) {
+        return match super::solve_boolean_with_deadline(&parsed, MAX_CDCL_CONFLICTS, deadline) {
             super::Result::Sat(model) => (SmtAnswer::Sat, Some(model.values)),
             super::Result::Unsat => (SmtAnswer::Unsat, None),
             super::Result::Unknown => (SmtAnswer::Unknown, None),
         };
     }
-    solve_parsed_with_model(&parsed, MAX_CDCL_CONFLICTS)
-}
-
-fn strip_smt_comments(script: &str) -> String {
-    let mut out = String::new();
-    for line in script.lines() {
-        let code = line.split(';').next().unwrap_or("");
-        out.push_str(code);
-        out.push('\n');
-    }
-    out
+    solve_parsed_with_model_deadline(&parsed, MAX_CDCL_CONFLICTS, deadline)
 }
 
 // ---------------------------------------------------------------------------
-// Builtin SMT-LIB2 solver (parser + QF_BV bit-blast/CDCL + QF_LIA)
+// Builtin SMT-LIB2 solver (parser + QF_BV bit-blast/CDCL + QF_LIA CDCL(T))
 // ---------------------------------------------------------------------------
 
-const MAX_BV_WIDTH: u32 = 128;
+const MAX_BV_WIDTH: u32 = 256;
 const MAX_SAT_VARS: usize = 250_000;
 const MAX_SAT_CLAUSES: usize = 1_000_000;
-const MAX_CDCL_CONFLICTS: usize = 12_000;
-const MAX_ENUM_BITS: u32 = 16;
-const MAX_LIA_BRANCHES: u32 = 20_000;
+const MAX_CDCL_CONFLICTS: usize = 100_000;
+const MAX_PARSE_DEPTH: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Sexp {
@@ -106,11 +115,14 @@ impl<'a> SexpParser<'a> {
             if self.pos >= self.bytes.len() {
                 return Some(out);
             }
-            out.push(self.parse_sexp()?);
+            out.push(self.parse_sexp(0)?);
         }
     }
 
-    fn parse_sexp(&mut self) -> Option<Sexp> {
+    fn parse_sexp(&mut self, depth: usize) -> Option<Sexp> {
+        if depth > MAX_PARSE_DEPTH {
+            return None;
+        }
         self.skip_ws_and_comments();
         if self.pos >= self.bytes.len() {
             return None;
@@ -128,7 +140,7 @@ impl<'a> SexpParser<'a> {
                         self.pos += 1;
                         return Some(Sexp::List(items));
                     }
-                    items.push(self.parse_sexp()?);
+                    items.push(self.parse_sexp(depth + 1)?);
                 }
             }
             b')' => None,
@@ -157,6 +169,9 @@ impl<'a> SexpParser<'a> {
         self.pos += 1;
         let start = self.pos;
         while self.pos < self.bytes.len() && self.bytes[self.pos] != b'|' {
+            if self.bytes[self.pos] == b'\\' {
+                return None;
+            }
             self.pos += 1;
         }
         if self.pos >= self.bytes.len() {
@@ -193,7 +208,13 @@ impl<'a> SexpParser<'a> {
         let start = self.pos;
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
-            if b.is_ascii_whitespace() || b == b'(' || b == b')' || b == b';' {
+            if b.is_ascii_whitespace()
+                || b == b'('
+                || b == b')'
+                || b == b';'
+                || b == b'"'
+                || b == b'|'
+            {
                 break;
             }
             self.pos += 1;
@@ -218,6 +239,7 @@ pub(super) enum Sort {
 pub(super) struct DefineFun {
     pub(super) sort: Sort,
     pub(super) body: Sexp,
+    pub(super) params: Vec<(String, Sort)>,
 }
 
 pub(super) struct ParsedScript {
@@ -269,15 +291,25 @@ pub(super) fn parse_smt_script(src: &str) -> Option<ParsedScript> {
             "define-fun" => {
                 let name = list.get(1)?.atom()?.to_string();
                 let args = list.get(2)?.list()?;
-                if !args.is_empty() {
-                    return None;
+                let mut params = Vec::new();
+                let mut param_names = BTreeSet::new();
+                for arg in args {
+                    let pair = arg.list()?;
+                    if pair.len() != 2 {
+                        return None;
+                    }
+                    let pname = pair[0].atom()?.to_string();
+                    if !param_names.insert(pname.clone()) {
+                        return None;
+                    }
+                    params.push((pname, parse_sort(&pair[1])?));
                 }
                 let sort = parse_sort(list.get(3)?)?;
                 let body = list.get(4)?.clone();
                 if script.decls.contains_key(&name) || script.defs.contains_key(&name) {
                     return None;
                 }
-                script.defs.insert(name, DefineFun { sort, body });
+                script.defs.insert(name, DefineFun { sort, body, params });
             }
             "assert" => {
                 script.asserts.push(list.get(1)?.clone());
@@ -319,18 +351,32 @@ fn parse_sort(sexp: &Sexp) -> Option<Sort> {
     None
 }
 
+#[allow(dead_code)]
 pub(super) fn solve_parsed_with_model(
     script: &ParsedScript,
     max_decisions: usize,
 ) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
-    if !script.saw_check_sat {
+    solve_parsed_with_model_deadline(script, max_decisions, None)
+}
+
+pub(super) fn solve_parsed_with_model_deadline(
+    script: &ParsedScript,
+    max_decisions: usize,
+    deadline: Option<Instant>,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    if !script.saw_check_sat
+        || max_decisions == 0
+        || deadline.is_some_and(|dl| Instant::now() >= dl)
+    {
         return (SmtAnswer::Unknown, None);
     }
     let logic = script.logic.as_deref().unwrap_or("");
     match logic {
-        "QF_BV" => solve_qf_bv_with_model(script, max_decisions),
-        "QF_LIA" => solve_qf_lia_with_model(script, max_decisions),
-        "QF_UF" | "QF_BOOL" | "QF_UF_BOOL" => (solve_qf_bool(script), None),
+        "QF_BV" => solve_qf_bv_with_model(script, max_decisions, deadline),
+        "QF_LIA" => solve_qf_lia_with_model(script, max_decisions, deadline),
+        "QF_UF" | "QF_BOOL" | "QF_UF_BOOL" => {
+            (solve_qf_bool(script, max_decisions, deadline), None)
+        }
         "" => {
             let mut has_bv = false;
             let mut has_int = false;
@@ -348,11 +394,11 @@ pub(super) fn solve_parsed_with_model(
             if has_bv && has_int {
                 (SmtAnswer::Unknown, None)
             } else if has_bv {
-                solve_qf_bv_with_model(script, max_decisions)
+                solve_qf_bv_with_model(script, max_decisions, deadline)
             } else if has_int {
-                solve_qf_lia_with_model(script, max_decisions)
+                solve_qf_lia_with_model(script, max_decisions, deadline)
             } else {
-                (solve_qf_bool(script), None)
+                (solve_qf_bool(script, max_decisions, deadline), None)
             }
         }
         _ => (SmtAnswer::Unknown, None),
@@ -373,17 +419,7 @@ pub(super) fn solve_smt_script_with_limit(src: &str, max_decisions: usize) -> Sm
         }
         return SmtAnswer::Unknown;
     };
-    if !script.saw_check_sat {
-        return SmtAnswer::Unknown;
-    }
-    let logic = script.logic.as_deref().unwrap_or("");
-    match logic {
-        "QF_BV" => solve_qf_bv_with_model(&script, max_decisions).0,
-        "QF_LIA" => solve_qf_lia_with_limit(&script, max_decisions),
-        "QF_UF" | "QF_BOOL" | "QF_UF_BOOL" => solve_qf_bool(&script),
-        "" => infer_and_solve(&script),
-        _ => SmtAnswer::Unknown,
-    }
+    solve_parsed_with_model_deadline(&script, max_decisions, None).0
 }
 
 #[cfg(test)]
@@ -392,62 +428,18 @@ pub(super) fn smt_model_with_limit(
     max_decisions: usize,
 ) -> Option<BTreeMap<String, String>> {
     let script = parse_smt_script(src)?;
-    let logic = script.logic.as_deref().unwrap_or("");
-    match logic {
-        "QF_BV" => solve_qf_bv_with_model(&script, max_decisions).1,
-        "QF_LIA" => {
-            let formula = elab_lia_formula(&script)?;
-            let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
-            lia_model_for_formula(&formula, &script, max_branches)
-        }
-        "" => {
-            let sorts = script
-                .decls
-                .values()
-                .chain(script.defs.values().map(|def| &def.sort));
-            let has_bv = sorts.clone().any(|sort| matches!(sort, Sort::BitVec(_)));
-            let has_int = sorts.clone().any(|sort| *sort == Sort::Int);
-            if has_bv {
-                solve_qf_bv_with_model(&script, max_decisions).1
-            } else if has_int {
-                let formula = elab_lia_formula(&script)?;
-                let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
-                lia_model_for_formula(&formula, &script, max_branches)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
+    solve_parsed_with_model_deadline(&script, max_decisions, None).1
 }
 
-#[cfg(test)]
-fn infer_and_solve(script: &ParsedScript) -> SmtAnswer {
-    let mut has_bv = false;
-    let mut has_int = false;
-    for sort in script
-        .decls
-        .values()
-        .chain(script.defs.values().map(|d| &d.sort))
-    {
-        match sort {
-            Sort::BitVec(_) => has_bv = true,
-            Sort::Int => has_int = true,
-            Sort::Bool => {}
-        }
-    }
-    if has_bv && has_int {
-        SmtAnswer::Unknown
-    } else if has_bv {
-        solve_qf_bv_with_model(script, MAX_CDCL_CONFLICTS).0
-    } else if has_int {
-        solve_qf_lia_with_limit(script, MAX_LIA_BRANCHES as usize)
-    } else {
-        solve_qf_bool(script)
-    }
-}
+// ---------------------------------------------------------------------------
+// QF_BOOL
+// ---------------------------------------------------------------------------
 
-fn solve_qf_bool(script: &ParsedScript) -> SmtAnswer {
+fn solve_qf_bool(
+    script: &ParsedScript,
+    max_decisions: usize,
+    deadline: Option<Instant>,
+) -> SmtAnswer {
     for sort in script
         .decls
         .values()
@@ -457,11 +449,7 @@ fn solve_qf_bool(script: &ParsedScript) -> SmtAnswer {
             return SmtAnswer::Unknown;
         }
     }
-    let mut env = BoolEnv {
-        decls: &script.decls,
-        defs: &script.defs,
-        expanding: BTreeSet::new(),
-    };
+    let mut env = BoolEnv::new(&script.decls, &script.defs);
     let mut formula = BoolForm::True;
     for a in &script.asserts {
         let Some(f) = env.elab(a) else {
@@ -469,13 +457,14 @@ fn solve_qf_bool(script: &ParsedScript) -> SmtAnswer {
         };
         formula = BoolForm::And(vec![formula, f]);
     }
-    sat_bool_formula(&formula)
+    sat_bool_formula(&formula, max_decisions, deadline)
 }
 
 pub(super) struct BoolEnv<'a> {
     pub(super) decls: &'a BTreeMap<String, Sort>,
     pub(super) defs: &'a BTreeMap<String, DefineFun>,
     pub(super) expanding: BTreeSet<String>,
+    pub(super) locals: BTreeMap<String, BoolForm>,
 }
 
 #[derive(Debug, Clone)]
@@ -491,22 +480,39 @@ pub(super) enum BoolForm {
     Ite(Box<BoolForm>, Box<BoolForm>, Box<BoolForm>),
 }
 
-impl BoolEnv<'_> {
+impl<'a> BoolEnv<'a> {
+    pub(super) fn new(
+        decls: &'a BTreeMap<String, Sort>,
+        defs: &'a BTreeMap<String, DefineFun>,
+    ) -> Self {
+        Self {
+            decls,
+            defs,
+            expanding: BTreeSet::new(),
+            locals: BTreeMap::new(),
+        }
+    }
+
     pub(super) fn elab(&mut self, sexp: &Sexp) -> Option<BoolForm> {
         if let Some(a) = sexp.atom() {
             return match a {
                 "true" => Some(BoolForm::True),
                 "false" => Some(BoolForm::False),
                 name => {
+                    if let Some(local) = self.locals.get(name) {
+                        return Some(local.clone());
+                    }
                     if let Some(def) = self.defs.get(name) {
-                        if def.sort != Sort::Bool {
+                        if def.sort != Sort::Bool || !def.params.is_empty() {
                             return None;
                         }
                         if !self.expanding.insert(name.to_string()) {
                             return None;
                         }
                         let body = def.body.clone();
+                        let saved_locals = std::mem::take(&mut self.locals);
                         let out = self.elab(&body);
+                        self.locals = saved_locals;
                         self.expanding.remove(name);
                         return out;
                     }
@@ -525,6 +531,30 @@ impl BoolEnv<'_> {
             return self.elab_let(list);
         }
         let op = list[0].atom()?;
+        if let Some(def) = self.defs.get(op) {
+            if !def.params.is_empty() {
+                if def.sort != Sort::Bool || def.params.len() != list.len() - 1 {
+                    return None;
+                }
+                let params = def.params.clone();
+                let body = def.body.clone();
+                let mut call_locals = BTreeMap::new();
+                for ((pname, psort), arg) in params.iter().zip(&list[1..]) {
+                    if *psort != Sort::Bool {
+                        return None;
+                    }
+                    call_locals.insert(pname.clone(), self.elab(arg)?);
+                }
+                if !self.expanding.insert(op.to_string()) {
+                    return None;
+                }
+                let saved_locals = std::mem::replace(&mut self.locals, call_locals);
+                let out = self.elab(&body);
+                self.locals = saved_locals;
+                self.expanding.remove(op);
+                return out;
+            }
+        }
         match op {
             "not" if list.len() == 2 => Some(BoolForm::Not(Box::new(self.elab(&list[1])?))),
             "and" => {
@@ -570,6 +600,22 @@ impl BoolEnv<'_> {
                 }
                 Some(BoolForm::And(parts))
             }
+            "distinct" if list.len() >= 3 => {
+                let mut items = Vec::with_capacity(list.len() - 1);
+                for x in &list[1..] {
+                    items.push(self.elab(x)?);
+                }
+                let mut parts = Vec::new();
+                for i in 0..items.len() {
+                    for j in (i + 1)..items.len() {
+                        parts.push(BoolForm::Not(Box::new(BoolForm::Eq(
+                            Box::new(items[i].clone()),
+                            Box::new(items[j].clone()),
+                        ))));
+                    }
+                }
+                Some(BoolForm::And(parts))
+            }
             "ite" if list.len() == 4 => Some(BoolForm::Ite(
                 Box::new(self.elab(&list[1])?),
                 Box::new(self.elab(&list[2])?),
@@ -584,44 +630,40 @@ impl BoolEnv<'_> {
             return None;
         }
         let binds = list[1].list()?;
-        let mut saved = Vec::new();
-        // `let` is encoded by expanding: only Bool lets in this solver.
-        let mut local_defs: Vec<(String, DefineFun)> = Vec::new();
+        if binds.is_empty() {
+            return None;
+        }
+        // Parallel SMT-LIB2 `let`: evaluate all RHS expressions in the outer scope first.
+        let mut evaluated = Vec::with_capacity(binds.len());
+        let mut seen = BTreeSet::new();
         for b in binds {
             let pair = b.list()?;
             if pair.len() != 2 {
                 return None;
             }
             let name = pair[0].atom()?.to_string();
-            local_defs.push((
-                name,
-                DefineFun {
-                    sort: Sort::Bool,
-                    body: pair[1].clone(),
-                },
-            ));
+            if !seen.insert(name.clone()) {
+                return None;
+            }
+            let val = self.elab(&pair[1])?;
+            evaluated.push((name, val));
         }
-        // Elaborate body with temporary defs by substitution through recursive elab
-        // after installing names as Bool vars is unsound; expand immediately.
-        let mut subst_body = list[2].clone();
-        for (name, def) in local_defs.iter().rev() {
-            subst_body = subst_sexp(&subst_body, name, &def.body);
-            saved.push(name.clone());
+        let mut next_locals = self.locals.clone();
+        for (name, val) in evaluated {
+            next_locals.insert(name, val);
         }
-        let _ = saved;
-        self.elab(&subst_body)
+        let saved = std::mem::replace(&mut self.locals, next_locals);
+        let out = self.elab(&list[2]);
+        self.locals = saved;
+        out
     }
 }
 
-fn subst_sexp(sexp: &Sexp, name: &str, value: &Sexp) -> Sexp {
-    match sexp {
-        Sexp::Atom(a) if a == name => value.clone(),
-        Sexp::Atom(_) => sexp.clone(),
-        Sexp::List(xs) => Sexp::List(xs.iter().map(|x| subst_sexp(x, name, value)).collect()),
-    }
-}
-
-fn sat_bool_formula(formula: &BoolForm) -> SmtAnswer {
+fn sat_bool_formula(
+    formula: &BoolForm,
+    max_decisions: usize,
+    deadline: Option<Instant>,
+) -> SmtAnswer {
     let mut blaster = SatBlaster::new();
     let Some(lit) = blast_bool_form(formula, &mut blaster) else {
         return SmtAnswer::Unknown;
@@ -633,7 +675,7 @@ fn sat_bool_formula(formula: &BoolForm) -> SmtAnswer {
             if !blaster.add_clause(vec![l]) {
                 return SmtAnswer::Unknown;
             }
-            blaster.solve()
+            blaster.solve_with_limit(max_decisions, deadline)
         }
     }
 }
@@ -679,9 +721,11 @@ fn blast_bool_form(form: &BoolForm, sat: &mut SatBlaster) -> Option<BlastLit> {
     }
 }
 
-// ----- QF_BV -----
+// ---------------------------------------------------------------------------
+// QF_BV (up to 256-bit, arbitrary-width LSB-first bit-slices, CnfSolver CDCL)
+// ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum BvTerm {
     Const { width: u32, bits: Vec<bool> },
     Var { width: u32, name: String },
@@ -696,37 +740,59 @@ enum BvTerm {
     ZeroExtend { extra: u32, arg: Box<BvTerm> },
     SignExtend { extra: u32, arg: Box<BvTerm> },
     Extract { hi: u32, lo: u32, arg: Box<BvTerm> },
+    Repeat { count: u32, arg: Box<BvTerm> },
+    RotateLeft { amount: u32, arg: Box<BvTerm> },
+    RotateRight { amount: u32, arg: Box<BvTerm> },
     Concat(Box<BvTerm>, Box<BvTerm>),
     Ite(Box<BvBool>, Box<BvTerm>, Box<BvTerm>),
+    Shl(Box<BvTerm>, Box<BvTerm>),
+    Lshr(Box<BvTerm>, Box<BvTerm>),
+    Ashr(Box<BvTerm>, Box<BvTerm>),
+    Udiv(Box<BvTerm>, Box<BvTerm>),
+    Urem(Box<BvTerm>, Box<BvTerm>),
+    Sdiv(Box<BvTerm>, Box<BvTerm>),
+    Srem(Box<BvTerm>, Box<BvTerm>),
+    Smod(Box<BvTerm>, Box<BvTerm>),
 }
 
 impl BvTerm {
     fn width(&self) -> u32 {
         match self {
             Self::Const { width, .. } | Self::Var { width, .. } => *width,
+            Self::ZeroExtend { extra, arg } | Self::SignExtend { extra, arg } => {
+                arg.width() + extra
+            }
+            Self::Repeat { count, arg } => arg.width() * count,
             Self::Not(a)
             | Self::Neg(a)
-            | Self::SignExtend { arg: a, .. }
-            | Self::ZeroExtend { arg: a, .. } => match self {
-                Self::ZeroExtend { extra, arg } | Self::SignExtend { extra, arg } => {
-                    arg.width() + extra
-                }
-                _ => a.width(),
-            },
+            | Self::RotateLeft { arg: a, .. }
+            | Self::RotateRight { arg: a, .. } => a.width(),
             Self::And(a, _)
             | Self::Or(a, _)
             | Self::Xor(a, _)
             | Self::Add(a, _)
             | Self::Sub(a, _)
             | Self::Mul(a, _)
+            | Self::Shl(a, _)
+            | Self::Lshr(a, _)
+            | Self::Ashr(a, _)
+            | Self::Udiv(a, _)
+            | Self::Urem(a, _)
+            | Self::Sdiv(a, _)
+            | Self::Srem(a, _)
+            | Self::Smod(a, _)
             | Self::Ite(_, a, _) => a.width(),
             Self::Extract { hi, lo, .. } => hi - lo + 1,
             Self::Concat(a, b) => a.width() + b.width(),
         }
     }
+
+    fn is_const(&self) -> bool {
+        matches!(self, Self::Const { .. })
+    }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum BvBool {
     True,
     False,
@@ -741,19 +807,34 @@ enum BvBool {
     Ule(Box<BvTerm>, Box<BvTerm>),
     Ugt(Box<BvTerm>, Box<BvTerm>),
     Uge(Box<BvTerm>, Box<BvTerm>),
+    Slt(Box<BvTerm>, Box<BvTerm>),
+    Sle(Box<BvTerm>, Box<BvTerm>),
+    Sgt(Box<BvTerm>, Box<BvTerm>),
+    Sge(Box<BvTerm>, Box<BvTerm>),
     Ite(Box<BvBool>, Box<BvBool>, Box<BvBool>),
+}
+
+#[derive(Clone)]
+enum BvLocal {
+    Bool(BvBool),
+    Bv(BvTerm),
 }
 
 struct BvEnv<'a> {
     decls: &'a BTreeMap<String, Sort>,
     defs: &'a BTreeMap<String, DefineFun>,
     expanding: BTreeSet<String>,
+    locals: BTreeMap<String, BvLocal>,
 }
 
 fn solve_qf_bv_with_model(
     script: &ParsedScript,
     max_decisions: usize,
+    deadline: Option<Instant>,
 ) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    if max_decisions == 0 || deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return (SmtAnswer::Unknown, None);
+    }
     for sort in script
         .decls
         .values()
@@ -767,9 +848,13 @@ fn solve_qf_bv_with_model(
         decls: &script.decls,
         defs: &script.defs,
         expanding: BTreeSet::new(),
+        locals: BTreeMap::new(),
     };
-    let mut asserts = Vec::new();
+    let mut asserts = Vec::with_capacity(script.asserts.len());
     for a in &script.asserts {
+        if deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return (SmtAnswer::Unknown, None);
+        }
         let Some(f) = env.elab_bool(a) else {
             return (SmtAnswer::Unknown, None);
         };
