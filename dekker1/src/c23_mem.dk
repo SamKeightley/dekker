@@ -3780,6 +3780,386 @@ void C23mEmitRegionInits(
         C23hPushStr(outBuf, "u, specs, ");
         if (meta.PhysColCount == 0) {
             C23hPushStr(outBuf, "1u");
+        } else {
+            C23hPushStr(outBuf, "DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_COUNT");
+        }
+        C23hEmitLn(outBuf, ", &created)) { return false; }");
+        C23mEmitPostInitHooks(meta, cols, fusedGroups, text, outBuf);
+        C23hEmitLn(outBuf, "    return true;");
+        C23hEmitLn(outBuf, "}");
+    }
+
+    // M10 / M22 [SharedMem] / [SharedCap] opener
+    if (meta.IsSharedMem == 1 || meta.IsSharedCap == 1) {
+        C23hPushStr(outBuf, linkage);
+        C23hPushStr(outBuf, " dk_open_shared_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "(DkRegion *p, const char *name) {");
+        C23mEmitSpecsArray(meta, decls, typeNodes, aliases, cols, fusedGroups, subst, text, outBuf);
+        C23hEmitLn(outBuf, "    bool created = false;");
+        C23hPushStr(outBuf, "    if (!dk_region_open_shared(p, name, ");
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hPushStr(outBuf, "u, specs, ");
+        if (meta.PhysColCount == 0) {
+            C23hPushStr(outBuf, "1u");
+        } else {
+            C23hPushStr(outBuf, "DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_COUNT");
+        }
+        C23hPushStr(outBuf, ", UINT64_C(0x");
+        C23mPushHexU64(outBuf, meta.SchemaHash);
+        C23hEmitLn(outBuf, "), &created)) { return false; }");
+        C23mEmitPostInitHooks(meta, cols, fusedGroups, text, outBuf);
+        C23hEmitLn(outBuf, "    return true;");
+        C23hEmitLn(outBuf, "}");
+    }
+
+    if (meta.IsSharedCap == 1) {
+        C23hPushStr(outBuf, linkage);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "_delegate_cap(const DkRegion *p, bool allow_write) {");
+        C23hEmitLn(outBuf, "    if (!p || !p->vm_base) { return false; }");
+        C23hEmitLn(outBuf, "    DkSharedCapGrant grant;");
+        C23hPushStr(outBuf, "    if (!dk_shared_cap_export(p, ");
+        C23mEmitAllPhysMaskHex(meta.PhysColCount, outBuf);
+        C23hPushStr(outBuf, ", allow_write ? ");
+        C23mEmitAllPhysMaskHex(meta.PhysColCount, outBuf);
+        C23hEmitLn(outBuf, " : UINT64_C(0), &grant)) { return false; }");
+        C23hEmitLn(outBuf, "    return grant.valid;");
+        C23hEmitLn(outBuf, "}");
+    }
+}
+
+void C23mEmitMteVerify(C23mRegMeta meta, Arena outBuf) {
+    if (meta.IsMte == 1) {
+        C23hEmitLn(
+            outBuf,
+            "    dk_assert(dk_mte_verify_slot(p, slot, dk_mte_tag_slot(p->mte_tag_seed, slot)), \"mte slot tag verify\");",
+        );
+    }
+}
+
+void C23mEmitSubwordReturn(str cty, str baseTy, u32 width, Arena outBuf) {
+    if (StrEq(baseTy, "bool")) {
+        C23hEmitLn(outBuf, "    return dk_raw != 0ULL;");
+    } else if (C23mIsSignedIntStr(baseTy)) {
+        C23hPushStr(outBuf, "    return (");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, ")dk_sign_extend_i(dk_raw, ");
+        C23mPushU32(outBuf, width);
+        C23hEmitLn(outBuf, "u);");
+    } else {
+        C23hPushStr(outBuf, "    return (");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, ")dk_raw;");
+    }
+}
+
+void C23mEmitSubwordValToU64(str baseTy, Arena outBuf) {
+    if (StrEq(baseTy, "bool")) {
+        C23hPushStr(outBuf, "(val ? 1ULL : 0ULL)");
+    } else if (C23mIsSignedIntStr(baseTy)) {
+        C23hPushStr(outBuf, "(uint64_t)(int64_t)val");
+    } else {
+        C23hPushStr(outBuf, "(uint64_t)val");
+    }
+}
+
+void C23mEmitMpkWriteEnter(u32 colFlags, str rName, str kindTag, str elemName, Arena outBuf) {
+    if ((colFlags & 128) == 0) {
+        return;
+    }
+    C23hPushStr(outBuf, "    bool dk_mpk_tmp = (p->frozen_col_mask & (UINT64_C(1) << DK_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, kindTag);
+    C23hPushStr(outBuf, elemName);
+    C23hEmitLn(outBuf, ")) != 0ULL;");
+    C23hEmitLn(outBuf, "    DkMpkScope dk_mpk_s;");
+    C23hEmitLn(outBuf, "    memset(&dk_mpk_s, 0, sizeof(dk_mpk_s));");
+    C23hEmitLn(outBuf, "    if (dk_mpk_tmp) {");
+    C23hPushStr(outBuf, "        dk_mpk_s = dk_mpk_scope_enter(p, UINT64_C(1) << DK_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, kindTag);
+    C23hPushStr(outBuf, elemName);
+    C23hEmitLn(outBuf, ");");
+    C23hEmitLn(outBuf, "        dk_assert(dk_mpk_s.active, \"mpk write scope\");");
+    C23hEmitLn(outBuf, "    }");
+}
+
+void C23mEmitMpkWriteExit(u32 colFlags, Arena outBuf) {
+    if ((colFlags & 128) == 0) {
+        return;
+    }
+    C23hEmitLn(outBuf, "    if (dk_mpk_tmp) { dk_mpk_scope_exit(&dk_mpk_s); }");
+}
+
+void C23mEmitOneColAccessors(
+    C23mRegMeta meta,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23mRegCols cols,
+    u32 colSlot,
+    C23mSubst subst,
+    in Text text,
+    Arena outBuf,
+) {
+    if (!cols.TryGetAt(colSlot, out var c)) {
+        return;
+    }
+
+    // Skip ghost (2048) and derived (1024 — emitted in separate derived pass)
+    if ((c.ColFlags & 3072) != 0) {
+        return;
+    }
+
+    str rName = text.Get(meta.EmitName);
+    str cName = text.Get(c.ColName);
+    using var ctyBuf = Arena.Scratch(256);
+    if ((c.ColFlags & 8192) != 0) {
+        C23hPushStr(ctyBuf, text.Get(c.TypeName));
+    } else {
+        C23mEmitCTypeSubst(decls, typeNodes, aliases, text, subst, c.TypeSlot, c.TypeName, ctyBuf);
+    }
+    str cty = ctyBuf.AsStr();
+
+    using var baseTyBuf = Arena.Scratch(256);
+    C23mResolveTypeStr(aliases, text, subst, c.TypeName, baseTyBuf);
+    str baseTy = baseTyBuf.AsStr();
+
+    // Stripped by B3 reachCols: emit zero-storage stub getter/setter
+    if ((c.ColFlags & 4096) != 0) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23hEmitLn(outBuf, "    (void)p; (void)slot;");
+        C23hPushStr(outBuf, "    ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " dk_z; memset(&dk_z, 0, sizeof(dk_z)); return dk_z;");
+        C23hEmitLn(outBuf, "}");
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " val) { (void)p; (void)slot; (void)val; }");
+        return;
+    }
+
+    // 1. M18 [AppendDelta] routed accessors
+    if (meta.IsAppendDelta == 1) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_delta_read_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23hEmitLn(outBuf, "    if (dk_region_delta_count(p) == 0u) {");
+        if ((c.ColFlags & 1) != 0) {
+            if (StrEq(baseTy, "f32")) {
+                C23hPushStr(
+                    outBuf,
+                    "        return dk_tmr_read_f32((const uint32_t *)dk_region_tmr_bank(p, DK_",
+                );
+
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, ", 0u), (const uint32_t *)dk_region_tmr_bank(p, DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, ", 1u), (const uint32_t *)dk_region_tmr_bank(p, DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, ", 2u), slot);");
+            } else if (StrEq(baseTy, "u64") || StrEq(baseTy, "i64")) {
+                C23hPushStr(outBuf, "        return (");
+                C23hPushStr(outBuf, cty);
+                C23hPushStr(
+                    outBuf,
+                    ")dk_tmr_vote_u64(((const uint64_t *)dk_region_tmr_bank(p, DK_",
+                );
+
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, ", 0u))[slot], ((const uint64_t *)dk_region_tmr_bank(p, DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, ", 1u))[slot], ((const uint64_t *)dk_region_tmr_bank(p, DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, ", 2u))[slot]);");
+            } else {
+                C23hPushStr(outBuf, "        return (");
+                C23hPushStr(outBuf, cty);
+                C23hPushStr(
+                    outBuf,
+                    ")dk_tmr_vote_u32(((const uint32_t *)dk_region_tmr_bank(p, DK_",
+                );
+
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, ", 0u))[slot], ((const uint32_t *)dk_region_tmr_bank(p, DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, ", 1u))[slot], ((const uint32_t *)dk_region_tmr_bank(p, DK_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, ", 2u))[slot]);");
+            }
+        } else {
+            using var cpBuf = Arena.Scratch(256);
+            C23mEmitConstPtrDecl(cty, cpBuf);
+            C23hPushStr(outBuf, "        return ((");
+            C23hPushStr(outBuf, cpBuf.AsStr());
+            C23hPushStr(outBuf, ")dk_region_col_ptr(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, "))[slot];");
+        }
+        C23hEmitLn(outBuf, "    }");
+        C23hPushStr(outBuf, "    ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " out;");
+        C23hEmitLn(outBuf, "    memset(&out, 0, sizeof(out));");
+        C23hPushStr(outBuf, "    dk_assert(dk_region_delta_read(p, (uint32_t)DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, ", slot, &out, sizeof(out)), \"append-delta read failed\");");
+        C23hEmitLn(outBuf, "    return out;");
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_delta_write_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " val) {");
+        C23hPushStr(outBuf, "    dk_assert(dk_region_delta_write(p, (uint32_t)DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, ", slot, &val, sizeof(val)), \"append-delta write failed\");");
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(const DkRegion * restrict p, uint32_t slot) { return dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_delta_read_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(p, slot); }");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " val) { dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_delta_write_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(p, slot, val); }");
+        return;
+    }
+
+    // 2. M24 [FuseBits(Group)]
+    if ((c.ColFlags & 512) != 0 && c.FuseGroup != 0) {
+        str grpName = text.Get(c.FuseGroup);
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23hPushStr(outBuf, "    uint64_t dk_word = ((const uint64_t *)dk_region_col_ptr(p, DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_FUSED_");
+        C23hPushStr(outBuf, grpName);
+        C23hEmitLn(outBuf, "))[slot];");
+        C23hPushStr(outBuf, "    uint64_t dk_raw = dk_subword_get(dk_word, ");
+        C23mPushU32(outBuf, c.FuseBitOffset);
+        C23hPushStr(outBuf, "u, ");
+        C23mPushU32(outBuf, c.PackedWidth);
+        C23hEmitLn(outBuf, "u);");
+        C23mEmitSubwordReturn(cty, baseTy, c.PackedWidth, outBuf);
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_set_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+        C23hPushStr(outBuf, cty);
+        C23hEmitLn(outBuf, " val) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23mEmitMpkWriteEnter(c.ColFlags, rName, "_FUSED_", grpName, outBuf);
+        C23hPushStr(outBuf, "    uint64_t *dk_words = (uint64_t *)dk_region_col_ptr(p, DK_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_FUSED_");
+        C23hPushStr(outBuf, grpName);
+        C23hEmitLn(outBuf, ");");
+        C23hPushStr(outBuf, "    dk_words[slot] = dk_subword_set(dk_words[slot], ");
+        C23mPushU32(outBuf, c.FuseBitOffset);
+        C23hPushStr(outBuf, "u, ");
+        C23mPushU32(outBuf, c.PackedWidth);
+        C23hPushStr(outBuf, "u, ");
+        C23mEmitSubwordValToU64(baseTy, outBuf);
+        C23hEmitLn(outBuf, ");");
+        C23mEmitMpkWriteExit(c.ColFlags, outBuf);
+        C23hEmitLn(outBuf, "}");
+        return;
+    }
+
+    // 3. M16 [Compressed]
+    if ((c.ColFlags & 8) != 0) {
+        str encFn = "dk_for64_encode";
+        if ((c.ColFlags & 16384) != 0) {
+            encFn = "dk_for64_encode_delta";
+        }
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+        C23mEmitMteVerify(meta, outBuf);
+        C23hPushStr(
+            outBuf,
+            "    const DkForBlock64 *dk_blk = &((const DkForBlock64 *)dk_region_col_ptr(p, DK_",
+        );
+
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_COL_");
     }
 }
 
