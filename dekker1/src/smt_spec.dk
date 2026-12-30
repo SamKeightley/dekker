@@ -7679,6 +7679,275 @@ SspcEqBool SspcEqBinaryTrapCond(
     return SspcEqBoolConst(text, 0);
 }
 
+SspcEqVal SspcEqEvalClampTo(
+    SspcEqMeta meta,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    SspcEqVal srcIn,
+    u32 dstSigned,
+    u32 dstBits,
+) {
+    SspcEqVal src = SspcEqMaterializeIntBv(text, srcIn);
+    if (src.Valid == 0 || src.Kind != 0 || src.Bits == 0 || src.Bits > 64) {
+        return SspcEqValErr(1, text.Intern("unsupported source value for ClampTo in equivalence"));
+    }
+    if (dstBits == 0 || dstBits > 64) {
+        return SspcEqValErr(1, text.Intern("unsupported target width for ClampTo in equivalence"));
+    }
+    if (src.Bits == dstBits && src.IsSigned == dstSigned) {
+        return src;
+    }
+    u32 maxB = src.Bits;
+    if (dstBits > maxB) {
+        maxB = dstBits;
+    }
+    u32 wBits = AddU32(maxB, 1);
+    u32 extSrc = SubU32(wBits, src.Bits);
+    u32 extDst = SubU32(wBits, dstBits);
+
+    using var sb = Arena.Scratch(256);
+    if (src.IsSigned == 1) {
+        SmtcPushStr(sb, "((_ sign_extend ");
+    } else {
+        SmtcPushStr(sb, "((_ zero_extend ");
+    }
+    SmtcPushU64(sb, extSrc.ClampTo<u64>());
+    SmtcPushStr(sb, ") ");
+    SmtcPushStr(sb, text.Get(src.SmtExpr));
+    SmtcPushByte(sb, 41);
+    SspcEqVal vW = SspcEqBindBv(meta, declBuf, assertBuf, text, sb.AsStr(), 1, wBits, 0, 0);
+
+    u64 dstMinBits = 0;
+    u64 dstMaxBits = 0;
+    if (dstSigned == 1) {
+        u64 one1 = 1;
+        dstMinBits = SspcSafeShlU64(one1, SubU32(dstBits, 1));
+        dstMaxBits = SspcMaskBitsU64(SubU32(dstBits, 1));
+    } else {
+        dstMinBits = 0;
+        dstMaxBits = SspcMaskBitsU64(dstBits);
+    }
+
+    TextId dstMinDstSym = SspcEqBvConstU64Sym(text, dstMinBits, dstBits);
+    TextId dstMaxDstSym = SspcEqBvConstU64Sym(text, dstMaxBits, dstBits);
+
+    sb.Reset();
+    if (dstSigned == 1) {
+        SmtcPushStr(sb, "((_ sign_extend ");
+        SmtcPushU64(sb, extDst.ClampTo<u64>());
+        SmtcPushStr(sb, ") ");
+        SmtcPushStr(sb, text.Get(dstMinDstSym));
+        SmtcPushByte(sb, 41);
+    } else {
+        SspcEqPushBvConstU64(sb, 0, wBits);
+    }
+    SspcEqVal dstMinW = SspcEqBindBv(meta, declBuf, assertBuf, text, sb.AsStr(), 1, wBits, 0, 0);
+
+    sb.Reset();
+    SmtcPushStr(sb, "((_ zero_extend ");
+    SmtcPushU64(sb, extDst.ClampTo<u64>());
+    SmtcPushStr(sb, ") ");
+    SmtcPushStr(sb, text.Get(dstMaxDstSym));
+    SmtcPushByte(sb, 41);
+    SspcEqVal dstMaxW = SspcEqBindBv(meta, declBuf, assertBuf, text, sb.AsStr(), 1, wBits, 0, 0);
+
+    sb.Reset();
+    SmtcPushStr(sb, "(bvslt ");
+    SmtcPushStr(sb, text.Get(vW.SmtExpr));
+    SmtcPushByte(sb, 32);
+    SmtcPushStr(sb, text.Get(dstMinW.SmtExpr));
+    SmtcPushByte(sb, 41);
+    SspcEqBool ltMin = SspcEqBindBool(meta, declBuf, assertBuf, text, sb.AsStr(), 0, 0);
+
+    sb.Reset();
+    SmtcPushStr(sb, "(bvsgt ");
+    SmtcPushStr(sb, text.Get(vW.SmtExpr));
+    SmtcPushByte(sb, 32);
+    SmtcPushStr(sb, text.Get(dstMaxW.SmtExpr));
+    SmtcPushByte(sb, 41);
+    SspcEqBool gtMax = SspcEqBindBool(meta, declBuf, assertBuf, text, sb.AsStr(), 0, 0);
+
+    sb.Reset();
+    SmtcPushStr(sb, "((_ extract ");
+    SmtcPushU64(sb, SubU32(dstBits, 1).ClampTo<u64>());
+    SmtcPushStr(sb, " 0) ");
+    SmtcPushStr(sb, text.Get(vW.SmtExpr));
+    SmtcPushByte(sb, 41);
+    SspcEqVal truncV = SspcEqBindBv(
+        meta,
+        declBuf,
+        assertBuf,
+        text,
+        sb.AsStr(),
+        dstSigned,
+        dstBits,
+        0,
+        0,
+    );
+
+    sb.Reset();
+    SmtcPushStr(sb, "(ite ");
+    SmtcPushStr(sb, text.Get(gtMax.SmtExpr));
+    SmtcPushByte(sb, 32);
+    SmtcPushStr(sb, text.Get(dstMaxDstSym));
+    SmtcPushByte(sb, 32);
+    SmtcPushStr(sb, text.Get(truncV.SmtExpr));
+    SmtcPushByte(sb, 41);
+    SspcEqVal hiClamped = SspcEqBindBv(
+        meta,
+        declBuf,
+        assertBuf,
+        text,
+        sb.AsStr(),
+        dstSigned,
+        dstBits,
+        0,
+        0,
+    );
+
+    sb.Reset();
+    SmtcPushStr(sb, "(ite ");
+    SmtcPushStr(sb, text.Get(ltMin.SmtExpr));
+    SmtcPushByte(sb, 32);
+    SmtcPushStr(sb, text.Get(dstMinDstSym));
+    SmtcPushByte(sb, 32);
+    SmtcPushStr(sb, text.Get(hiClamped.SmtExpr));
+    SmtcPushByte(sb, 41);
+    return SspcEqBindBv(meta, declBuf, assertBuf, text, sb.AsStr(), dstSigned, dstBits, 0, 0);
+}
+
+SspcEqExprRes SspcEqEvalProvenTo(
+    SspcEqMeta meta,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    SspcEqVal srcIn,
+    u32 dstSigned,
+    u32 dstBits,
+    SspcEqExecState stIn,
+) {
+    SspcEqExecState st = stIn;
+    SspcEqVal src = SspcEqMaterializeIntBv(text, srcIn);
+    if (src.Valid == 0 || src.Kind != 0 || src.Bits == 0 || src.Bits > 64) {
+        return SspcEqExprRes {
+            Val = SspcEqValErr(
+                1,
+                text.Intern("unsupported source value for ProvenTo in equivalence"),
+            ),
+            St = st,
+        };
+    }
+    if (dstBits == 0 || dstBits > 64) {
+        return SspcEqExprRes {
+            Val = SspcEqValErr(
+                1,
+                text.Intern("unsupported target width for ProvenTo in equivalence"),
+            ),
+            St = st,
+        };
+    }
+    u32 srcBits = src.Bits;
+    u32 srcSigned = src.IsSigned;
+    str srcSmt = text.Get(src.SmtExpr);
+    using var trC = Arena.Scratch(256);
+    bool hasTrap = false;
+
+    if (srcSigned == 0 && dstSigned == 0) {
+        if (srcBits > dstBits) {
+            u64 maxD = SspcMaskBitsU64(dstBits);
+            SmtcPushStr(trC, "(bvugt ");
+            SmtcPushStr(trC, srcSmt);
+            SmtcPushByte(trC, 32);
+            SspcEqPushBvConstU64(trC, maxD, srcBits);
+            SmtcPushByte(trC, 41);
+            hasTrap = true;
+        }
+    } else if (srcSigned == 0 && dstSigned == 1) {
+        if (srcBits >= dstBits) {
+            u64 maxSignedD = SspcMaskBitsU64(SubU32(dstBits, 1));
+            SmtcPushStr(trC, "(bvugt ");
+            SmtcPushStr(trC, srcSmt);
+            SmtcPushByte(trC, 32);
+            SspcEqPushBvConstU64(trC, maxSignedD, srcBits);
+            SmtcPushByte(trC, 41);
+            hasTrap = true;
+        }
+    } else if (srcSigned == 1 && dstSigned == 0) {
+        if (srcBits > dstBits) {
+            u64 maxU = SspcMaskBitsU64(dstBits);
+            SmtcPushStr(trC, "(or (bvslt ");
+            SmtcPushStr(trC, srcSmt);
+            SmtcPushByte(trC, 32);
+            SspcEqPushBvConstU64(trC, 0, srcBits);
+            SmtcPushStr(trC, ") (bvugt ");
+            SmtcPushStr(trC, srcSmt);
+            SmtcPushByte(trC, 32);
+            SspcEqPushBvConstU64(trC, maxU, srcBits);
+            SmtcPushStr(trC, "))");
+        } else {
+            SmtcPushStr(trC, "(bvslt ");
+            SmtcPushStr(trC, srcSmt);
+            SmtcPushByte(trC, 32);
+            SspcEqPushBvConstU64(trC, 0, srcBits);
+            SmtcPushByte(trC, 41);
+        }
+        hasTrap = true;
+    } else if (srcSigned == 1 && dstSigned == 1) {
+        if (srcBits > dstBits) {
+            i64 minS = SspcMinSignedForBits(dstBits);
+            u64 maxS = SspcMaskBitsU64(SubU32(dstBits, 1));
+            SmtcPushStr(trC, "(or (bvslt ");
+            SmtcPushStr(trC, srcSmt);
+            SmtcPushByte(trC, 32);
+            SspcEqPushBvConst(trC, minS, srcBits);
+            SmtcPushStr(trC, ") (bvsgt ");
+            SmtcPushStr(trC, srcSmt);
+            SmtcPushByte(trC, 32);
+            SspcEqPushBvConstU64(trC, maxS, srcBits);
+            SmtcPushStr(trC, "))");
+            hasTrap = true;
+        }
+    }
+
+    if (hasTrap) {
+        SspcEqBool trB = SspcEqBindBool(meta, declBuf, assertBuf, text, trC.AsStr(), 0, 0);
+        st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, trB);
+    }
+
+    SspcEqVal cv = SspcEqCoerceInt(meta, declBuf, assertBuf, text, src, dstSigned, dstBits);
+    return SspcEqExprRes { Val = cv, St = st };
+}
+
+bool SspcEqHelperHasRefOut(in Params params, u32 paramFirst) {
+    u32 pCur = paramFirst;
+    u32 guard = 0;
+    while (pCur != u32.MaxValue && guard < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        if (pr.ParamMode == 2 || pr.ParamMode == 3) {
+            return true;
+        }
+        pCur = pr.NextParam;
+        guard = AddU32(guard, 1);
+    }
+    return pCur != u32.MaxValue;
+}
+
+bool SspcEqHelperHasRequires(in Contracts contracts, u32 fnDeclSlot) {
+    u32 i = 0;
+    while (i < contracts.LiveCount) {
+        if (contracts.TryGetAt(i, out var c)) {
+            if (c.OwnerKind == 0 && c.OwnerSlot == fnDeclSlot && c.Kind == 0) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
 SspcEqExprRes SspcEqEvalExpr(
     in Decls decls,
     in Params params,
@@ -7687,7 +7956,9 @@ SspcEqExprRes SspcEqEvalExpr(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
+    in Contracts contracts,
     SspcEqMeta meta,
     SspcEqLocals locals,
     SspcEqRetLocals retLocals,
@@ -7721,22 +7992,7 @@ SspcEqExprRes SspcEqEvalExpr(
     }
     if (e.Tag == ExprsTag.IntLit) {
         u64 rawV = AstParseU64Lit(text.Get(e.Raw));
-        i64 sv = rawV.ClampTo<i64>();
-        return SspcEqExprRes {
-            Val = SspcEqVal {
-                Valid = 1,
-                IsUnsupported = 0,
-                Kind = 5,
-                SmtExpr = 0,
-                Bits = 64,
-                IsSigned = 1,
-                HasConst = 1,
-                ConstVal = sv,
-                RegIdx = u32.MaxValue,
-                ErrMsg = 0,
-            },
-            St = st,
-        };
+        return SspcEqExprRes { Val = SspcEqMakeIntLitVal(text, rawV), St = st };
     }
     if (e.Tag == ExprsTag.BoolLit) {
         u32 bv = 0;
@@ -7771,21 +8027,7 @@ SspcEqExprRes SspcEqEvalExpr(
         if (cDecl != u32.MaxValue) {
             SspcU64Opt cv = SspcEvalConstU64(decls, stmts, exprs, text, exprIdx, 0);
             if (cv.Valid == 1) {
-                return SspcEqExprRes {
-                    Val = SspcEqVal {
-                        Valid = 1,
-                        IsUnsupported = 0,
-                        Kind = 5,
-                        SmtExpr = 0,
-                        Bits = 64,
-                        IsSigned = 1,
-                        HasConst = 1,
-                        ConstVal = cv.Val.ClampTo<i64>(),
-                        RegIdx = u32.MaxValue,
-                        ErrMsg = 0,
-                    },
-                    St = st,
-                };
+                return SspcEqExprRes { Val = SspcEqMakeIntLitVal(text, cv.Val), St = st };
             }
         }
 
@@ -7878,7 +8120,9 @@ SspcEqExprRes SspcEqEvalExpr(
             arms,
             stmts,
             exprs,
+            attrs,
             typeNodes,
+            contracts,
             meta,
             locals,
             retLocals,
@@ -7904,6 +8148,29 @@ SspcEqExprRes SspcEqEvalExpr(
         }
         if (e.OpKind == TokenKind.Minus) {
             if (rr.Val.Kind == 5) {
+                if (rr.Val.IsSigned == 0) {
+                    if (rr.Val.ConstVal == 0) {
+                        return SspcEqExprRes {
+                            Val = SspcEqVal {
+                                Valid = 1,
+                                IsUnsupported = 0,
+                                Kind = 5,
+                                SmtExpr = 0,
+                                Bits = 64,
+                                IsSigned = 1,
+                                HasConst = 1,
+                                ConstVal = SspcI64Min(),
+                                RegIdx = u32.MaxValue,
+                                ErrMsg = 0,
+                            },
+                            St = st,
+                        };
+                    }
+                    return SspcEqExprRes {
+                        Val = SspcEqValErr(1, text.Intern("literal negation overflow")),
+                        St = st,
+                    };
+                }
                 i64 cvIn = rr.Val.ConstVal;
                 if (cvIn == SspcI64Min()) {
                     return SspcEqExprRes {
@@ -8017,7 +8284,9 @@ SspcEqExprRes SspcEqEvalExpr(
             arms,
             stmts,
             exprs,
+            attrs,
             typeNodes,
+            contracts,
             meta,
             locals,
             retLocals,
@@ -8055,7 +8324,9 @@ SspcEqExprRes SspcEqEvalExpr(
             arms,
             stmts,
             exprs,
+            attrs,
             typeNodes,
+            contracts,
             meta,
             locals,
             retLocals,
@@ -8117,7 +8388,9 @@ SspcEqExprRes SspcEqEvalExpr(
             arms,
             stmts,
             exprs,
+            attrs,
             typeNodes,
+            contracts,
             meta,
             locals,
             retLocals,
@@ -8149,42 +8422,7 @@ SspcEqExprRes SspcEqEvalExpr(
             };
         }
         if (e.ConversionKind == 3) {
-            // ProvenTo: record range check trap if narrowing / sign change
-            if (sr.Val.Kind == 0 && sr.Val.Bits > dstR.Bits && dstR.Bits < 64) {
-                using var trC = Arena.Scratch(256);
-                if (dstR.IsSigned == 0) {
-                    u64 maxD = SspcMaskBitsU64(dstR.Bits);
-                    if (sr.Val.IsSigned == 1) {
-                        SmtcPushStr(trC, "(or (bvslt ");
-                        SmtcPushStr(trC, text.Get(sr.Val.SmtExpr));
-                        SmtcPushByte(trC, 32);
-                        SspcEqPushBvConst(trC, 0, sr.Val.Bits);
-                        SmtcPushStr(trC, ") (bvsgt ");
-                        SmtcPushStr(trC, text.Get(sr.Val.SmtExpr));
-                        SmtcPushByte(trC, 32);
-                        SspcEqPushBvConst(trC, maxD.ClampTo<i64>(), sr.Val.Bits);
-                        SmtcPushStr(trC, "))");
-                    } else {
-                        SmtcPushStr(trC, "(bvugt ");
-                        SmtcPushStr(trC, text.Get(sr.Val.SmtExpr));
-                        SmtcPushByte(trC, 32);
-                        SspcEqPushBvConst(trC, maxD.ClampTo<i64>(), sr.Val.Bits);
-                        SmtcPushByte(trC, 41);
-                    }
-                    SspcEqBool trB = SspcEqBindBool(
-                        meta,
-                        declBuf,
-                        assertBuf,
-                        text,
-                        trC.AsStr(),
-                        0,
-                        0,
-                    );
-
-                    st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, trB);
-                }
-            }
-            SspcEqVal cv = SspcEqCoerceInt(
+            return SspcEqEvalProvenTo(
                 meta,
                 declBuf,
                 assertBuf,
@@ -8192,13 +8430,12 @@ SspcEqExprRes SspcEqEvalExpr(
                 sr.Val,
                 dstR.IsSigned,
                 dstR.Bits,
+                st,
             );
-
-            return SspcEqExprRes { Val = cv, St = st };
         }
+
         if (e.ConversionKind == 1) {
-            // ClampTo
-            SspcEqVal cv2 = SspcEqCoerceInt(
+            SspcEqVal cv2 = SspcEqEvalClampTo(
                 meta,
                 declBuf,
                 assertBuf,
@@ -8224,6 +8461,7 @@ SspcEqExprRes SspcEqEvalExpr(
             arms,
             stmts,
             exprs,
+            attrs,
             typeNodes,
             meta,
             locals,
