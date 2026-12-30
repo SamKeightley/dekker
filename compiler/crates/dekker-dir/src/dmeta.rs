@@ -2036,3 +2036,340 @@ pub fn decode_dmeta(bytes: &[u8]) -> Result<DmetaArtifact, DmetaError> {
                     kind,
                     targets,
                     span: Span::default(),
+                });
+            }
+            let c_count = r2.read_u32()? as usize;
+            let mut contracts =
+                Vec::with_capacity(c_count.min(r2.remaining()).min(MAX_PREALLOC_ELEMS));
+            for _ in 0..c_count {
+                let kind = r2.read_contract_kind()?;
+                let expr_text = r2.read_str()?;
+                let expr = parse_expr_into_arena(&expr_text, &mut stub_module.arena);
+                contracts.push(ContractClause {
+                    kind,
+                    expr,
+                    extra_exprs: Vec::new(),
+                    expr_text,
+                    span: Span::default(),
+                });
+            }
+            methods.push(InterfaceMethodSig {
+                attrs: Vec::new(),
+                ret_ty,
+                name: mname,
+                params,
+                effects,
+                contracts,
+                span: Span::default(),
+            });
+        }
+        stub_module.interfaces.push(InterfaceDecl {
+            attrs: Vec::new(),
+            is_pub,
+            name,
+            methods,
+            span: Span::default(),
+        });
+    }
+    r2.expect_eof()?;
+
+    // Decode 0x03 SEC_REGIONS
+    let mut r3 = Reader::new(sec3);
+    let region_count = r3.read_u32()? as usize;
+    for _ in 0..region_count {
+        let name = r3.read_str()?;
+        let is_pub = r3.read_bool()?;
+        let capacity = r3.read_u32()?;
+        let is_resizable = r3.read_bool()?;
+        let resizable_max_capacity = r3.read_opt_u32()?;
+        let is_monotonic = r3.read_bool()?;
+        let is_frame = r3.read_bool()?;
+        let _schema_hash_u64 = r3.read_u64()?;
+        let col_count = r3.read_u32()? as usize;
+        let mut members = Vec::with_capacity(col_count.min(r3.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..col_count {
+            let cname = r3.read_str()?;
+            let cty = r3.read_type_ref(0)?;
+            let is_ghost = r3.read_bool()?;
+            let derived_txt = r3.read_opt_str()?;
+            let derived_expr = derived_txt
+                .as_deref()
+                .and_then(|s| parse_expr_into_arena(s, &mut stub_module.arena));
+            members.push(RegionMember::Column(ColumnDecl {
+                attrs: Vec::new(),
+                lattice_spec: None,
+                is_ghost,
+                ty: cty,
+                name: cname,
+                derived_expr,
+                span: Span::default(),
+            }));
+        }
+        let mut attrs = Vec::new();
+        if is_resizable {
+            let args = match resizable_max_capacity {
+                Some(max_cap) => vec![AttrArg {
+                    key: Some("Max".to_string()),
+                    value: max_cap.to_string(),
+                }],
+                None => Vec::new(),
+            };
+            attrs.push(Attr {
+                name: "Resizable".to_string(),
+                args,
+                span: Span::default(),
+            });
+        }
+        if is_monotonic {
+            attrs.push(Attr {
+                name: "Monotonic".to_string(),
+                args: Vec::new(),
+                span: Span::default(),
+            });
+        }
+        if is_frame {
+            attrs.push(Attr {
+                name: "Frame".to_string(),
+                args: Vec::new(),
+                span: Span::default(),
+            });
+        }
+        stub_module.regions.push(RegionDecl {
+            attrs,
+            is_pub,
+            is_variant: false,
+            name,
+            generic_params: Vec::new(),
+            capacity,
+            capacity_const: None,
+            phase: None,
+            members,
+            cases: Vec::new(),
+            span: Span::default(),
+        });
+    }
+    r3.expect_eof()?;
+
+    // Decode 0x04 SEC_FUNCTIONS
+    let mut r4 = Reader::new(sec4);
+    let fn_count = r4.read_u32()? as usize;
+    for _ in 0..fn_count {
+        let name = r4.read_str()?;
+        let is_pub = r4.read_bool()?;
+        let is_ghost = r4.read_bool()?;
+        let p_count = r4.read_u32()? as usize;
+        let mut params = Vec::with_capacity(p_count.min(r4.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..p_count {
+            let pname = r4.read_str()?;
+            let mode = r4.read_param_mode()?;
+            let pty = r4.read_type_ref(0)?;
+            params.push(ParamDecl {
+                mode,
+                ty: pty,
+                name: pname,
+                span: Span::default(),
+            });
+        }
+        let ret_ty = r4.read_type_ref(0)?;
+        let e_count = r4.read_u32()? as usize;
+        let mut col_effects =
+            Vec::with_capacity(e_count.min(r4.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..e_count {
+            let region = r4.read_str()?;
+            let column = r4.read_str()?;
+            let access = r4.read_column_access()?;
+            col_effects.push(ColumnEffect {
+                region,
+                column,
+                access,
+            });
+        }
+        let fn_caps = r4.read_str_list()?;
+        let c_count = r4.read_u32()? as usize;
+        let mut contracts = Vec::with_capacity(c_count.min(r4.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..c_count {
+            let kind = r4.read_contract_kind()?;
+            let expr_text = r4.read_str()?;
+            let expr = parse_expr_into_arena(&expr_text, &mut stub_module.arena);
+            contracts.push(ContractClause {
+                kind,
+                expr,
+                extra_exprs: Vec::new(),
+                expr_text,
+                span: Span::default(),
+            });
+        }
+
+        let mut attrs = Vec::new();
+        if !fn_caps.is_empty() {
+            attrs.push(Attr {
+                name: "Capability".to_string(),
+                args: fn_caps
+                    .iter()
+                    .map(|c| AttrArg {
+                        key: None,
+                        value: format!("Capability.{c}"),
+                    })
+                    .collect(),
+                span: Span::default(),
+            });
+            if syntax_style == SyntaxStyle::Clean {
+                stub_module
+                    .arena
+                    .bck_fn_meta
+                    .entry(name.clone())
+                    .or_default()
+                    .using_caps = fn_caps;
+            }
+        }
+
+        let mut effects = effects_to_clauses(&col_effects);
+        if (flags & DMETA_FLAG_PROOF_VERIFIED) != 0 {
+            attrs.push(Attr {
+                name: DMETA_VERIFIED_EXTERN_ATTR.to_string(),
+                args: Vec::new(),
+                span: Span::default(),
+            });
+        }
+        let _ = &mut effects;
+        stub_module.functions.push(FnDecl {
+            attrs,
+            is_pub,
+            is_ghost,
+            ret_ty,
+            name,
+            type_params: Vec::new(),
+            generic_params: Vec::new(),
+            params,
+            where_preds: Vec::new(),
+            effects,
+            contracts,
+            body: FnBody::Todo,
+            span: Span::default(),
+        });
+    }
+    r4.expect_eof()?;
+
+    // Decode 0x05 SEC_PROOF_CHAIN
+    let mut r5 = Reader::new(sec5);
+    let own_obligations_merkle_root = r5.read_bytes32()?;
+    let obligation_count = r5.read_u32()?;
+    let link_count = r5.read_u32()? as usize;
+    let mut dep_links = Vec::with_capacity(link_count.min(r5.remaining()).min(MAX_PREALLOC_ELEMS));
+    for _ in 0..link_count {
+        let dep_pkg = r5.read_str()?;
+        let dep_ver = r5.read_str()?;
+        let dep_sha = r5.read_str()?;
+        let dep_root = r5.read_str()?;
+        let dep_caps = r5.read_str_list()?;
+        dep_links.push(DmetaDepLink {
+            package: dep_pkg,
+            version: dep_ver,
+            dmeta_sha256: dep_sha,
+            proof_merkle_root: dep_root,
+            capabilities: dep_caps,
+        });
+    }
+    r5.expect_eof()?;
+
+    Ok(DmetaArtifact {
+        package_name,
+        version,
+        namespace,
+        flags,
+        ast_sha256,
+        interface_sha256,
+        own_obligations_merkle_root,
+        proof_merkle_root,
+        obligation_count,
+        capabilities_used,
+        dep_links,
+        stub_module,
+    })
+}
+
+// ============================================================================
+// `.bcki` Outline & Inspection Renderers
+// ============================================================================
+
+fn extract_policy_value<'a>(module: &'a Module, key: &str) -> Option<&'a str> {
+    module
+        .policy
+        .iter()
+        .find(|a| a.key.as_deref() == Some(key))
+        .map(|a| a.value.as_str())
+}
+
+fn extract_forbid_caps(module: &Module) -> Vec<String> {
+    let Some(raw) = extract_policy_value(module, "ForbidCapabilities") else {
+        return Vec::new();
+    };
+    let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    let mut set = BTreeSet::new();
+    for item in trimmed.split(',') {
+        let clean = strip_cap_prefix(item);
+        if !clean.is_empty() {
+            set.insert(clean.to_string());
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn collect_artifact_export_names(artifact: &DmetaArtifact) -> Vec<String> {
+    if !artifact.stub_module.exports.is_empty() {
+        return artifact
+            .stub_module
+            .exports
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+    }
+    let mut names = BTreeSet::new();
+    for u in &artifact.stub_module.units {
+        names.insert(u.name.clone());
+    }
+    for ta in &artifact.stub_module.type_aliases {
+        names.insert(ta.name.clone());
+    }
+    for c in &artifact.stub_module.consts {
+        names.insert(c.name.clone());
+    }
+    for e in &artifact.stub_module.enums {
+        names.insert(e.name.clone());
+    }
+    for s in &artifact.stub_module.structs {
+        names.insert(s.name.clone());
+    }
+    for i in &artifact.stub_module.interfaces {
+        names.insert(i.name.clone());
+    }
+    for r in &artifact.stub_module.regions {
+        names.insert(r.name.clone());
+    }
+    for f in &artifact.stub_module.functions {
+        names.insert(f.name.clone());
+    }
+    names.into_iter().collect()
+}
+
+fn format_fn_effect_entries(f: &FnDecl) -> Vec<String> {
+    let mut out = Vec::new();
+    for eff in &f.effects {
+        let kw = match eff.kind {
+            EffectKind::Reads => "reads",
+            EffectKind::Writes => "writes",
+            EffectKind::MutatesLayout => "mutates_layout",
+        };
+        for target in &eff.targets {
+            out.push(format!("{kw}({target})"));
+        }
+    }
+    out
+}
+
+fn collect_stub_fn_caps(f: &FnDecl) -> Vec<String> {
+    let mut caps = BTreeSet::new();
+    collect_attr_caps(&f.attrs, &mut caps);
+    caps.into_iter().collect()
+}
+
