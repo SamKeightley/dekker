@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Phase 4 PR E (P4.5) Stage 1 AST-Based `fmt`, `view`, & DIR-Backed `doc` Parity Suite."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_bytes(cmd, *args, timeout=120):
+    res = subprocess.run(
+        [str(cmd), *map(str, args)],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=timeout,
+    )
+    if os.name == "nt":
+        # Windows C11 CRT opens stdout in text mode and translates '\n' -> '\r\n'
+        res = subprocess.CompletedProcess(
+            res.args,
+            res.returncode,
+            res.stdout.replace(b"\r\n", b"\n"),
+            res.stderr,
+        )
+    return res
+
+
+def run_text(cmd, *args, timeout=120):
+    return subprocess.run(
+        [str(cmd), *map(str, args)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def find_dekker0():
+    exe = ".exe" if os.name == "nt" else ""
+    for profile in ("release", "debug"):
+        cand = ROOT / "compiler" / "target" / profile / f"dekker0{exe}"
+        if cand.exists():
+            return cand
+    raise RuntimeError("dekker0 binary not found; pass as second argument")
+
+
+def assert_bytes_equal(label, got: bytes, expected: bytes):
+    if got == expected:
+        return
+    g_lines = got.decode("utf-8", errors="replace").splitlines(keepends=True)
+    e_lines = expected.decode("utf-8", errors="replace").splitlines(keepends=True)
+    for idx, (gl, el) in enumerate(zip(g_lines, e_lines), 1):
+        if gl != el:
+            raise AssertionError(
+                f"{label}: byte mismatch at line {idx}\n"
+                f"  dekker1: {gl!r}\n"
+                f"  dekker0: {el!r}\n"
+                f"  (len got={len(got)} vs expected={len(expected)})"
+            )
+    raise AssertionError(
+        f"{label}: length mismatch got={len(got)} bytes vs expected={len(expected)} bytes"
+    )
+
+
+def normalize_win_sep_in_paths(data: bytes) -> bytes:
+    """Normalize Windows backslash joins emitted by Rust Path::join on multi-module manifests."""
+    text = data.decode("utf-8")
+    text = text.replace("\\\\src/", "/src/")
+    text = text.replace("\\src/", "/src/")
+    return text.encode("utf-8")
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(
+            "usage: test_p4e_fmt_doc_parity.py <path/to/dekker1> [<path/to/dekker0>]",
+            file=sys.stderr,
+        )
+        return 2
+    d1 = Path(sys.argv[1]).resolve()
+    d0 = Path(sys.argv[2]).resolve() if len(sys.argv) >= 3 else find_dekker0()
+    assert d1.exists(), f"dekker1 not found: {d1}"
+    assert d0.exists(), f"dekker0 not found: {d0}"
+
+    # ------------------------------------------------------------------
+    # 1. All in-tree .dk files: fmt --check + byte-for-byte fmt --stdout
+    # ------------------------------------------------------------------
+    in_tree_dk = sorted(
+        list((ROOT / "dekker1" / "src").glob("*.dk"))
+        + list((ROOT / "compiler" / "examples").rglob("*.dk"))
+        + list((ROOT / "std").rglob("*.dk"))
+        + list((ROOT / "showcase").rglob("*.dk"))
+    )
+    assert len(in_tree_dk) >= 60, f"expected >= 60 in-tree .dk files, found {len(in_tree_dk)}"
+
+    for manifest in [
+        ROOT / "dekker1" / "dekker.toml",
+        ROOT / "std" / "core" / "dekker.toml",
+        ROOT / "showcase" / "multicore_ecs" / "dekker.toml",
+        ROOT / "compiler" / "examples" / "pkg_demo" / "dekker.toml",
+    ]:
+        r = run_text(d1, "fmt", "--check", manifest)
+        assert r.returncode == 0, f"dekker1 fmt --check {manifest} failed:\n{r.stdout}\n{r.stderr}"
+
+    # Also test <pkg_dir> directory argument resolution for dekker.toml
+    r_dir = run_text(d1, "fmt", "--check", ROOT / "std" / "core")
+    assert r_dir.returncode == 0, f"dekker1 fmt --check <pkg_dir> failed:\n{r_dir.stdout}\n{r_dir.stderr}"
+
+    for dk_file in in_tree_dk:
+        rel = dk_file.relative_to(ROOT).as_posix()
+        r1 = run_bytes(d1, "fmt", "--stdout", rel)
+        r0 = run_bytes(d0, "fmt", "--stdout", rel)
+        assert r1.returncode == 0, f"dekker1 fmt --stdout {rel} failed: {r1.stderr!r}"
+        assert r0.returncode == 0, f"dekker0 fmt --stdout {rel} failed: {r0.stderr!r}"
+        assert_bytes_equal(f"fmt --stdout {rel}", r1.stdout, r0.stdout)
+
+    # Nested interpolated string regression (`p15_interp_string.dk`)
+    interp_fx = "tests/conformance/run_output/p15_interp_string.dk"
+    ri1 = run_bytes(d1, "fmt", "--stdout", interp_fx)
+    ri0 = run_bytes(d0, "fmt", "--stdout", interp_fx)
+    assert ri1.returncode == 0 and ri0.returncode == 0
+    assert_bytes_equal(f"fmt --stdout {interp_fx}", ri1.stdout, ri0.stdout)
+    print(f"[PASS] 1. All {len(in_tree_dk)} in-tree .dk files + nested InterpStr match dekker0 fmt byte-for-byte")
+
+    with tempfile.TemporaryDirectory(prefix="dekker_p4e_") as td:
+        tmp = Path(td)
+
+        # ------------------------------------------------------------------
+        # 2. Messy fmt.rs scenarios, 100-col wrapping, idempotency, negative
+        # ------------------------------------------------------------------
+        messy_cases = {
+            "messy_basic.dk": (
+                "\ufeff//!Module level doc\r\n"
+                "//!Second line\r\n\r\n"
+                "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true)]\r\n"
+                "namespace Demo.Fmt;\r\n"
+                "using Demo.Core;\r\n"
+                "using Std.Math;\r\n"
+                "using Ext.Audio as Aud;\r\n"
+                "using Std.Dsp;\r\n"
+                "using Std.Math;\r\n\r\n"
+                "///Drone region doc\r\n"
+                "[Static, Tmr]\r\n"
+                "region Drones[4096]\r\n"
+                "{\r\n"
+                "\tf32<m> Altitude;\r\n"
+                "}\r\n\r\n"
+                "///Steps drones forward.\r\n"
+                "void Step(Drones d, f32<s> dt)\r\n"
+                "{\r\n"
+                "\tu32 a = 1;\r\n\r\n\r\n"
+                "\tu32 b = 2;\r\n"
+                "\tforeach (var e in d)\r\n"
+                "\t{\r\n"
+                "\t\tif ((e.Altitude > 0.0f<m>) && (dt > 0.0f<s>))\r\n"
+                "\t\t{\r\n"
+                "\t\t\te.Altitude += 1.0f<m>;\r\n"
+                "\t\t}\r\n"
+                "\t}\r\n"
+                "}\r\n"
+            ),
+            "messy_wrap_and_features.dk": (
+                "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true)]\n"
+                "namespace Demo.Wrap;\n\n"
+                "unit m;\n"
+                "unit s;\n"
+                "unit mps = m/s;\n\n"
+                "pub type PosU32 = u32 where self > 0;\n"
+                "pub const u32 CAP = 1024;\n\n"
+                "pub enum Mode : i16 { Idle = -1, Active = 0, Boost = 7 }\n\n"
+                "pub wire struct Header { u32 Magic; u32 Len; }\n\n"
+                "phase Life { Init -> Running -> Shutdown; }\n\n"
+                "pub columns Kin { f32 X; derived f32 DoubleX = (X + 1.0f) * 2.0f; ghost u32 Trace; }\n\n"
+                "[Static]\n"
+                "pub variant region Entities[2048] in Life.Running {\n"
+                "    include Kin;\n"
+                "    lattice(Max) u32 Score;\n"
+                "    case Ship { u32 Hull; }\n"
+                "}\n\n"
+                "pub interface Stepper {\n"
+                "    u32 Tick(Entities entities, u32 veryLongFirstParameterName, u32 veryLongSecondParameterName, u32 thirdParam) reads(entities.X) requires(thirdParam > 0);\n"
+                "}\n\n"
+                "u32 LongCallAndChain(u32 alphaValue, u32 betaValue, u32 gammaValue, u32 deltaValue, u32 epsilonValue)\n"
+                "    requires(alphaValue < 100)\n"
+                "    ensures(result >= 0)\n"
+                "{\n"
+                "    if (alphaValue > 0 && betaValue > 0 && gammaValue > 0 && deltaValue > 0 && epsilonValue > 0 && alphaValue < 99) {\n"
+                "        var h = Header { Magic = alphaValue + betaValue + gammaValue + deltaValue + epsilonValue, Len = deltaValue, .. };\n"
+                "        var x = switch (alphaValue) { case 1: 10; default: 20; };\n"
+                "        return x + h.Len;\n"
+                "    }\n"
+                "    while (alphaValue > 0)\n"
+                "        invariant(alphaValue >= 0)\n"
+                "        decreases(alphaValue)\n"
+                "    {\n"
+                "        alphaValue -= 1;\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n\n"
+                "claim \"WRAP-01: deterministic\" {\n"
+                "    verify policy(Demo.Wrap, Deterministic);\n"
+                "}\n"
+            ),
+            "messy_query_migrate.dk": (
+                "namespace Demo.QueryMig;\n\n"
+                "[Static]\n"
+                "region V1[64] { u32 A; u32 Old; }\n\n"
+                "[Static]\n"
+                "region V2[64] { u32 A; u32 Fresh; u32 Bonus; }\n\n"
+                "migrate region V1 -> V2\n"
+                "    requires(true)\n"
+                "{\n"
+                "    keep A;\n"
+                "    rename Old -> Fresh;\n"
+                "    add Bonus = A + 1;\n"
+                "}\n\n"
+                "u32? TopA(in V1 r) {\n"
+                "    return query(r) |> where(x => x.A > 10) |> max(x => x.A) ?? 0;\n"
+                "}\n"
+            ),
+        }
+
+        for name, src in messy_cases.items():
+            f = tmp / name
+            f.write_bytes(src.encode("utf-8"))
+            r1 = run_bytes(d1, "fmt", "--stdout", f)
+            r0 = run_bytes(d0, "fmt", "--stdout", f)
+            assert r1.returncode == 0, f"dekker1 fmt {name} failed: {r1.stderr!r}\n{r1.stdout!r}"
+            assert r0.returncode == 0, f"dekker0 fmt {name} failed: {r0.stderr!r}"
+            assert_bytes_equal(f"messy fmt {name}", r1.stdout, r0.stdout)
+
+            # In-place write + idempotency + --check
+            r_chk_before = run_text(d1, "fmt", "--check", f)
+            assert r_chk_before.returncode != 0, f"{name} should fail --check before fmt"
+            r_wr = run_text(d1, "fmt", f)
+            assert r_wr.returncode == 0, f"dekker1 fmt in-place {name} failed: {r_wr.stdout}"
+            assert b"\r" not in f.read_bytes(), f"{name}: in-place fmt must write strict LF"
+            r_chk_after = run_text(d1, "fmt", "--check", f)
+            assert r_chk_after.returncode == 0, f"{name} should pass --check after fmt"
+            r_idem = run_bytes(d1, "fmt", "--stdout", f)
+            assert_bytes_equal(f"idempotency {name}", r_idem.stdout, r0.stdout)
+
+        # Negative fmt tests (syntax error + invalid flags)
+        bad_dk = tmp / "bad_syntax.dk"
+        bad_dk.write_text("namespace Bad;\nvoid F( { return; }\n", encoding="utf-8")
+        r_bad = run_text(d1, "fmt", "--stdout", bad_dk)
+        assert r_bad.returncode != 0, "fmt must fail closed on syntax error"
+        assert run_text(d1, "fmt", "--check", "--convert=clean", tmp / "messy_basic.dk").returncode == 2
+        assert run_text(d1, "fmt", "--unknown-flag", tmp / "messy_basic.dk").returncode == 2
+        print("[PASS] 2. Messy fmt.rs cases, 100-col wrapping, idempotency, and negative guards exact")
+
+        # ------------------------------------------------------------------
+        # 3. Clean .bck fmt, --heal, --convert=classic|clean, and view
+        # ------------------------------------------------------------------
+        messy_bck = (
+            "module Demo.Clean\r\n\r\n"
+            "fn Add(a : u32, b : u32) -> u32 {\r\n"
+            "    let x = a + b;\r\n"
+            "    if x > 0 && a > 0 {\r\n"
+            "        return x;\r\n"
+            "    }\r\n"
+            "    return 0;\r\n"
+            "}\r\n"
+        )
+        bck_f = tmp / "messy.bck"
+        bck_f.write_bytes(messy_bck.encode("utf-8"))
+
+        # Without --heal: unhealed `;` / `let x =` / `&&` must fail closed
+        assert run_text(d1, "fmt", "--stdout", bck_f).returncode != 0
+
+        # With --heal: byte-for-byte parity with dekker0 fmt --heal --stdout
+        rh1 = run_bytes(d1, "fmt", "--heal", "--stdout", bck_f)
+        rh0 = run_bytes(d0, "fmt", "--heal", "--stdout", bck_f)
+        assert rh1.returncode == 0 and rh0.returncode == 0, f"heal failed: d1={rh1.returncode} d0={rh0.returncode}\n{rh1.stdout!r}\n{rh1.stderr!r}"
+        assert_bytes_equal("fmt --heal messy.bck", rh1.stdout, rh0.stdout)
+
+        # Bare `x = y` must NOT be healed into `:=` (must fail closed)
+        bare_assign = tmp / "bare_assign.bck"
+        bare_assign.write_text("module Bad\nfn F() -> u32 {\n    x = 1\n    return 0\n}\n", encoding="utf-8")
+        assert run_text(d1, "fmt", "--heal", "--stdout", bare_assign).returncode != 0
+
+        # Clean <-> Classic --convert and view parity
+        clean_ok = tmp / "clean_ok.bck"
+        clean_ok.write_bytes(rh0.stdout)
+        c2k1 = run_bytes(d1, "fmt", "--convert=classic", clean_ok)
+        c2k0 = run_bytes(d0, "fmt", "--convert=classic", clean_ok)
+        assert c2k1.returncode == 0 and c2k0.returncode == 0
+        assert_bytes_equal("fmt --convert=classic clean_ok.bck", c2k1.stdout, c2k0.stdout)
+
+        v_c1 = run_bytes(d1, "view", "--c-style", clean_ok)
+        v_c0 = run_bytes(d0, "view", "--c-style", clean_ok)
+        assert v_c1.returncode == 0 and v_c0.returncode == 0
+        assert_bytes_equal("view --c-style clean_ok.bck", v_c1.stdout, v_c0.stdout)
+
+        classic_f = tmp / "classic_src.dk"
+        classic_f.write_bytes(c2k0.stdout)
+        k2c1 = run_bytes(d1, "fmt", "--convert=clean", classic_f)
+        k2c0 = run_bytes(d0, "fmt", "--convert=clean", classic_f)
+        assert k2c1.returncode == 0 and k2c0.returncode == 0
+        assert_bytes_equal("fmt --convert=clean classic_src.dk", k2c1.stdout, k2c0.stdout)
+
+        v_b1 = run_bytes(d1, "view", "--style=clean", classic_f)
+        v_b0 = run_bytes(d0, "view", "--style=clean", classic_f)
+        assert v_b1.returncode == 0 and v_b0.returncode == 0
+        assert_bytes_equal("view --style=clean classic_src.dk", v_b1.stdout, v_b0.stdout)
+
+        # In-place --convert=clean --write
+        wr_copy = tmp / "convert_inplace.dk"
+        wr_copy.write_bytes(c2k0.stdout)
+        assert run_text(d1, "fmt", "--convert=clean", "--write", wr_copy).returncode == 0
+        assert_bytes_equal("fmt --convert=clean --write", wr_copy.read_bytes(), k2c0.stdout)
+        assert run_text(d1, "view", classic_f).returncode == 2
+        print("[PASS] 3. Clean .bck fmt, --heal, --convert=classic|clean [--write], and view match dekker0 byte-for-byte")
+
+        # ------------------------------------------------------------------
+        # 4. Single-file `doc` byte-for-byte parity (MD, index.html, search-index.json)
+        # ------------------------------------------------------------------
+        doc_examples = [
+            "compiler/examples/ledger.dk",
+            "compiler/examples/pipeline_sim.dk",
+            "compiler/examples/telemetry.dk",
+            "compiler/examples/ast_arena.dk",
+            "compiler/examples/compiler_core.dk",
+            "std/core/src/math_int.dk",
+            "showcase/multicore_ecs/src/world.dk",
+        ]
+
