@@ -1007,6 +1007,172 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
     return 0;
 }
 
+i32 BuildPackage(str manifestPath, str outPath) {
+    return AppProcessPackage(manifestPath, outPath, 1, 0);
+}
+
+[Capability(Fs)]
+i32 AppRunOutline(str filePath) {
+    using var srcBuf = Arena.Scratch(1.MB);
+    if (!ReadSourceFile(filePath, srcBuf)) {
+        PrintStr("[ERROR] Failed to read input file for outline");
+        return 1;
+    }
+    using var text = Text.Init(524_288);
+    using var outBuf = Arena.Scratch(256.KB);
+
+    if (AppPathEndsWithDmeta(filePath)) {
+        if (!DmtaEmitBckiFromDmeta(srcBuf, text, outBuf)) {
+            PrintStr("[ERROR] Failed to decode `.dmeta` binary artifact (fail-closed)");
+            return 1;
+        }
+        PrintStr(outBuf.AsStr());
+        return 0;
+    }
+
+    bool isBck = PathEndsWithBck(filePath);
+    using var tokens = Tokens.Init();
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var diags = Diagnostics.Init();
+
+    var lexStats = LexStats {
+        TokenCount = 0,
+        KeywordCount = 0,
+        IdentCount = 0,
+        LiteralCount = 0,
+        ForeignIdiomCount = 0,
+        UnknownCount = 0,
+        LineCount = 1,
+    };
+    var ast = ParseSummary {
+        Namespace = 0,
+        SyntaxKind = 0,
+        ProfileName = 0,
+        PolicyDeterministic = 0,
+        PolicyNoDynGrowth = 0,
+        PolicyConstantTime = 0,
+        PolicyCount = 0,
+        UsingCount = 0,
+        UnitCount = 0,
+        EnumCount = 0,
+        StructCount = 0,
+        ColumnsCount = 0,
+        InterfaceCount = 0,
+        RegionCount = 0,
+        VariantRegionCount = 0,
+        ImplementCount = 0,
+        FnCount = 0,
+        PipelineCount = 0,
+        ClaimCount = 0,
+        DeclCount = 0,
+        StmtCount = 0,
+        ExprCount = 0,
+        ErrorCount = 0,
+        ForeignIdiomErrors = 0,
+    };
+    if (isBck) {
+        lexStats = LexBckArena(srcBuf, text, tokens, diags);
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+            ast = ParseBckTokensFull(
+                tokens,
+                lexStats.TokenCount,
+                text,
+                params,
+                members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                diags,
+            );
+        }
+    } else {
+        lexStats = LexArena(srcBuf, text, tokens, diags);
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+            ast = ParseTokensFull(
+                tokens,
+                lexStats.TokenCount,
+                text,
+                params,
+                members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                diags,
+            );
+        }
+    }
+
+    if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+        EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), 0);
+        return 1;
+    }
+
+    using var fnEffects = DeffFnEffects.Init();
+    using var fnHashes = DeffFnHashes.Init();
+    using var reachable = DeffReachable.Init();
+    using var waves = DeffWaves.Init();
+    using var holes = BchkHoles.Init();
+    AnalyzeModuleDirFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        ast.SyntaxKind,
+        ast.ProfileName,
+        ast.PolicyNoDynGrowth,
+        ast.PolicyDeterministic,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        holes,
+        text,
+        diags,
+    );
+
+    DmtaEmitBckiFromAst(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        text,
+        ast.Namespace,
+        ast.SyntaxKind,
+        outBuf,
+    );
+
+    PrintStr(outBuf.AsStr());
+    return 0;
+}
+
 void RunSelfTest() {
     PrintStr("=== dekker1 v0.4.0 Stage 1 Native Compiler (Lex -> Parse -> DIR -> C23 Self-Test) ===");
     using var text = Text.Init(65_536);
@@ -1157,12 +1323,14 @@ void PrintCliUsage() {
     PrintStr("=== dekker1 v0.4.0 ===");
     PrintStr("usage:");
     PrintStr("  dekker1");
-    PrintStr("  dekker1 check <file.dk|file.bck> [--json|--agent-diag]");
+    PrintStr("  dekker1 check <file.dk|file.bck|dekker.toml> [--json|--agent-diag|--hole-json]");
+    PrintStr("  dekker1 outline <file.bck|file.dk|file.dmeta>");
     PrintStr("  dekker1 --explain <code>");
     PrintStr("  dekker1 explain <code>");
     PrintStr("  dekker1 context <file.dk>");
     PrintStr("  dekker1 prove <file.dk> [out.proofs.json]");
     PrintStr("  dekker1 build <file.dk> <out.c>");
+    PrintStr("  dekker1 build --emit=dmeta <file.dk|file.bck|dekker.toml> [-o] <out.dmeta>");
     PrintStr("  dekker1 build-pkg <dekker.toml> <out.c>");
     PrintStr("  dekker1 build-pe <file.dk> <out.exe>");
     PrintStr("  dekker1 build-elf <file.dk> <out>");
@@ -1171,61 +1339,15 @@ void PrintCliUsage() {
     PrintStr("  dekker1 doc <file.dk> -o <out_dir_or_file>");
 }
 
-bool PathEndsWithBck(str path) {
-    u32 len = StrLen(path);
-    if (len < 4) {
-        return false;
-    }
-    u8 b0 = StrByteAt(path, SubU32(len, 4));
-    u8 b1 = StrByteAt(path, SubU32(len, 3));
-    u8 b2 = StrByteAt(path, SubU32(len, 2));
-    u8 b3 = StrByteAt(path, SubU32(len, 1));
-    if (b0 != 46) {
-        return false;
-    }
-    if (b1 != 98 && b1 != 66) {
-        return false;
-    }
-    if (b2 != 99 && b2 != 67) {
-        return false;
-    }
-    if (b3 != 107 && b3 != 75) {
-        return false;
-    }
-    return true;
-}
-
-void EmitRenderedDiags(in Diagnostics diags, in Text text, str filePath, str src, u32 diagFormat) {
-    using var diagBuf = Arena.Scratch(512.KB);
-    if (diagFormat == 1) {
-        RenderDiagsJson(diags, text, filePath, diagBuf);
-        PrintStr(diagBuf.AsStr());
-        return;
-    }
-    if (diagFormat == 2) {
-        RenderDiagsAgentJsonl(diags, text, filePath, diagBuf);
-        if (diagBuf.UsedBytes > 0) {
-            PrintStr(diagBuf.AsStr());
-        }
-        return;
-    }
-    if (diags.LiveCount > 0) {
-        RenderDiagsHuman(diags, text, filePath, src, diagBuf);
-        PrintStr(diagBuf.AsStr());
-    }
-}
-
-bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
-    if (unknownCount > 0 || parseErrors > 0) {
-        PrintStr("[ERROR] Lex/parse failed");
-        PrintU64("Unknown tokens", unknownCount);
-        PrintU64("Parse errors", parseErrors);
-        return true;
-    }
-    return false;
-}
-
 i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
+    if (AppPathEndsWithToml(filePath)) {
+        if (StrEq(cmd, "check")) {
+            return AppProcessPackage(filePath, "", 0, diagFormat);
+        }
+        if (StrEq(cmd, "build-dmeta")) {
+            return AppProcessPackage(filePath, outPath, 2, diagFormat);
+        }
+    }
     using var srcBuf = Arena.Scratch(1.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
@@ -1241,6 +1363,9 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
     using var decls = Decls.Init();
     using var stmts = Stmts.Init();
     using var exprs = Exprs.Init();
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
     using var diags = Diagnostics.Init();
     var lexStats = LexStats {
         TokenCount = 0,
@@ -1278,9 +1403,9 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         ForeignIdiomErrors = 0,
     };
     if (isBck) {
-        lexStats = LexBckSource(srcBuf.AsStr(), text, tokens, diags);
+        lexStats = LexBckArena(srcBuf, text, tokens, diags);
         if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
-            ast = ParseBckTokens(
+            ast = ParseBckTokensFull(
                 tokens,
                 lexStats.TokenCount,
                 text,
@@ -1291,13 +1416,16 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
                 decls,
                 stmts,
                 exprs,
+                attrs,
+                typeNodes,
+                contracts,
                 diags,
             );
         }
     } else {
-        lexStats = LexSourceWithDiagnostics(srcBuf.AsStr(), text, tokens, diags);
+        lexStats = LexArena(srcBuf, text, tokens, diags);
         if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
-            ast = ParseTokensWithDiagnostics(
+            ast = ParseTokensFull(
                 tokens,
                 lexStats.TokenCount,
                 text,
@@ -1308,6 +1436,9 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
                 decls,
                 stmts,
                 exprs,
+                attrs,
+                typeNodes,
+                contracts,
                 diags,
             );
         }
@@ -1325,13 +1456,110 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         }
         return 1;
     }
+
+    using var fnEffects = DeffFnEffects.Init();
+    using var fnHashes = DeffFnHashes.Init();
+    using var reachable = DeffReachable.Init();
+    using var waves = DeffWaves.Init();
+    using var holes = BchkHoles.Init();
+
+    var dir = AnalyzeModuleDirFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        ast.SyntaxKind,
+        ast.ProfileName,
+        ast.PolicyNoDynGrowth,
+        ast.PolicyDeterministic,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        holes,
+        text,
+        diags,
+    );
+
+    if (StrEq(cmd, "build-dmeta")) {
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+            if (diagFormat == 0) {
+                PrintStr("[ERROR] Cannot emit DKMETA01: source has semantic/DIR errors");
+            }
+            return 1;
+        }
+        str nsName = text.Get(ast.Namespace);
+        if (StrLen(nsName) == 0) {
+            nsName = "module";
+        }
+        u32 dFlags = AppComputeDmetaFlags(
+            ast.PolicyDeterministic,
+            ast.PolicyConstantTime,
+            ast.PolicyNoDynGrowth,
+            text,
+            ast.ProfileName,
+        );
+
+        using var dmetaBin = Arena.Scratch(1.MB);
+        if (!DmtaEncodeBinary(
+            decls,
+            params,
+            members,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            text,
+            nsName,
+            "0.4.0",
+            ast.Namespace,
+            dFlags,
+            dmetaBin,
+        )) {
+            PrintStr("[ERROR] Failed to encode DKMETA01 binary artifact");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, dmetaBin)) {
+            PrintStr("[ERROR] Failed to write DKMETA01 output file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native DKMETA01 Build ===");
+        PrintStr(filePath);
+        PrintStr(outPath);
+        PrintU64("Emitted DKMETA01 bytes", dmetaBin.UsedBytes);
+        PrintStr("[PASS] dekker1 emitted DKMETA01 metadata artifact!");
+        return 0;
+    }
+
     if (isBck) {
         if (StrEq(cmd, "check")) {
-            if (diagFormat == 1 || diagFormat == 2) {
-                EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+            if (diagFormat == 3) {
+                using var holeBuf = Arena.Scratch(128.KB);
+                BchkFormatHolesJson(holes, text, filePath, holeBuf);
+                PrintStr(holeBuf.AsStr());
+                if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+                    return 1;
+                }
                 return 0;
             }
-            PrintStr("=== dekker1 v0.4.0 Native Check (.bck Lex + Parse) ===");
+            if (diagFormat == 1 || diagFormat == 2) {
+                EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+                if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+                    return 1;
+                }
+                return 0;
+            }
+            if (diags.LiveCount > 0) {
+                EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), 0);
+            }
+            PrintStr("=== dekker1 v0.4.0 Native Check (.bck Lex + Parse + Semantic DIR) ===");
             PrintStr(filePath);
             PrintStr(text.Get(ast.Namespace));
             PrintU64("Lines scanned", lexStats.LineCount);
@@ -1340,23 +1568,17 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
             PrintU64("AST Stmts", ast.StmtCount);
             PrintU64("AST Exprs", ast.ExprCount);
             PrintU64("Parse errors", ast.ErrorCount);
-            PrintStr("[PASS] dekker1 parsed .bck source with zero malloc!");
+            PrintU64("DIR errors", dir.ErrorCount);
+            if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+                PrintStr("[ERROR] .bck semantic verification failed");
+                return 1;
+            }
+            PrintStr("[PASS] dekker1 verified .bck source with zero malloc!");
             return 0;
         }
-        PrintStr("[ERROR] Stage 1 .bck DIR/C23 lowering is not yet implemented");
+        PrintStr("[ERROR] Stage 1 .bck C23 lowering is not yet implemented");
         return 1;
     }
-    var dir = AnalyzeModuleDirWithDiagnostics(
-        decls,
-        params,
-        members,
-        args,
-        arms,
-        stmts,
-        exprs,
-        text,
-        diags,
-    );
 
     if (StrEq(cmd, "context")) {
         if (dir.ErrorCount > 0) {
@@ -1489,6 +1711,15 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         PrintStr(outPath);
         PrintU64("Emitted C23 bytes", c23Buf.UsedBytes);
         PrintStr("[PASS] dekker1 compiled .dk -> C23 natively with zero malloc!");
+        return 0;
+    }
+    if (diagFormat == 3) {
+        using var holeBufDk = Arena.Scratch(64.KB);
+        BchkFormatHolesJson(holes, text, filePath, holeBufDk);
+        PrintStr(holeBufDk.AsStr());
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            return 1;
+        }
         return 0;
     }
     if (diagFormat == 1 || diagFormat == 2) {
