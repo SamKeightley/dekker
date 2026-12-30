@@ -12551,6 +12551,386 @@ SsolBvVec SsolBvOpUdivUrem(
                 return a;
             }
             return SsolBvAllocRepeatLit(bits, w, 4_294_967_294);
+        }
+        if (cb.Hi == 0 && (cb.Lo & (cb.Lo -% 1)) == 0) {
+            // Exact power-of-2 divisor fast-path
+            u32 k = 0;
+            u64 v = cb.Lo;
+            while (v > 1 && k < 64) {
+                v = v >> 1;
+                k = AddU32(k, 1);
+            }
+            if (!wantRem) {
+                return SsolBvOpShiftConst(bits, a, k, 1);
+            }
+            if (k == 0) {
+                return SsolBvAllocRepeatLit(bits, w, 4_294_967_295);
+            }
+            u64 one = 1;
+            u64 mask = (one << (k.ClampTo<u64>() & 63)) -% 1;
+            SsolBvVec mVec = SsolBvAllocConst128(bits, w, 0, mask);
+            return SsolBvOpBitwise(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                mVec,
+                0,
+            );
+        }
+    }
+
+    if (w > 64) {
+        return SsolBvInvalid();
+    }
+    SsolBvVec rem = SsolBvAllocRepeatLit(bits, w, 4_294_967_295);
+    SsolBvVec bExt = SsolBvOpZeroExt(bits, b, 1);
+    if (rem.Valid == 0 || bExt.Valid == 0 || w > SubU32(131_072, bits.LiveCount)) {
+        return SsolBvInvalid();
+    }
+    u32 qStart = bits.LiveCount;
+    u32 qi = 0;
+    while (qi < w) {
+        var qid = bits.Spawn();
+        if (bits.TryGet(qid, out var qe)) {
+            qe.Lit = 4_294_967_295;
+        }
+        qi = AddU32(qi, 1);
+    }
+    SsolBvVec quot = SsolBvVec { Valid = 1, Start = qStart, Width = w };
+
+    u32 step = w;
+    while (step > 0) {
+        step = SubU32(step, 1);
+        if (AddU32(w, 1) > SubU32(131_072, bits.LiveCount)) {
+            return SsolBvInvalid();
+        }
+        u32 tStart = bits.LiveCount;
+        var t0 = bits.Spawn();
+        if (bits.TryGet(t0, out var te0)) {
+            te0.Lit = SsolBvBitAt(bits, a, step);
+        }
+        u32 ri = 0;
+        while (ri < w) {
+            var tr = bits.Spawn();
+            if (bits.TryGet(tr, out var tre)) {
+                tre.Lit = SsolBvBitAt(bits, rem, ri);
+            }
+            ri = AddU32(ri, 1);
+        }
+        SsolBvVec trial = SsolBvVec { Valid = 1, Start = tStart, Width = AddU32(w, 1) };
+        u32 ge = SsolBvOpUge(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            trial,
+            bExt,
+        );
+
+        if (ge == 4_294_967_293) {
+            return SsolBvInvalid();
+        }
+        if (bits.TryGetAt(AddU32(qStart, step), out var qBit)) {
+            qBit.Lit = ge;
+        }
+        SsolBvVec diff = SsolBvOpAddSub(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            trial,
+            bExt,
+            true,
+        );
+
+        if (diff.Valid == 0) {
+            return SsolBvInvalid();
+        }
+        SsolBvVec diffLo = SsolBvOpExtract(diff, SubU32(w, 1), 0);
+        SsolBvVec trialLo = SsolBvOpExtract(trial, SubU32(w, 1), 0);
+        rem = SsolBvOpIte(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            ge,
+            diffLo,
+            trialLo,
+        );
+
+        if (rem.Valid == 0) {
+            return SsolBvInvalid();
+        }
+    }
+
+    SsolBvVec zero = SsolBvAllocRepeatLit(bits, w, 4_294_967_295);
+    u32 bZero = SsolBvOpEq(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, b, zero);
+    if (wantRem) {
+        return SsolBvOpIte(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            bZero,
+            a,
+            rem,
+        );
+    }
+
+    SsolBvVec allOnes = SsolBvAllocRepeatLit(bits, w, 4_294_967_294);
+    return SsolBvOpIte(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        bZero,
+        allOnes,
+        quot,
+    );
+}
+
+// opK: 0=bvsdiv, 1=bvsrem, 2=bvsmod
+SsolBvVec SsolBvOpSdivSrem(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolBvBits bits,
+    SsolBvVec a,
+    SsolBvVec b,
+    u32 opK,
+) {
+    if (a.Valid == 0 || b.Valid == 0 || a.Width != b.Width || a.Width > 64) {
+        return SsolBvInvalid();
+    }
+    u32 w = a.Width;
+    u32 sa = SsolBvBitAt(bits, a, SubU32(w, 1));
+    u32 sb = SsolBvBitAt(bits, b, SubU32(w, 1));
+    SsolBvVec negA = SsolBvOpNeg(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, a);
+    SsolBvVec negB = SsolBvOpNeg(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, b);
+    SsolBvVec absA = SsolBvOpIte(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        sa,
+        negA,
+        a,
+    );
+
+    SsolBvVec absB = SsolBvOpIte(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        sb,
+        negB,
+        b,
+    );
+
+    if (opK == 0) {
+        SsolBvVec q = SsolBvOpUdivUrem(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            absA,
+            absB,
+            false,
+        );
+
+        SsolBvVec negQ = SsolBvOpNeg(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            q,
+        );
+
+        u32 diffSign = SsolTseitinXor(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            sa,
+            sb,
+        );
+
+        SsolBvVec signedQ = SsolBvOpIte(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            diffSign,
+            negQ,
+            q,
+        );
+
+        SsolBvVec zero = SsolBvAllocRepeatLit(bits, w, 4_294_967_295);
+        u32 bZero = SsolBvOpEq(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            b,
+            zero,
+        );
+
+        SsolBvVec oneVec = SsolBvAllocConst128(bits, w, 0, 1);
+        SsolBvVec allOnes = SsolBvAllocRepeatLit(bits, w, 4_294_967_294);
+        SsolBvVec divZeroRes = SsolBvOpIte(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            sa,
+            oneVec,
+            allOnes,
+        );
+
+        return SsolBvOpIte(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            bZero,
+            divZeroRes,
+            signedQ,
+        );
+    }
+
+    SsolBvVec r = SsolBvOpUdivUrem(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        absA,
+        absB,
+        true,
+    );
+
+    SsolBvVec negR = SsolBvOpNeg(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, r);
+    if (opK == 1) {
+        return SsolBvOpIte(
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
