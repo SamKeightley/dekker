@@ -3655,6 +3655,386 @@ void SchkCheckValueRefinements(
             text,
             valMent,
             valBuf,
+            0,
+        );
+    }
+
+    TextId selfSym = text.Intern("self");
+    if (lowered) {
+        using var subst = SchkSubst.Init();
+        u32 boolFlag = 0;
+        if (targetIsBool) {
+            boolFlag = 1;
+        }
+        SchkPushSubst(subst, selfSym, text.Intern(valBuf.AsStr()), boolFlag);
+        SchkEmitRefPredsVc(
+            fnDeclSlot,
+            subjectSym,
+            kindStr,
+            labelStr,
+            valExpr,
+            stmtSlot,
+            refPreds,
+            predStart,
+            predEnd,
+            true,
+            subst,
+            valMent,
+            vars,
+            prems,
+            premVars,
+            decls,
+            params,
+            members,
+            exprs,
+            typeNodes,
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    // Fallback: if `valExpr` is a direct Call to an in-module FnDecl, use F6 liquid / return summary
+    u32 uExpr = SchkUnwrapMoveExpr(exprs, valExpr);
+    if (exprs.TryGetAt(uExpr, out var ce)) {
+        if (ce.Tag == ExprsTag.Call) {
+            u32 calleeE = SchkUnwrapMoveExpr(exprs, ce.CalleeExpr);
+            if (exprs.TryGetAt(calleeE, out var identE)) {
+                if (identE.Tag == ExprsTag.Ident) {
+                    u32 cDecl = SchkFindFreeFnDecl(decls, identE.Sym);
+                    if (cDecl != u32.MaxValue) {
+                        if (decls.TryGetAt(cDecl, out var cFn)) {
+                            SchkTypeWrap rtw = SchkInspectTypeWrap(
+                                decls,
+                                typeNodes,
+                                text,
+                                cFn.RetType,
+                                cFn.RetTypeSlot,
+                            );
+
+                            u32 rIsInt = 0;
+                            if (
+                                rtw.IsOpt == 0
+                                && rtw.IsRes == 0
+                                && SmtcIntTypeRange(text.Get(rtw.BaseName)).Valid == 1
+                            ) {
+                                rIsInt = 1;
+                            }
+                            u32 rIsBool = 0;
+                            if (
+                                rtw.IsOpt == 0
+                                && rtw.IsRes == 0
+                                && StrEq(text.Get(rtw.BaseName), "bool")
+                            ) {
+                                rIsBool = 1;
+                            }
+                            if (rIsInt == 1 || rIsBool == 1) {
+                                u32 vMark = vars.LiveCount;
+                                u32 pMark = prems.LiveCount;
+                                u32 uMark = undoLog.LiveCount;
+                                u32 tId = SchkNextTmpId(tmpState);
+                                using var tNameBuf = Arena.Scratch(1.KB);
+                                SmtcPushStr(tNameBuf, "__dk_call_ret_");
+                                SmtcPushU64(tNameBuf, tId.ProvenTo<u64>());
+                                TextId tmpSym = text.Intern(tNameBuf.AsStr());
+                                SchkPushVar(
+                                    vars,
+                                    tmpSym,
+                                    rtw.BaseName,
+                                    cFn.RetType,
+                                    cFn.RetTypeSlot,
+                                    rIsBool,
+                                    rIsInt,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                );
+
+                                SchkAssumeCalleeReturnInfo(
+                                    tmpSym,
+                                    cDecl,
+                                    ce.ArgFirst,
+                                    decls,
+                                    params,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    typeNodes,
+                                    contracts,
+                                    vars,
+                                    prems,
+                                    premVars,
+                                    tmpState,
+                                    text,
+                                );
+
+                                using var tmpSmtBuf = Arena.Scratch(1.KB);
+                                SchkPushSmtVarName(tmpSmtBuf, text.Get(tmpSym));
+                                using var subst2 = SchkSubst.Init();
+                                SchkPushSubst(
+                                    subst2,
+                                    selfSym,
+                                    text.Intern(tmpSmtBuf.AsStr()),
+                                    rIsBool,
+                                );
+
+                                using var ment2 = SchkMentioned.Init();
+                                SchkAddMentioned(ment2, tmpSym, rIsBool, rtw.BaseName, 0);
+                                SchkEmitRefPredsVc(
+                                    fnDeclSlot,
+                                    subjectSym,
+                                    kindStr,
+                                    labelStr,
+                                    valExpr,
+                                    stmtSlot,
+                                    refPreds,
+                                    predStart,
+                                    predEnd,
+                                    true,
+                                    subst2,
+                                    ment2,
+                                    vars,
+                                    prems,
+                                    premVars,
+                                    decls,
+                                    params,
+                                    members,
+                                    exprs,
+                                    typeNodes,
+                                    opts,
+                                    text,
+                                    obs,
+                                    scratchModel,
+                                );
+
+                                SchkRestoreBranchScope(vars, prems, undoLog, vMark, pMark, uMark);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fail closed for unlowerable value expressions
+    using var failSubst = SchkSubst.Init();
+    SchkEmitRefPredsVc(
+        fnDeclSlot,
+        subjectSym,
+        kindStr,
+        labelStr,
+        valExpr,
+        stmtSlot,
+        refPreds,
+        predStart,
+        predEnd,
+        false,
+        failSubst,
+        valMent,
+        vars,
+        prems,
+        premVars,
+        decls,
+        params,
+        members,
+        exprs,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+bool SchkRefPredListsEqual(
+    in SmtcRefPreds a,
+    u32 aStart,
+    u32 aEnd,
+    in SmtcRefPreds b,
+    u32 bStart,
+    u32 bEnd,
+    in Text text,
+) {
+    u32 aLen = SubU32(aEnd, aStart);
+    u32 bLen = SubU32(bEnd, bStart);
+    if (aLen != bLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < aLen) {
+        bool okPair = false;
+        if (a.TryGetAt(AddU32(aStart, i), out var pa)) {
+            if (b.TryGetAt(AddU32(bStart, i), out var pb)) {
+                if (StrEq(text.Get(pa.RawPred), text.Get(pb.RawPred))) {
+                    okPair = true;
+                }
+            }
+        }
+        if (!okPair) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+void SchkCheckTypedValueRefinements(
+    u32 fnDeclSlot,
+    TextId subjectSym,
+    str kindStr,
+    str labelStr,
+    TextId targetTypeName,
+    u32 targetTypeSlot,
+    u32 valExpr,
+    u32 stmtSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SchkVars vars,
+    SchkPremises prems,
+    SchkPremVars premVars,
+    SchkUndoLog undoLog,
+    SchkEmitTmp tmpState,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var refPreds = SmtcRefPreds.Init();
+    u32 predCount = SchkCollectEffectiveRefPreds(
+        decls,
+        typeNodes,
+        text,
+        targetTypeName,
+        targetTypeSlot,
+        refPreds,
+    );
+
+    if (predCount == 0) {
+        return;
+    }
+    SchkTypeWrap tw = SchkInspectTypeWrap(decls, typeNodes, text, targetTypeName, targetTypeSlot);
+    bool targetIsBool = StrEq(text.Get(tw.BaseName), "bool");
+    u32 uExpr = SchkUnwrapMoveExpr(exprs, valExpr);
+
+    if (tw.IsRes == 1) {
+        if (exprs.TryGetAt(uExpr, out var re)) {
+            if (re.Tag == ExprsTag.ErrVal) {
+                return;
+            }
+            if (re.Tag == ExprsTag.OkVal) {
+                if (re.InnerExpr != u32.MaxValue) {
+                    SchkCheckValueRefinements(
+                        fnDeclSlot,
+                        subjectSym,
+                        kindStr,
+                        labelStr,
+                        re.InnerExpr,
+                        stmtSlot,
+                        targetIsBool,
+                        refPreds,
+                        0,
+                        predCount,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+
+                return;
+            }
+            if (re.Tag == ExprsTag.Ident) {
+                u32 vIdx = SchkFindVar(vars, re.Sym);
+                if (vIdx != u32.MaxValue) {
+                    if (vars.TryGetAt(vIdx, out var vr)) {
+                        using var varPreds = SmtcRefPreds.Init();
+                        u32 vpCount = SchkCollectEffectiveRefPreds(
+                            decls,
+                            typeNodes,
+                            text,
+                            vr.DeclType,
+                            vr.DeclTypeSlot,
+                            varPreds,
+                        );
+
+                        if (SchkRefPredListsEqual(
+                            refPreds,
+                            0,
+                            predCount,
+                            varPreds,
+                            0,
+                            vpCount,
+                            text,
+                        )) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        using var emptySubst = SchkSubst.Init();
+        using var emptyMent = SchkMentioned.Init();
+        SchkEmitRefPredsVc(
+            fnDeclSlot,
+            subjectSym,
+            kindStr,
+            labelStr,
+            valExpr,
+            stmtSlot,
+            refPreds,
+            0,
+            predCount,
+            false,
+            emptySubst,
+            emptyMent,
+            vars,
+            prems,
+            premVars,
+            decls,
+            params,
+            members,
+            exprs,
+            typeNodes,
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    if (tw.IsOpt == 1) {
+        if (exprs.TryGetAt(uExpr, out var oe)) {
+            if (oe.Tag == ExprsTag.Ident) {
     }
 }
 
