@@ -15351,37 +15351,355 @@ void C23fHoistExpr(
                 }
             }
 
-            C23fHoistExpr(
-                decls,
-                params,
-                members,
-                args,
-                arms,
-                stmts,
-                exprs,
-                attrs,
-                typeNodes,
-                consts,
-                aliases,
-                reachCols,
-                monoSpecs,
-                provenElide,
-                vars,
-                defers,
-                loops,
-                snaps,
-                hoisted,
-                tenv,
-                st,
-                e.RhsExpr,
-                expectedDkTy,
-                expectedTySlot,
-                depth,
-                indent,
-                text,
-                trampBuf,
-                outBuf,
-            );
+            bool isShortCircuit = (e.OpKind == TokenKind.Coalesce || e.OpKind == TokenKind.AndAnd || e.OpKind == TokenKind.OrOr);
+
+            if (isShortCircuit && C23fExprNeedsHoist(args, exprs, e.RhsExpr, 0)) {
+                TextId binTmp = C23fMakeTmpSym(st, text, "dk_bin_");
+                if (e.OpKind == TokenKind.AndAnd || e.OpKind == TokenKind.OrOr) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "bool ");
+                    C23hPushStr(outBuf, text.Get(binTmp));
+                    if (e.OpKind == TokenKind.AndAnd) {
+                        C23hEmitLn(outBuf, " = false;");
+                        C23hEmitIndent(outBuf, indent);
+                        C23hPushStr(outBuf, "if ((bool)(");
+                    } else {
+                        C23hEmitLn(outBuf, " = true;");
+                        C23hEmitIndent(outBuf, indent);
+                        C23hPushStr(outBuf, "if (!(bool)(");
+                    }
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        e.LhsExpr,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hEmitLn(outBuf, ")) {");
+                    u32 rhsMark = hoisted.LiveCount;
+                    u32 innerD = AddU32(depth, 1);
+                    u32 innerInd = AddU32(indent, 1);
+                    C23fHoistExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        defers,
+                        loops,
+                        snaps,
+                        hoisted,
+                        tenv,
+                        st,
+                        e.RhsExpr,
+                        text.Intern("bool"),
+                        u32.MaxValue,
+                        innerD,
+                        innerInd,
+                        text,
+                        trampBuf,
+                        outBuf,
+                    );
+
+                    C23hEmitIndent(outBuf, innerInd);
+                    C23hPushStr(outBuf, text.Get(binTmp));
+                    C23hPushStr(outBuf, " = (bool)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        e.RhsExpr,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hEmitLn(outBuf, ");");
+                    C23fEmitEphemArenaCleanup(hoisted, rhsMark, innerInd, text, outBuf);
+                    C23fDeactivateHoistedFrom(hoisted, rhsMark);
+                    C23fDeactivateVarsFrom(vars, innerD);
+                    C23hEmitIndent(outBuf, indent);
+                    C23hEmitLn(outBuf, "}");
+                    C23fPushHoisted(
+                        hoisted,
+                        exprSlot,
+                        binTmp,
+                        text.Intern("bool"),
+                        u32.MaxValue,
+                        0,
+                        0,
+                    );
+                } else {
+                    // Lazy `??` when RHS requires hoisting (`?`, `switch`, `$"..."`, nested `??`, etc.)
+                    var lInf = C23fInferExprInfo(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        e.LhsExpr,
+                        text,
+                    );
+
+                    bool lhsIsNone = ExprIsNoneLit(exprs, text, e.LhsExpr);
+                    bool isOptId = (lInf.Kind == 7 || (lInf.DkType != 0 && C23fStrIsOptId(aliases, text, text.Get(lInf.DkType))));
+
+                    if (
+                        !isOptId
+                        && lhsIsNone
+                        && expectedDkTy != 0
+                        && C23fIsIdLikeName(text.Get(expectedDkTy))
+                    ) {
+                        isOptId = true;
+                    }
+                    TextId resDkTy = 0;
+                    u32 resTySlot = u32.MaxValue;
+                    TextId resErrTy = 0;
+                    if (lInf.DkType != 0 && !StrEq(text.Get(lInf.DkType), "none")) {
+                        resDkTy = C23fUnwrapOptTypeSym(aliases, text, lInf.DkType);
+                        if (lInf.TypeSlot != u32.MaxValue) {
+                            u32 lu = C23fUnwrapRefinedNode(typeNodes, lInf.TypeSlot);
+                            if (typeNodes.TryGetAt(lu, out var ltn)) {
+                                if (ltn.Kind == 1 && ltn.InnerSlot != u32.MaxValue) {
+                                    resTySlot = ltn.InnerSlot;
+                                }
+                            }
+                        }
+                    }
+                    if (resDkTy == 0 && expectedDkTy != 0) {
+                        resDkTy = expectedDkTy;
+                        resTySlot = expectedTySlot;
+                    }
+                    if (resDkTy == 0) {
+                        var rInf = C23fInferExprInfo(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            e.RhsExpr,
+                            text,
+                        );
+
+                        resDkTy = rInf.DkType;
+                        resTySlot = rInf.TypeSlot;
+                        resErrTy = rInf.ErrType;
+                    }
+                    if (resDkTy == 0) {
+                        resDkTy = text.Intern("u64");
+                    }
+
+                    u32 prevDefer = C23fStDeferEphemDecl(st);
+                    C23fSetDeferEphemDecl(st, 1);
+                    u32 rhsMark2 = hoisted.LiveCount;
+                    u32 innerD2 = AddU32(depth, 1);
+                    u32 innerInd2 = AddU32(indent, 1);
+                    using var rhsBuf = Arena.Scratch(64.KB);
+                    C23fHoistExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        defers,
+                        loops,
+                        snaps,
+                        hoisted,
+                        tenv,
+                        st,
+                        e.RhsExpr,
+                        resDkTy,
+                        resTySlot,
+                        innerD2,
+                        innerInd2,
+                        text,
+                        trampBuf,
+                        rhsBuf,
+                    );
+
+                    C23hEmitIndent(rhsBuf, innerInd2);
+                    C23hPushStr(rhsBuf, text.Get(binTmp));
+                    C23hPushStr(rhsBuf, " = ");
+                    if (resErrTy != 0) {
+                        C23fEmitResultValExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            reachCols,
+                            monoSpecs,
+                            provenElide,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            e.RhsExpr,
+                            resDkTy,
+                            resErrTy,
+                            text,
+                            rhsBuf,
+                        );
+                    } else {
+                        C23fEmitExprAs(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            reachCols,
+                            monoSpecs,
+                            provenElide,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            e.RhsExpr,
+                            resDkTy,
+                            resTySlot,
+                            text,
+                            rhsBuf,
+                        );
+                    }
+
+                    C23hEmitLn(rhsBuf, ";");
+                    C23fSetDeferEphemDecl(st, prevDefer);
+
+                    if (
+                        rhsBuf.CapacityBytes > 32
+                        && rhsBuf.UsedBytes >= SubU32(rhsBuf.CapacityBytes, 32)
+                    ) {
+                        C23fPropagateOverflow(outBuf, "#error \"coalesce rhs buffer overflow\"");
+                    }
+
+                    // Hoist zero-initialized ephemeral arena decls to enclosing scope so cleanup is always safe
+                    if (prevDefer == 0) {
+                        u32 epIdx = rhsMark2;
+                        while (epIdx < hoisted.LiveCount) {
+                            if (hoisted.TryGetAt(epIdx, out var eh)) {
+                                if (eh.TempKind == 5 && eh.TempName != 0) {
+                                    C23hEmitIndent(outBuf, indent);
+                                    C23hPushStr(outBuf, "DkScratchArena ");
+                                    C23hPushStr(outBuf, text.Get(eh.TempName));
+                                    C23hEmitLn(outBuf, " = { 0 };");
+                                }
+                            }
+                            epIdx = AddU32(epIdx, 1);
+                        }
+                    }
+
+                    C23fDeactivateNonEphemHoistedFrom(hoisted, rhsMark2);
+                    C23fDeactivateVarsFrom(vars, innerD2);
+
+                    C23hEmitIndent(outBuf, indent);
+                    if (isOptId) {
+                        C23hPushStr(outBuf, "DkId");
+                    } else if (resErrTy != 0) {
+                        C23fEmitReturnCTypeSpec(
+                            decls,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            tenv,
+                            resTySlot,
+                            resDkTy,
+                            resErrTy,
+                            text,
+                            outBuf,
+                        );
+                    } else {
+                        C23fEmitCTypeSpec(
+                            decls,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            tenv,
+                            resTySlot,
+                            resDkTy,
+                            text,
+                            outBuf,
+                        );
+                    }
+
         }
         case ExprsTag.Unary: {
             C23fHoistExpr(
