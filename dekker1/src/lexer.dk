@@ -17,11 +17,142 @@ struct LexInterpRes {
     u32 Errors;
 }
 
-u8 PeekByte(str src, u32 srcLen, u32 pos) {
-    if (pos >= srcLen) {
-        return 0;
+// Pre-interned punctuation, operator, and EOF TextIds (stack-allocated, zero syscalls)
+struct LexPunctCache {
+    TextId LParen;
+    TextId RParen;
+    TextId LBrace;
+    TextId RBrace;
+    TextId LBracket;
+    TextId RBracket;
+    TextId LAngle;
+    TextId RAngle;
+    TextId Semi;
+    TextId Comma;
+    TextId Dot;
+    TextId Colon;
+    TextId Bang;
+    TextId Question;
+    TextId Assign;
+    TextId Plus;
+    TextId Minus;
+    TextId Star;
+    TextId Slash;
+    TextId Percent;
+    TextId Amp;
+    TextId Pipe;
+    TextId Caret;
+    TextId Tilde;
+    TextId At;
+    TextId PipeArrow;
+    TextId FatArrow;
+    TextId Arrow;
+    TextId ColonColon;
+    TextId Coalesce;
+    TextId DotDot;
+    TextId EqEq;
+    TextId NotEq;
+    TextId Le;
+    TextId Ge;
+    TextId Shl;
+    TextId Shr;
+    TextId AndAnd;
+    TextId OrOr;
+    TextId PlusEq;
+    TextId MinusEq;
+    TextId StarEq;
+    TextId SlashEq;
+    TextId PercentEq;
+    TextId AmpEq;
+    TextId PipeEq;
+    TextId CaretEq;
+    TextId WrapAdd;
+    TextId WrapSub;
+    TextId WrapMul;
+    TextId SatAdd;
+    TextId SatSub;
+    TextId SatMul;
+    TextId DotDotEq;
+    TextId Ellipsis;
+    TextId DoubleFatArrow;
+    TextId Empty;
+}
+
+LexPunctCache LexInitPunctCache(Text text) {
+    return LexPunctCache {
+        LParen = text.Intern("("),
+        RParen = text.Intern(")"),
+        LBrace = text.Intern("{"),
+        RBrace = text.Intern("}"),
+        LBracket = text.Intern("["),
+        RBracket = text.Intern("]"),
+        LAngle = text.Intern("<"),
+        RAngle = text.Intern(">"),
+        Semi = text.Intern(";"),
+        Comma = text.Intern(","),
+        Dot = text.Intern("."),
+        Colon = text.Intern(":"),
+        Bang = text.Intern("!"),
+        Question = text.Intern("?"),
+        Assign = text.Intern("="),
+        Plus = text.Intern("+"),
+        Minus = text.Intern("-"),
+        Star = text.Intern("*"),
+        Slash = text.Intern("/"),
+        Percent = text.Intern("%"),
+        Amp = text.Intern("&"),
+        Pipe = text.Intern("|"),
+        Caret = text.Intern("^"),
+        Tilde = text.Intern("~"),
+        At = text.Intern("@"),
+        PipeArrow = text.Intern("|>"),
+        FatArrow = text.Intern("=>"),
+        Arrow = text.Intern("->"),
+        ColonColon = text.Intern("::"),
+        Coalesce = text.Intern("??"),
+        DotDot = text.Intern(".."),
+        EqEq = text.Intern("=="),
+        NotEq = text.Intern("!="),
+        Le = text.Intern("<="),
+        Ge = text.Intern(">="),
+        Shl = text.Intern("<<"),
+        Shr = text.Intern(">>"),
+        AndAnd = text.Intern("&&"),
+        OrOr = text.Intern("||"),
+        PlusEq = text.Intern("+="),
+        MinusEq = text.Intern("-="),
+        StarEq = text.Intern("*="),
+        SlashEq = text.Intern("/="),
+        PercentEq = text.Intern("%="),
+        AmpEq = text.Intern("&="),
+        PipeEq = text.Intern("|="),
+        CaretEq = text.Intern("^="),
+        WrapAdd = text.Intern("+%"),
+        WrapSub = text.Intern("-%"),
+        WrapMul = text.Intern("*%"),
+        SatAdd = text.Intern("+|"),
+        SatSub = text.Intern("-|"),
+        SatMul = text.Intern("*|"),
+        DotDotEq = text.Intern("..="),
+        Ellipsis = text.Intern("..."),
+        DoubleFatArrow = text.Intern("==>"),
+        Empty = text.Intern(""),
+    };
+}
+
+// O(tokLen) arena slice interning using reusable 64 KB scratch buffer (zero prefix memchr)
+TextId LexInternRange(in Arena srcBuf, u32 start, u32 tokLen, Arena tokBuf, Text text) {
+    tokBuf.Reset();
+    u32 copyLen = tokLen;
+    if (copyLen > 65534) {
+        copyLen = 65534;
     }
-    return StrByteAt(src, pos);
+    u32 i = 0;
+    while (i < copyLen) {
+        tokBuf.AppendByte(srcBuf.ByteAt(AddU32(start, i)));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(tokBuf.AsStr());
 }
 
 bool IsIdentStart(u8 ch) {
@@ -53,10 +184,10 @@ bool LexIsBinDigit(u8 ch) {
     return ch == 48 || ch == 49;
 }
 
-u32 LexSkipUtf8Cont(str src, u32 srcLen, u32 pos) {
+u32 LexSkipUtf8Cont(in Arena srcBuf, u32 srcLen, u32 pos) {
     u32 cur = pos;
     while (cur < srcLen) {
-        u8 b = PeekByte(src, srcLen, cur);
+        u8 b = srcBuf.ByteAt(cur);
         if (b >= 128 && b < 192) {
             cur = AddU32(cur, 1);
         } else {
@@ -67,18 +198,9 @@ u32 LexSkipUtf8Cont(str src, u32 srcLen, u32 pos) {
 }
 
 bool IsDekkerKeyword(str word) {
-    if (
-        StrEq(word, "namespace")
-        || StrEq(word, "using")
-        || StrEq(word, "as")
-        || StrEq(word, "pub")
-        || StrEq(word, "type")
-        || StrEq(word, "unit")
-        || StrEq(word, "space")
-        || StrEq(word, "lattice")
-        || StrEq(word, "environment")
-    ) {
-        return true;
+    u8 first = StrByteAt(word, 0);
+    if (first < 97 || first > 122) {
+        return false;
     }
     if (
         StrEq(word, "enum")
