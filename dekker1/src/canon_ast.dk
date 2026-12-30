@@ -8048,3 +8048,381 @@ void CastFormatLambdaBlockStmts(
     }
     outBuf.AppendStr(" }");
 }
+
+void CastFormatLoopContractsInline(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in Text text,
+    u32 cFirst,
+    Arena outBuf,
+) {
+    u32 cur = cFirst;
+    while (cur != u32.MaxValue) {
+        if (contracts.TryGetAt(cur, out var c)) {
+            outBuf.AppendByte(32);
+            CastFormatContractInline(exprs, eaux, stmts, types, meta, contracts, text, cur, outBuf);
+            cur = c.NextContract;
+        } else {
+            break;
+        }
+    }
+}
+
+void CastFormatLambdaBlockStmt(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in Text text,
+    u32 stmtSlot,
+    Arena outBuf,
+) {
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    switch (s.Kind) {
+        case 16: {
+            if (s.A != u32.MaxValue) {
+                outBuf.AppendStr("return ");
+                CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+                outBuf.AppendByte(59);
+            } else {
+                outBuf.AppendStr("return;");
+            }
+        }
+        case 10: {
+            outBuf.AppendStr("break;");
+        }
+        case 11: {
+            outBuf.AppendStr("continue;");
+        }
+        case 3: {
+            if ((s.Flags & 1) != 0) {
+                outBuf.AppendStr("comptime if (");
+            } else {
+                outBuf.AppendStr("if (");
+            }
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            outBuf.AppendStr(") ");
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+
+            if (s.ElseFirst != u32.MaxValue) {
+                outBuf.AppendStr(" else ");
+                CastFormatLambdaBlockStmts(
+                    exprs,
+                    eaux,
+                    stmts,
+                    types,
+                    meta,
+                    contracts,
+                    text,
+                    s.ElseFirst,
+                    outBuf,
+                );
+            }
+        }
+        case 4: {
+            outBuf.AppendStr("with (var ");
+            outBuf.AppendStr(text.Get(s.Sym));
+            outBuf.AppendStr(" = ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            outBuf.AppendStr(") ");
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+
+            if (s.ElseFirst != u32.MaxValue) {
+                outBuf.AppendStr(" else ");
+                CastFormatLambdaBlockStmts(
+                    exprs,
+                    eaux,
+                    stmts,
+                    types,
+                    meta,
+                    contracts,
+                    text,
+                    s.ElseFirst,
+                    outBuf,
+                );
+            }
+        }
+        case 6: {
+            outBuf.AppendStr("while (");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            outBuf.AppendByte(41);
+            CastFormatLoopContractsInline(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.ContractFirst,
+                outBuf,
+            );
+
+            outBuf.AppendByte(32);
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        case 7: {
+            outBuf.AppendStr("for (");
+            if (s.A != u32.MaxValue) {
+                CastFormatSimpleStmt(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            }
+            outBuf.AppendStr("; ");
+            if (s.B != u32.MaxValue) {
+                CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.B, outBuf);
+            }
+            outBuf.AppendStr("; ");
+            if (s.C != u32.MaxValue) {
+                CastFormatSimpleStmt(exprs, eaux, stmts, types, meta, contracts, text, s.C, outBuf);
+            }
+            outBuf.AppendByte(41);
+            CastFormatLoopContractsInline(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.ContractFirst,
+                outBuf,
+            );
+
+            outBuf.AppendByte(32);
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        case 8: {
+            outBuf.AppendStr("for (var ");
+            outBuf.AppendStr(text.Get(s.Sym));
+            outBuf.AppendStr(" in ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            outBuf.AppendStr("..");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.B, outBuf);
+            outBuf.AppendByte(41);
+            CastFormatLoopContractsInline(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.ContractFirst,
+                outBuf,
+            );
+
+            outBuf.AppendByte(32);
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        case 13: {
+            if ((s.Flags & 1) != 0) {
+                outBuf.AppendStr("parallel ");
+            }
+            outBuf.AppendStr("foreach (var ");
+            outBuf.AppendStr(text.Get(s.Sym));
+            outBuf.AppendStr(" in ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            outBuf.AppendByte(41);
+            CastFormatReductionsInline(meta, text, s.AuxFirst, outBuf);
+            CastFormatLoopContractsInline(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.ContractFirst,
+                outBuf,
+            );
+
+            outBuf.AppendByte(32);
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        case 5: {
+            outBuf.AppendStr("switch (");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            outBuf.AppendStr(") { ");
+            u32 curA = s.AuxFirst;
+            u32 idx = 0;
+            while (curA != u32.MaxValue) {
+                if (eaux.TryGetAt(curA, out var arm)) {
+                    if (idx > 0) {
+                        outBuf.AppendByte(32);
+                    }
+                    CastFormatSwitchPattern(
+                        exprs,
+                        eaux,
+                        stmts,
+                        types,
+                        meta,
+                        contracts,
+                        text,
+                        curA,
+                        outBuf,
+                    );
+
+                    outBuf.AppendStr(": ");
+                    CastFormatLambdaBlockStmts(
+                        exprs,
+                        eaux,
+                        stmts,
+                        types,
+                        meta,
+                        contracts,
+                        text,
+                        arm.BodyFirst,
+                        outBuf,
+                    );
+
+                    idx = AddU32(idx, 1);
+                    curA = arm.NextAux;
+                } else {
+                    break;
+                }
+            }
+            outBuf.AppendStr(" }");
+        }
+        case 9: {
+            outBuf.AppendStr("defer ");
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        case 12: {
+            outBuf.AppendStr("parallel ");
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        case 14: {
+            outBuf.AppendStr("snapshot (");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, s.A, outBuf);
+            outBuf.AppendStr(") ");
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        case 15: {
+            outBuf.AppendStr("ghost ");
+            CastFormatLambdaBlockStmts(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                s.BodyFirst,
+                outBuf,
+            );
+        }
+        default: {
+            CastFormatSimpleStmt(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                stmtSlot,
+                outBuf,
+            );
+
+            outBuf.AppendByte(59);
+        }
+    }
+}
+
