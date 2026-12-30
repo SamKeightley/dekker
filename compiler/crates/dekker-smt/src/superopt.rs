@@ -2640,3 +2640,383 @@ impl<'a> EquivEncoder<'a> {
             }
             _ => {
                 return Err(EquivEncodeErr::Unsupported(format!(
+                    "unsupported column `{reg_name}.{col_name}` in equivalence check"
+                )));
+            }
+        };
+        self.init_cols.insert(key, val.clone());
+        Ok(val)
+    }
+
+    fn read_col(
+        &mut self,
+        state: &SymState,
+        reg_idx: usize,
+        col_name: &str,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        let key = (reg_idx, col_name.to_string());
+        if let Some(v) = state.col_vals.get(&key) {
+            return Ok(v.clone());
+        }
+        self.get_or_init_col(reg_idx, col_name)
+    }
+
+    fn eval_requires_for_fn(
+        &mut self,
+        func: &FnDecl,
+        param_vals: &[SymVal],
+    ) -> Result<(String, Option<bool>), EquivEncodeErr> {
+        let mut st = SymState::new();
+        for (p, v) in func.params.iter().zip(param_vals.iter()) {
+            st.locals.insert(p.name.clone(), v.clone());
+        }
+        let mut acc = ("true".to_string(), Some(true));
+
+        // 1. Parameter refinement predicates (`u32 where self < 100`, `NonZeroU32`, etc.)
+        for (p, v) in func.params.iter().zip(param_vals.iter()) {
+            for pred_src in effective_refinement_predicates(&p.ty, &self.dir.type_aliases) {
+                let mut diags = DiagnosticBag::new();
+                let Some((tmp_arena, peid)) = parse_standalone_expr(&pred_src, &mut diags) else {
+                    return Err(EquivEncodeErr::Unsupported(format!(
+                        "could not parse refinement predicate `{pred_src}`"
+                    )));
+                };
+                if diags.has_errors() {
+                    return Err(EquivEncodeErr::Unsupported(format!(
+                        "invalid refinement predicate `{pred_src}`"
+                    )));
+                }
+                let mut ref_st = st.clone();
+                ref_st.locals.insert("self".to_string(), v.clone());
+                let pval =
+                    self.eval_expr_in_arena(peid, &tmp_arena, &mut ref_st, &BTreeSet::new(), 0)?;
+                let SymVal::Bool { smt, const_val } = pval else {
+                    return Err(EquivEncodeErr::Unsupported(format!(
+                        "non-boolean refinement predicate `{pred_src}`"
+                    )));
+                };
+                acc = self.mk_and(&acc.0, acc.1, &smt, const_val);
+            }
+        }
+
+        // 2. Explicit `requires(...)` clauses
+        let call_stack = BTreeSet::from([func.name.clone()]);
+        for c in &func.contracts {
+            if c.kind != ContractKind::Requires {
+                continue;
+            }
+            let Some(eid) = c.expr else {
+                return Err(EquivEncodeErr::Unsupported(format!(
+                    "unparsed requires clause `{}`",
+                    c.expr_text
+                )));
+            };
+            let pval = self.eval_expr_in_arena(eid, &self.module.arena, &mut st, &call_stack, 0)?;
+            let SymVal::Bool { smt, const_val } = pval else {
+                return Err(EquivEncodeErr::Unsupported(format!(
+                    "non-boolean requires clause `{}`",
+                    c.expr_text
+                )));
+            };
+            acc = self.mk_and(&acc.0, acc.1, &smt, const_val);
+        }
+        Ok(acc)
+    }
+
+    fn eval_fn_body(
+        &mut self,
+        func: &FnDecl,
+        param_vals: &[SymVal],
+        ret_ty: &EquivTy,
+        initial_cols: &ColValMap,
+        call_stack: &BTreeSet<String>,
+        depth: usize,
+    ) -> Result<EvalFnResult, EquivEncodeErr> {
+        if depth > MAX_EQUIV_CALL_DEPTH {
+            return Err(EquivEncodeErr::Unsupported(
+                "call nesting depth exceeded 16 in equivalence check".to_string(),
+            ));
+        }
+        let FnBody::Block(stmts) = &func.body else {
+            return Err(EquivEncodeErr::Todo(format!(
+                "function `{}` has `todo;` body",
+                func.name
+            )));
+        };
+        let mut state = SymState::new();
+        state.col_vals = initial_cols.clone();
+        state.ret_cols = initial_cols.clone();
+        for (p, v) in func.params.iter().zip(param_vals.iter()) {
+            state.locals.insert(p.name.clone(), v.clone());
+            if matches!(p.mode, ParamMode::Ref | ParamMode::Out) && v.smt_expr().is_some() {
+                state.ret_locals.insert(p.name.clone(), v.clone());
+            }
+        }
+        self.exec_stmts(stmts, &mut state, ret_ty, call_stack, depth)?;
+
+        // Finalize written columns: `ite(returned, ret_cols[k], col_vals[k])`.
+        let mut final_cols = BTreeMap::new();
+        let all_keys: BTreeSet<(usize, String)> = state
+            .col_vals
+            .keys()
+            .chain(state.ret_cols.keys())
+            .cloned()
+            .collect();
+        for k in all_keys {
+            let init_v = match initial_cols.get(&k) {
+                Some(v) => v.clone(),
+                None => self.get_or_init_col(k.0, &k.1)?,
+            };
+            let ret_v = state
+                .ret_cols
+                .get(&k)
+                .cloned()
+                .unwrap_or_else(|| init_v.clone());
+            let fall_v = state.col_vals.get(&k).cloned().unwrap_or(init_v);
+            let merged = self.mk_ite_val(&state.returned, state.returned_const, &ret_v, &fall_v)?;
+            final_cols.insert(k, merged);
+        }
+
+        // Finalize mutated `ref`/`out` non-region parameters: `ite(returned, ret_locals[p], locals[p])`.
+        let mut final_out_params = BTreeMap::new();
+        for (idx, p) in func.params.iter().enumerate() {
+            if matches!(p.mode, ParamMode::Ref | ParamMode::Out) {
+                if let Some(ret_v) = state.ret_locals.get(&p.name).cloned() {
+                    let fall_v = state
+                        .locals
+                        .get(&p.name)
+                        .cloned()
+                        .unwrap_or_else(|| ret_v.clone());
+                    let merged =
+                        self.mk_ite_val(&state.returned, state.returned_const, &ret_v, &fall_v)?;
+                    final_out_params.insert(idx, merged);
+                }
+            }
+        }
+
+        if *ret_ty == EquivTy::Unit {
+            return Ok(EvalFnResult {
+                ret_val: None,
+                final_cols,
+                final_out_params,
+                trapped: state.trapped,
+                trapped_const: state.trapped_const,
+            });
+        }
+        if state.ret_val.is_none() {
+            if state.trapped_const == Some(true) {
+                return Ok(EvalFnResult {
+                    ret_val: Some(default_sym_val(ret_ty)?),
+                    final_cols,
+                    final_out_params,
+                    trapped: state.trapped,
+                    trapped_const: state.trapped_const,
+                });
+            }
+            if state.returned_const != Some(true) {
+                return Err(EquivEncodeErr::Unsupported(format!(
+                    "non-void function `{}` may fall off end without returning a value",
+                    func.name
+                )));
+            }
+        }
+        let out = state
+            .ret_val
+            .map(|v| self.coerce_to_ty(v, ret_ty))
+            .transpose()?;
+        Ok(EvalFnResult {
+            ret_val: out,
+            final_cols,
+            final_out_params,
+            trapped: state.trapped,
+            trapped_const: state.trapped_const,
+        })
+    }
+
+    fn exec_stmts(
+        &mut self,
+        stmts: &[StmtId],
+        state: &mut SymState,
+        ret_ty: &EquivTy,
+        call_stack: &BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(), EquivEncodeErr> {
+        for &sid in stmts {
+            if state.is_definitely_inactive() {
+                break;
+            }
+            self.exec_stmt(sid, state, ret_ty, call_stack, depth)?;
+        }
+        Ok(())
+    }
+
+    fn exec_stmt(
+        &mut self,
+        sid: StmtId,
+        state: &mut SymState,
+        ret_ty: &EquivTy,
+        call_stack: &BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(), EquivEncodeErr> {
+        let arena = &self.module.arena;
+        let stmt = arena.stmt(sid).clone();
+        match stmt {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                let vname = arena.text.resolve(name).to_string();
+                let mut val = self.eval_expr_in_arena(init, arena, state, call_stack, depth)?;
+                let target_ty = ty
+                    .as_ref()
+                    .and_then(|t| EquivTy::from_type_ref(t, self.dir))
+                    .or_else(|| {
+                        self.dir
+                            .expr_types
+                            .get(&init)
+                            .and_then(|t| EquivTy::from_type_ref(t, self.dir))
+                    });
+                if let Some(tty) = target_ty {
+                    val = self.coerce_to_ty(val, &tty)?;
+                }
+                if state.is_definitely_active() {
+                    state.locals.insert(vname, val);
+                } else {
+                    let (act, ac) = self.active_cond(state);
+                    let merged = if let Some(prev) = state.locals.get(&vname).cloned() {
+                        self.mk_ite_val(&act, ac, &val, &prev)?
+                    } else {
+                        val
+                    };
+                    state.locals.insert(vname, merged);
+                }
+            }
+            Stmt::Assign { target, op, value } => {
+                let rhs = self.eval_expr_in_arena(value, arena, state, call_stack, depth)?;
+                let (act, ac) = self.active_cond(state);
+                match arena.expr(unwrap_grouped(arena, target)).clone() {
+                    Expr::Ident(sym) => {
+                        let vname = arena.text.resolve(sym).to_string();
+                        let cur = state.locals.get(&vname).cloned().ok_or_else(|| {
+                            EquivEncodeErr::Unsupported(format!(
+                                "assignment to unknown local `{vname}`"
+                            ))
+                        })?;
+                        let next = self.apply_assign_op(cur.clone(), op, rhs, state)?;
+                        let final_v = self.mk_ite_val(&act, ac, &next, &cur)?;
+                        state.locals.insert(vname, final_v);
+                    }
+                    Expr::Field { base, field } => {
+                        let Expr::Ident(base_sym) = arena.expr(unwrap_grouped(arena, base)) else {
+                            return Err(EquivEncodeErr::Unsupported(
+                                "complex field assignment target in equivalence check".to_string(),
+                            ));
+                        };
+                        let cursor_name = arena.text.resolve(*base_sym);
+                        let Some(&reg_idx) = state.cursors.get(cursor_name) else {
+                            return Err(EquivEncodeErr::Unsupported(format!(
+                                "field assignment on non-cursor `{cursor_name}`"
+                            )));
+                        };
+                        let col_name = arena.text.resolve(field).to_string();
+                        let cur = self.read_col(state, reg_idx, &col_name)?;
+                        let next = self.apply_assign_op(cur.clone(), op, rhs, state)?;
+                        let final_v = self.mk_ite_val(&act, ac, &next, &cur)?;
+                        state.col_vals.insert((reg_idx, col_name), final_v);
+                    }
+                    _ => {
+                        return Err(EquivEncodeErr::Unsupported(
+                            "unsupported assignment target in equivalence check".to_string(),
+                        ));
+                    }
+                }
+            }
+            Stmt::ExprStmt(eid) => {
+                let _ = self.eval_expr_in_arena(eid, arena, state, call_stack, depth)?;
+            }
+            Stmt::Return(val_opt) => {
+                let val = match val_opt {
+                    Some(eid) => {
+                        let raw = self.eval_expr_in_arena(eid, arena, state, call_stack, depth)?;
+                        Some(self.coerce_to_ty(raw, ret_ty)?)
+                    }
+                    None => None,
+                };
+                let (act, ac) = self.active_cond(state);
+                if let Some(v) = val {
+                    state.ret_val = match state.ret_val.take() {
+                        None => Some(v),
+                        Some(prev) => Some(self.mk_ite_val(&act, ac, &v, &prev)?),
+                    };
+                }
+                let col_keys: Vec<(usize, String)> = state
+                    .col_vals
+                    .keys()
+                    .chain(state.ret_cols.keys())
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                for k in col_keys {
+                    let init_v = self.get_or_init_col(k.0, &k.1)?;
+                    let cur_v = state
+                        .col_vals
+                        .get(&k)
+                        .cloned()
+                        .unwrap_or_else(|| init_v.clone());
+                    let prev_ret = state.ret_cols.get(&k).cloned().unwrap_or(init_v);
+                    let merged = self.mk_ite_val(&act, ac, &cur_v, &prev_ret)?;
+                    state.ret_cols.insert(k, merged);
+                }
+                let out_local_keys: Vec<String> = state.ret_locals.keys().cloned().collect();
+                for k in out_local_keys {
+                    if let (Some(cur_v), Some(prev_ret)) = (
+                        state.locals.get(&k).cloned(),
+                        state.ret_locals.get(&k).cloned(),
+                    ) {
+                        let merged = self.mk_ite_val(&act, ac, &cur_v, &prev_ret)?;
+                        state.ret_locals.insert(k, merged);
+                    }
+                }
+                let (new_ret, nrc) = self.mk_or(&state.returned, state.returned_const, &act, ac);
+                state.returned = new_ret;
+                state.returned_const = nrc;
+            }
+            Stmt::Break => {
+                let (act, ac) = self.active_cond(state);
+                let (nb, nbc) = self.mk_or(&state.broken, state.broken_const, &act, ac);
+                state.broken = nb;
+                state.broken_const = nbc;
+            }
+            Stmt::Continue => {
+                let (act, ac) = self.active_cond(state);
+                let (nc, ncc) = self.mk_or(&state.continued, state.continued_const, &act, ac);
+                state.continued = nc;
+                state.continued_const = ncc;
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if self.module.arena.comptime_if_stmts.contains(&sid) {
+                    let take_then = self
+                        .dir
+                        .comptime_branches
+                        .get(&sid)
+                        .copied()
+                        .unwrap_or(true);
+                    if take_then {
+                        self.exec_stmts(&then_body, state, ret_ty, call_stack, depth)?;
+                    } else {
+                        self.exec_stmts(&else_body, state, ret_ty, call_stack, depth)?;
+                    }
+                    return Ok(());
+                }
+                let cval = self.eval_expr_in_arena(cond, arena, state, call_stack, depth)?;
+                let SymVal::Bool {
+                    smt: c_smt,
+                    const_val: c_const,
+                } = cval
+                else {
+                    return Err(EquivEncodeErr::Unsupported(
+                        "non-boolean `if` condition in equivalence check".to_string(),
+                    ));
+                };
