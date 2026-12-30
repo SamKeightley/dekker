@@ -1,4 +1,11 @@
-//! Stage 1 BCAST RVSDG -> Flat SoA SSA LIR Lowerer (Wave 0 Stub).
+//! Stage 1 BCAST RVSDG -> Flat SoA SSA LIR Lowerer (P5.1 / R047 / R049 / P07).
+//!
+//! Lowers structured 16-byte BCAST RVSDG regions (`GAMMA`, `THETA`, `OMEGA_SIMD`,
+//! `STRATUM` S0..S3, `PAR_NURSERY`, `DPS`, `MUST`, bounded `Dyn<Proto, @G>`) into
+//! target-independent flat SoA SSA LIR with dense contiguous per-function/per-block
+//! slices, strict single-def dominance, Cooper-Harvey-Kennedy dominators, `U5` trap
+//! elision, `U1` streaming `StoreColNT`, `S0` scratch mark/rewind, `B3`/`C7` live-only
+//! stripping, and fail-closed capacity checks with zero dynamic heap growth.
 
 [ModulePolicy(
     Environment = Std.Env.Sys,
