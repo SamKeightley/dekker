@@ -2272,7 +2272,77 @@ i32 RunCliModeEx(
             PrintStr("[PASS] dekker1 verified .bck source with zero malloc!");
             return 0;
         }
-        PrintStr("[ERROR] Stage 1 .bck C23 lowering is not yet implemented");
+        if (StrEq(cmd, "build")) {
+            if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+                EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+                if (diagFormat == 0) {
+                    PrintStr("[ERROR] Cannot emit C23: .bck source has semantic/DIR errors");
+                    PrintU64("DIR errors", dir.ErrorCount);
+                }
+                return 1;
+            }
+            using var bckOpts = C23hOpts.Init();
+            u32 bckHasMain = AppHasMainFn(decls, text, 1);
+            C23hInitOpts(bckOpts, libraryMode, singleThreadDet, optSize, proveElide, 1, bckHasMain);
+
+            using var bckElide = C23hProvenElide.Init();
+            using var bckC23Buf = Arena.Scratch(4.MB);
+            EmitC23ModuleFull(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                waves,
+                reachable,
+                bckElide,
+                bckOpts,
+                text,
+                ast.Namespace,
+                bckC23Buf,
+            );
+
+            if (!WriteOutputFile(outPath, bckC23Buf.AsStr())) {
+                PrintStr("[ERROR] Failed to write C23 output file");
+                return 1;
+            }
+            if (StrLen(headerPath) > 0) {
+                using var bckHdrBuf = Arena.Scratch(1.MB);
+                EmitC23HeaderFull(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    bckOpts,
+                    text,
+                    ast.Namespace,
+                    bckHdrBuf,
+                );
+
+                if (!WriteOutputFile(headerPath, bckHdrBuf.AsStr())) {
+                    PrintStr("[ERROR] Failed to write C23 header output file");
+                    return 1;
+                }
+            }
+            PrintStr("=== dekker1 v0.4.0 Native Build (.bck -> C23) ===");
+            PrintStr(filePath);
+            PrintStr(outPath);
+            PrintU64("Emitted C23 bytes", bckC23Buf.UsedBytes);
+            PrintStr("[PASS] dekker1 compiled .bck -> C23 natively with zero malloc!");
+            return 0;
+        }
+        PrintStr("[ERROR] Unsupported command for .bck source");
         return 1;
     }
 
@@ -2379,13 +2449,24 @@ i32 RunCliModeEx(
         return 0;
     }
     if (StrEq(cmd, "build")) {
-        if (dir.ErrorCount > 0) {
-            PrintStr("[ERROR] Cannot emit C23: source has DIR errors");
-            PrintU64("DIR errors", dir.ErrorCount);
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+            if (diagFormat == 0) {
+                PrintStr("[ERROR] Cannot emit C23: source has DIR errors");
+                PrintU64("DIR errors", dir.ErrorCount);
+            }
             return 1;
         }
-        using var c23Buf = Arena.Scratch(1.MB);
-        EmitC23Module(
+        using var c23Opts = C23hOpts.Init();
+        u32 modHasMain = AppHasMainFn(decls, text, 0);
+        C23hInitOpts(c23Opts, libraryMode, singleThreadDet, optSize, proveElide, 0, modHasMain);
+
+        using var provenElide = C23hProvenElide.Init();
+        if (proveElide != 0) {
+            AppPopulateProvenElide(exprs, text, provenElide);
+        }
+        using var c23Buf = Arena.Scratch(4.MB);
+        EmitC23ModuleFull(
             decls,
             params,
             members,
@@ -2393,6 +2474,14 @@ i32 RunCliModeEx(
             arms,
             stmts,
             exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            reachable,
+            provenElide,
+            c23Opts,
             text,
             ast.Namespace,
             c23Buf,
@@ -2401,6 +2490,29 @@ i32 RunCliModeEx(
         if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
             PrintStr("[ERROR] Failed to write C23 output file");
             return 1;
+        }
+        if (StrLen(headerPath) > 0) {
+            using var hdrBuf = Arena.Scratch(1.MB);
+            EmitC23HeaderFull(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                c23Opts,
+                text,
+                ast.Namespace,
+                hdrBuf,
+            );
+
+            if (!WriteOutputFile(headerPath, hdrBuf.AsStr())) {
+                PrintStr("[ERROR] Failed to write C23 header output file");
+                return 1;
+            }
         }
         PrintStr("=== dekker1 v0.4.0 Native Build ===");
         PrintStr(filePath);
@@ -2449,13 +2561,17 @@ i32 RunCliModeEx(
     return 0;
 }
 
+i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
+    return RunCliModeEx(cmd, filePath, outPath, "", diagFormat, 0, 0, 0, 0);
+}
+
 [Capability(Fs)]
 i32 RunFmt(str filePath, bool checkOnly) {
     if (PathEndsWithBck(filePath)) {
         PrintStr("[ERROR] Stage 1 .bck fmt is not yet implemented");
         return 1;
     }
-    using var srcBuf = Arena.Scratch(1.MB);
+    using var srcBuf = Arena.Scratch(2.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -2548,7 +2664,7 @@ i32 RunDoc(str filePath, str outPath) {
         PrintStr("[ERROR] Stage 1 .bck doc is not yet implemented");
         return 1;
     }
-    using var srcBuf = Arena.Scratch(1.MB);
+    using var srcBuf = Arena.Scratch(2.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -2666,13 +2782,37 @@ i32 Main() {
     }
     if (StrEq(arg1, "build") && argc >= 4) {
         bool emitDmeta = false;
+        u32 libMode = 0;
+        u32 singleThread = 0;
+        u32 optSize = 0;
+        u32 proveElide = 0;
         str inPath = "";
         str outPath = "";
+        str hdrPath = "";
+        using var hdrEqBuf = Arena.Scratch(4.KB);
         u32 bi = 2;
         while (bi < argc) {
             var ba = CliArgAt(bi);
             if (StrEq(ba, "--emit=dmeta")) {
                 emitDmeta = true;
+            } else if (StrEq(ba, "--emit=c-lib")) {
+                libMode = 1;
+            } else if (StrEq(ba, "--emit=c23")) {
+                libMode = 0;
+            } else if (StrEq(ba, "--single-thread-deterministic")) {
+                singleThread = 1;
+            } else if (StrEq(ba, "--opt=size")) {
+                optSize = 1;
+            } else if (StrEq(ba, "--prove-elide") || StrEq(ba, "--release")) {
+                proveElide = 1;
+            } else if (StrEq(ba, "--header")) {
+                if (AddU32(bi, 1) < argc) {
+                    hdrPath = CliArgAt(AddU32(bi, 1));
+                    bi = AddU32(bi, 2);
+                    continue;
+                }
+            } else if (AppExtractHeaderArg(ba, hdrEqBuf)) {
+                hdrPath = hdrEqBuf.AsStr();
             } else if (StrEq(ba, "-o") || StrEq(ba, "--output")) {
                 if (AddU32(bi, 1) < argc) {
                     outPath = CliArgAt(AddU32(bi, 1));
@@ -2693,8 +2833,19 @@ i32 Main() {
         if (emitDmeta) {
             return RunCliMode("build-dmeta", inPath, outPath, 0);
         }
-        return RunCliMode("build", inPath, outPath, 0);
+        return RunCliModeEx(
+            "build",
+            inPath,
+            outPath,
+            hdrPath,
+            0,
+            libMode,
+            singleThread,
+            optSize,
+            proveElide,
+        );
     }
+
     if (StrEq(arg1, "build-dmeta") && argc >= 4) {
         return RunCliMode("build-dmeta", CliArgAt(2), CliArgAt(3), 0);
     }
@@ -2705,8 +2856,63 @@ i32 Main() {
         return RunCliMode("build-elf", CliArgAt(2), CliArgAt(3), 0);
     }
     if (StrEq(arg1, "build-pkg") && argc >= 4) {
-        return BuildPackage(CliArgAt(2), CliArgAt(3));
+        u32 libModePkg = 0;
+        u32 singleThreadPkg = 0;
+        u32 optSizePkg = 0;
+        u32 proveElidePkg = 0;
+        str pkgIn = "";
+        str pkgOut = "";
+        str pkgHdr = "";
+        using var pkgHdrBuf = Arena.Scratch(4.KB);
+        u32 pi = 2;
+        while (pi < argc) {
+            var pa = CliArgAt(pi);
+            if (StrEq(pa, "--emit=c-lib")) {
+                libModePkg = 1;
+            } else if (StrEq(pa, "--single-thread-deterministic")) {
+                singleThreadPkg = 1;
+            } else if (StrEq(pa, "--opt=size")) {
+                optSizePkg = 1;
+            } else if (StrEq(pa, "--prove-elide") || StrEq(pa, "--release")) {
+                proveElidePkg = 1;
+            } else if (StrEq(pa, "--header")) {
+                if (AddU32(pi, 1) < argc) {
+                    pkgHdr = CliArgAt(AddU32(pi, 1));
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+            } else if (AppExtractHeaderArg(pa, pkgHdrBuf)) {
+                pkgHdr = pkgHdrBuf.AsStr();
+            } else if (StrEq(pa, "-o") || StrEq(pa, "--output")) {
+                if (AddU32(pi, 1) < argc) {
+                    pkgOut = CliArgAt(AddU32(pi, 1));
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+            } else if (StrLen(pkgIn) == 0) {
+                pkgIn = pa;
+            } else if (StrLen(pkgOut) == 0) {
+                pkgOut = pa;
+            }
+            pi = AddU32(pi, 1);
+        }
+        if (StrLen(pkgIn) == 0 || StrLen(pkgOut) == 0) {
+            PrintCliUsage();
+            return 1;
+        }
+        return AppProcessPackageEx(
+            pkgIn,
+            pkgOut,
+            pkgHdr,
+            1,
+            0,
+            libModePkg,
+            singleThreadPkg,
+            optSizePkg,
+            proveElidePkg,
+        );
     }
+
     if (StrEq(arg1, "fmt") && argc >= 3) {
         if (StrEq(CliArgAt(2), "--check") && argc >= 4) {
             return RunFmt(CliArgAt(3), true);
