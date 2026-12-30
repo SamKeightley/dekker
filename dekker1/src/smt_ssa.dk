@@ -3053,6 +3053,386 @@ bool SssaFactsEntailNonZero(
     }
     return false;
 }
+
+bool SssaFactsEntailExactBool(in SssaTerms terms, in SssaFacts facts, u32 factCount, u32 goalTerm) {
+    if (SssaTermIsBoolConst(terms, goalTerm) && SssaTermBoolVal(terms, goalTerm)) {
+        return true;
+    }
+    if (terms.TryGetAt(goalTerm, out var gt)) {
+        if (gt.Kind == 4 && (gt.Op == 6 || gt.Op == 9 || gt.Op == 11)) {
+            if (SssaTermsEqual(terms, gt.Lhs, gt.Rhs, 0)) {
+                return true;
+            }
+        }
+    }
+    u32 i = 0;
+    while (i < factCount) {
+        if (facts.TryGetAt(i, out var f)) {
+            if (SssaTermsEqual(terms, f.TermIdx, goalTerm, 0)) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+// Algebraic division-guarded multiplication lemma:
+// If active facts entail `aTerm <= q` (or `< q`) where `q` is unsigned `M / bTerm` with
+// `0 <= M <= maxVal` and `bTerm > 0`, returns `M` (upper bound on `a * b`); else `u32.MaxValue`.
+u32 SssaFindDivGuardBound(
+    in SssaTerms terms,
+    in SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 factCount,
+    u32 aTerm,
+    u32 bTerm,
+    SmtcI128 maxVal,
+) {
+    SmtcI128 zero = SmtcI128Zero();
+    SssaInterval ai = SssaEvalInterval(terms, ssaDecls, facts, factCount, aTerm, u32.MaxValue, 0);
+    if (ai.HasLo == 0 || SmtcI128Cmp(ai.Lo, zero) < 0) {
+        return u32.MaxValue;
+    }
+    SssaInterval bi = SssaEvalInterval(terms, ssaDecls, facts, factCount, bTerm, u32.MaxValue, 0);
+    bool bPos = bi.HasLo == 1 && SmtcI128Cmp(bi.Lo, zero) > 0;
+    if (!bPos) {
+        bPos = bi.HasLo == 1 && SmtcI128Cmp(bi.Lo, zero) >= 0 && SssaFactsEntailNonZero(terms, ssaDecls, facts, factCount, bTerm);
+    }
+    if (!bPos) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < factCount) {
+        if (facts.TryGetAt(i, out var f)) {
+            if (terms.TryGetAt(f.TermIdx, out var ft)) {
+                u32 qTerm = u32.MaxValue;
+                if (ft.Kind == 4 && (ft.Op == 9 || ft.Op == 8)) {
+                    if (SssaTermsEqual(terms, ft.Lhs, aTerm, 0)) {
+                        qTerm = ft.Rhs;
+                    }
+                } else if (ft.Kind == 4 && (ft.Op == 11 || ft.Op == 10)) {
+                    if (SssaTermsEqual(terms, ft.Rhs, aTerm, 0)) {
+                        qTerm = ft.Lhs;
+                    }
+                }
+                if (qTerm != u32.MaxValue) {
+                    if (terms.TryGetAt(qTerm, out var qt)) {
+                        if (qt.Kind == 2) {
+                            if (ssaDecls.TryGetAt(qt.Lhs, out var qd)) {
+                                if (qd.DefKind == 4 && qd.DefTerm != u32.MaxValue) {
+                                    u32 divTerm = qd.DefAux.ClampTo<u32>();
+                                    if (SssaTermsEqual(terms, divTerm, bTerm, 0)) {
+                                        SssaInterval mi = SssaEvalInterval(
+                                            terms,
+                                            ssaDecls,
+                                            facts,
+                                            factCount,
+                                            qd.DefTerm,
+                                            u32.MaxValue,
+                                            0,
+                                        );
+
+                                        if (
+                                            mi.HasLo == 1
+                                            && SmtcI128Cmp(mi.Lo, zero) >= 0
+                                            && mi.HasHi == 1
+                                            && SmtcI128Cmp(mi.Hi, maxVal) <= 0
+                                        ) {
+                                            return qd.DefTerm;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool SssaIsZeroCancelDelta(in SssaTerms terms, u32 deltaTerm) {
+    if (deltaTerm == u32.MaxValue) {
+        return false;
+    }
+    if (!terms.TryGetAt(deltaTerm, out var dt)) {
+        return false;
+    }
+    if (dt.Kind == 0 && SssaI128IsZero(SssaI128Make(dt.ConstNeg, dt.ConstHi, dt.ConstLo))) {
+        return true;
+    }
+
+    // Check (+ (- 0 X) X) or (- (+ 0 X) X)
+    if (dt.Kind == 4 && dt.Op == 1) {
+        if (terms.TryGetAt(dt.Lhs, out var lt)) {
+            if (lt.Kind == 4 && lt.Op == 2 && SssaTermIsIntConst(terms, lt.Lhs)) {
+                if (
+                    SssaI128IsZero(SssaTermConstVal(terms, lt.Lhs))
+                    && SssaTermsEqual(terms, lt.Rhs, dt.Rhs, 0)
+                ) {
+                    return true;
+                }
+            }
+        }
+    } else if (dt.Kind == 4 && dt.Op == 2) {
+        if (SssaTermsEqual(terms, dt.Lhs, dt.Rhs, 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// Section 5: Minimal Dependency-Sliced SMT-LIB2 Builder & VC Emitter
+// ============================================================================
+void SssaMarkTermVars(
+    in SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaWorkQueue q,
+    u32 termIdx,
+    u32 depth,
+) {
+    if (termIdx == u32.MaxValue || depth >= 32) {
+        return;
+    }
+    if (!terms.TryGetAt(termIdx, out var t)) {
+        return;
+    }
+    u32 kind = t.Kind;
+    u32 lIdx = t.Lhs;
+    u32 rIdx = t.Rhs;
+    u32 cIdx = t.Cond;
+    if (kind == 2) {
+        if (ssaDecls.TryGetAt(lIdx, out var d)) {
+            if (d.Marked == 0) {
+                d.Marked = 1;
+                if (q.LiveCount < 4_096) {
+                    var qid = q.Spawn();
+                    if (q.TryGet(qid, out var qe)) {
+                        qe.SsaId = lIdx;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (kind == 3) {
+        SssaMarkTermVars(terms, ssaDecls, q, lIdx, AddU32(depth, 1));
+        return;
+    }
+    if (kind == 4) {
+        SssaMarkTermVars(terms, ssaDecls, q, lIdx, AddU32(depth, 1));
+        SssaMarkTermVars(terms, ssaDecls, q, rIdx, AddU32(depth, 1));
+        return;
+    }
+    if (kind == 5) {
+        SssaMarkTermVars(terms, ssaDecls, q, cIdx, AddU32(depth, 1));
+        SssaMarkTermVars(terms, ssaDecls, q, lIdx, AddU32(depth, 1));
+        SssaMarkTermVars(terms, ssaDecls, q, rIdx, AddU32(depth, 1));
+    }
+}
+
+bool SssaTermTouchesMarked(in SssaTerms terms, in SssaSsaDecls ssaDecls, u32 termIdx, u32 depth) {
+    if (termIdx == u32.MaxValue || depth >= 32) {
+        return false;
+    }
+    if (!terms.TryGetAt(termIdx, out var t)) {
+        return false;
+    }
+    if (t.Kind == 1) {
+        return t.ConstLo == 0;
+    }
+    if (t.Kind == 2) {
+        if (ssaDecls.TryGetAt(t.Lhs, out var d)) {
+            return d.Marked != 0;
+        }
+        return false;
+    }
+    if (t.Kind == 3) {
+        return SssaTermTouchesMarked(terms, ssaDecls, t.Lhs, AddU32(depth, 1));
+    }
+    if (t.Kind == 4) {
+        if (SssaTermTouchesMarked(terms, ssaDecls, t.Lhs, AddU32(depth, 1))) {
+            return true;
+        }
+        return SssaTermTouchesMarked(terms, ssaDecls, t.Rhs, AddU32(depth, 1));
+    }
+    if (t.Kind == 5) {
+        if (SssaTermTouchesMarked(terms, ssaDecls, t.Cond, AddU32(depth, 1))) {
+            return true;
+        }
+        if (SssaTermTouchesMarked(terms, ssaDecls, t.Lhs, AddU32(depth, 1))) {
+            return true;
+        }
+        return SssaTermTouchesMarked(terms, ssaDecls, t.Rhs, AddU32(depth, 1));
+    }
+    return false;
+}
+
+void SssaPushSsaVarName(in SssaSsaDecls ssaDecls, in Text text, u32 ssaId, Arena outBuf) {
+    if (!ssaDecls.TryGetAt(ssaId, out var d)) {
+        SmtcPushStr(outBuf, "__unk");
+        return;
+    }
+    SmtcPushSanitizedIdent(outBuf, text.Get(d.BaseName));
+    SmtcPushStr(outBuf, "__v");
+    SmtcPushU64(outBuf, d.Version.ProvenTo<u64>());
+}
+
+bool SssaEmitTermSmt(
+    in SssaTerms terms,
+    in SssaSsaDecls ssaDecls,
+    in Text text,
+    u32 termIdx,
+    u32 depth,
+    Arena outBuf,
+) {
+    if (termIdx == u32.MaxValue || depth >= 40) {
+        return false;
+    }
+    if (!terms.TryGetAt(termIdx, out var t)) {
+        return false;
+    }
+    u32 kind = t.Kind;
+    u32 op = t.Op;
+    u32 lIdx = t.Lhs;
+    u32 rIdx = t.Rhs;
+    u32 cIdx = t.Cond;
+    if (kind == 0 || kind == 6) {
+        SmtcFmtSmtInt(SssaI128Make(t.ConstNeg, t.ConstHi, t.ConstLo), outBuf);
+        return true;
+    }
+    if (kind == 1) {
+        if (t.ConstLo != 0) {
+            SmtcPushStr(outBuf, "true");
+        } else {
+            SmtcPushStr(outBuf, "false");
+        }
+        return true;
+    }
+    if (kind == 2) {
+        SssaPushSsaVarName(ssaDecls, text, lIdx, outBuf);
+        return true;
+    }
+    if (kind == 3) {
+        if (op == 1) {
+            SmtcPushStr(outBuf, "(not ");
+        } else if (op == 2) {
+            SmtcPushStr(outBuf, "(- ");
+        } else {
+            return false;
+        }
+        if (!SssaEmitTermSmt(terms, ssaDecls, text, lIdx, AddU32(depth, 1), outBuf)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    if (kind == 4) {
+        if (op == 7) {
+            SmtcPushStr(outBuf, "(not (= ");
+            if (!SssaEmitTermSmt(terms, ssaDecls, text, lIdx, AddU32(depth, 1), outBuf)) {
+                return false;
+            }
+            SmtcPushByte(outBuf, 32);
+            if (!SssaEmitTermSmt(terms, ssaDecls, text, rIdx, AddU32(depth, 1), outBuf)) {
+                return false;
+            }
+            SmtcPushStr(outBuf, "))");
+            return true;
+        }
+        if (op == 3) {
+            if (!SssaTermIsNumConst(terms, lIdx) && !SssaTermIsNumConst(terms, rIdx)) {
+                return false;
+            }
+        }
+        str opStr = "";
+        if (op == 1) {
+            opStr = "+";
+        } else if (op == 2) {
+            opStr = "-";
+        } else if (op == 3) {
+            opStr = "*";
+        } else if (op == 6) {
+            opStr = "=";
+        } else if (op == 8) {
+            opStr = "<";
+        } else if (op == 9) {
+            opStr = "<=";
+        } else if (op == 10) {
+            opStr = ">";
+        } else if (op == 11) {
+            opStr = ">=";
+        } else if (op == 12) {
+            opStr = "and";
+        } else if (op == 13) {
+            opStr = "or";
+        } else if (op == 14) {
+            opStr = "=>";
+        } else {
+            return false;
+        }
+        SmtcPushByte(outBuf, 40);
+        SmtcPushStr(outBuf, opStr);
+        SmtcPushByte(outBuf, 32);
+        if (!SssaEmitTermSmt(terms, ssaDecls, text, lIdx, AddU32(depth, 1), outBuf)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 32);
+        if (!SssaEmitTermSmt(terms, ssaDecls, text, rIdx, AddU32(depth, 1), outBuf)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    if (kind == 5) {
+        SmtcPushStr(outBuf, "(ite ");
+        if (!SssaEmitTermSmt(terms, ssaDecls, text, cIdx, AddU32(depth, 1), outBuf)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 32);
+        if (!SssaEmitTermSmt(terms, ssaDecls, text, lIdx, AddU32(depth, 1), outBuf)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 32);
+        if (!SssaEmitTermSmt(terms, ssaDecls, text, rIdx, AddU32(depth, 1), outBuf)) {
+            return false;
+        }
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    return false;
+}
+
+// Build minimal dependency-sliced QF_LIA SMT-LIB2 script into `smt2Buf`
+bool SssaBuildLiaScript(
+    in SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 factCount,
+    u32 negGoalTerm,
+    u32 skipDefSsaId,
+    str subjectStr,
+    str kindStr,
+    str descStr,
+    in Text text,
+    Arena smt2Buf,
+) {
+    smt2Buf.Reset();
+    SmtcPushStr(smt2Buf, "; Dekker VC: ");
+    SmtcPushStr(smt2Buf, kindStr);
+    SmtcPushStr(smt2Buf, " in `");
+    SmtcPushStr(smt2Buf, subjectStr);
+    SmtcPushStr(smt2Buf, "` — ");
+    SmtcPushStr(smt2Buf, descStr);
+    SmtcPushStr(smt2Buf, "\n(set-logic QF_LIA)\n");
+
+    // Reset marks
+    u32 si = 0;
+    while (si < ssaDecls.LiveCount) {
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
