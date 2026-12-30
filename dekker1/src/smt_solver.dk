@@ -12,7 +12,385 @@ using Dekker1.Dmeta;
 using Dekker1.SmtCore;
 using Dekker1.Token;
 
-// Wave 0 locked stub for W1 (`dekker1/src/smt_solver.dk`, prefix `Ssol*`)
+// ============================================================================
+// Stage 1 Native Bounded Zero-Heap SMT-LIB2 Solver (`Dekker1.SmtSolver`, `Ssol*`)
+// Supports QF_BOOL, QF_UF, QF_LIA (Octagon DBM + Dual Simplex + Gomory/B&B),
+// and QF_BV (1..=128-bit Tseitin Bit-Blaster + 2WL/1-UIP/VSIDS CDCL).
+// Strictly fail-closed: returns Unsat (0) ONLY when mathematically proven.
+// ============================================================================
+struct SsolI128Res {
+    u32 Valid;
+    SmtcI128 Val;
+}
+
+struct SsolU128DivRes {
+    u32 Valid;
+    u64 QHi;
+    u64 QLo;
+    u64 RHi;
+    u64 RLo;
+}
+
+struct SsolRat {
+    u32 Valid;
+    SmtcI128 Num;
+    u64 DenHi;
+    u64 DenLo;
+}
+
+struct SsolSort {
+    u32 Valid;
+    u32 Kind;
+    u32 Param;
+    TextId SortSym;
+}
+
+// LogicKind: 0=ALL/Inferred, 1=QF_BOOL, 2=QF_UF, 3=QF_LIA, 4=QF_BV
+struct SsolScriptMeta {
+    u32 Valid;
+    u32 LogicKind;
+    u32 SawCheckSat;
+    u32 DeclStart;
+    u32 AssertStart;
+    u32 HasBv;
+    u32 HasInt;
+    u32 HasUf;
+}
+
+struct SsolBvVec {
+    u32 Valid;
+    u32 Start;
+    u32 Width;
+}
+
+struct SsolBvVal {
+    u32 Valid;
+    u32 Width;
+    u64 Lo;
+    u64 Hi;
+}
+
+struct SsolSimCoreRes {
+    u32 Answer;
+    u64 Mask0;
+    u64 Mask1;
+    u32 Many;
+    u64 BranchMask;
+}
+
+struct SsolSimBoundSnap {
+    u32 Has;
+    u32 NumNeg;
+    u64 NumHi;
+    u64 NumLo;
+    u64 DenHi;
+    u64 DenLo;
+    u32 Cid;
+}
+
+struct SsolOctRes {
+    u32 Status;
+    u64 Mask0;
+    u64 Mask1;
+    u32 Many;
+}
+
+// ----------------------------------------------------------------------------
+// 1. Parser & Script Regions
+// ----------------------------------------------------------------------------
+// Kind: 0=Atom, 1=List, 2=String
+[Static]
+region SsolSexps[65_536] {
+    u32 Kind;
+    TextId Atom;
+    u32 FirstChild;
+    u32 NextSibling;
+    u32 ChildCount;
+}
+
+[Static]
+region SsolParseStack[512] {
+    u32 ListNode;
+    u32 LastChild;
+}
+
+// Kind: 0=Const, 1=UninterpFun, 2=DefineFun, 3=Sort
+[Static]
+region SsolDecls[2_048] {
+    u32 Kind;
+    TextId Name;
+    u32 RetSortKind;
+    u32 RetSortParam;
+    TextId RetSortSym;
+    u32 ParamStart;
+    u32 ParamCount;
+    u32 BodySexp;
+}
+
+[Static]
+region SsolFunParams[1_024] {
+    TextId ParamName;
+    u32 SortKind;
+    u32 SortParam;
+    TextId SortSym;
+}
+
+[Static]
+region SsolAsserts[4_096] {
+    u32 SexpIdx;
+}
+
+// ----------------------------------------------------------------------------
+// 2. Shared 2WL / 1-UIP / VSIDS-Heap CDCL SAT Core Regions
+// ----------------------------------------------------------------------------
+[Static]
+region SsolCnfState[4] {
+    u32 NumVars;
+    u32 NumClauses;
+    u32 NumLits;
+    u32 TrailLen;
+    u32 DecLevel;
+    u32 QHead;
+    u32 SeenStamp;
+    u32 FuelLeft;
+    u32 FuelHit;
+    u32 Overflowed;
+    u32 UnsatAtRoot;
+    u32 ConflictsSinceRestart;
+    u32 LubyIdx;
+    u32 VarInc;
+    u32 HeapSize;
+    u32 UnitCount;
+}
+
+[Static]
+region SsolCnfVars[65_536] {
+    u32 Val;
+    u32 Level;
+    u32 Reason;
+    u32 Activity;
+    u32 SavedPhase;
+    u32 Seen;
+    u32 HeapPos;
+}
+
+[Static]
+region SsolCnfHeap[65_536] {
+    u32 VarId;
+}
+
+[Static]
+region SsolCnfWatchHead[131_072] {
+    u32 Head;
+}
+
+[Static]
+region SsolCnfWatchNode[262_144] {
+    u32 NextNode;
+}
+
+[Static]
+region SsolCnfClauses[131_072] {
+    u32 Start;
+    u32 Len;
+}
+
+[Static]
+region SsolCnfLits[524_288] {
+    u32 Lit;
+}
+
+[Static]
+region SsolCnfTrail[65_536] {
+    u32 Lit;
+    u32 Lim;
+}
+
+[Static]
+region SsolCnfUnits[16_384] {
+    u32 Lit;
+}
+
+[Static]
+region SsolCnfLearnBuf[4_096] {
+    u32 Lit;
+}
+
+// ----------------------------------------------------------------------------
+// 3. Shared Lexical Binding & Define-Fun Expansion Guard Regions
+// ----------------------------------------------------------------------------
+[Static]
+region SsolScopeLocals[8_192] {
+    TextId Name;
+    u32 Kind;
+    u32 RefA;
+    u32 RefB;
+    u32 Prev;
+}
+
+[Static]
+region SsolExpandSet[64] {
+    u32 DeclIdx;
+}
+
+// ----------------------------------------------------------------------------
+// 4. QF_UF Congruence Closure Regions
+// ----------------------------------------------------------------------------
+[Static]
+region SsolUfTerms[4_096] {
+    TextId Sym;
+    TextId SortSym;
+    u32 ArgStart;
+    u32 ArgCount;
+}
+
+[Static]
+region SsolUfTermArgs[8_192] {
+    u32 TermId;
+}
+
+// Kind: 0=Equal(LhsTerm, RhsTerm), 1=BoolTerm(LhsTerm)
+[Static]
+region SsolUfAtoms[4_096] {
+    u32 Kind;
+    u32 LhsTerm;
+    u32 RhsTerm;
+    u32 Lit;
+}
+
+[Static]
+region SsolUfDisjoint[4_096] {
+    u32 Parent;
+    u32 ClassTag;
+    u32 ClassVal;
+}
+
+[Static]
+region SsolUfDiseq[4_096] {
+    u32 LhsTerm;
+    u32 RhsTerm;
+    u32 AtomIdx;
+}
+
+// ----------------------------------------------------------------------------
+// 5. QF_LIA (Linear Expressions, Formula DAG, Octagon DBM & Dual Simplex)
+// ----------------------------------------------------------------------------
+[Static]
+region SsolLiaCtx[4] {
+    u32 VarCount;
+    u32 BoolVarCount;
+    u32 SideRoot;
+    u32 AuxNext;
+    u32 Overflowed;
+    u32 LocalLen;
+    u32 ExpandLen;
+    u32 CurDepth;
+}
+
+[Static]
+region SsolLiaVars[512] {
+    TextId Name;
+    u32 DeclIdx;
+    u32 IsAux;
+    u32 ValNeg;
+    u64 ValHi;
+    u64 ValLo;
+}
+
+[Static]
+region SsolLiaBools[512] {
+    TextId Name;
+    u32 DeclIdx;
+    u32 AtomIdx;
+    u32 BoolVal;
+}
+
+[Static]
+region SsolLinExprs[16_384] {
+    u32 TermStart;
+    u32 TermCount;
+    u32 ConstNeg;
+    u64 ConstHi;
+    u64 ConstLo;
+}
+
+[Static]
+region SsolLinTerms[65_536] {
+    u32 VarId;
+    u32 CoeffNeg;
+    u64 CoeffHi;
+    u64 CoeffLo;
+}
+
+// Kind: 0=True, 1=False, 2=BoolVar(A=boolIdx), 3=AtomLe(A=linId),
+//       4=AtomEq(A=linId), 5=Not(A=child), 6=And(A=start,B=cnt), 7=Or(A=start,B=cnt)
+[Static]
+region SsolLiaNodes[32_768] {
+    u32 Kind;
+    u32 A;
+    u32 B;
+}
+
+[Static]
+region SsolLiaArgs[65_536] {
+    u32 NodeId;
+}
+
+// Kind: 0=BoolVar(RefId=boolIdx), 1=AtomLe(RefId=linId)
+[Static]
+region SsolLiaAtoms[4_096] {
+    u32 Kind;
+    u32 RefId;
+    u32 Lit;
+    u32 RelStamp;
+}
+
+[Static]
+region SsolLiaCons[2_048] {
+    u32 LinId;
+    u32 SatLit;
+    u32 Relevant;
+}
+
+[Static]
+region SsolOctMap[512] {
+    u32 GlobalVar;
+    u32 LocalIdx;
+    u32 HasLo;
+    u32 LoNeg;
+    u64 LoHi;
+    u64 LoLo;
+    u64 LoP0;
+    u64 LoP1;
+    u32 LoPMany;
+    u32 HasHi;
+    u32 HiNeg;
+    u64 HiHi;
+    u64 HiLo;
+    u64 HiP0;
+    u64 HiP1;
+    u32 HiPMany;
+    u32 ValNeg;
+    u64 ValHi;
+    u64 ValLo;
+}
+
+// 128 x 128 Octagon DBM (up to 64 active integer variables)
+[Static]
+region SsolOctDbm[16_384] {
+    u32 Valid;
+    u32 WNeg;
+    u64 WHi;
+    u64 WLo;
+    u64 Prov0;
+    u64 Prov1;
+    u32 ProvMany;
+}
+
+[Static]
+region SsolOctHalf[128] {
+    u32 Valid;
+    u32 WNeg;
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
