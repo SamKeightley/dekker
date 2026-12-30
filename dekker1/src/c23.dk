@@ -7217,3 +7217,383 @@ C23fExprInfo C23fLookupStructFieldInfo(
             if (monoIdx != u32.MaxValue) {
                 using var localEnv = C23fTypeEnv.Init();
                 C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, monoIdx, localEnv);
+                inf.DkType = C23fSubstSym(localEnv, f.TypeName);
+                inf.TypeSlot = f.TypeSlot;
+            } else {
+                inf.DkType = C23fSubstSym(tenv, f.TypeName);
+                inf.TypeSlot = f.TypeSlot;
+                if (f.TypeSlot != u32.MaxValue) {
+                    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, f.TypeSlot);
+                    if (typeNodes.TryGetAt(uSlot, out var ftn)) {
+                        if (ftn.Kind == 4) {
+                            str fBase = text.Get(C23fStripName(text, 0, text.Get(ftn.Name)));
+                            u32 subS = C23fFindDeclByKindAndName(
+                                decls,
+                                text,
+                                DeclsTag.StructDecl,
+                                fBase,
+                            );
+
+                            if (subS != u32.MaxValue) {
+                                var ta = C23fResolveNodeTypeArgs(
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    tenv,
+                                    uSlot,
+                                    text,
+                                );
+
+                                u32 subM = C23fFindMonoSpec(monoSpecs, text, subS, 1, ta);
+                                if (subM != u32.MaxValue) {
+                                    if (monoSpecs.TryGetAt(subM, out var sms)) {
+                                        inf.DkType = sms.SpecName;
+                                        inf.OrigDeclSlot = subS;
+                                        inf.MonoIdx = subM;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return inf;
+        }
+        curF = f.NextMember;
+    }
+    return C23fEmptyInfo();
+}
+
+TextId C23fInferGenericParamArg(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 fnSlot,
+    u32 argFirst,
+    TextId genParamSym,
+    Text text,
+) {
+    if (!decls.TryGetAt(fnSlot, out var fd)) {
+        return 0;
+    }
+    u32 curP = fd.ParamFirst;
+    u32 curA = argFirst;
+    while (curP != u32.MaxValue && curA != u32.MaxValue) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+        u32 pTySlot = C23fUnwrapRefinedNode(typeNodes, p.TypeSlot);
+        if (p.TypeName == genParamSym) {
+            var aInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                al.ExprSlot,
+                text,
+            );
+
+            if (aInf.DkType != 0) {
+                return aInf.DkType;
+            }
+        }
+        if (pTySlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(pTySlot, out var ptn)) {
+                if (ptn.Kind == 4 && ptn.ArgFirst != u32.MaxValue) {
+                    var aInf2 = C23fInferExprInfo(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        al.ExprSlot,
+                        text,
+                    );
+
+                    u32 mIdx = aInf2.MonoIdx;
+                    if (mIdx == u32.MaxValue && aInf2.DkType != 0) {
+                        mIdx = C23fFindMonoBySpecName(monoSpecs, text, 1, text.Get(aInf2.DkType));
+                    }
+                    if (mIdx == u32.MaxValue && aInf2.RegionName != 0) {
+                        mIdx = C23fFindMonoBySpecName(
+                            monoSpecs,
+                            text,
+                            2,
+                            text.Get(aInf2.RegionName),
+                        );
+                    }
+
+                    if (mIdx != u32.MaxValue) {
+                        if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+                            u32 curPa = ptn.ArgFirst;
+                            u32 pos = 0;
+                            while (curPa != u32.MaxValue && pos < 4) {
+                                if (typeNodes.TryGetAt(curPa, out var patn)) {
+                                    if (patn.Name == genParamSym) {
+                                        if (pos == 0) {
+                                            return ms.TypeArg0;
+                                        }
+                                        if (pos == 1) {
+                                            return ms.TypeArg1;
+                                        }
+                                        if (pos == 2) {
+                                            return ms.TypeArg2;
+                                        }
+                                        if (pos == 3) {
+                                            return ms.TypeArg3;
+                                        }
+                                    }
+                                    curPa = patn.NextType;
+                                    pos = AddU32(pos, 1);
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        curP = p.NextParam;
+        curA = al.NextArg;
+    }
+    return 0;
+}
+
+C23fTypeArgs4 C23fResolveCallTypeArgs(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 fnSlot,
+    u32 calleeExpr,
+    u32 argFirst,
+    Text text,
+) {
+    C23fTypeArgs4 ta = C23fTypeArgs4 { Count = 0, Arg0 = 0, Arg1 = 0, Arg2 = 0, Arg3 = 0 };
+    if (exprs.TryGetAt(calleeExpr, out var ce)) {
+        if (ce.TypeSlot != u32.MaxValue) {
+            ta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, ce.TypeSlot, text);
+            if (ta.Count > 0) {
+                return ta;
+            }
+        }
+    }
+    if (!decls.TryGetAt(fnSlot, out var fd)) {
+        return ta;
+    }
+    u32 curG = fd.GenericFirst;
+    u32 k = 0;
+    while (curG != u32.MaxValue && k < 4) {
+        if (!typeNodes.TryGetAt(curG, out var gp)) {
+            break;
+        }
+        TextId inferred = C23fInferGenericParamArg(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            fnSlot,
+            argFirst,
+            gp.Name,
+            text,
+        );
+
+        if (k == 0) {
+            ta.Arg0 = inferred;
+        } else if (k == 1) {
+            ta.Arg1 = inferred;
+        } else if (k == 2) {
+            ta.Arg2 = inferred;
+        } else if (k == 3) {
+            ta.Arg3 = inferred;
+        }
+        ta.Count = AddU32(k, 1);
+        curG = gp.NextType;
+        k = AddU32(k, 1);
+    }
+    return ta;
+}
+
+TextId C23fMakeOptTypeSym(Text text, TextId baseSym) {
+    str bStr = text.Get(baseSym);
+    if (StrLen(bStr) == 0) {
+        return 0;
+    }
+    if (StrEndsWithQuestion(bStr)) {
+        return baseSym;
+    }
+    using var buf = Arena.Scratch(256);
+    C23hPushStr(buf, bStr);
+    C23hPushByte(buf, 63);
+    return text.Intern(buf.AsStr());
+}
+
+TextId C23fUnwrapOptTypeSym(in C23hAliases aliases, Text text, TextId optSym) {
+    using var resBuf = Arena.Scratch(256);
+    C23hResolveAliasToArena(aliases, text, text.Get(optSym), resBuf);
+    str s = resBuf.AsStr();
+    u32 len = StrLen(s);
+    if (len > 1 && StrByteAt(s, SubU32(len, 1)) == 63) {
+        using var inBuf = Arena.Scratch(256);
+        C23hPushSlice(inBuf, s, 0, SubU32(len, 1));
+        return text.Intern(inBuf.AsStr());
+    }
+    return text.Intern(s);
+}
+
+C23fExprInfo C23fInferExprInfoDepth(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 exprSlot,
+    u32 depth,
+    Text text,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 20) {
+        return C23fEmptyInfo();
+    }
+    u32 hIdx = C23fFindHoisted(hoisted, exprSlot);
+    if (hIdx != u32.MaxValue) {
+        if (hoisted.TryGetAt(hIdx, out var h)) {
+            if (h.DkType != 0) {
+                var hi = C23fEmptyInfo();
+                hi.DkType = h.DkType;
+                hi.TypeSlot = h.TypeSlot;
+                hi.RegionName = h.RegionName;
+                if (h.TempKind == 1) {
+                    hi.Kind = 3;
+                } else if (h.TempKind == 2) {
+                    hi.Kind = 4;
+                } else if (h.TempKind == 3) {
+                    hi.Kind = 5;
+                } else if (h.TempKind == 4) {
+                    hi.Kind = 7;
+                } else {
+                    hi.Kind = 1;
+                }
+                return hi;
+            }
+        }
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return C23fEmptyInfo();
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            return C23fEmptyInfo();
+        }
+        case ExprsTag.FloatLit: {
+            str raw = text.Get(e.Raw);
+            u32 rLen = StrLen(raw);
+            bool isF32 = false;
+            u32 scan = 0;
+            while (scan < rLen) {
+                u8 ch = StrByteAt(raw, scan);
+                if (ch == 60) {
+                    break;
+                }
+                if (ch == 102 || ch == 70) {
+                    isF32 = true;
+                }
+                scan = AddU32(scan, 1);
+            }
+            var inf = C23fEmptyInfo();
+            if (isF32) {
+                inf.DkType = text.Intern("f32");
+            } else {
+                inf.DkType = text.Intern("f64");
+            }
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.CharLit: {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("u8");
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.BoolLit: {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("bool");
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.StrLit: {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("str");
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.InterpStr: {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("str");
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.Ident: {
+            str idStr = text.Get(e.Sym);
