@@ -3430,6 +3430,386 @@ void DtypCheckReplicatedRegions(
                                 "DK-E325",
                                 "crdt",
                                 m.Line,
+                                "column `",
+                                m.Name,
+                                "` in `[Replicated]` region must declare a `lattice(...)` merge spec",
+                                "annotate every physical column of a `[Replicated]` region with `lattice(...)`",
+                                "add `lattice(...)` to the column declaration",
+                            );
+                        }
+
+                        if (isLattice) {
+                            str colTy = text.Get(m.TypeName);
+                            if (
+                                StrEq(colTy, "str")
+                                || StrEq(colTy, "Arena")
+                                || StrEq(colTy, "Text")
+                                || StrEq(colTy, "Span")
+                            ) {
+                                DtypEmitErrSym(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E325",
+                                    "crdt",
+                                    m.Line,
+                                    "`lattice(...)` column `",
+                                    m.Name,
+                                    "` must have a pointer-free scalar type",
+                                    "use integer or `bool` types for `lattice(...)` columns",
+                                    "change the column type to a pointer-free scalar",
+                                );
+                            }
+                        }
+                    }
+
+                    curM = m.NextMember;
+                    steps = AddU32(steps, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Comptime Constant Evaluator (DK-E303 & dead-branch comptime if)
+// ---------------------------------------------------------------------------
+u32 DtypFindConstIdx(in DtypConsts consts, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < consts.LiveCount) {
+        if (consts.TryGetAt(i, out var c)) {
+            if (c.Name == nameSym || c.Name == baseSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+DtypEvalRes DtypEvalNone() {
+    return DtypEvalRes { ValKind = 0, IntVal = 0, BoolVal = 0 };
+}
+
+DtypEvalRes DtypEvalInt(i64 v) {
+    return DtypEvalRes { ValKind = 1, IntVal = v, BoolVal = 0 };
+}
+
+DtypEvalRes DtypEvalBool(u32 b) {
+    return DtypEvalRes { ValKind = 2, IntVal = 0, BoolVal = b };
+}
+
+u32 DtypFindLocalVal(in DtypLocalVals lvals, TextId nameSym) {
+    if (lvals.LiveCount == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = lvals.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (lvals.TryGetAt(i, out var lv)) {
+            if (lv.Depth > 0 && lv.Name == nameSym) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 DtypFindLocalIdx(in DtypLocals locals, TextId nameSym) {
+    if (locals.LiveCount == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = locals.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Depth > 0 && loc.Name == nameSym) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+DtypEvalRes DtypEvalConstExpr(
+    u32 exprSlot,
+    in Decls decls,
+    in Exprs exprs,
+    DtypConsts consts,
+    in DtypLocals locals,
+    in DtypLocalVals lvals,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    bool reportCycleOrCall,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 48) {
+        return DtypEvalNone();
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return DtypEvalNone();
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            var p = DtypParseIntInfo(text.Get(e.Raw));
+            if (p.Valid == 1 && p.OverflowU64 == 0 && p.Mag <= 9223372036854775807) {
+                return DtypEvalInt(p.Mag.ProvenTo<i64>());
+            }
+            return DtypEvalNone();
+        }
+        case ExprsTag.CharLit: {
+            var cp = DtypParseCharLit(text.Get(e.Raw));
+            if (cp.Valid == 1) {
+                return DtypEvalInt(cp.Mag.ProvenTo<i64>());
+            }
+            return DtypEvalNone();
+        }
+        case ExprsTag.BoolLit: {
+            return DtypEvalBool(e.BoolVal);
+        }
+        case ExprsTag.Ident: {
+            // Check lexical locals first so non-const locals shadow module consts
+            u32 locIdx = DtypFindLocalIdx(locals, e.Sym);
+            if (locIdx != u32.MaxValue) {
+                if (locals.TryGetAt(locIdx, out var loc)) {
+                    if ((loc.Flags & 1) == 0) {
+                        return DtypEvalNone();
+                    }
+                    u32 lvIdx = DtypFindLocalVal(lvals, e.Sym);
+                    if (lvIdx != u32.MaxValue) {
+                        if (lvals.TryGetAt(lvIdx, out var lv)) {
+                            return DtypEvalRes {
+                                ValKind = lv.ValKind,
+                                IntVal = lv.IntVal,
+                                BoolVal = lv.BoolVal,
+                            };
+                        }
+                    }
+                    return DtypEvalNone();
+                }
+            }
+            u32 cIdx = DtypFindConstIdx(consts, text, e.Sym);
+            if (cIdx != u32.MaxValue) {
+                return DtypEvalModuleConstByIdx(
+                    cIdx,
+                    decls,
+                    exprs,
+                    consts,
+                    locals,
+                    lvals,
+                    text,
+                    st,
+                    diags,
+                    reportCycleOrCall,
+                    AddU32(depth, 1),
+                );
+            }
+
+            return DtypEvalNone();
+        }
+        case ExprsTag.Field: {
+            u32 cIdx = DtypFindConstIdx(consts, text, e.FieldName);
+            if (cIdx != u32.MaxValue) {
+                return DtypEvalModuleConstByIdx(
+                    cIdx,
+                    decls,
+                    exprs,
+                    consts,
+                    locals,
+                    lvals,
+                    text,
+                    st,
+                    diags,
+                    reportCycleOrCall,
+                    AddU32(depth, 1),
+                );
+            }
+
+            return DtypEvalNone();
+        }
+        case ExprsTag.Unary: {
+            var rhs = DtypEvalConstExpr(
+                e.RhsExpr,
+                decls,
+                exprs,
+                consts,
+                locals,
+                lvals,
+                text,
+                st,
+                diags,
+                reportCycleOrCall,
+                AddU32(depth, 1),
+            );
+
+            if (e.OpKind == TokenKind.Minus && rhs.ValKind == 1) {
+                if (rhs.IntVal > -9223372036854775807) {
+                    return DtypEvalInt(0 - rhs.IntVal);
+                }
+            }
+            if (e.OpKind == TokenKind.Bang && rhs.ValKind == 2) {
+                if (rhs.BoolVal == 0) {
+                    return DtypEvalBool(1);
+                }
+                return DtypEvalBool(0);
+            }
+            return DtypEvalNone();
+        }
+        case ExprsTag.Binary: {
+            var lhs = DtypEvalConstExpr(
+                e.LhsExpr,
+                decls,
+                exprs,
+                consts,
+                locals,
+                lvals,
+                text,
+                st,
+                diags,
+                reportCycleOrCall,
+                AddU32(depth, 1),
+            );
+
+            if (lhs.ValKind == 0) {
+                return DtypEvalNone();
+            }
+            if (e.OpKind == TokenKind.AndAnd && lhs.ValKind == 2 && lhs.BoolVal == 0) {
+                return DtypEvalBool(0);
+            }
+            if (e.OpKind == TokenKind.OrOr && lhs.ValKind == 2 && lhs.BoolVal == 1) {
+                return DtypEvalBool(1);
+            }
+            var rhs = DtypEvalConstExpr(
+                e.RhsExpr,
+                decls,
+                exprs,
+                consts,
+                locals,
+                lvals,
+                text,
+                st,
+                diags,
+                reportCycleOrCall,
+                AddU32(depth, 1),
+            );
+
+            if (rhs.ValKind == 0) {
+                return DtypEvalNone();
+            }
+            if (lhs.ValKind == 2 && rhs.ValKind == 2) {
+                if (e.OpKind == TokenKind.AndAnd) {
+                    if (lhs.BoolVal == 1 && rhs.BoolVal == 1) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.OrOr) {
+                    if (lhs.BoolVal == 1 || rhs.BoolVal == 1) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.EqEq) {
+                    if (lhs.BoolVal == rhs.BoolVal) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.NotEq) {
+                    if (lhs.BoolVal != rhs.BoolVal) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                return DtypEvalNone();
+            }
+            if (lhs.ValKind == 1 && rhs.ValKind == 1) {
+                i64 a = lhs.IntVal;
+                i64 b = rhs.IntVal;
+                if (e.OpKind == TokenKind.Plus) {
+                    return DtypEvalInt(a + b);
+                }
+                if (e.OpKind == TokenKind.Minus) {
+                    return DtypEvalInt(a - b);
+                }
+                if (e.OpKind == TokenKind.Star) {
+                    return DtypEvalInt(a * b);
+                }
+                if (e.OpKind == TokenKind.Slash && b != 0) {
+                    return DtypEvalInt(a / b);
+                }
+                if (e.OpKind == TokenKind.Percent && b != 0) {
+                    return DtypEvalInt(a % b);
+                }
+                if (e.OpKind == TokenKind.Amp) {
+                    return DtypEvalInt(a & b);
+                }
+                if (e.OpKind == TokenKind.Pipe) {
+                    return DtypEvalInt(a | b);
+                }
+                if (e.OpKind == TokenKind.Caret) {
+                    return DtypEvalInt(a ^ b);
+                }
+                if (e.OpKind == TokenKind.EqEq) {
+                    if (a == b) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.NotEq) {
+                    if (a != b) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.LAngle) {
+                    if (a < b) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.Le) {
+                    if (a <= b) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.RAngle) {
+                    if (a > b) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+                if (e.OpKind == TokenKind.Ge) {
+                    if (a >= b) {
+                        return DtypEvalBool(1);
+                    }
+                    return DtypEvalBool(0);
+                }
+            }
+            return DtypEvalNone();
+        }
+        case ExprsTag.Call: {
+            if (reportCycleOrCall) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    e.Line,
+                    "cannot call non-constant runtime function in compile-time constant expression",
+                    "replace the function call with a compile-time constant expression",
+                    "use a literal or constant expression instead of a function call",
+                );
+            }
+
+            return DtypEvalNone();
+        }
+        default: {
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
