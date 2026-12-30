@@ -623,3 +623,363 @@ bool CastExpectKind(CastState st, in Tokens tokens, TokenKind k) {
     return false;
 }
 
+// Exact match to Stage 0 AGENT_KEYWORDS (dekker-front/src/lexer.rs)
+bool CastIsStage0Kw(str w) {
+    u32 wlen = StrLen(w);
+    if (wlen < 2 || wlen > 14) {
+        return false;
+    }
+    u8 c = StrByteAt(w, 0);
+    if (c < 97 || c > 122) {
+        return false;
+    }
+    switch (wlen) {
+        case 2: {
+            if (c == 97) {
+                return StrEq(w, "as") || StrEq(w, "at");
+            }
+            if (c == 105) {
+                return StrEq(w, "if") || StrEq(w, "in") || StrEq(w, "is");
+            }
+            if (c == 111) {
+                return StrEq(w, "ok") || StrEq(w, "on");
+            }
+            return false;
+        }
+        case 3: {
+            if (c == 101) {
+                return StrEq(w, "err");
+            }
+            if (c == 102) {
+                return StrEq(w, "for");
+            }
+            if (c == 104) {
+                return StrEq(w, "has");
+            }
+            if (c == 111) {
+                return StrEq(w, "out");
+            }
+            if (c == 112) {
+                return StrEq(w, "pub");
+            }
+            if (c == 114) {
+                return StrEq(w, "ref");
+            }
+            if (c == 118) {
+                return StrEq(w, "var");
+            }
+            return false;
+        }
+        case 4: {
+            if (c == 99) {
+                return StrEq(w, "case");
+            }
+            if (c == 101) {
+                return StrEq(w, "else") || StrEq(w, "enum");
+            }
+            if (c == 109) {
+                return StrEq(w, "mmio") || StrEq(w, "move");
+            }
+            if (c == 110) {
+                return StrEq(w, "none");
+            }
+            if (c == 115) {
+                return StrEq(w, "slot") || StrEq(w, "some");
+            }
+            if (c == 116) {
+                return StrEq(w, "todo") || StrEq(w, "true") || StrEq(w, "type");
+            }
+            if (c == 117) {
+                return StrEq(w, "unit");
+            }
+            if (c == 119) {
+                return StrEq(w, "wire");
+            }
+            return false;
+        }
+        case 5: {
+            if (c == 97) {
+                return StrEq(w, "async");
+            }
+            if (c == 98) {
+                return StrEq(w, "break");
+            }
+            if (c == 99) {
+                return StrEq(w, "claim") || StrEq(w, "const");
+            }
+            if (c == 100) {
+                return StrEq(w, "defer");
+            }
+            if (c == 102) {
+                return StrEq(w, "false");
+            }
+            if (c == 103) {
+                return StrEq(w, "ghost");
+            }
+            if (c == 113) {
+                return StrEq(w, "query");
+            }
+            if (c == 114) {
+                return StrEq(w, "reads");
+            }
+            if (c == 115) {
+                return StrEq(w, "space") || StrEq(w, "state");
+            }
+            if (c == 117) {
+                return StrEq(w, "using");
+            }
+            if (c == 119) {
+                return StrEq(w, "where") || StrEq(w, "while");
+            }
+            return false;
+        }
+        case 6: {
+            if (c == 101) {
+                return StrEq(w, "extern");
+            }
+            if (c == 114) {
+                return StrEq(w, "region") || StrEq(w, "return");
+            }
+            if (c == 115) {
+                return StrEq(w, "struct") || StrEq(w, "switch");
+            }
+            if (c == 118) {
+                return StrEq(w, "verify");
+            }
+            if (c == 119) {
+                return StrEq(w, "writes");
+            }
+            return false;
+        }
+        case 7: {
+            if (c == 99) {
+                return StrEq(w, "columns");
+            }
+            if (c == 100) {
+                return StrEq(w, "default");
+            }
+            if (c == 101) {
+                return StrEq(w, "ensures");
+            }
+            if (c == 102) {
+                return StrEq(w, "foreach");
+            }
+            if (c == 105) {
+                return StrEq(w, "include");
+            }
+            if (c == 108) {
+                return StrEq(w, "lattice");
+            }
+            if (c == 118) {
+                return StrEq(w, "variant");
+            }
+            return false;
+        }
+        case 8: {
+            if (c == 99) {
+                return StrEq(w, "comptime") || StrEq(w, "continue");
+            }
+            if (c == 112) {
+                return StrEq(w, "parallel") || StrEq(w, "pipeline") || StrEq(w, "protocol");
+            }
+            if (c == 114) {
+                return StrEq(w, "requires");
+            }
+            if (c == 115) {
+                return StrEq(w, "schedule");
+            }
+            return false;
+        }
+        case 9: {
+            if (c == 105) {
+                return StrEq(w, "implement") || StrEq(w, "interface") || StrEq(w, "invariant");
+            }
+            if (c == 110) {
+                return StrEq(w, "namespace");
+            }
+            return false;
+        }
+        case 11: {
+            return c == 101 && StrEq(w, "environment");
+        }
+        case 14: {
+            return c == 109 && StrEq(w, "mutates_layout");
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+bool CastIsWordAt(in Tokens tokens, in Text text, u32 idx, str word) {
+    var k = CastKindAt(tokens, idx);
+    if (k == TokenKind.Keyword || k == TokenKind.Ident) {
+        return StrEq(text.Get(CastLexAt(tokens, idx)), word);
+    }
+    return false;
+}
+
+bool CastIsKw(in CastState st, in Tokens tokens, in Text text, str word) {
+    return CastIsWordAt(tokens, text, CastGetPos(st), word);
+}
+
+bool CastIsKwRel(in CastState st, in Tokens tokens, in Text text, u32 off, str word) {
+    return CastIsWordAt(tokens, text, AddU32(CastGetPos(st), off), word);
+}
+
+bool CastEatKw(CastState st, in Tokens tokens, in Text text, str word) {
+    if (CastIsKw(st, tokens, text, word)) {
+        CastAdvance(st);
+        return true;
+    }
+    return false;
+}
+
+bool CastExpectKw(CastState st, in Tokens tokens, in Text text, str word) {
+    if (CastIsKw(st, tokens, text, word)) {
+        CastAdvance(st);
+        return true;
+    }
+    CastMarkFail(st);
+    return false;
+}
+
+bool CastIsIdentAt(in Tokens tokens, in Text text, u32 idx) {
+    var k = CastKindAt(tokens, idx);
+    if (k == TokenKind.Ident) {
+        return true;
+    }
+    if (k == TokenKind.Keyword) {
+        return !CastIsStage0Kw(text.Get(CastLexAt(tokens, idx)));
+    }
+    return false;
+}
+
+bool CastIsIdent(in CastState st, in Tokens tokens, in Text text) {
+    return CastIsIdentAt(tokens, text, CastGetPos(st));
+}
+
+bool CastIsIdentRel(in CastState st, in Tokens tokens, in Text text, u32 off) {
+    return CastIsIdentAt(tokens, text, AddU32(CastGetPos(st), off));
+}
+
+CastSymSpan CastExpectIdent(CastState st, in Tokens tokens, in Text text) {
+    u32 idx = CastGetPos(st);
+    if (CastIsIdentAt(tokens, text, idx)) {
+        var sym = CastLexAt(tokens, idx);
+        u32 so = CastStartAt(tokens, idx);
+        u32 eo = CastEndAt(tokens, idx);
+        CastAdvance(st);
+        return CastSymSpan { Ok = true, Sym = sym, StartOff = so, EndOff = eo };
+    }
+    CastMarkFail(st);
+    return CastSymSpan { Ok = false, Sym = 0, StartOff = 0, EndOff = 0 };
+}
+
+// Nested `>>` splitting helpers inside `<...>` generic lists
+bool CastEatClosingRAngle(CastState st, in Tokens tokens) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.PendingRAngle > 0) {
+            s.PendingRAngle = SubU32(s.PendingRAngle, 1);
+            return true;
+        }
+        var k = CastKindAt(tokens, s.Pos);
+        if (k == TokenKind.RAngle) {
+            if (s.Pos < s.TokenCount) {
+                s.Pos = AddU32(s.Pos, 1);
+            }
+            return true;
+        }
+        if (k == TokenKind.Shr && s.AngleDepth >= 2) {
+            if (s.Pos < s.TokenCount) {
+                s.Pos = AddU32(s.Pos, 1);
+            }
+            s.PendingRAngle = 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CastAtClosingRAngle(in CastState st, in Tokens tokens) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.PendingRAngle > 0) {
+            return true;
+        }
+        var k = CastKindAt(tokens, s.Pos);
+        return k == TokenKind.RAngle || k == TokenKind.Shr;
+    }
+    return false;
+}
+
+void CastEnterAngle(CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.AngleDepth = AddU32(s.AngleDepth, 1);
+    }
+}
+
+void CastLeaveAngle(CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.AngleDepth = SubU32(s.AngleDepth, 1);
+        if (s.AngleDepth == 0) {
+            s.PendingRAngle = 0;
+        }
+    }
+}
+
+bool CastIsAsciiAlnumOrUs(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    return b == 95;
+}
+
+bool CastIsAsciiAlphaOrUs(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+bool CastIsAsciiDigit(u8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool CastIsAsciiHexDigit(u8 b) {
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    if (b >= 65 && b <= 70) {
+        return true;
+    }
+    return b >= 97 && b <= 102;
+}
+
+// Interns `scratch[mark..UsedBytes]` and restores `scratch` to `mark` (zero-syscall fast path when mark == 0)
+TextId CastInternMark(Arena scratch, u32 mark, Text text) {
+    u32 end = scratch.UsedBytes;
+    if (mark == 0) {
+        var s0 = text.Intern(scratch.AsStr());
+        scratch.Restore(0);
+        return s0;
+    }
+    using var tmp = Arena.Scratch(64.KB);
+    u32 i = mark;
+    while (i < end) {
+        tmp.AppendByte(scratch.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+    var s1 = text.Intern(tmp.AsStr());
+    scratch.Restore(mark);
+    return s1;
+}
+
