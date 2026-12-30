@@ -2290,6 +2290,386 @@ void C23bIndexConsts(
                     decls,
                     typeNodes,
                     schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    d.RetTypeSlot,
+                    d.RetType,
+                );
+
+                var cid = consts.Spawn();
+                if (consts.TryGet(cid, out var c)) {
+                    c.Name = d.Name;
+                    c.DeclSlot = di;
+                    c.TyId = tyId;
+                    c.InitExpr = d.BodyFirst;
+                    c.EvalKind = 0;
+                    c.IntVal = 0;
+                    c.BoolVal = 0;
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    if (!hasExprs) {
+        return;
+    }
+
+    // Multi-pass constant evaluation for consts referencing earlier consts
+    u32 passIdx = 0;
+    while (passIdx < 8) {
+        u32 changed = 0;
+        u32 ci = 0;
+        while (ci < consts.LiveCount) {
+            u32 needEval = 0;
+            u32 initE = u32.MaxValue;
+            if (consts.TryGetAt(ci, out var cRead)) {
+                if (cRead.EvalKind == 0 && cRead.InitExpr != u32.MaxValue) {
+                    needEval = 1;
+                    initE = cRead.InitExpr;
+                }
+            }
+            if (needEval == 1) {
+                var ev = C23bEvalConstExprDepth(exprs, consts, text, initE, 0);
+                if (ev.Valid == 1) {
+                    if (consts.TryGetAt(ci, out var cMut)) {
+                        cMut.EvalKind = ev.Kind;
+                        cMut.IntVal = ev.IntVal;
+                        cMut.BoolVal = ev.BoolVal;
+                    }
+                    changed = 1;
+                }
+            }
+            ci = AddU32(ci, 1);
+        }
+        if (changed == 0) {
+            break;
+        }
+        passIdx = AddU32(passIdx, 1);
+    }
+}
+
+void C23bResolveAllSchemaFields(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    C23bSchemas schemas,
+    C23bSFields sfields,
+    Text text,
+) {
+    // Pass A: regular (non-pick) schemas
+    u32 si = 0;
+    while (si < schemas.LiveCount) {
+        u32 isGen = 0;
+        u32 declSlot = u32.MaxValue;
+        TextId pickBase = 0;
+        if (schemas.TryGetAt(si, out var sc)) {
+            isGen = sc.IsGenericTemplate;
+            declSlot = sc.DeclSlot;
+            pickBase = sc.PickBaseName;
+        }
+        if (isGen == 0 && StrLen(text.Get(pickBase)) == 0 && declSlot != u32.MaxValue) {
+            u32 memCur = u32.MaxValue;
+            if (decls.TryGetAt(declSlot, out var d)) {
+                memCur = d.MemberFirst;
+            }
+            u32 fHead = u32.MaxValue;
+            u32 fTail = u32.MaxValue;
+            u32 fCount = 0;
+            u32 guard = 0;
+            while (memCur != u32.MaxValue && guard < 256 && sfields.LiveCount < 8_192) {
+                if (!members.TryGetAt(memCur, out var m)) {
+                    break;
+                }
+                u32 fTy = C23bResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    m.TypeSlot,
+                    m.TypeName,
+                );
+
+                u32 fSec = 0;
+                if (C23bTypeNodeHasSecretDepth(typeNodes, schemas, variants, text, m.TypeSlot, 0)) {
+                    fSec = 1;
+                }
+                var fid = sfields.Spawn();
+                u32 fSlot = fid.Slot;
+                if (sfields.TryGet(fid, out var sf)) {
+                    sf.Name = m.Name;
+                    sf.TyId = fTy;
+                    sf.IsSecret = fSec;
+                    sf.HasDefault = m.HasVal;
+                    sf.DefExpr = m.ExprSlot;
+                    sf.NextField = u32.MaxValue;
+                }
+                if (fHead == u32.MaxValue) {
+                    fHead = fSlot;
+                } else if (fTail != u32.MaxValue) {
+                    if (sfields.TryGetAt(fTail, out var prevF)) {
+                        prevF.NextField = fSlot;
+                    }
+                }
+                fTail = fSlot;
+                fCount = AddU32(fCount, 1);
+                memCur = m.NextMember;
+                guard = AddU32(guard, 1);
+            }
+            if (schemas.TryGetAt(si, out var scMut)) {
+                scMut.FieldFirst = fHead;
+                scMut.FieldCount = fCount;
+            }
+        }
+        si = AddU32(si, 1);
+    }
+
+    // Pass B: `pick` projection schemas (`schema EscrowCard := Escrow pick [id, balance, fee]`)
+    u32 pi = 0;
+    while (pi < schemas.LiveCount) {
+        u32 isGenP = 0;
+        u32 declSlotP = u32.MaxValue;
+        TextId pickBaseP = 0;
+        if (schemas.TryGetAt(pi, out var scp)) {
+            isGenP = scp.IsGenericTemplate;
+            declSlotP = scp.DeclSlot;
+            pickBaseP = scp.PickBaseName;
+        }
+        if (isGenP == 0 && StrLen(text.Get(pickBaseP)) > 0 && declSlotP != u32.MaxValue) {
+            u32 baseIdx = C23bFindSchemaByName(schemas, text, text.Get(pickBaseP));
+            u32 baseFieldFirst = u32.MaxValue;
+            if (baseIdx != u32.MaxValue) {
+                if (schemas.TryGetAt(baseIdx, out var bsc)) {
+                    baseFieldFirst = bsc.FieldFirst;
+                }
+            }
+            u32 memCurP = u32.MaxValue;
+            if (decls.TryGetAt(declSlotP, out var dp)) {
+                memCurP = dp.MemberFirst;
+            }
+            u32 fHeadP = u32.MaxValue;
+            u32 fTailP = u32.MaxValue;
+            u32 fCountP = 0;
+            u32 guardP = 0;
+            while (memCurP != u32.MaxValue && guardP < 256 && sfields.LiveCount < 8_192) {
+                if (!members.TryGetAt(memCurP, out var mp)) {
+                    break;
+                }
+                str pickName = text.Get(mp.Name);
+                u32 matchTy = C23bMkScalar(types, 10);
+                u32 matchSec = 0;
+                u32 matchHasDef = 0;
+                u32 matchDefExpr = u32.MaxValue;
+                u32 bCur = baseFieldFirst;
+                u32 bGuard = 0;
+                while (bCur != u32.MaxValue && bGuard < 256) {
+                    if (!sfields.TryGetAt(bCur, out var bf)) {
+                        break;
+                    }
+                    if (StrEq(text.Get(bf.Name), pickName)) {
+                        matchTy = bf.TyId;
+                        matchSec = bf.IsSecret;
+                        matchHasDef = bf.HasDefault;
+                        matchDefExpr = bf.DefExpr;
+                        break;
+                    }
+                    bCur = bf.NextField;
+                    bGuard = AddU32(bGuard, 1);
+                }
+                var fidP = sfields.Spawn();
+                u32 fSlotP = fidP.Slot;
+                if (sfields.TryGet(fidP, out var sfp)) {
+                    sfp.Name = mp.Name;
+                    sfp.TyId = matchTy;
+                    sfp.IsSecret = matchSec;
+                    sfp.HasDefault = matchHasDef;
+                    sfp.DefExpr = matchDefExpr;
+                    sfp.NextField = u32.MaxValue;
+                }
+                if (fHeadP == u32.MaxValue) {
+                    fHeadP = fSlotP;
+                } else if (fTailP != u32.MaxValue) {
+                    if (sfields.TryGetAt(fTailP, out var prevFp)) {
+                        prevFp.NextField = fSlotP;
+                    }
+                }
+                fTailP = fSlotP;
+                fCountP = AddU32(fCountP, 1);
+                memCurP = mp.NextMember;
+                guardP = AddU32(guardP, 1);
+            }
+            if (schemas.TryGetAt(pi, out var scpMut)) {
+                scpMut.FieldFirst = fHeadP;
+                scpMut.FieldCount = fCountP;
+            }
+        }
+        pi = AddU32(pi, 1);
+    }
+}
+
+void C23bResolveAllVariantArms(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bConsts consts,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    C23bVariants variants,
+    C23bVArms varms,
+    C23bVPay vpay,
+    Text text,
+) {
+    u32 vi = 0;
+    while (vi < variants.LiveCount) {
+        u32 isGen = 0;
+        u32 declSlot = u32.MaxValue;
+        if (variants.TryGetAt(vi, out var vr)) {
+            isGen = vr.IsGenericTemplate;
+            declSlot = vr.DeclSlot;
+        }
+        if (isGen == 0 && declSlot != u32.MaxValue) {
+            u32 memCur = u32.MaxValue;
+            if (decls.TryGetAt(declSlot, out var d)) {
+                memCur = d.MemberFirst;
+            }
+            u32 aHead = u32.MaxValue;
+            u32 aTail = u32.MaxValue;
+            u32 aCount = 0;
+            u32 guard = 0;
+            while (memCur != u32.MaxValue && guard < 256 && varms.LiveCount < 4_096) {
+                if (!members.TryGetAt(memCur, out var m)) {
+                    break;
+                }
+                u32 pHead = u32.MaxValue;
+                u32 pTail = u32.MaxValue;
+                u32 pCount = 0;
+                u32 pCur = m.TypeSlot;
+                u32 pGuard = 0;
+                while (pCur != u32.MaxValue && pGuard < 64 && vpay.LiveCount < 8_192) {
+                    u32 pTy = C23bResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        schemas,
+                        variants,
+                        consts,
+                        capSub,
+                        types,
+                        text,
+                        pCur,
+                        0,
+                    );
+
+                    u32 pSec = 0;
+                    if (C23bTypeNodeHasSecretDepth(typeNodes, schemas, variants, text, pCur, 0)) {
+                        pSec = 1;
+                    }
+                    var pid = vpay.Spawn();
+                    u32 pSlot = pid.Slot;
+                    if (vpay.TryGet(pid, out var vp)) {
+                        vp.TyId = pTy;
+                        vp.IsSecret = pSec;
+                        vp.NextPay = u32.MaxValue;
+                    }
+                    if (pHead == u32.MaxValue) {
+                        pHead = pSlot;
+                    } else if (pTail != u32.MaxValue) {
+                        if (vpay.TryGetAt(pTail, out var prevP)) {
+                            prevP.NextPay = pSlot;
+                        }
+                    }
+                    pTail = pSlot;
+                    pCount = AddU32(pCount, 1);
+                    if (typeNodes.TryGetAt(pCur, out var ptn)) {
+                        pCur = ptn.NextType;
+                    } else {
+                        break;
+                    }
+                    pGuard = AddU32(pGuard, 1);
+                }
+                var aid = varms.Spawn();
+                u32 aSlot = aid.Slot;
+                if (varms.TryGet(aid, out var va)) {
+                    va.VariantIdx = vi;
+                    va.Name = m.Name;
+                    va.PayFirst = pHead;
+                    va.PayCount = pCount;
+                    va.NextArm = u32.MaxValue;
+                }
+                if (aHead == u32.MaxValue) {
+                    aHead = aSlot;
+                } else if (aTail != u32.MaxValue) {
+                    if (varms.TryGetAt(aTail, out var prevA)) {
+                        prevA.NextArm = aSlot;
+                    }
+                }
+                aTail = aSlot;
+                aCount = AddU32(aCount, 1);
+                memCur = m.NextMember;
+                guard = AddU32(guard, 1);
+            }
+            if (variants.TryGetAt(vi, out var vrMut)) {
+                vrMut.ArmFirst = aHead;
+                vrMut.ArmCount = aCount;
+            }
+        }
+        vi = AddU32(vi, 1);
+    }
+}
+
+void C23bComputeSecretComposites(
+    in C23bTypes types,
+    C23bSchemas schemas,
+    in C23bSFields sfields,
+    C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in Text text,
+) {
+    u32 passIdx = 0;
+    while (passIdx < 16) {
+        u32 changed = 0;
+        u32 si = 0;
+        while (si < schemas.LiveCount) {
+            u32 already = 1;
+            u32 fCur = u32.MaxValue;
+            if (schemas.TryGetAt(si, out var sc)) {
+                if (sc.IsGenericTemplate == 0 && sc.IsSecret == 0) {
+                    already = 0;
+                    fCur = sc.FieldFirst;
+                }
+            }
+            if (already == 0) {
+                bool foundSec = false;
+                u32 guard = 0;
+                while (fCur != u32.MaxValue && guard < 256) {
+                    if (!sfields.TryGetAt(fCur, out var sf)) {
+                        break;
+                    }
+                    if (
+                        sf.IsSecret == 1
+                        || C23bTyContainsSecretDepth(types, schemas, variants, text, sf.TyId, 0)
+                    ) {
+                        foundSec = true;
+                        break;
+                    }
+                    fCur = sf.NextField;
+                    guard = AddU32(guard, 1);
+                }
+                if (foundSec) {
+                    if (schemas.TryGetAt(si, out var scMut)) {
+                        scMut.IsSecret = 1;
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
