@@ -17491,6 +17491,386 @@ u32 SsolBvEvalBool(
     if (listLen == 3) {
         SsolBvVal a = SsolBvEvalTerm(
             sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        SsolBvVal b = SsolBvEvalTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            scopeBase,
+            locLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 2),
+            AddU32(recDepth, 1),
+        );
+
+        if (a.Valid == 0 || b.Valid == 0 || a.Width != b.Width) {
+            return 2;
+        }
+        u32 ucmp = SsolMagCmp(a.Hi, a.Lo, b.Hi, b.Lo);
+        if (StrEq(op, "bvult")) {
+            if (ucmp == 0) {
+                return 1;
+            }
+            return 0;
+        }
+        if (StrEq(op, "bvule")) {
+            if (ucmp != 2) {
+                return 1;
+            }
+            return 0;
+        }
+        if (StrEq(op, "bvugt")) {
+            if (ucmp == 2) {
+                return 1;
+            }
+            return 0;
+        }
+        if (StrEq(op, "bvuge")) {
+            if (ucmp != 0) {
+                return 1;
+            }
+            return 0;
+        }
+        if (StrEq(op, "bvslt")) {
+            if (SsolBvValSlt(a, b)) {
+                return 1;
+            }
+            return 0;
+        }
+        if (StrEq(op, "bvsle")) {
+            if (!SsolBvValSlt(b, a)) {
+                return 1;
+            }
+            return 0;
+        }
+        if (StrEq(op, "bvsgt")) {
+            if (SsolBvValSlt(b, a)) {
+                return 1;
+            }
+            return 0;
+        }
+        if (StrEq(op, "bvsge")) {
+            if (!SsolBvValSlt(a, b)) {
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 2;
+}
+
+SmtcSolveRes SsolSolveBv(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    in SsolAsserts asserts,
+    SsolScriptMeta meta,
+    u32 maxDecisions,
+    Text text,
+    SmtcModel modelOut,
+) {
+    using var st = SsolCnfState.Init();
+    using var vars = SsolCnfVars.Init();
+    using var heap = SsolCnfHeap.Init();
+    using var wh = SsolCnfWatchHead.Init();
+    using var wn = SsolCnfWatchNode.Init();
+    using var clauses = SsolCnfClauses.Init();
+    using var lits = SsolCnfLits.Init();
+    using var trail = SsolCnfTrail.Init();
+    using var units = SsolCnfUnits.Init();
+    using var buf = SsolCnfLearnBuf.Init();
+    using var locals = SsolScopeLocals.Init();
+    using var expSet = SsolExpandSet.Init();
+    using var bvVars = SsolBvVars.Init();
+    using var bvBools = SsolBvBools.Init();
+    using var bits = SsolBvBits.Init();
+
+    SsolCdclInitState(st, maxDecisions);
+
+    // Allocate CDCL bit variables for every declared BitVec and Bool constant
+    u32 dIdx = meta.DeclStart;
+    while (dIdx < decls.LiveCount) {
+        u32 dk = 99;
+        TextId dn = 0;
+        u32 drk = 0;
+        u32 drp = 0;
+        if (decls.TryGetAt(dIdx, out var dd)) {
+            dk = dd.Kind;
+            dn = dd.Name;
+            drk = dd.RetSortKind;
+            drp = dd.RetSortParam;
+        }
+        if (dk == 0) {
+            if (drk == 2) {
+                if (
+                    bvVars.LiveCount >= 512
+                    || drp == 0
+                    || drp > 128
+                    || drp > SubU32(131_072, bits.LiveCount)
+                ) {
+                    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                }
+                u32 bStart = bits.LiveCount;
+                u32 bi = 0;
+                while (bi < drp) {
+                    u32 bLit = SsolCdclFreshVar(st, vars, heap, wh, trail);
+                    if (bLit == 4_294_967_293) {
+                        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                    }
+                    var bitId = bits.Spawn();
+                    if (bits.TryGet(bitId, out var bte)) {
+                        bte.Lit = bLit;
+                    }
+                    bi = AddU32(bi, 1);
+                }
+                var vid = bvVars.Spawn();
+                if (bvVars.TryGet(vid, out var bv)) {
+                    bv.Name = dn;
+                    bv.DeclIdx = dIdx;
+                    bv.Start = bStart;
+                    bv.Width = drp;
+                    bv.ValLo = 0;
+                    bv.ValHi = 0;
+                }
+            } else if (drk == 0) {
+                if (bvBools.LiveCount >= 512) {
+                    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                }
+                u32 bLit2 = SsolCdclFreshVar(st, vars, heap, wh, trail);
+                if (bLit2 == 4_294_967_293) {
+                    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                }
+                var bid2 = bvBools.Spawn();
+                if (bvBools.TryGet(bid2, out var bb)) {
+                    bb.Name = dn;
+                    bb.DeclIdx = dIdx;
+                    bb.Lit = bLit2;
+                    bb.BoolVal = 0;
+                }
+            } else {
+                return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+            }
+        } else if (dk == 1 || dk == 3) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // Elaborate & bit-blast every top-level assertion
+    u32 ai = meta.AssertStart;
+    while (ai < asserts.LiveCount) {
+        u32 aSexp = u32.MaxValue;
+        if (asserts.TryGetAt(ai, out var asr)) {
+            aSexp = asr.SexpIdx;
+        }
+        if (!SsolBvAssertTop(
+            sexps,
+            decls,
+            funParams,
+            meta.DeclStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            aSexp,
+            0,
+        )) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        ai = AddU32(ai, 1);
+    }
+
+    u32 ans = SsolCdclSolve(st, vars, heap, wh, wn, clauses, lits, trail, units, buf);
+    if (ans != 1) {
+        return SmtcSolveRes { Answer = ans, ModelStart = 0, ModelCount = 0 };
+    }
+
+    // Extract concrete bitvector and boolean values from SAT assignment
+    u64 one = 1;
+    u32 vi = 0;
+    while (vi < bvVars.LiveCount) {
+        u32 stB = 0;
+        u32 wB = 0;
+        if (bvVars.TryGetAt(vi, out var bv)) {
+            stB = bv.Start;
+            wB = bv.Width;
+        }
+        u64 lo = 0;
+        u64 hi = 0;
+        u32 bi = 0;
+        while (bi < wB) {
+            u32 lit = 4_294_967_295;
+            if (bits.TryGetAt(AddU32(stB, bi), out var bte)) {
+                lit = bte.Lit;
+            }
+            if (SsolCdclLitVal(vars, lit) == 1) {
+                if (bi < 64) {
+                    lo = lo | (one << (bi.ClampTo<u64>() & 63));
+                } else {
+                    u64 sh = (bi -% 64).ClampTo<u64>() & 63;
+                    hi = hi | (one << sh);
+                }
+            }
+            bi = AddU32(bi, 1);
+        }
+        if (bvVars.TryGetAt(vi, out var bv2)) {
+            bv2.ValLo = lo;
+            bv2.ValHi = hi;
+        }
+        vi = AddU32(vi, 1);
+    }
+    u32 bbi = 0;
+    while (bbi < bvBools.LiveCount) {
+        u32 litB = 4_294_967_295;
+        if (bvBools.TryGetAt(bbi, out var bb)) {
+            litB = bb.Lit;
+        }
+        u32 valB = 0;
+        if (SsolCdclLitVal(vars, litB) == 1) {
+            valB = 1;
+        }
+        if (bvBools.TryGetAt(bbi, out var bb2)) {
+            bb2.BoolVal = valB;
+        }
+        bbi = AddU32(bbi, 1);
+    }
+
+    // Mandatory Soundness Gate: independently evaluate EVERY assertion on concrete model
+    using var evLoc = SsolBvEvalLocals.Init();
+    ai = meta.AssertStart;
+    while (ai < asserts.LiveCount) {
+        u32 aSexp = u32.MaxValue;
+        if (asserts.TryGetAt(ai, out var asr)) {
+            aSexp = asr.SexpIdx;
+        }
+        u32 ev = SsolBvEvalBool(
+            sexps,
+            decls,
+            funParams,
+            meta.DeclStart,
+            text,
+            bvVars,
+            bvBools,
+            evLoc,
+            0,
+            u32.MaxValue,
+            0,
+            aSexp,
+            0,
+        );
+
+        if (ev != 1) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        ai = AddU32(ai, 1);
+    }
+
+    // Emit verified concrete model into modelOut
+    u32 totalDecls = AddU32(bvVars.LiveCount, bvBools.LiveCount);
+    u32 mStart = SsolModelReserveStart(modelOut, totalDecls);
+    u32 mCount = 0;
+    TextId trueSym = text.Intern("true");
+    TextId falseSym = text.Intern("false");
+    using var decBuf = Arena.Scratch(1.KB);
+    dIdx = meta.DeclStart;
+    while (dIdx < decls.LiveCount) {
+        u32 dk = 99;
+        TextId dn = 0;
+        u32 drk = 0;
+        if (decls.TryGetAt(dIdx, out var dd2)) {
+            dk = dd2.Kind;
+            dn = dd2.Name;
+            drk = dd2.RetSortKind;
+        }
+        if (dk == 0) {
+            if (drk == 2) {
+                u32 idxV = SsolBvFindVar(bvVars, dn);
+                u64 lo = 0;
+                u64 hi = 0;
+                if (idxV != u32.MaxValue) {
+                    if (bvVars.TryGetAt(idxV, out var bv)) {
+                        lo = bv.ValLo;
+                        hi = bv.ValHi;
+                    }
+                }
+                decBuf.Reset();
+                SmtcI128 iv = SsolNorm128(0, hi, lo);
+                SmtcFmtDecInt(iv, decBuf);
+                u32 isU = 0;
+                if (hi == 0) {
+                    isU = 1;
+                }
+                SsolModelWriteAt(
+                    modelOut,
+                    AddU32(mStart, mCount),
+                    dn,
+                    text.Intern(decBuf.AsStr()),
+                    0,
+                    SsolI128ToClampedI64(iv),
+                    isU,
+                    lo,
+                );
+
+                mCount = AddU32(mCount, 1);
+            } else if (drk == 0) {
+                u32 idxB = SsolBvFindBool(bvBools, dn);
+                u32 bVal = 0;
+                if (idxB != u32.MaxValue) {
+                    if (bvBools.TryGetAt(idxB, out var bb)) {
+                        bVal = bb.BoolVal;
+                    }
+                }
+                TextId bSym = falseSym;
+                i64 bi64 = 0;
+                if (bVal != 0) {
+                    bSym = trueSym;
+                    bi64 = 1;
+                }
+                SsolModelWriteAt(modelOut, AddU32(mStart, mCount), dn, bSym, 1, bi64, 0, 0);
+                mCount = AddU32(mCount, 1);
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+    return SmtcSolveRes { Answer = 1, ModelStart = mStart, ModelCount = mCount };
+}
+
+// ============================================================================
+// Section I: Logic Hint Scanner & Public Entry Points
+// ============================================================================
+// Returns bitmask: bit 0 = saw Int hint, bit 1 = saw BV hint
+u32 SsolScanSexpTheoryHint(in SsolSexps sexps, in Text text, u32 startIdx, u32 endIdx) {
+    u32 mask = 0;
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
