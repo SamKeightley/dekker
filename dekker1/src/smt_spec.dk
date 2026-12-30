@@ -3418,6 +3418,386 @@ SspcErrInterval SspcCombineUlpBin(TokenKind op, SspcErrInterval l, SspcErrInterv
     SspcDyadic absErr = SspcDyAdd(prop, roundErr, 1);
     if (absErr.Valid == 0) {
         return failRes;
+    }
+    return SspcErrInterval { Valid = 1, Prec = prec, Lo = lo, Hi = hi, AbsErr = absErr };
+}
+
+SmtcI128 SspcShlU64ToI128(u64 mag, u32 shift) {
+    if (mag == 0) {
+        return SmtcI128Zero();
+    }
+    if (shift == 0) {
+        return SmtcI128 { Neg = 0, Hi = 0, Lo = mag };
+    }
+    if (shift < 64) {
+        u64 sh = shift.ClampTo<u64>() & 63;
+        u64 rsh = 64 - sh;
+        u64 hiVal = 0;
+        if (rsh < 64) {
+            hiVal = mag >> rsh;
+        }
+        return SmtcI128 { Neg = 0, Hi = hiVal, Lo = mag << sh };
+    }
+    if (shift < 127) {
+        u32 sh2U = SubU32(shift, 64);
+        return SmtcI128 { Neg = 0, Hi = SspcSafeShlU64(mag, sh2U), Lo = 0 };
+    }
+    return SmtcI128 { Neg = 0, Hi = 4_611_686_018_427_387_904, Lo = 0 };
+}
+
+SspcUlpRatio SspcScaleUlpRatio(SspcDyadic absErr, SspcDyadic ulpUnit) {
+    u64 oneSh62 = 4_611_686_018_427_387_904;
+    if (absErr.Valid == 0 || ulpUnit.Valid == 0 || ulpUnit.Sig == 0) {
+        return SspcUlpRatio { Num = SmtcI128FromU64(oneSh62), Den = SmtcI128FromU64(1) };
+    }
+    if (absErr.Sig == 0) {
+        return SspcUlpRatio { Num = SmtcI128Zero(), Den = SmtcI128FromU64(1) };
+    }
+    u64 mErr = absErr.Sig;
+    i32 eErr = absErr.Exp;
+    u32 tzGuard = 0;
+    while ((mErr & 1) == 0 && tzGuard < 64) {
+        mErr = mErr >> 1;
+        eErr = SspcAddI32(eErr, 1);
+        tzGuard = AddU32(tzGuard, 1);
+    }
+
+    // ulpUnit is a pure power of 2: 2^(ulpUnit.Exp + 52)
+    i32 eUnit = SspcAddI32(ulpUnit.Exp, 52);
+    i32 de = SspcSubI32(eErr, eUnit);
+    if (de > 60) {
+        return SspcUlpRatio { Num = SmtcI128FromU64(oneSh62), Den = SmtcI128FromU64(1) };
+    }
+    if (de >= 0) {
+        u32 sh = de.ClampTo<u32>();
+        return SspcUlpRatio { Num = SspcShlU64ToI128(mErr, sh), Den = SmtcI128FromU64(1) };
+    }
+    if (de >= -90) {
+        u32 negSh = SspcNegI32(de).ClampTo<u32>();
+        return SspcUlpRatio { Num = SmtcI128FromU64(mErr), Den = SspcShlU64ToI128(1, negSh) };
+    }
+    u64 oneSh38 = 274_877_906_944;
+    return SspcUlpRatio { Num = SmtcI128FromU64(1), Den = SmtcI128FromU64(oneSh38) };
+}
+
+bool SspcRatioGreater(SspcDyadic errA, SspcDyadic unitA, SspcDyadic errB, SspcDyadic unitB) {
+    if (errB.Sig == 0) {
+        return errA.Sig > 0;
+    }
+    if (errA.Sig == 0) {
+        return false;
+    }
+    SspcDyadic rA = SspcDyDiv(errA, unitA, 1);
+    SspcDyadic rB = SspcDyDiv(errB, unitB, 1);
+    if (rA.Valid == 0) {
+        return true;
+    }
+    if (rB.Valid == 0) {
+        return false;
+    }
+    return SspcDyCmp(rA, rB) > 0;
+}
+
+SspcMaxUlpSpec SspcParseMaxUlpSpec(in Attrs attrs, Text text, u32 fnDeclIdx) {
+    u32 maxCount = 0;
+    u32 maxAttrIdx = u32.MaxValue;
+    u32 autoCount = 0;
+    u32 autoAttrIdx = u32.MaxValue;
+    u32 i = 0;
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (a.OwnerKind == 1 && a.OwnerSlot == fnDeclIdx) {
+                str nm = text.Get(a.Name);
+                if (StrEq(nm, "MaxUlp")) {
+                    maxCount = AddU32(maxCount, 1);
+                    maxAttrIdx = i;
+                } else if (StrEq(nm, "AutoF64x2")) {
+                    autoCount = AddU32(autoCount, 1);
+                    autoAttrIdx = i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (maxCount == 0) {
+        return SspcMaxUlpSpec { Present = 0, Valid = 1, Limit = 0, AutoF64x2 = 0, ErrMsg = 0 };
+    }
+    if (maxCount > 1) {
+        return SspcMaxUlpSpec {
+            Present = 1,
+            Valid = 0,
+            Limit = 0,
+            AutoF64x2 = 0,
+            ErrMsg = text.Intern("duplicate [MaxUlp] attributes on function"),
+        };
+    }
+    if (autoCount > 1) {
+        return SspcMaxUlpSpec {
+            Present = 1,
+            Valid = 0,
+            Limit = 0,
+            AutoF64x2 = 0,
+            ErrMsg = text.Intern("duplicate [AutoF64x2] attributes on function"),
+        };
+    }
+
+    str raw = AstAttrRaw(attrs, text, maxAttrIdx);
+    u32 rLen = StrLen(raw);
+    using var partBuf = Arena.Scratch(256);
+    using var numBuf = Arena.Scratch(128);
+    u32 pos = 0;
+    u32 argIdx = 0;
+    u32 limitVal = 0;
+    u32 inlineAuto = 2;
+    while (pos <= rLen) {
+        u32 nextComma = pos;
+        while (nextComma < rLen && StrByteAt(raw, nextComma) != 44) {
+            nextComma = AddU32(nextComma, 1);
+        }
+        SspcCopyTrimmedSlice(raw, pos, nextComma, partBuf);
+        str part = partBuf.AsStr();
+        if (argIdx == 0) {
+            if (StrLen(part) == 0 || SmtcStrContains(part, "=")) {
+                return SspcMaxUlpSpec {
+                    Present = 1,
+                    Valid = 0,
+                    Limit = 0,
+                    AutoF64x2 = 0,
+                    ErrMsg = text.Intern("malformed [MaxUlp] attribute: missing integer ULP bound"),
+                };
+            }
+            if (!SspcParseStrictU32(part, numBuf)) {
+                return SspcMaxUlpSpec {
+                    Present = 1,
+                    Valid = 0,
+                    Limit = 0,
+                    AutoF64x2 = 0,
+                    ErrMsg = text.Intern("malformed [MaxUlp] attribute: invalid integer ULP bound"),
+                };
+            }
+            limitVal = AstParseU64Lit(numBuf.AsStr()).ClampTo<u32>();
+        } else if (StrLen(part) > 0) {
+            using var valBuf = Arena.Scratch(128);
+            if (SspcExtractAttrKey(part, "AutoF64x2", valBuf)) {
+                if (StrEq(valBuf.AsStr(), "true")) {
+                    inlineAuto = 1;
+                } else if (StrEq(valBuf.AsStr(), "false")) {
+                    inlineAuto = 0;
+                } else {
+                    return SspcMaxUlpSpec {
+                        Present = 1,
+                        Valid = 0,
+                        Limit = 0,
+                        AutoF64x2 = 0,
+                        ErrMsg = text.Intern("malformed [MaxUlp] attribute: AutoF64x2 expects true or false"),
+                    };
+                }
+            } else {
+                return SspcMaxUlpSpec {
+                    Present = 1,
+                    Valid = 0,
+                    Limit = 0,
+                    AutoF64x2 = 0,
+                    ErrMsg = text.Intern("malformed [MaxUlp] attribute: unknown option"),
+                };
+            }
+        }
+        argIdx = AddU32(argIdx, 1);
+        if (nextComma >= rLen) {
+            break;
+        }
+        pos = AddU32(nextComma, 1);
+    }
+
+    u32 standaloneAuto = 2;
+    if (autoCount == 1) {
+        str aRaw = AstAttrRaw(attrs, text, autoAttrIdx);
+        SspcCopyTrimmedSlice(aRaw, 0, StrLen(aRaw), partBuf);
+        str aStr = partBuf.AsStr();
+        if (StrLen(aStr) == 0 || StrEq(aStr, "true")) {
+            standaloneAuto = 1;
+        } else if (StrEq(aStr, "false")) {
+            standaloneAuto = 0;
+        } else {
+            return SspcMaxUlpSpec {
+                Present = 1,
+                Valid = 0,
+                Limit = 0,
+                AutoF64x2 = 0,
+                ErrMsg = text.Intern("malformed [AutoF64x2] attribute"),
+            };
+        }
+    }
+    if (inlineAuto != 2 && standaloneAuto != 2 && inlineAuto != standaloneAuto) {
+        return SspcMaxUlpSpec {
+            Present = 1,
+            Valid = 0,
+            Limit = 0,
+            AutoF64x2 = 0,
+            ErrMsg = text.Intern("conflicting AutoF64x2 settings"),
+        };
+    }
+    u32 effAuto = 0;
+    if (inlineAuto == 1 || standaloneAuto == 1) {
+        effAuto = 1;
+    }
+    return SspcMaxUlpSpec {
+        Present = 1,
+        Valid = 1,
+        Limit = limitVal,
+        AutoF64x2 = effAuto,
+        ErrMsg = 0,
+    };
+}
+
+SspcDyadic SspcConstContractDyadic(in Exprs exprs, in Text text, u32 exprIdx, u32 roundUp) {
+    if (exprIdx == u32.MaxValue) {
+        return SspcDyInvalid();
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return SspcDyInvalid();
+    }
+    if (e.Tag == ExprsTag.Unary && e.OpKind == TokenKind.Minus) {
+        u32 invRound = 1;
+        if (roundUp == 1) {
+            invRound = 0;
+        }
+        return SspcDyNeg(SspcConstContractDyadic(exprs, text, e.RhsExpr, invRound));
+    }
+    if (e.Tag == ExprsTag.FloatLit) {
+        SspcErrInterval iv = SspcParseFloatLitInterval(text.Get(e.Raw), 1);
+        if (iv.Valid == 0) {
+            return SspcDyInvalid();
+        }
+        if (roundUp == 1) {
+            return iv.Hi;
+        }
+        return iv.Lo;
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        u64 v = AstParseU64Lit(text.Get(e.Raw));
+        return SspcDyFromU64(v, roundUp);
+    }
+    return SspcDyInvalid();
+}
+
+void SspcUpdateVarBound(
+    SspcUlpVars vars,
+    TextId varName,
+    TokenKind cmpOp,
+    SspcDyadic loVal,
+    SspcDyadic hiVal,
+) {
+    u32 i = 0;
+    while (i < vars.LiveCount) {
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.Name == varName) {
+                if (cmpOp == TokenKind.Ge || cmpOp == TokenKind.RAngle) {
+                    if (v.HasLo == 0 || SspcDyCmp(loVal, v.Lo) > 0) {
+                        v.Lo = loVal;
+                        v.HasLo = 1;
+                    }
+                } else if (cmpOp == TokenKind.Le || cmpOp == TokenKind.LAngle) {
+                    if (v.HasHi == 0 || SspcDyCmp(hiVal, v.Hi) < 0) {
+                        v.Hi = hiVal;
+                        v.HasHi = 1;
+                    }
+                } else if (cmpOp == TokenKind.EqEq) {
+                    if (v.HasLo == 0 || SspcDyCmp(loVal, v.Lo) > 0) {
+                        v.Lo = loVal;
+                        v.HasLo = 1;
+                    }
+                    if (v.HasHi == 0 || SspcDyCmp(hiVal, v.Hi) < 0) {
+                        v.Hi = hiVal;
+                        v.HasHi = 1;
+                    }
+                }
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+TokenKind SspcFlipCmpOp(TokenKind op) {
+    if (op == TokenKind.LAngle) {
+        return TokenKind.RAngle;
+    }
+    if (op == TokenKind.Le) {
+        return TokenKind.Ge;
+    }
+    if (op == TokenKind.RAngle) {
+        return TokenKind.LAngle;
+    }
+    if (op == TokenKind.Ge) {
+        return TokenKind.Le;
+    }
+    return op;
+}
+
+void SspcSeedRequiresConjunct(
+    in Exprs exprs,
+    in Text text,
+    SspcUlpVars vars,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 32) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return;
+    }
+    if (e.Tag != ExprsTag.Binary) {
+        return;
+    }
+
+    // Strictly walk ONLY top-level `&&` spine (never split `||` or `=>`!)
+    if (e.OpKind == TokenKind.AndAnd) {
+        SspcSeedRequiresConjunct(exprs, text, vars, e.LhsExpr, AddU32(depth, 1));
+        SspcSeedRequiresConjunct(exprs, text, vars, e.RhsExpr, AddU32(depth, 1));
+        return;
+    }
+    bool isCmp = e.OpKind == TokenKind.Ge || e.OpKind == TokenKind.RAngle || e.OpKind == TokenKind.Le || e.OpKind == TokenKind.LAngle || e.OpKind == TokenKind.EqEq;
+    if (!isCmp) {
+        return;
+    }
+    SspcDyadic rLo = SspcConstContractDyadic(exprs, text, e.RhsExpr, 0);
+    SspcDyadic rHi = SspcConstContractDyadic(exprs, text, e.RhsExpr, 1);
+    if (rLo.Valid == 1 && rHi.Valid == 1) {
+        if (exprs.TryGetAt(e.LhsExpr, out var le)) {
+            if (le.Tag == ExprsTag.Ident) {
+                SspcUpdateVarBound(vars, le.Sym, e.OpKind, rLo, rHi);
+            }
+        }
+        return;
+    }
+    SspcDyadic lLo = SspcConstContractDyadic(exprs, text, e.LhsExpr, 0);
+    SspcDyadic lHi = SspcConstContractDyadic(exprs, text, e.LhsExpr, 1);
+    if (lLo.Valid == 1 && lHi.Valid == 1) {
+        if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+            if (re.Tag == ExprsTag.Ident) {
+                SspcUpdateVarBound(vars, re.Sym, SspcFlipCmpOp(e.OpKind), lLo, lHi);
+            }
+        }
+    }
+}
+
+SspcErrInterval SspcLookupUlpVar(in SspcUlpVars vars, TextId nameSym) {
+    u32 i = 0;
+    while (i < vars.LiveCount) {
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.Name == nameSym) {
+                if (v.HasLo == 1 && v.HasHi == 1 && SspcDyCmp(v.Lo, v.Hi) <= 0) {
+                    return SspcErrInterval {
+                        Valid = 1,
+                        Prec = v.Prec,
+                        Lo = v.Lo,
+                        Hi = v.Hi,
+                        AbsErr = v.AbsErr,
+                    };
+                }
+                break;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
