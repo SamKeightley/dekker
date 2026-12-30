@@ -29257,3 +29257,383 @@ void C23fEmitAllStructs(
                 }
             }
 
+            mi = AddU32(mi, 1);
+        }
+        passIdx = AddU32(passIdx, 1);
+    }
+}
+
+void C23fEmitPipelineDecl(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23hOpts opts,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 declSlot,
+    bool isProtoOnly,
+    bool isExternal,
+    Text text,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    using var dummyVars = C23fVars.Init();
+    using var cNameBuf = Arena.Scratch(256);
+    C23hPushStr(cNameBuf, "dk_");
+    C23hPushStr(cNameBuf, text.Get(d.Name));
+    C23fEmitFnSignature(
+        decls,
+        params,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        st,
+        dummyVars,
+        declSlot,
+        cNameBuf.AsStr(),
+        isExternal,
+        false,
+        0,
+        0,
+        text,
+        outBuf,
+    );
+
+    if (isProtoOnly) {
+        C23hEmitLn(outBuf, ";");
+        return;
+    }
+    C23hEmitLn(outBuf, " {");
+    C23pEmitPipelineBody(
+        decls,
+        params,
+        members,
+        args,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        fnEffects,
+        waves,
+        opts,
+        declSlot,
+        text,
+        outBuf,
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23fEmitFnNameBuf(in Decls decls, in C23fState st, u32 declSlot, Text text, Arena outName) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    C23hPushStr(outName, "dk_");
+    if (d.ImplTarget != 0) {
+        TextId cleanT = C23fStripName(text, C23fStNsSym(st), text.Get(d.ImplTarget));
+        C23hPushStr(outName, text.Get(cleanT));
+        C23hPushByte(outName, 95);
+    }
+    C23hPushStr(outName, text.Get(d.Name));
+}
+
+pub void EmitC23HeaderFull(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    Text text,
+    TextId nsSym,
+    Arena outBuf,
+) {
+    // 1. Clean C-Brace `.bck` header dispatch
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o0)) {
+            if (o0.SyntaxKind == 1) {
+                C23bEmitHeader(decls, params, members, attrs, typeNodes, opts, text, nsSym, outBuf);
+                return;
+            }
+        }
+    }
+
+    // 2. Classic `--emit=c-lib` header orchestration via W4
+    using var consts = C23hConsts.Init();
+    using var aliases = C23hAliases.Init();
+    using var reachCols = C23hReachCols.Init();
+    using var monoSpecs = C23hMonoSpecs.Init();
+    using var sizeClasses = C23hSizeClass.Init();
+    using var emptyReach = DeffReachable.Init();
+
+    C23hEvalConsts(decls, stmts, exprs, text, consts);
+    C23hBuildAliases(decls, typeNodes, text, aliases);
+    C23lComputeReachableCols(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        emptyReach,
+        opts,
+        reachCols,
+        text,
+    );
+
+    C23lPlanMonoAndSizeClass(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        opts,
+        monoSpecs,
+        sizeClasses,
+        text,
+    );
+
+    C23lEmitClassicHeader(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        sizeClasses,
+        opts,
+        text,
+        nsSym,
+        outBuf,
+    );
+}
+
+pub void EmitC23ModuleFull(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in DeffReachable reachable,
+    in C23hProvenElide provenElide,
+    in C23hOpts opts,
+    Text text,
+    TextId nsSym,
+    Arena outBuf,
+) {
+    // 1. Clean C-Brace `.bck` module dispatch (W3)
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o0)) {
+            if (o0.SyntaxKind == 1) {
+                C23bEmitModule(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    opts,
+                    text,
+                    nsSym,
+                    outBuf,
+                );
+
+                return;
+            }
+        }
+    }
+
+    // 2. Locate entry function (`Main` / `[Entry]`) & read options
+    u32 mainSlot = u32.MaxValue;
+    u32 scanM = 0;
+    while (scanM < decls.LiveCount) {
+        if (decls.TryGetAt(scanM, out var md)) {
+            if (md.Tag == DeclsTag.FnDecl && (md.DeclFlags & 2) == 0 && md.ImplTarget == 0) {
+                str mName = text.Get(md.Name);
+                if (StrEq(mName, "Main") || C23hHasRegionAttr(attrs, text, scanM, "Entry")) {
+                    mainSlot = scanM;
+                    break;
+                }
+            }
+        }
+        scanM = AddU32(scanM, 1);
+    }
+
+    u32 detectedMain = 0;
+    if (mainSlot != u32.MaxValue) {
+        detectedMain = 1;
+    }
+    u32 libMode = 0;
+    u32 optHasMain = detectedMain;
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o1)) {
+            libMode = o1.LibraryMode;
+            if (o1.HasMain != 0) {
+                optHasMain = 1;
+            }
+        }
+    }
+    bool isLib = (libMode != 0);
+    bool enablePrune = (optHasMain != 0 && !isLib && reachable.LiveCount == decls.LiveCount);
+
+    // 3. Pre-passes: consts, aliases, B3 reachable columns, B4 mono & size-class planner
+    using var st = C23fState.Init();
+    using var consts = C23hConsts.Init();
+    using var aliases = C23hAliases.Init();
+    using var reachCols = C23hReachCols.Init();
+    using var monoSpecs = C23hMonoSpecs.Init();
+    using var sizeClasses = C23hSizeClass.Init();
+    using var emptyEnv = C23fTypeEnv.Init();
+    using var dummyVars = C23fVars.Init();
+
+    C23fInitState(st, opts, nsSym, detectedMain);
+    C23hEvalConsts(decls, stmts, exprs, text, consts);
+    C23hBuildAliases(decls, typeNodes, text, aliases);
+    C23lComputeReachableCols(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        reachable,
+        opts,
+        reachCols,
+        text,
+    );
+
+    C23lPlanMonoAndSizeClass(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        opts,
+        monoSpecs,
+        sizeClasses,
+        text,
+    );
+
+    C23fEnsureMonoSpecs(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        st,
+        text,
+    );
+
+    // 4. Preamble, Parallel Runtime Helpers & Core Shims
+    C23hEmitLn(outBuf, "/*");
+    C23hEmitLn(outBuf, " * Generated natively by dekker1 (Stage 1 Tier-2 Full C23 Backend)");
+    C23hPushStr(outBuf, " * Namespace: ");
+    C23hEmitLn(outBuf, text.Get(nsSym));
+    C23hEmitLn(outBuf, " */");
+    C23hEmitPreambleEx(decls, members, stmts, exprs, attrs, typeNodes, opts, text, outBuf);
+    C23pEmitParRuntimeHelpers(decls, stmts, exprs, attrs, typeNodes, opts, text, outBuf);
+    C23fEmitCoreShims(outBuf);
+
+    // 5. Consts, Enums, Variant Tags, Concrete & Monomorphized Structs
+    C23fEmitConstDecls(decls, typeNodes, consts, aliases, monoSpecs, emptyEnv, text, outBuf);
+    C23fEmitEnumsAndVariantTags(decls, members, text, outBuf);
+    C23fEmitAllStructs(decls, members, typeNodes, consts, aliases, monoSpecs, text, outBuf);
+
+    // 6. Spans (BEFORE wire codecs so `DK_SPAN_u8_DEFINED` enables span wire adapters!),
+    //    Wire Codecs, Result/Option Typedefs, Closure Fat-Pointer Typedefs, Conversions
+    C23mEmitSpanTypedefs(decls, params, members, stmts, exprs, typeNodes, aliases, text, outBuf);
+    C23mEmitWireCodecs(decls, members, attrs, typeNodes, aliases, opts, text, outBuf);
+    C23fEmitResultAndOptTypedefs(
+        decls,
+        params,
+        members,
+        stmts,
+        exprs,
+        typeNodes,
+        aliases,
+        text,
+        outBuf,
+    );
+
+    using var fnSigs = C23fFnSigs.Init();
+    C23fCollectAndEmitFnTypedefs(
+        decls,
+        params,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        fnSigs,
+        text,
+        outBuf,
+    );
+
+    C23fEmitConversionHelpers(decls, exprs, aliases, text, outBuf);
+
+    // 7. Regions (concrete + generic + OwnedRegion + FK compact + migration exprs),
+    //    Live Schema Migrations & CRDT Merges (incl. `lattice` functions)
+    C23mEmitAllRegions(
+        decls,
+        params,
+        members,
+        args,
+        stmts,
+        exprs,
+        attrs,
