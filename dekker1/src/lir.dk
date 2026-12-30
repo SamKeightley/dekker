@@ -5725,6 +5725,386 @@ u32 LirlFlattenReachAndCfg(
         u32 s1T4 = u32.MaxValue;
         u8 sc4 = 0;
         u32 succFirst = lSuccs.LiveCount;
+        if (stBlks.TryGetAt(uLb4, out var ub4)) {
+            uGb = ub4.FinalGlobalBlk;
+            s0T4 = ub4.Succ0;
+            s1T4 = ub4.Succ1;
+            sc4 = ub4.SuccCount;
+            ub4.FinalSuccFirst = succFirst;
+        }
+        if (sc4 >= 1 && s0T4 < blkCnt) {
+            u32 tGb0 = u32.MaxValue;
+            u32 pDst0 = u32.MaxValue;
+            if (stBlks.TryGetAt(s0T4, out var tb0)) {
+                tGb0 = tb0.FinalGlobalBlk;
+                pDst0 = AddU32(tb0.FinalPredFirst, tb0.PredWriteCur);
+                tb0.PredWriteCur = AddU32(tb0.PredWriteCur, 1);
+            }
+            var sid0 = lSuccs.Spawn();
+            if (lSuccs.TryGet(sid0, out var su0)) {
+                su0.BlockId = tGb0;
+            }
+            if (lPreds.TryGetAt(pDst0, out var pr0)) {
+                pr0.BlockId = uGb;
+            }
+        }
+        if (sc4 >= 2 && s1T4 < blkCnt) {
+            u32 tGb1 = u32.MaxValue;
+            u32 pDst1 = u32.MaxValue;
+            if (stBlks.TryGetAt(s1T4, out var tb1)) {
+                tGb1 = tb1.FinalGlobalBlk;
+                pDst1 = AddU32(tb1.FinalPredFirst, tb1.PredWriteCur);
+                tb1.PredWriteCur = AddU32(tb1.PredWriteCur, 1);
+            }
+            var sid1 = lSuccs.Spawn();
+            if (lSuccs.TryGet(sid1, out var su1)) {
+                su1.BlockId = tGb1;
+            }
+            if (lPreds.TryGetAt(pDst1, out var pr1)) {
+                pr1.BlockId = uGb;
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    return fnBlockFirst;
+}
+
+u32 LirlFindPhiArgForPred(
+    in LirlStBlks stBlks,
+    in LirlStPhis stPhis,
+    in LirlAux aux,
+    u32 phiIdx,
+    u32 wantPredGlobalBlk,
+) {
+    u32 aCur = u32.MaxValue;
+    if (stPhis.TryGetAt(phiIdx, out var ph)) {
+        aCur = ph.ArgHead;
+    }
+    u32 guard = 0;
+    while (aCur != u32.MaxValue && guard < 1_024) {
+        if (aux.TryGetAt(aCur, out var pa)) {
+            u32 pGb = u32.MaxValue;
+            if (stBlks.TryGetAt(pa.PaPredBlk, out var pb)) {
+                pGb = pb.FinalGlobalBlk;
+            }
+            if (pGb == wantPredGlobalBlk) {
+                return pa.PaValVReg;
+            }
+            aCur = pa.PaNextArg;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 LirlFlattenDemotePhisAndAllocVRegs(
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    in LirlStPhis stPhis,
+    in LirlAux aux,
+    in LirPreds lPreds,
+    LirVRegs lVRegs,
+    LirConsts lConsts,
+) {
+    u32 reachCnt = 0;
+    u32 curLirFn = 0;
+    u32 stVRegCnt = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        reachCnt = s0.ReachCount;
+        curLirFn = s0.CurLirFn;
+        stVRegCnt = s0.StVRegCount;
+    }
+    u32 vi = 0;
+    while (vi < stVRegCnt) {
+        if (stInsts.TryGetAt(vi, out var vr0)) {
+            vr0.VRegFinal = u32.MaxValue;
+        }
+        vi = AddU32(vi, 1);
+    }
+
+    // Demote 1-pred staged Phis -> prepended LirOpCopy
+    u32 ri = 0;
+    while (ri < reachCnt) {
+        u32 lb = 0;
+        if (stBlks.TryGetAt(ri, out var rw)) {
+            lb = rw.ReachLocal;
+        }
+        u32 pCnt = 0;
+        u32 pFirst = 0;
+        u32 phiCur = u32.MaxValue;
+        if (stBlks.TryGetAt(lb, out var blk)) {
+            pCnt = blk.PredCount;
+            pFirst = blk.FinalPredFirst;
+            phiCur = blk.PhiHead;
+        }
+        if (pCnt < 2 && phiCur != u32.MaxValue) {
+            u32 solePredGb = u32.MaxValue;
+            if (pCnt == 1) {
+                if (lPreds.TryGetAt(pFirst, out var pr)) {
+                    solePredGb = pr.BlockId;
+                }
+            }
+            u32 guard = 0;
+            while (phiCur != u32.MaxValue && guard < 8_192) {
+                u32 dstLv = u32.MaxValue;
+                u8 pTy = LirTyI32;
+                u8 pStrat = 0;
+                u32 nxtPhi = u32.MaxValue;
+                if (stPhis.TryGetAt(phiCur, out var ph)) {
+                    dstLv = ph.DstLocalVReg;
+                    pTy = ph.Ty;
+                    pStrat = ph.Stratum;
+                    nxtPhi = ph.NextPhi;
+                } else {
+                    break;
+                }
+                u32 inLv = u32.MaxValue;
+                if (solePredGb != u32.MaxValue) {
+                    inLv = LirlFindPhiArgForPred(stBlks, stPhis, aux, phiCur, solePredGb);
+                }
+                u32 cpyInst = u32.MaxValue;
+                if (inLv != u32.MaxValue) {
+                    cpyInst = LirlAllocStInstRaw(
+                        st,
+                        stInsts,
+                        LirOpCopy,
+                        pTy,
+                        dstLv,
+                        inLv,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                        0,
+                        pStrat,
+                        0,
+                        0,
+                    );
+                } else {
+                    u32 cIdx = LirlPushLirConst(st, lConsts, 0, 0, 0, pTy);
+                    if (cIdx != u32.MaxValue) {
+                        cpyInst = LirlAllocStInstRaw(
+                            st,
+                            stInsts,
+                            LirOpConstInt,
+                            pTy,
+                            dstLv,
+                            cIdx,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            0,
+                            0,
+                            pStrat,
+                            0,
+                            0,
+                        );
+                    }
+                }
+
+                if (cpyInst != u32.MaxValue) {
+                    LirlPrependInstToBlk(stBlks, stInsts, lb, cpyInst);
+                    if (stInsts.TryGetAt(dstLv, out var dvr)) {
+                        dvr.VRegDefKind = LirDefInst;
+                        dvr.VRegDefBlk = lb;
+                    }
+                }
+                phiCur = nxtPhi;
+                guard = AddU32(guard, 1);
+            }
+            if (stBlks.TryGetAt(lb, out var blkClr)) {
+                blkClr.PhiHead = u32.MaxValue;
+                blkClr.PhiTail = u32.MaxValue;
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+
+    // Allocate final dense LirVRegs for all surviving reachable Phi & Inst defs
+    u32 fnVRegFirst = lVRegs.LiveCount;
+    ri = 0;
+    while (ri < reachCnt) {
+        u32 lb2 = 0;
+        if (stBlks.TryGetAt(ri, out var rw2)) {
+            lb2 = rw2.ReachLocal;
+        }
+        u32 gb = u32.MaxValue;
+        u32 phiCur2 = u32.MaxValue;
+        u32 instCur2 = u32.MaxValue;
+        if (stBlks.TryGetAt(lb2, out var blk2)) {
+            gb = blk2.FinalGlobalBlk;
+            phiCur2 = blk2.PhiHead;
+            instCur2 = blk2.InstHead;
+        }
+        u32 pGuard = 0;
+        while (phiCur2 != u32.MaxValue && pGuard < 8_192) {
+            u32 dstLvP = u32.MaxValue;
+            u8 pTy2 = LirTyI32;
+            u8 pStrat2 = 0;
+            u32 nxtP2 = u32.MaxValue;
+            if (stPhis.TryGetAt(phiCur2, out var ph2)) {
+                dstLvP = ph2.DstLocalVReg;
+                pTy2 = ph2.Ty;
+                pStrat2 = ph2.Stratum;
+                nxtP2 = ph2.NextPhi;
+            } else {
+                break;
+            }
+            if (dstLvP != u32.MaxValue) {
+                if (lVRegs.LiveCount >= 2_097_152) {
+                    LirlMarkFail(st, 7, 0);
+                    return u32.MaxValue;
+                }
+                var gvid = lVRegs.Spawn();
+                if (lVRegs.TryGet(gvid, out var gvr)) {
+                    gvr.FnId = curLirFn;
+                    gvr.Ty = pTy2;
+                    gvr.DefBlock = gb;
+                    gvr.DefIdx = 0;
+                    gvr.DefKind = LirDefPhi;
+                    gvr.Stratum = pStrat2;
+                    gvr.UseCount = 0;
+                    gvr.LiveStart = 0;
+                    gvr.LiveEnd = 0;
+                    gvr.PhysReg = 255;
+                }
+                if (stInsts.TryGetAt(dstLvP, out var svrP)) {
+                    svrP.VRegFinal = gvid.Slot;
+                }
+            }
+            phiCur2 = nxtP2;
+            pGuard = AddU32(pGuard, 1);
+        }
+        u32 iGuard = 0;
+        while (instCur2 != u32.MaxValue && iGuard < 65_536) {
+            u32 dstLvI = u32.MaxValue;
+            u8 iOp = 0;
+            u8 iTy = LirTyI32;
+            u8 iStrat = 0;
+            u32 nxtI2 = u32.MaxValue;
+            if (stInsts.TryGetAt(instCur2, out var ins2)) {
+                dstLvI = ins2.DstLocalVReg;
+                iOp = ins2.Op;
+                iTy = ins2.Ty;
+                iStrat = ins2.Stratum;
+                nxtI2 = ins2.NextInst;
+            } else {
+                break;
+            }
+            if (dstLvI != u32.MaxValue) {
+                if (lVRegs.LiveCount >= 2_097_152) {
+                    LirlMarkFail(st, 7, 0);
+                    return u32.MaxValue;
+                }
+                u8 dk = LirDefInst;
+                if (iOp == LirOpParam) {
+                    dk = LirDefParam;
+                }
+                var gvid2 = lVRegs.Spawn();
+                if (lVRegs.TryGet(gvid2, out var gvr2)) {
+                    gvr2.FnId = curLirFn;
+                    gvr2.Ty = iTy;
+                    gvr2.DefBlock = gb;
+                    gvr2.DefIdx = 0;
+                    gvr2.DefKind = dk;
+                    gvr2.Stratum = iStrat;
+                    gvr2.UseCount = 0;
+                    gvr2.LiveStart = 0;
+                    gvr2.LiveEnd = 0;
+                    gvr2.PhysReg = 255;
+                }
+                if (stInsts.TryGetAt(dstLvI, out var svrI)) {
+                    svrI.VRegFinal = gvid2.Slot;
+                }
+            }
+            instCur2 = nxtI2;
+            iGuard = AddU32(iGuard, 1);
+        }
+        ri = AddU32(ri, 1);
+    }
+    return fnVRegFirst;
+}
+
+u32 LirlRemapVRegAndCountUse(in LirlStInsts stInsts, LirVRegs lVRegs, u32 localVReg) {
+    if (localVReg == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 gv = u32.MaxValue;
+    if (stInsts.TryGetAt(localVReg, out var svr)) {
+        gv = svr.VRegFinal;
+    }
+    if (gv != u32.MaxValue) {
+        if (lVRegs.TryGetAt(gv, out var gvr)) {
+            gvr.UseCount = AddU32(gvr.UseCount, 1);
+        }
+    }
+    return gv;
+}
+
+u32 LirlGetReachRpo(in LirlStBlks stBlks, u32 reachIdx) {
+    u32 lb = 0;
+    if (stBlks.TryGetAt(reachIdx, out var rw)) {
+        lb = rw.ReachLocal;
+    }
+    if (stBlks.TryGetAt(lb, out var b)) {
+        return b.RpoNum;
+    }
+    return u32.MaxValue;
+}
+
+u32 LirlGetReachIdom(in LirlStBlks stBlks, u32 reachIdx) {
+    u32 lb = 0;
+    if (stBlks.TryGetAt(reachIdx, out var rw)) {
+        lb = rw.ReachLocal;
+    }
+    if (stBlks.TryGetAt(lb, out var b)) {
+        return b.IdomLocal;
+    }
+    return 0;
+}
+
+u32 LirlChkIntersect(in LirlStBlks stBlks, u32 b1, u32 b2) {
+    u32 f1 = b1;
+    u32 f2 = b2;
+    u32 guard = 0;
+    while (f1 != f2 && guard < 4_096) {
+        u32 r1 = LirlGetReachRpo(stBlks, f1);
+        u32 r2 = LirlGetReachRpo(stBlks, f2);
+        while (r1 > r2 && guard < 4_096) {
+            u32 nf1 = LirlGetReachIdom(stBlks, f1);
+            if (nf1 == f1 || nf1 == u32.MaxValue) {
+                return 0;
+            }
+            f1 = nf1;
+            r1 = LirlGetReachRpo(stBlks, f1);
+            guard = AddU32(guard, 1);
+        }
+        while (r2 > r1 && guard < 4_096) {
+            u32 nf2 = LirlGetReachIdom(stBlks, f2);
+            if (nf2 == f2 || nf2 == u32.MaxValue) {
+                return 0;
+            }
+            f2 = nf2;
+            r2 = LirlGetReachRpo(stBlks, f2);
+            guard = AddU32(guard, 1);
+        }
+        guard = AddU32(guard, 1);
+    }
+    return f1;
+}
+
+void LirlComputeChkIdoms(
+    in LirlState st,
+    LirlStBlks stBlks,
+    in LirPreds lPreds,
+    LirBlocks lBlocks,
+    u32 fnBlockFirst,
+) {
+    u32 reachCnt = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        reachCnt = s0.ReachCount;
+    }
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
