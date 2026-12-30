@@ -4960,6 +4960,386 @@ BchkVal BchkCheckUserFnCall(
                             break;
                         }
                         pc = fp.NextParam;
+                    } else {
+                        break;
+                    }
+                    k = AddU32(k, 1);
+                }
+            } else {
+                while (nextPos < pCount) {
+                    u32 bSlot = AddU32(bindStart, nextPos);
+                    u32 isB = 0;
+                    if (bindBuf.TryGetAt(bSlot, out var br)) {
+                        isB = br.IsBound;
+                    }
+                    if (isB == 0) {
+                        targetIdx = nextPos;
+                        nextPos = AddU32(nextPos, 1);
+                        break;
+                    }
+                    nextPos = AddU32(nextPos, 1);
+                }
+            }
+            if (targetIdx != u32.MaxValue && targetIdx < pCount) {
+                u32 bSlot2 = AddU32(bindStart, targetIdx);
+                if (bindBuf.TryGetAt(bSlot2, out var bw)) {
+                    bw.ExprIdx = al.ExprSlot;
+                    bw.IsBound = 1;
+                }
+            }
+            curA = al.NextArg;
+        } else {
+            break;
+        }
+        aGuard = AddU32(aGuard, 1);
+    }
+
+    // 3. Disjoint access-path borrow check (`DK-E502` / `E_MUT_ALIAS`)
+    u32 borStart = borrowBuf.LiveCount;
+    u32 pc2 = pFirst;
+    u32 k2 = 0;
+    while (pc2 != u32.MaxValue && k2 < pCount) {
+        u32 pMode = 1;
+        u32 nextP = u32.MaxValue;
+        if (fnParams.TryGetAt(pc2, out var fp)) {
+            pMode = fp.ParamMode;
+            nextP = fp.NextParam;
+        }
+        u32 bSlot3 = AddU32(bindStart, k2);
+        u32 argExpr = u32.MaxValue;
+        u32 isB = 0;
+        if (bindBuf.TryGetAt(bSlot3, out var br3)) {
+            argExpr = br3.ExprIdx;
+            isB = br3.IsBound;
+        }
+        if (isB == 1 && argExpr != u32.MaxValue) {
+            u32 isExcl = 0;
+            if (pMode == 2 || pMode == 4) {
+                isExcl = 1;
+            }
+            BchkExtractAccessPath(exprs, argExpr, borrowBuf, isExcl, line);
+        }
+        pc2 = nextP;
+        k2 = AddU32(k2, 1);
+    }
+    BchkCheckDisjointBorrows(borrowBuf, borStart, borrowBuf.LiveCount, ctx, text, diags);
+
+    // 4. Evaluate and type-check each argument, move `iso` args, combine slice origins
+    u32 combOrigKind = 0;
+    u32 combOrigDepth = 0;
+    u32 pc3 = pFirst;
+    u32 k3 = 0;
+    while (pc3 != u32.MaxValue && k3 < pCount) {
+        u32 pTy = 0;
+        u32 pMode = 1;
+        u32 nextP = u32.MaxValue;
+        if (fnParams.TryGetAt(pc3, out var fp)) {
+            pTy = fp.TyIdx;
+            pMode = fp.ParamMode;
+            nextP = fp.NextParam;
+        }
+        u32 bSlot4 = AddU32(bindStart, k3);
+        u32 argExpr = u32.MaxValue;
+        u32 isB = 0;
+        if (bindBuf.TryGetAt(bSlot4, out var br4)) {
+            argExpr = br4.ExprIdx;
+            isB = br4.IsBound;
+        }
+        if (isB == 1 && argExpr != u32.MaxValue) {
+            BchkVal av = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                argExpr,
+                pTy,
+                AddU32(depth, 1),
+            );
+
+            if (pMode == 4) {
+                BchkConsumeExprIfAffine(exprs, ctx, locals, text, argExpr, true);
+            }
+            BchkVerifyAssignable(
+                units,
+                tyPool,
+                schemas,
+                sfields,
+                ctx,
+                text,
+                diags,
+                pTy,
+                av,
+                line,
+                0,
+            );
+
+            if (av.LocalOwnerDepth > 0) {
+                combOrigKind = 2;
+                if (av.LocalOwnerDepth > combOrigDepth) {
+                    combOrigDepth = av.LocalOwnerDepth;
+                }
+            } else if (av.OriginKind == 2) {
+                combOrigKind = 2;
+                if (av.OriginDepth > combOrigDepth) {
+                    combOrigDepth = av.OriginDepth;
+                }
+            } else if (av.OriginKind == 1 && combOrigKind == 0) {
+                combOrigKind = 1;
+            }
+        }
+        pc3 = nextP;
+        k3 = AddU32(k3, 1);
+    }
+
+    u32 outTy = retOk;
+    if (retErr != 0) {
+        outTy = BchkAddType(
+            tyPool,
+            20,
+            0,
+            0,
+            0,
+            0,
+            0,
+            retOk,
+            retErr,
+            0,
+            BchkTySecret(tyPool, retOk),
+        );
+    }
+
+    BchkVal outV = BchkMakeRval(outTy, BchkTySecret(tyPool, retOk));
+    outV.CapQual = BchkTyCap(tyPool, retOk);
+    if (BchkTypeCarriesSlice(tyPool, schemas, sfields, text, outTy, 0)) {
+        outV.OriginKind = combOrigKind;
+        outV.OriginDepth = combOrigDepth;
+    }
+    return outV;
+}
+
+BchkVal BchkCheckCallExpr(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    u32 calleeSlot,
+    u32 argFirst,
+    u32 expTy,
+    u32 line,
+    u32 depth,
+) {
+    if (!exprs.TryGetAt(calleeSlot, out var ce)) {
+        return BchkMakeUnknownVal();
+    }
+
+    // Method or Capability/Effect namespace call (`base.method(...)`)
+    if (ce.Tag == ExprsTag.Field) {
+        u32 baseSlot = ce.BaseExpr;
+        str methStr = text.Get(ce.FieldName);
+        if (exprs.TryGetAt(baseSlot, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str baseStr = text.Get(be.Sym);
+                if (
+                    BchkLookupLocal(ctx, locals, text, baseStr) == u32.MaxValue
+                    && BchkFindConst(consts, text, baseStr) == u32.MaxValue
+                ) {
+                    if (BchkIsBuiltinCapNs(baseStr) || BchkIsEffectName(effects, text, baseStr)) {
+                        return BchkCheckCapNsCall(
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            ctx,
+                            uCur,
+                            units,
+                            tyPool,
+                            states,
+                            schemas,
+                            sfields,
+                            variants,
+                            varms,
+                            consts,
+                            aliases,
+                            fns,
+                            fnParams,
+                            callEdges,
+                            fnCaps,
+                            effects,
+                            locals,
+                            moveSnap,
+                            borrowBuf,
+                            armCov,
+                            bindBuf,
+                            holes,
+                            text,
+                            diags,
+                            baseStr,
+                            methStr,
+                            argFirst,
+                            line,
+                            depth,
+                        );
+                    }
+
+                    u32 vIdx = BchkFindVariant(variants, text, baseStr);
+                    if (vIdx != u32.MaxValue) {
+                        u32 curA = argFirst;
+                        u32 combO = 0;
+                        u32 combD = 0;
+                        u32 guard = 0;
+                        while (curA != u32.MaxValue && guard < 32) {
+                            if (args.TryGetAt(curA, out var al)) {
+                                BchkVal av = BchkCheckExpr(
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    typeNodes,
+                                    ctx,
+                                    uCur,
+                                    units,
+                                    tyPool,
+                                    states,
+                                    schemas,
+                                    sfields,
+                                    variants,
+                                    varms,
+                                    consts,
+                                    aliases,
+                                    fns,
+                                    fnParams,
+                                    callEdges,
+                                    fnCaps,
+                                    effects,
+                                    locals,
+                                    moveSnap,
+                                    borrowBuf,
+                                    armCov,
+                                    bindBuf,
+                                    holes,
+                                    text,
+                                    diags,
+                                    al.ExprSlot,
+                                    0,
+                                    AddU32(depth, 1),
+                                );
+
+                                BchkConsumeExprIfAffine(
+                                    exprs,
+                                    ctx,
+                                    locals,
+                                    text,
+                                    al.ExprSlot,
+                                    false,
+                                );
+
+                                if (av.OriginKind == 2) {
+                                    combO = 2;
+                                    if (av.OriginDepth > combD) {
+                                        combD = av.OriginDepth;
+                                    }
+                                }
+                                curA = al.NextArg;
+                            } else {
+                                break;
+                            }
+                            guard = AddU32(guard, 1);
+                        }
+                        u32 vTy = BchkAddType(tyPool, 18, 0, be.Sym, 0, 0, 0, 0, 0, 0, 0);
+                        BchkVal vv = BchkMakeRval(vTy, 0);
+                        vv.OriginKind = combO;
+                        vv.OriginDepth = combD;
+                        return vv;
+                    }
+                }
+            }
+        }
+        BchkVal recvVal = BchkCheckExpr(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            baseSlot,
+            0,
+            AddU32(depth, 1),
+        );
+
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
