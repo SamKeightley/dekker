@@ -1160,6 +1160,386 @@ void LirvPassV2(
                         } else {
                             u32 lastIdx = SubU32(blk.InstCount, 1);
                             u32 ii = 0;
+                            while (ii < blk.InstCount) {
+                                u32 iid = AddU32(blk.InstFirst, ii);
+                                if (lInsts.TryGetAt(iid, out var ins)) {
+                                    bool isTerm = LirOpIsTerminator(ins.Op);
+                                    if (ii < lastIdx && isTerm) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            2,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V2: mid-block terminator instruction forbidden",
+                                        );
+
+                                        fnV2Ok = false;
+                                    } else if (ii == lastIdx && !isTerm) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            2,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V2: basic block does not end with a terminator",
+                                        );
+
+                                        fnV2Ok = false;
+                                    }
+                                }
+                                ii = AddU32(ii, 1);
+                            }
+                        }
+                    }
+                    bi = AddU32(bi, 1);
+                }
+                if (fnV2Ok) {
+                    if (fnFlags.TryGetAt(fi, out var ff2)) {
+                        ff2.V2Ok = 1;
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 4: V3 — CFG Edge Symmetry & Target Validity (`FirstErrKind=3`)
+// ============================================================================
+u32 LirvCountSucc(in LirBlocks lBlocks, in LirSuccs lSuccs, u32 srcBid, u32 dstBid) {
+    u32 cnt = 0;
+    if (lBlocks.TryGetAt(srcBid, out var blk)) {
+        u32 si = 0;
+        while (si < blk.SuccCount) {
+            if (lSuccs.TryGetAt(AddU32(blk.SuccFirst, si), out var su)) {
+                if (su.BlockId == dstBid) {
+                    cnt = AddU32(cnt, 1);
+                }
+            }
+            si = AddU32(si, 1);
+        }
+    }
+    return cnt;
+}
+
+u32 LirvCountPred(in LirBlocks lBlocks, in LirPreds lPreds, u32 dstBid, u32 srcBid) {
+    u32 cnt = 0;
+    if (lBlocks.TryGetAt(dstBid, out var blk)) {
+        u32 pi = 0;
+        while (pi < blk.PredCount) {
+            if (lPreds.TryGetAt(AddU32(blk.PredFirst, pi), out var pr)) {
+                if (pr.BlockId == srcBid) {
+                    cnt = AddU32(cnt, 1);
+                }
+            }
+            pi = AddU32(pi, 1);
+        }
+    }
+    return cnt;
+}
+
+bool LirvHasSucc(in LirSuccs lSuccs, u32 succFirst, u32 succCount, u32 targetBid) {
+    u32 si = 0;
+    while (si < succCount) {
+        if (lSuccs.TryGetAt(AddU32(succFirst, si), out var su)) {
+            if (su.BlockId == targetBid) {
+                return true;
+            }
+        }
+        si = AddU32(si, 1);
+    }
+    return false;
+}
+
+bool LirvSwitchHasTarget(in LirOps lOps, u32 defaultBid, u32 opFirst, u32 opCount, u32 targetBid) {
+    if (defaultBid == targetBid) {
+        return true;
+    }
+    u32 oi = 0;
+    while (oi < opCount) {
+        if (lOps.TryGetAt(AddU32(opFirst, oi), out var opItem)) {
+            if (opItem.Kind == 1 && opItem.VRegOrVal == targetBid) {
+                return true;
+            }
+            if (opItem.Kind == 2 && opItem.AuxBlockOrTag == targetBid) {
+                return true;
+            }
+        }
+        oi = AddU32(oi, 1);
+    }
+    return false;
+}
+
+bool LirvVerifyTermTargets(
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirSuccs lSuccs,
+    u32 fi,
+    u32 bid,
+    u32 fnBlockFirst,
+    u32 fnBlockEnd,
+    u32 termIid,
+    u32 succFirst,
+    u32 succCount,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    if (!lInsts.TryGetAt(termIid, out var ins)) {
+        return false;
+    }
+    bool okFlag = true;
+    if (ins.Op == LirOpBr) {
+        if (!LirvBlockInFn(ins.SrcA, fnBlockFirst, fnBlockEnd)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Br target block outside enclosing function",
+            );
+
+            okFlag = false;
+        } else if (succCount != 1) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Br block must have exactly 1 successor",
+            );
+
+            okFlag = false;
+        } else if (lSuccs.TryGetAt(succFirst, out var s0)) {
+            if (s0.BlockId != ins.SrcA) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    3,
+                    fi,
+                    bid,
+                    termIid,
+                    ins.Line,
+                    "LIR V3: Br successor does not match SrcA target",
+                );
+
+                okFlag = false;
+            }
+        }
+    } else if (ins.Op == LirOpCondBr) {
+        u32 tBlk = ins.SrcB;
+        u32 fBlk = ins.Extra;
+        if (
+            !LirvBlockInFn(tBlk, fnBlockFirst, fnBlockEnd)
+            || !LirvBlockInFn(fBlk, fnBlockFirst, fnBlockEnd)
+        ) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: CondBr target block outside enclosing function",
+            );
+
+            okFlag = false;
+        } else if (tBlk == fBlk) {
+            if (succCount == 1) {
+                if (lSuccs.TryGetAt(succFirst, out var s0)) {
+                    if (s0.BlockId != tBlk) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            3,
+                            fi,
+                            bid,
+                            termIid,
+                            ins.Line,
+                            "LIR V3: CondBr successor does not match target block",
+                        );
+
+                        okFlag = false;
+                    }
+                }
+            } else if (succCount == 2) {
+                u32 b0 = u32.MaxValue;
+                u32 b1 = u32.MaxValue;
+                if (lSuccs.TryGetAt(succFirst, out var sa)) {
+                    b0 = sa.BlockId;
+                }
+                if (lSuccs.TryGetAt(AddU32(succFirst, 1), out var sb)) {
+                    b1 = sb.BlockId;
+                }
+                if (b0 != tBlk || b1 != tBlk) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        3,
+                        fi,
+                        bid,
+                        termIid,
+                        ins.Line,
+                        "LIR V3: CondBr successors do not match {SrcB, Extra}",
+                    );
+
+                    okFlag = false;
+                }
+            } else {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    3,
+                    fi,
+                    bid,
+                    termIid,
+                    ins.Line,
+                    "LIR V3: CondBr successor count invalid",
+                );
+
+                okFlag = false;
+            }
+        } else if (succCount != 2) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: CondBr with distinct targets must have exactly 2 successors",
+            );
+
+            okFlag = false;
+        } else {
+            u32 b0 = u32.MaxValue;
+            u32 b1 = u32.MaxValue;
+            if (lSuccs.TryGetAt(succFirst, out var sa)) {
+                b0 = sa.BlockId;
+            }
+            if (lSuccs.TryGetAt(AddU32(succFirst, 1), out var sb)) {
+                b1 = sb.BlockId;
+            }
+            bool matchDirect = (b0 == tBlk && b1 == fBlk);
+            bool matchSwapped = (b0 == fBlk && b1 == tBlk);
+            if (!matchDirect && !matchSwapped) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    3,
+                    fi,
+                    bid,
+                    termIid,
+                    ins.Line,
+                    "LIR V3: CondBr successors do not match {SrcB, Extra}",
+                );
+
+                okFlag = false;
+            }
+        }
+    } else if (ins.Op == LirOpSwitch) {
+        u32 defBlk = ins.SrcB;
+        if (!LirvBlockInFn(defBlk, fnBlockFirst, fnBlockEnd)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Switch default block SrcB outside enclosing function",
+            );
+
+            okFlag = false;
+        } else if (!LirvHasSucc(lSuccs, succFirst, succCount, defBlk)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Switch default target missing from block successors",
+            );
+
+            okFlag = false;
+        }
+
+        u32 oi = 0;
+        while (oi < ins.OpCount) {
+            if (lOps.TryGetAt(AddU32(ins.OpFirst, oi), out var opItem)) {
+                if (opItem.Kind == 1 || opItem.Kind == 2) {
+                    u32 caseBlk = opItem.VRegOrVal;
+                    if (opItem.Kind == 2) {
+                        caseBlk = opItem.AuxBlockOrTag;
+                    }
+                    if (!LirvBlockInFn(caseBlk, fnBlockFirst, fnBlockEnd)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            3,
+                            fi,
+                            bid,
+                            termIid,
+                            ins.Line,
+                            "LIR V3: Switch case target block outside enclosing function",
+                        );
+
+                        okFlag = false;
+                    } else if (!LirvHasSucc(lSuccs, succFirst, succCount, caseBlk)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            3,
+                            fi,
+                            bid,
+                            termIid,
+                            ins.Line,
+                            "LIR V3: Switch case target missing from block successors",
+                        );
+
+                        okFlag = false;
+                    }
+                }
+            }
+            oi = AddU32(oi, 1);
+        }
+
+        if (succCount > AddU32(ins.OpCount, 1)) {
+            LirvRecordErr(
+                st,
+                pDiags,
 pub LirVerifyReport LirVerifyModule(
     in LirFns lFns,
     LirBlocks lBlocks,
