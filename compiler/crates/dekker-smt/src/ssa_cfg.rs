@@ -1523,3 +1523,383 @@ impl<'a> Lowerer<'a> {
                 dekker_front::ast::SwitchPattern::Expr(peid) => {
                     let v = self.lower_expr(*peid)?;
                     let v_can_eq = v.sort().is_int() || matches!(v.sort(), SsaSort::Bool);
+                    if !has_variant_destructure && scr_can_eq && v_can_eq {
+                        (cmp(SsaBinOp::Eq, scr.clone(), v), false)
+                    } else {
+                        (
+                            SsaExpr::Uninterp {
+                                tag: format!("switch_arm_{}_{}", sid.0, arm_idx),
+                                sort: SsaSort::Bool,
+                            },
+                            false,
+                        )
+                    }
+                }
+                _ => (
+                    SsaExpr::Uninterp {
+                        tag: format!("switch_pat_{}_{}", sid.0, arm_idx),
+                        sort: SsaSort::Bool,
+                    },
+                    false,
+                ),
+            };
+            let body_bb = self.new_block();
+            let next_bb = self.new_block();
+            self.terminate(SsaTerminator::Branch {
+                cond: cond.clone(),
+                then_bb: body_bb,
+                else_bb: next_bb,
+            });
+            let cascade_versions = self.versions.clone();
+            let cascade_cursors = self.cursor_of.clone();
+
+            self.switch_to(body_bb);
+            self.emit(SsaInst::Assume {
+                pred: cond.clone(),
+                reason: "switch_arm".into(),
+            });
+            if let Some(sym) = arm.pattern.binding() {
+                let bname = self.module.arena.text.resolve(sym).to_string();
+                let bsort = self
+                    .dir
+                    .expr_types
+                    .get(&scr_eid)
+                    .and_then(|t| sort_of_type(t.name.trim_end_matches('?')))
+                    .unwrap_or(SsaSort::Opaque);
+                let dst = self.fresh(&bname, bsort.clone());
+                self.emit(SsaInst::Assign {
+                    dst: dst.clone(),
+                    val: SsaExpr::Uninterp {
+                        tag: format!("switch_bind_{}_{}", sid.0, arm_idx),
+                        sort: bsort.clone(),
+                    },
+                });
+                if let Some((lo, hi)) = bsort.int_bounds() {
+                    self.emit(SsaInst::Assume {
+                        pred: and_expr(
+                            cmp(
+                                SsaBinOp::Le,
+                                SsaExpr::IntConst(lo),
+                                SsaExpr::Var(dst.clone()),
+                            ),
+                            cmp(SsaBinOp::Le, SsaExpr::Var(dst), SsaExpr::IntConst(hi)),
+                        ),
+                        reason: "switch_bind_width".into(),
+                    });
+                }
+            }
+            if let Some((_, bindings)) = self
+                .module
+                .arena
+                .switch_variant_bindings
+                .get(&(sid, arm_idx))
+                .cloned()
+            {
+                for (bidx, bname) in bindings.into_iter().enumerate() {
+                    if bname == "_" {
+                        continue;
+                    }
+                    let dst = self.fresh(&bname, SsaSort::Opaque);
+                    self.emit(SsaInst::Assign {
+                        dst,
+                        val: SsaExpr::Uninterp {
+                            tag: format!("variant_bind_{}_{}_{}", sid.0, arm_idx, bidx),
+                            sort: SsaSort::Opaque,
+                        },
+                    });
+                }
+            }
+            self.lower_scoped_stmts(&arm.body)?;
+            if !self.terminated {
+                exits.push((self.current, self.versions.clone()));
+                self.terminate(SsaTerminator::Goto(join));
+            }
+
+            self.versions = cascade_versions;
+            self.cursor_of = cascade_cursors;
+            self.switch_to(next_bb);
+            if is_catch_all {
+                self.terminate(SsaTerminator::Unreachable);
+                saw_catch_all = true;
+                break;
+            }
+            self.emit(SsaInst::Assume {
+                pred: not_expr(cond),
+                reason: "switch_next".into(),
+            });
+        }
+
+        let exhaustive_adt = (saw_some && saw_none) || (saw_ok && saw_err);
+        if !saw_catch_all && !self.terminated {
+            if exhaustive_adt {
+                self.terminate(SsaTerminator::Unreachable);
+            } else {
+                exits.push((self.current, self.versions.clone()));
+                self.terminate(SsaTerminator::Goto(join));
+            }
+        }
+        self.cursor_of = entry_cursors;
+        self.merge_branch_exits(join, &entry_versions, &exits);
+        Some(())
+    }
+
+    fn lower_assign(
+        &mut self,
+        sid: StmtId,
+        target: ExprId,
+        op: dekker_front::ast::AssignOp,
+        value: ExprId,
+    ) -> Option<()> {
+        let target_hint = ident_name(target, &self.module.arena)
+            .and_then(|n| self.sorts.get(&n).cloned())
+            .or_else(|| {
+                self.dir
+                    .expr_types
+                    .get(&target)
+                    .and_then(|t| sort_of_type(&t.name))
+            })
+            .or_else(|| self.infer_field_expr_sort(target));
+        let prev_expected = self.expected_sort.clone();
+        if matches!(target_hint, Some(SsaSort::Int { .. })) {
+            self.expected_sort = target_hint;
+        }
+        let rhs_opt = self.lower_expr(value);
+        self.expected_sort = prev_expected;
+        let rhs = rhs_opt?;
+        let Some(name) = ident_name(target, &self.module.arena) else {
+            let lhs = self.lower_expr(target)?;
+            let sort = lhs.sort();
+            let mut checks = Vec::new();
+            match op {
+                dekker_front::ast::AssignOp::Assign => {}
+                dekker_front::ast::AssignOp::AddAssign => {
+                    if let Some(k) = arith_check(&sort, SsaBinOp::Add, &lhs, &rhs) {
+                        checks.push(k);
+                    }
+                }
+                dekker_front::ast::AssignOp::SubAssign => {
+                    if let Some(k) = arith_check(&sort, SsaBinOp::Sub, &lhs, &rhs) {
+                        checks.push(k);
+                    }
+                }
+                dekker_front::ast::AssignOp::MulAssign => {
+                    if let Some(k) = arith_check(&sort, SsaBinOp::Mul, &lhs, &rhs) {
+                        checks.push(k);
+                    }
+                }
+                dekker_front::ast::AssignOp::DivAssign => {
+                    if let Some(k) = arith_check(&sort, SsaBinOp::Div, &lhs, &rhs) {
+                        checks.push(k);
+                    }
+                    checks.push(SafetyCheckKind::DivByZero {
+                        signed: matches!(sort, SsaSort::Int { signed: true, .. }),
+                        bits: int_bits(&sort),
+                        is_rem: false,
+                    });
+                }
+            }
+            if self.ghost_depth == 0 {
+                let src = dekker_front::ast::format_expr_canonical(&self.module.arena, target);
+                for kind in checks {
+                    self.emit(SsaInst::Check(SsaCheckSite {
+                        kind,
+                        lhs: lhs.clone(),
+                        rhs: Some(rhs.clone()),
+                        extra: None,
+                        inline_guard: self.inline_guards.clone(),
+                        source_expr: src.clone(),
+                        expr_id: Some(target),
+                        stmt_id: Some(sid),
+                    }));
+                }
+            }
+            if let SsaExpr::Var(v) = &lhs {
+                if v.base.starts_with("col_") {
+                    self.record_col_meta_from_expr(&v.base, target);
+                    let result = match op {
+                        dekker_front::ast::AssignOp::Assign => rhs.clone(),
+                        dekker_front::ast::AssignOp::AddAssign => {
+                            bin(SsaBinOp::Add, lhs.clone(), rhs.clone(), v.sort.clone())
+                        }
+                        dekker_front::ast::AssignOp::SubAssign => {
+                            bin(SsaBinOp::Sub, lhs.clone(), rhs.clone(), v.sort.clone())
+                        }
+                        dekker_front::ast::AssignOp::MulAssign => {
+                            bin(SsaBinOp::Mul, lhs.clone(), rhs.clone(), v.sort.clone())
+                        }
+                        dekker_front::ast::AssignOp::DivAssign => {
+                            bin(SsaBinOp::Div, lhs.clone(), rhs.clone(), v.sort.clone())
+                        }
+                    };
+                    let prev_written = lhs.clone();
+                    let written_key = v.base.clone();
+                    let dst = self.fresh(&written_key, v.sort.clone());
+                    let written_val = SsaExpr::Var(dst.clone());
+                    self.emit(SsaInst::Assign { dst, val: result });
+                    self.update_aliasing_column_keys(&written_key, &prev_written, &written_val);
+                    self.havoc_column_fields_matching(None, |k| {
+                        k.ends_with("_DeltaCount") || k.ends_with("_Total")
+                    });
+                }
+            }
+            return Some(());
+        };
+        let lhs = self
+            .current_var(&name)
+            .map(SsaExpr::Var)
+            .unwrap_or_else(|| SsaExpr::Uninterp {
+                tag: name.clone(),
+                sort: rhs.sort(),
+            });
+        let sort = lhs.sort();
+        let mut checks = Vec::new();
+        let expr = match op {
+            dekker_front::ast::AssignOp::Assign => rhs.clone(),
+            dekker_front::ast::AssignOp::AddAssign => {
+                if let Some(k) = arith_check(&sort, SsaBinOp::Add, &lhs, &rhs) {
+                    checks.push(k);
+                }
+                bin(SsaBinOp::Add, lhs.clone(), rhs.clone(), sort.clone())
+            }
+            dekker_front::ast::AssignOp::SubAssign => {
+                if let Some(k) = arith_check(&sort, SsaBinOp::Sub, &lhs, &rhs) {
+                    checks.push(k);
+                }
+                bin(SsaBinOp::Sub, lhs.clone(), rhs.clone(), sort.clone())
+            }
+            dekker_front::ast::AssignOp::MulAssign => {
+                if let Some(k) = arith_check(&sort, SsaBinOp::Mul, &lhs, &rhs) {
+                    checks.push(k);
+                }
+                bin(SsaBinOp::Mul, lhs.clone(), rhs.clone(), sort.clone())
+            }
+            dekker_front::ast::AssignOp::DivAssign => {
+                if let Some(k) = arith_check(&sort, SsaBinOp::Div, &lhs, &rhs) {
+                    checks.push(k);
+                }
+                checks.push(SafetyCheckKind::DivByZero {
+                    signed: matches!(sort, SsaSort::Int { signed: true, .. }),
+                    bits: int_bits(&sort),
+                    is_rem: false,
+                });
+                bin(SsaBinOp::Div, lhs.clone(), rhs.clone(), sort.clone())
+            }
+        };
+        if self.ghost_depth == 0 {
+            let src = dekker_front::ast::format_expr_canonical(&self.module.arena, target);
+            for kind in checks {
+                self.emit(SsaInst::Check(SsaCheckSite {
+                    kind,
+                    lhs: lhs.clone(),
+                    rhs: Some(rhs.clone()),
+                    extra: None,
+                    inline_guard: self.inline_guards.clone(),
+                    source_expr: src.clone(),
+                    expr_id: Some(target),
+                    stmt_id: Some(sid),
+                }));
+            }
+        }
+        let dst = self.fresh(&name, sort);
+        self.emit(SsaInst::Assign { dst, val: expr });
+        self.havoc_columns_indexed_by(&name);
+        Some(())
+    }
+
+    fn lower_expr(&mut self, eid: ExprId) -> Option<SsaExpr> {
+        let expr = self.module.arena.expr(eid).clone();
+        match expr {
+            Expr::IntLit(s) => parse_int_lit(&s).map(SsaExpr::IntConst),
+            Expr::BoolLit(b) => Some(SsaExpr::BoolConst(b)),
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(sym);
+                if let Some(var) = self.current_var(name) {
+                    Some(SsaExpr::Var(var))
+                } else if let Some(dekker_dir::comptime::ConstValue::Int(v)) =
+                    self.dir.const_values.get(name)
+                {
+                    Some(SsaExpr::IntConst(*v))
+                } else {
+                    Some(SsaExpr::Uninterp {
+                        tag: name.to_string(),
+                        sort: self
+                            .dir
+                            .expr_types
+                            .get(&eid)
+                            .and_then(|t| sort_of_type(&t.name))
+                            .unwrap_or(SsaSort::Opaque),
+                    })
+                }
+            }
+            Expr::Grouped(inner) => self.lower_expr(inner),
+            Expr::Unary { op, rhs } => {
+                if op == dekker_front::ast::UnaryOp::Neg {
+                    if let Expr::IntLit(s) = self.module.arena.expr(rhs) {
+                        if let Some(v) = parse_int_lit(s) {
+                            if let Some(neg) = v.checked_neg() {
+                                return Some(SsaExpr::IntConst(neg));
+                            }
+                        }
+                    }
+                    if let Some(min) = signed_min_literal(eid, rhs, self.module, self.dir) {
+                        return Some(SsaExpr::IntConst(min));
+                    }
+                }
+                let rhs_e = self.lower_expr(rhs)?;
+                let sort = rhs_e.sort();
+                if op == dekker_front::ast::UnaryOp::Neg {
+                    if self.ghost_depth == 0 {
+                        if let SsaSort::Int { signed: true, bits } = sort {
+                            self.emit(SsaInst::Check(SsaCheckSite {
+                                kind: SafetyCheckKind::SignedOverflow {
+                                    op: SignedArithOp::Neg,
+                                    bits,
+                                },
+                                lhs: rhs_e.clone(),
+                                rhs: None,
+                                extra: None,
+                                inline_guard: self.inline_guards.clone(),
+                                source_expr: dekker_front::ast::format_expr_canonical(
+                                    &self.module.arena,
+                                    eid,
+                                ),
+                                expr_id: Some(eid),
+                                stmt_id: None,
+                            }));
+                        }
+                    }
+                    Some(SsaExpr::Unary {
+                        op: SsaUnOp::Neg,
+                        rhs: Box::new(rhs_e),
+                        sort,
+                    })
+                } else {
+                    Some(SsaExpr::Unary {
+                        op: SsaUnOp::Not,
+                        rhs: Box::new(rhs_e),
+                        sort: SsaSort::Bool,
+                    })
+                }
+            }
+            Expr::Binary { op, lhs, rhs } => self.lower_binary(eid, op, lhs, rhs),
+            Expr::NumericConversion {
+                receiver,
+                method,
+                target,
+            } => {
+                let src = self.lower_expr(receiver)?;
+                let method_name = self.module.arena.text.resolve(method);
+                let target_name = self.module.arena.text.resolve(target).to_string();
+                let to_sort = sort_of_type(&target_name).unwrap_or(SsaSort::Opaque);
+                if method_name == "ProvenTo" {
+                    if self.ghost_depth == 0 {
+                        if let Some((min_val, max_val)) = to_sort.int_bounds() {
+                            self.emit(SsaInst::Check(SsaCheckSite {
+                                kind: SafetyCheckKind::ProvenConversion {
+                                    target_ty: target_name,
+                                    min_val,
+                                    max_val,
+                                },
+                                lhs: src.clone(),
+                                rhs: None,
+                                extra: None,
