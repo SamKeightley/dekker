@@ -765,6 +765,386 @@ pub void DmtaHexDigest(in Arena digest32, Arena outHex) {
     }
 }
 
+void DmtaHexDigestSlice(in Arena buf, u32 startOff, Arena outHex) {
+    outHex.Reset();
+    u32 i = 0;
+    while (i < 32) {
+        u8 b = 0;
+        u32 idx = AddU32(startOff, i);
+        if (idx < buf.UsedBytes) {
+            b = buf.ByteAt(idx);
+        }
+        u32 bv = b.ProvenTo<u32>();
+        DmtaPushByte(outHex, DmtaHexNibble(bv >> 4));
+        DmtaPushByte(outHex, DmtaHexNibble(bv & 15));
+        i = AddU32(i, 1);
+    }
+}
+
+// ============================================================================
+// Deterministic Set & Sorting Helpers
+// ============================================================================
+void DmtaSortPush(DmtaSortTable tbl, u32 declSlot, TextId nameSym) {
+    u32 i = 0;
+    while (i < tbl.LiveCount) {
+        if (tbl.TryGetAt(i, out var existing)) {
+            if (existing.Name == nameSym) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (tbl.LiveCount >= 4_096) {
+        return;
+    }
+    var id = tbl.Spawn();
+    if (tbl.TryGet(id, out var item)) {
+        item.DeclSlot = declSlot;
+        item.Name = nameSym;
+    }
+}
+
+void DmtaSortByName(DmtaSortTable tbl, in Text text) {
+    u32 n = tbl.LiveCount;
+    u32 i = 1;
+    while (i < n) {
+        u32 keySlot = 0;
+        TextId keyName = 0;
+        if (tbl.TryGetAt(i, out var cur)) {
+            keySlot = cur.DeclSlot;
+            keyName = cur.Name;
+        }
+        str keyStr = text.Get(keyName);
+        u32 j = i;
+        while (j > 0) {
+            u32 prevIdx = SubU32(j, 1);
+            u32 prevSlot = 0;
+            TextId prevName = 0;
+            if (tbl.TryGetAt(prevIdx, out var pv)) {
+                prevSlot = pv.DeclSlot;
+                prevName = pv.Name;
+            }
+            if (DmtaStrCmp(text.Get(prevName), keyStr) == 2) {
+                if (tbl.TryGetAt(j, out var dst)) {
+                    dst.DeclSlot = prevSlot;
+                    dst.Name = prevName;
+                }
+                j = prevIdx;
+            } else {
+                break;
+            }
+        }
+        if (tbl.TryGetAt(j, out var ins)) {
+            ins.DeclSlot = keySlot;
+            ins.Name = keyName;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool DmtaStrSetContains(in DmtaStrSet set, in Text text, str val) {
+    u32 i = 0;
+    while (i < set.LiveCount) {
+        if (set.TryGetAt(i, out var e)) {
+            if (StrEq(text.Get(e.Val), val)) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void DmtaStrSetAddSorted(DmtaStrSet set, Text text, str rawVal) {
+    if (StrLen(rawVal) == 0 || set.LiveCount >= 512) {
+        return;
+    }
+    if (DmtaStrSetContains(set, text, rawVal)) {
+        return;
+    }
+    TextId sym = text.Intern(rawVal);
+    var id = set.Spawn();
+    u32 pos = id.Slot;
+    if (set.TryGet(id, out var e)) {
+        e.Val = sym;
+    }
+    while (pos > 0) {
+        u32 prevIdx = SubU32(pos, 1);
+        TextId prevSym = 0;
+        if (set.TryGetAt(prevIdx, out var pv)) {
+            prevSym = pv.Val;
+        }
+        if (DmtaStrCmp(text.Get(prevSym), rawVal) == 2) {
+            if (set.TryGetAt(pos, out var cur)) {
+                cur.Val = prevSym;
+            }
+            pos = prevIdx;
+        } else {
+            break;
+        }
+    }
+    if (set.TryGetAt(pos, out var ins)) {
+        ins.Val = sym;
+    }
+}
+
+void DmtaStrSetAddStrippedCap(DmtaStrSet set, Text text, str raw) {
+    u32 len = StrLen(raw);
+    u32 start = 0;
+    while (start < len && DmtaIsSpace(StrByteAt(raw, start))) {
+        start = AddU32(start, 1);
+    }
+    u32 end = len;
+    while (end > start && DmtaIsSpace(StrByteAt(raw, SubU32(end, 1)))) {
+        end = SubU32(end, 1);
+    }
+    if (end <= start) {
+        return;
+    }
+    using var clean = Arena.Scratch(4.KB);
+    u32 i = start;
+    while (i < end) {
+        DmtaPushByte(clean, StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+    str s = clean.AsStr();
+    if (DmtaStrStartsWith(s, "Capability.")) {
+        using var stripped = Arena.Scratch(4.KB);
+        u32 k = 11;
+        u32 sLen = StrLen(s);
+        while (k < sLen) {
+            DmtaPushByte(stripped, StrByteAt(s, k));
+            k = AddU32(k, 1);
+        }
+        DmtaStrSetAddSorted(set, text, stripped.AsStr());
+    } else {
+        DmtaStrSetAddSorted(set, text, s);
+    }
+}
+
+void DmtaStrSetAddCsvCaps(DmtaStrSet set, Text text, str csv) {
+    u32 len = StrLen(csv);
+    u32 start = 0;
+    u32 i = 0;
+    using var tok = Arena.Scratch(4.KB);
+    while (i <= len) {
+        bool atSep = i == len;
+        if (!atSep) {
+            u8 ch = StrByteAt(csv, i);
+            if (ch == 44 || ch == 91 || ch == 93) {
+                atSep = true;
+            }
+        }
+        if (atSep) {
+            tok.Reset();
+            u32 k = start;
+            while (k < i) {
+                DmtaPushByte(tok, StrByteAt(csv, k));
+                k = AddU32(k, 1);
+            }
+            DmtaStrSetAddStrippedCap(set, text, tok.AsStr());
+            start = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmtaStrSetToCsv(in DmtaStrSet set, in Text text, Arena outBuf) {
+    outBuf.Reset();
+    u32 i = 0;
+    while (i < set.LiveCount) {
+        if (i > 0) {
+            DmtaPushStrRaw(outBuf, ",");
+        }
+        if (set.TryGetAt(i, out var e)) {
+            DmtaPushStrRaw(outBuf, text.Get(e.Val));
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmtaStrSetToCommaSpaced(in DmtaStrSet set, in Text text, Arena outBuf) {
+    u32 i = 0;
+    while (i < set.LiveCount) {
+        if (i > 0) {
+            DmtaPushStrRaw(outBuf, ", ");
+        }
+        if (set.TryGetAt(i, out var e)) {
+            DmtaPushStrRaw(outBuf, text.Get(e.Val));
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 DmtaEffCmp(in Text text, TextId r1, TextId c1, u32 a1, TextId r2, TextId c2, u32 a2) {
+    u32 rc = DmtaStrCmp(text.Get(r1), text.Get(r2));
+    if (rc != 1) {
+        return rc;
+    }
+    u32 cc = DmtaStrCmp(text.Get(c1), text.Get(c2));
+    if (cc != 1) {
+        return cc;
+    }
+    if (a1 < a2) {
+        return 0;
+    }
+    if (a1 > a2) {
+        return 2;
+    }
+    return 1;
+}
+
+void DmtaEffSetAddSorted(DmtaEffSet set, Text text, str regStr, str colStr, u32 access) {
+    if (StrLen(regStr) == 0 || set.LiveCount >= 512) {
+        return;
+    }
+    u32 i = 0;
+    while (i < set.LiveCount) {
+        if (set.TryGetAt(i, out var ex)) {
+            if (
+                ex.Access == access
+                && StrEq(text.Get(ex.RegName), regStr)
+                && StrEq(text.Get(ex.ColName), colStr)
+            ) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    TextId rSym = text.Intern(regStr);
+    TextId cSym = text.Intern(colStr);
+    var id = set.Spawn();
+    u32 pos = id.Slot;
+    if (set.TryGet(id, out var e)) {
+        e.RegName = rSym;
+        e.ColName = cSym;
+        e.Access = access;
+    }
+    while (pos > 0) {
+        u32 prevIdx = SubU32(pos, 1);
+        TextId pr = 0;
+        TextId pc = 0;
+        u32 pa = 0;
+        if (set.TryGetAt(prevIdx, out var pv)) {
+            pr = pv.RegName;
+            pc = pv.ColName;
+            pa = pv.Access;
+        }
+        if (DmtaEffCmp(text, pr, pc, pa, rSym, cSym, access) == 2) {
+            if (set.TryGetAt(pos, out var cur)) {
+                cur.RegName = pr;
+                cur.ColName = pc;
+                cur.Access = pa;
+            }
+            pos = prevIdx;
+        } else {
+            break;
+        }
+    }
+    if (set.TryGetAt(pos, out var ins)) {
+        ins.RegName = rSym;
+        ins.ColName = cSym;
+        ins.Access = access;
+    }
+}
+
+// ============================================================================
+// Fail-Closed Binary Reader + RFC 3629 UTF-8 Validator (No Embedded NUL)
+// ============================================================================
+bool DmtaValidateUtf8NoNul(in Arena buf, u32 startOff, u32 len) {
+    if (startOff > buf.UsedBytes || len > SubU32(buf.UsedBytes, startOff)) {
+        return false;
+    }
+    u32 end = AddU32(startOff, len);
+    u32 i = startOff;
+    while (i < end) {
+        u8 b0 = buf.ByteAt(i);
+        if (b0 == 0) {
+            return false;
+        }
+        if (b0 < 128) {
+            i = AddU32(i, 1);
+        } else if (b0 >= 194 && b0 <= 223) {
+            if (SubU32(end, i) < 2) {
+                return false;
+            }
+            u8 b1 = buf.ByteAt(AddU32(i, 1));
+            if (b1 < 128 || b1 > 191) {
+                return false;
+            }
+            i = AddU32(i, 2);
+        } else if (b0 >= 224 && b0 <= 239) {
+            if (SubU32(end, i) < 3) {
+                return false;
+            }
+            u8 b1 = buf.ByteAt(AddU32(i, 1));
+            u8 b2 = buf.ByteAt(AddU32(i, 2));
+            if (b2 < 128 || b2 > 191) {
+                return false;
+            }
+            if (b0 == 224) {
+                if (b1 < 160 || b1 > 191) {
+                    return false;
+                }
+            } else if (b0 == 237) {
+                if (b1 < 128 || b1 > 159) {
+                    return false;
+                }
+            } else if (b1 < 128 || b1 > 191) {
+                return false;
+            }
+            i = AddU32(i, 3);
+        } else if (b0 >= 240 && b0 <= 244) {
+            if (SubU32(end, i) < 4) {
+                return false;
+            }
+            u8 b1 = buf.ByteAt(AddU32(i, 1));
+            u8 b2 = buf.ByteAt(AddU32(i, 2));
+            u8 b3 = buf.ByteAt(AddU32(i, 3));
+            if (b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191) {
+                return false;
+            }
+            if (b0 == 240) {
+                if (b1 < 144 || b1 > 191) {
+                    return false;
+                }
+            } else if (b0 == 244) {
+                if (b1 < 128 || b1 > 143) {
+                    return false;
+                }
+            } else if (b1 < 128 || b1 > 191) {
+                return false;
+            }
+            i = AddU32(i, 4);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+void DmtaCurSetRange(DmtaCursor cur, u32 startOff, u32 endOff) {
+    if (cur.TryGetAt(0, out var c)) {
+        c.Pos = startOff;
+        c.Limit = endOff;
+    }
+}
+
+void DmtaCurFail(DmtaCursor cur, u32 errCode) {
+    if (cur.TryGetAt(0, out var c)) {
+        if (c.ErrCode == 0) {
+            c.ErrCode = errCode;
+        }
+    }
+}
+
+u32 DmtaCurErr(in DmtaCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.ErrCode;
+    }
+    return 1;
+}
+
 pub bool DmtaEncodeBinary(
     in Decls decls,
     in Params params,
