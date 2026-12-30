@@ -4193,6 +4193,386 @@ void SssaCheckMul(
             fCount,
             lhsTerm,
             rhsTerm,
+            ty.Max,
+        );
+
+        u32 boundR = u32.MaxValue;
+        if (boundL == u32.MaxValue) {
+            boundR = SssaFindDivGuardBound(
+                terms,
+                ssaDecls,
+                facts,
+                fCount,
+                rhsTerm,
+                lhsTerm,
+                ty.Max,
+            );
+        }
+
+        if (boundL != u32.MaxValue || boundR != u32.MaxValue) {
+            u32 zeroT = SssaMkIntU64(terms, 0);
+            u32 negDivOk = SssaMkBin(terms, 8, rhsTerm, zeroT);
+            if (boundL != u32.MaxValue) {
+                negDivOk = SssaMkBin(terms, 6, rhsTerm, zeroT);
+            } else {
+                negDivOk = SssaMkBin(terms, 6, lhsTerm, zeroT);
+            }
+            SssaEmitLiaVc(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                negDivOk,
+                true,
+                u32.MaxValue,
+                "overflow_guard",
+                descStr,
+                exprSlot,
+                stmtSlot,
+                u32.MaxValue,
+                1,
+                4,
+                "possible integer multiplication overflow",
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+
+            return;
+        }
+    }
+
+    // Unguarded nonlinear multiplication: fail closed via QF_LIA unknown assertion
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        SssaMkBool(terms, true),
+        false,
+        u32.MaxValue,
+        "overflow_guard",
+        descStr,
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        4,
+        "possible nonlinear integer multiplication overflow",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+void SssaCheckDivRem(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 lhsTerm,
+    u32 rhsTerm,
+    SssaTypeInfo ty,
+    u32 exprSlot,
+    u32 stmtSlot,
+    str descStr,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (ty.Kind != 1 || SssaGetGhostDepth(st) > 0) {
+        return;
+    }
+    u32 fCount = SssaGetFactCount(st);
+    SssaInterval ri = SssaEvalInterval(terms, ssaDecls, facts, fCount, rhsTerm, u32.MaxValue, 0);
+    SmtcI128 zero = SmtcI128Zero();
+    bool nonZeroFast = (ri.HasLo == 1 && SmtcI128Cmp(ri.Lo, zero) > 0) || (ri.HasHi == 1 && SmtcI128Cmp(ri.Hi, zero) < 0);
+    if (!nonZeroFast) {
+        nonZeroFast = SssaFactsEntailNonZero(terms, ssaDecls, facts, fCount, rhsTerm);
+    }
+    u32 negDivZero = SssaMkBin(terms, 6, rhsTerm, SssaMkInt(terms, zero));
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        negDivZero,
+        nonZeroFast,
+        u32.MaxValue,
+        "div_by_zero",
+        descStr,
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        8,
+        "possible division or remainder by zero",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    // Signed division/remainder ALSO checks !(lhs == MinValue && rhs == -1)
+    if (ty.IsSigned == 1) {
+        SssaInterval li = SssaEvalInterval(
+            terms,
+            ssaDecls,
+            facts,
+            fCount,
+            lhsTerm,
+            u32.MaxValue,
+            0,
+        );
+
+        SmtcI128 negOne = SmtcI128Neg(SmtcI128FromU64(1));
+        bool noMinNegFast = (li.HasLo == 1 && SmtcI128Cmp(li.Lo, ty.Min) > 0) || (ri.HasLo == 1 && SmtcI128Cmp(ri.Lo, negOne) > 0) || (ri.HasHi == 1 && SmtcI128Cmp(ri.Hi, negOne) < 0);
+        u32 eqMin = SssaMkBin(terms, 6, lhsTerm, SssaMkInt(terms, ty.Min));
+        u32 eqNeg1 = SssaMkBin(terms, 6, rhsTerm, SssaMkInt(terms, negOne));
+        u32 negGoal = SssaMkBin(terms, 12, eqMin, eqNeg1);
+        SssaEmitLiaVc(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
+            ssaDecls,
+            facts,
+            negGoal,
+            noMinNegFast,
+            u32.MaxValue,
+            "overflow_guard",
+            descStr,
+            exprSlot,
+            stmtSlot,
+            u32.MaxValue,
+            1,
+            8,
+            "possible signed division overflow (MinValue / -1)",
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+    }
+}
+
+void SssaCheckShift(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 rhsTerm,
+    SssaTypeInfo ty,
+    u32 exprSlot,
+    u32 stmtSlot,
+    str descStr,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (ty.Kind != 1 || SssaGetGhostDepth(st) > 0) {
+        return;
+    }
+    u32 fCount = SssaGetFactCount(st);
+    SssaInterval ri = SssaEvalInterval(terms, ssaDecls, facts, fCount, rhsTerm, u32.MaxValue, 0);
+    SmtcI128 zero = SmtcI128Zero();
+    SmtcI128 bitsVal = SmtcI128FromU64(ty.Bits.ProvenTo<u64>());
+    bool fastOk = ri.HasLo == 1 && ri.HasHi == 1 && SmtcI128Cmp(ri.Lo, zero) >= 0 && SmtcI128Cmp(ri.Hi, bitsVal) < 0;
+    u32 lt0 = SssaMkBin(terms, 8, rhsTerm, SssaMkInt(terms, zero));
+    u32 geB = SssaMkBin(terms, 11, rhsTerm, SssaMkInt(terms, bitsVal));
+    u32 negGoal = SssaMkBin(terms, 13, lt0, geB);
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        negGoal,
+        fastOk,
+        u32.MaxValue,
+        "shift_bounds",
+        descStr,
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        16,
+        "shift amount out of range [0, bitWidth)",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+// Stage-0 parity ProvenTo<T>() range check (handles widening, narrowing, shadowed mutable lit, floats, RangeFor, refinements)
+void SssaCheckProvenTo(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaVars vars,
+    in SssaFacts facts,
+    u32 srcExprSlot,
+    u32 srcTerm,
+    SssaTypeInfo srcTy,
+    TextId targetSym,
+    u32 exprSlot,
+    u32 stmtSlot,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (SssaGetGhostDepth(st) > 0) {
+        return;
+    }
+    using var descBuf = Arena.Scratch(1.KB);
+    SmtcPushByte(descBuf, 96);
+    SssaFormatExprBrief(exprs, text, srcExprSlot, 0, descBuf);
+    SmtcPushStr(descBuf, ".ProvenTo<");
+    SmtcPushStr(descBuf, text.Get(targetSym));
+    SmtcPushStr(descBuf, ">()` is in range");
+
+    SssaTypeInfo dstTy = SssaResolveTypeInfo(decls, typeNodes, text, targetSym, u32.MaxValue);
+
+    // Fail closed on float source or float/non-integer target (`conversion_float_unproven.dk`)
+    if (dstTy.Kind != 1 || srcTy.Kind == 3 || (srcTy.Kind != 1 && srcTy.Kind != 7)) {
+        SssaEmitLiaVc(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
+            ssaDecls,
+            facts,
+            SssaMkBool(terms, true),
+            false,
+            u32.MaxValue,
+            "numeric_conversion_range",
+            descBuf.AsStr(),
+            exprSlot,
+            stmtSlot,
+            u32.MaxValue,
+            1,
+            0,
+            "cannot prove floating-point or non-integer ProvenTo conversion",
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    // Match Stage-0 `conversion_source_range`: do NOT fold an unguarded mutable
+    // `VarDecl` literal initializer (`u64 value = 256; return value.ProvenTo<u32>();`)
+    u32 skipDef = u32.MaxValue;
+    if (exprs.TryGetAt(srcExprSlot, out var se)) {
+        if (se.Tag == ExprsTag.Ident) {
+            u32 vIdx = SssaFindVar(st, vars, se.Sym, 0);
+            if (vIdx != u32.MaxValue) {
+                if (vars.TryGetAt(vIdx, out var v)) {
+                    if (v.InitFromPlainLit == 1 && v.GuardNarrowed == 0) {
+                        skipDef = v.CurSsaId;
+                    }
+                }
+            }
+        }
+    }
+
+    u32 fCount = SssaGetFactCount(st);
+    SssaInterval iv = SssaEvalInterval(terms, ssaDecls, facts, fCount, srcTerm, skipDef, 0);
+    bool fastOk = iv.HasLo == 1 && iv.HasHi == 1 && SmtcI128Cmp(iv.Lo, dstTy.Min) >= 0 && SmtcI128Cmp(iv.Hi, dstTy.Max) <= 0;
+    u32 ltMin = SssaMkBin(terms, 8, srcTerm, SssaMkInt(terms, dstTy.Min));
+    u32 gtMax = SssaMkBin(terms, 10, srcTerm, SssaMkInt(terms, dstTy.Max));
+    u32 negGoal = SssaMkBin(terms, 13, ltMin, gtMax);
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        negGoal,
+        fastOk,
+        skipDef,
+        "numeric_conversion_range",
+        descBuf.AsStr(),
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        0,
+        "cannot prove ProvenTo conversion is in target integer range",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+// Compute smallest (2^k - 1) >= maxVal for sound bitwise-OR upper bound
+u64 SssaBitOrUpperBound(u64 aHi, u64 bHi) {
+    u64 mx = aHi;
+    if (bHi > mx) {
+        mx = bHi;
+    }
+    if (mx == 0) {
+        return 0;
+    }
+    u64 mask = 1;
+    while (mask < mx && mask < u64.MaxValue) {
+        if (mask > (u64.MaxValue >> 1)) {
+            return u64.MaxValue;
+        }
+        mask = (mask << 1) | 1;
+    }
+    return mask;
+}
+
+// Check if callee is a pure boolean predicate helper (`return <bool_expr>;` or `if (...) return true; ... return <bool>;`)
+bool SssaFnIsPureBoolPredicate(
+    in Decls decls,
+    in Stmts stmts,
+    in Contracts contracts,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
