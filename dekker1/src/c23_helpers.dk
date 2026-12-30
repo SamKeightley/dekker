@@ -2042,9 +2042,335 @@ void C23hEmitArithWrapAndSat(Arena outBuf) {
     C23hEmitLn(outBuf, "        if (a < minv / b) { return minv; }");
     C23hEmitLn(outBuf, "    } else if (a < maxv / b) { return maxv; }");
     C23hEmitLn(outBuf, "    return a * b;");
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23hEmitArithTraps(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_add_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask; uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(aa <= mask - bb, \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return aa + bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_sub_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask; uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(aa >= bb, \"integer underflow\");");
+    C23hEmitLn(outBuf, "    return aa - bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_mul_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask; uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(bb == 0ULL || aa <= mask / bb, \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return aa * bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_div_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(bb != 0ULL, \"division by zero\");");
+    C23hEmitLn(outBuf, "    return (a & mask) / bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_rem_trap_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    dk_assert(bb != 0ULL, \"division by zero\");");
+    C23hEmitLn(outBuf, "    return (a & mask) % bb;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_add_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(!(b > 0 && a > maxv - b), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(b < 0 && a < minv - b), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return a + b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_sub_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(!(b < 0 && a > maxv + b), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(b > 0 && a < minv + b), \"integer underflow\");");
+    C23hEmitLn(outBuf, "    return a - b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_mul_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    int64_t maxv = dk_width_max_i(bits);");
+    C23hEmitLn(outBuf, "    if (a == 0 || b == 0) { return 0; }");
+    C23hEmitLn(outBuf, "    dk_assert(!(a == -1 && b == minv), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(b == -1 && a == minv), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    if (a > 0) {");
+    C23hEmitLn(outBuf, "        if (b > 0) { dk_assert(a <= maxv / b, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "        else { dk_assert(b >= minv / a, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "    } else if (b > 0) { dk_assert(a >= minv / b, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "    else { dk_assert(a >= maxv / b, \"integer overflow\"); }");
+    C23hEmitLn(outBuf, "    return a * b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_div_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(b != 0, \"division by zero\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(a == minv && b == -1), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return a / b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_rem_trap_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t minv = dk_width_min_i(bits);");
+    C23hEmitLn(outBuf, "    dk_assert(b != 0, \"division by zero\");");
+    C23hEmitLn(outBuf, "    dk_assert(!(a == minv && b == -1), \"integer overflow\");");
+    C23hEmitLn(outBuf, "    return a % b;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_neg_trap_i(int64_t val, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    int64_t min_v = dk_width_min_i(bits);");
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(val != min_v && val != INT64_MIN, \"signed negation overflow\");",
+    );
+
+    C23hEmitLn(outBuf, "    return -val;");
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23hEmitScalarConvHelpers(Arena outBuf) {
+    // Out-param TryTo helpers (zero collision with per-module DkOpt_* typedefs)
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u8(int64_t x, uint8_t *out) { if (x < 0 || x > 255) { return false; } *out = (uint8_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u16(int64_t x, uint16_t *out) { if (x < 0 || x > 65535) { return false; } *out = (uint16_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u32(int64_t x, uint32_t *out) { if (x < 0 || (uint64_t)x > UINT32_MAX) { return false; } *out = (uint32_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_u64(int64_t x, uint64_t *out) { if (x < 0) { return false; } *out = (uint64_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i8(int64_t x, int8_t *out) { if (x < INT8_MIN || x > INT8_MAX) { return false; } *out = (int8_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i16(int64_t x, int16_t *out) { if (x < INT16_MIN || x > INT16_MAX) { return false; } *out = (int16_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i32(int64_t x, int32_t *out) { if (x < INT32_MIN || x > INT32_MAX) { return false; } *out = (int32_t)x; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_try_to_i64(uint64_t x, int64_t *out) { if (x > (uint64_t)INT64_MAX) { return false; } *out = (int64_t)x; return true; }",
+    );
+
+    // ClampTo helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_clamp_to_u8(int64_t x) { if (x < 0) { return 0u; } if (x > 255) { return 255u; } return (uint8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_clamp_to_u16(int64_t x) { if (x < 0) { return 0u; } if (x > 65535) { return 65535u; } return (uint16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_clamp_to_u32(int64_t x) { if (x < 0) { return 0u; } if ((uint64_t)x > UINT32_MAX) { return UINT32_MAX; } return (uint32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_clamp_to_u64(int64_t x) { return x < 0 ? 0ULL : (uint64_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int8_t dk_clamp_to_i8(int64_t x) { if (x < INT8_MIN) { return INT8_MIN; } if (x > INT8_MAX) { return INT8_MAX; } return (int8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int16_t dk_clamp_to_i16(int64_t x) { if (x < INT16_MIN) { return INT16_MIN; } if (x > INT16_MAX) { return INT16_MAX; } return (int16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_clamp_to_i32(int64_t x) { if (x < INT32_MIN) { return INT32_MIN; } if (x > INT32_MAX) { return INT32_MAX; } return (int32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_clamp_to_i64(uint64_t x) { return x > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)x; }",
+    );
+
+    // WrapTo helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_wrap_to_u8(uint64_t x) { return (uint8_t)(x & 0xFFULL); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_wrap_to_u16(uint64_t x) { return (uint16_t)(x & 0xFFFFULL); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_wrap_to_u32(uint64_t x) { return (uint32_t)(x & 0xFFFFFFFFULL); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_wrap_to_u64(uint64_t x) { return x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int8_t dk_wrap_to_i8(uint64_t x) { return (int8_t)dk_sign_extend_i(x, 8u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int16_t dk_wrap_to_i16(uint64_t x) { return (int16_t)dk_sign_extend_i(x, 16u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_wrap_to_i32(uint64_t x) { return (int32_t)dk_sign_extend_i(x, 32u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_wrap_to_i64(uint64_t x) { return dk_sign_extend_i(x, 64u); }",
+    );
+
+    // ProvenTo helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_proven_to_u8(int64_t x) { dk_assert(x >= 0 && x <= 255, \"ProvenTo<u8> range\"); return (uint8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_proven_to_u16(int64_t x) { dk_assert(x >= 0 && x <= 65535, \"ProvenTo<u16> range\"); return (uint16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_proven_to_u32(int64_t x) { dk_assert(x >= 0 && (uint64_t)x <= UINT32_MAX, \"ProvenTo<u32> range\"); return (uint32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_proven_to_u64(int64_t x) { dk_assert(x >= 0, \"ProvenTo<u64> range\"); return (uint64_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int8_t dk_proven_to_i8(int64_t x) { dk_assert(x >= INT8_MIN && x <= INT8_MAX, \"ProvenTo<i8> range\"); return (int8_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int16_t dk_proven_to_i16(int64_t x) { dk_assert(x >= INT16_MIN && x <= INT16_MAX, \"ProvenTo<i16> range\"); return (int16_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_proven_to_i32(int64_t x) { dk_assert(x >= INT32_MIN && x <= INT32_MAX, \"ProvenTo<i32> range\"); return (int32_t)x; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_proven_to_i64(uint64_t x) { dk_assert(x <= (uint64_t)INT64_MAX, \"ProvenTo<i64> range\"); return (int64_t)x; }",
+    );
+}
+
 pub void C23hEmitArithHelpers(Arena outBuf) {
-    if (outBuf.UsedBytes == u32.MaxValue) {
-        return;
+    C23hEmitLn(outBuf, "#ifndef DK_ARITH_HELPERS_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_ARITH_HELPERS_DEFINED");
+    C23hEmitArithWidthAndSign(outBuf);
+    C23hEmitArithShiftAndBit(outBuf);
+    C23hEmitArithWrapAndSat(outBuf);
+    C23hEmitArithTraps(outBuf);
+    C23hEmitScalarConvHelpers(outBuf);
+    C23hEmitLn(outBuf, "#endif /* DK_ARITH_HELPERS_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+// ============================================================================
+// 6. Runtime Preamble & Conditional Header Includes
+// ============================================================================
+C23hHeaderFlags C23hScanHeaderFlagsBase(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Text text,
+) {
+    u32 needPar = 0;
+    u32 needInterned = 0;
+    u32 needCompress = 0;
+    u32 needSilicon = 0;
+
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.PipelineDecl) {
+                needPar = 1;
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
     }
 }
 
