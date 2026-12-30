@@ -347,3 +347,133 @@ fn parse_status(text: &str) -> Option<ProofStatus> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+
+    #[test]
+    fn cache_round_trip_preserves_multiline_smt_scripts() {
+        let obligations = vec![ProofObligation {
+            id: "SMT-01".to_string(),
+            subject: "Id".to_string(),
+            kind: "ensures".to_string(),
+            description: "result == x".to_string(),
+            smt2_script: "(set-logic QF_LIA)\n(check-sat)\n".to_string(),
+            smt2_sha256: String::new(),
+            status: ProofStatus::Proven,
+            solver: "dekker_smt_builtin".to_string(),
+            counterexample: None,
+        }];
+        let encoded = encode_obligations(&obligations);
+        let decoded = decode_obligations(&encoded).expect("cache text should decode");
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].smt2_script, obligations[0].smt2_script);
+        assert_eq!(decoded[0].status, ProofStatus::Proven);
+    }
+
+    #[test]
+    fn module_pass_cache_key_invalidates_on_max_solver_ms_and_fn_proven_change() {
+        let src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Proof.CacheKeyPolicy;
+u64 Id(u64 x) { return x; }
+claim "C-01: Id proven" {
+    verify static_proof(Id);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let mut dir_a = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors());
+        let mut dir_b = dir_a.clone();
+        dir_a.policy.max_solver_ms = Some(5000);
+        dir_b.policy.max_solver_ms = Some(0);
+
+        let mut proven_true = BTreeMap::new();
+        proven_true.insert("Id".to_string(), true);
+        let mut proven_false = BTreeMap::new();
+        proven_false.insert("Id".to_string(), false);
+
+        let key_ms_5000 = module_pass_cache_key(
+            &module,
+            &dir_a,
+            "claims",
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+            "builtin",
+            Some(&proven_true),
+        );
+        let key_ms_0 = module_pass_cache_key(
+            &module,
+            &dir_b,
+            "claims",
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+            "builtin",
+            Some(&proven_true),
+        );
+        assert_ne!(
+            key_ms_5000, key_ms_0,
+            "changing MaxSolverMs must invalidate module pass cache key"
+        );
+
+        let key_proven_false = module_pass_cache_key(
+            &module,
+            &dir_a,
+            "claims",
+            SolverBackend::Builtin,
+            VerifyMode::Release,
+            "builtin",
+            Some(&proven_false),
+        );
+        assert_ne!(
+            key_ms_5000, key_proven_false,
+            "changing fn_proven must invalidate claims pass cache key"
+        );
+    }
+
+    #[test]
+    fn user_scoped_cache_dir_and_atomic_write_leave_no_tmp_files() {
+        let base = std::env::temp_dir();
+        let dir_alice = user_scoped_cache_dir(&base, "alice");
+        let dir_bob = user_scoped_cache_dir(&base, "bob");
+        assert_ne!(dir_alice, dir_bob);
+        assert!(dir_alice
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("dekker-proof-cache-")));
+
+        let test_dir = base.join(format!(
+            "dekker-proof-cache-test-{}-{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let obligations = vec![ProofObligation {
+            id: "SMT-01".to_string(),
+            subject: "AtomicFn".to_string(),
+            kind: "ensures".to_string(),
+            description: "result == 1".to_string(),
+            smt2_script: "(set-logic QF_LIA)\n(assert false)\n(check-sat)\n".to_string(),
+            smt2_sha256: String::new(),
+            status: ProofStatus::Proven,
+            solver: "dekker_smt_builtin".to_string(),
+            counterexample: None,
+        }];
+        write_cache_file_atomic(&test_dir, "testkey", &obligations);
+        let cache_file = test_dir.join("testkey.cache");
+        assert!(cache_file.is_file(), "atomic rename must produce .cache");
+        let has_tmp = fs::read_dir(&test_dir)
+            .expect("read test cache dir")
+            .flatten()
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("tmp"));
+        assert!(!has_tmp, "no .tmp files may remain after atomic write");
+        let text = fs::read_to_string(&cache_file).expect("read .cache");
+        let decoded = decode_obligations(&text).expect("decode .cache");
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].subject, "AtomicFn");
+        let _ = fs::remove_dir_all(&test_dir);
+    }
+}
