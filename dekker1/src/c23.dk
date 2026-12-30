@@ -27737,3 +27737,383 @@ void C23fEmitParamAndBind(
         if (isConst) {
             C23hPushStr(outBuf, "const DkChunkPool * restrict ");
         } else {
+            C23hPushStr(outBuf, "DkChunkPool * restrict ");
+        }
+        C23hPushStr(outBuf, pName);
+        if (doBind) {
+            var cta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uSlot, text);
+            C23fPushVarFull(
+                vars,
+                p.Name,
+                11,
+                text.Intern("ChunkPool"),
+                p.TypeSlot,
+                cta.Arg0,
+                0,
+                1,
+                isCFlag,
+                0,
+                0,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        return;
+    }
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var ctn)) {
+            if (StrEq(text.Get(ctn.Name), "ChunkPool")) {
+                if (isConst) {
+                    C23hPushStr(outBuf, "const DkChunkPool * restrict ");
+                } else {
+                    C23hPushStr(outBuf, "DkChunkPool * restrict ");
+                }
+                C23hPushStr(outBuf, pName);
+                if (doBind) {
+                    var cta = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        uSlot,
+                        text,
+                    );
+
+                    C23fPushVarFull(
+                        vars,
+                        p.Name,
+                        11,
+                        text.Intern("ChunkPool"),
+                        p.TypeSlot,
+                        cta.Arg0,
+                        0,
+                        1,
+                        isCFlag,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                    );
+                }
+
+                return;
+            }
+        }
+    }
+    if (StrEq(tyStr, "SliceBuilder")) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkSliceBuilder * restrict ");
+        } else {
+            C23hPushStr(outBuf, "DkSliceBuilder * restrict ");
+        }
+        C23hPushStr(outBuf, pName);
+        if (doBind) {
+            var sta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uSlot, text);
+            C23fPushVarFull(
+                vars,
+                p.Name,
+                14,
+                text.Intern("SliceBuilder"),
+                p.TypeSlot,
+                sta.Arg0,
+                0,
+                1,
+                isCFlag,
+                0,
+                0,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        return;
+    }
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var stn)) {
+            if (StrEq(text.Get(stn.Name), "SliceBuilder")) {
+                if (isConst) {
+                    C23hPushStr(outBuf, "const DkSliceBuilder * restrict ");
+                } else {
+                    C23hPushStr(outBuf, "DkSliceBuilder * restrict ");
+                }
+                C23hPushStr(outBuf, pName);
+                if (doBind) {
+                    var sta = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        uSlot,
+                        text,
+                    );
+
+                    C23fPushVarFull(
+                        vars,
+                        p.Name,
+                        14,
+                        text.Intern("SliceBuilder"),
+                        p.TypeSlot,
+                        sta.Arg0,
+                        0,
+                        1,
+                        isCFlag,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                    );
+                }
+
+                return;
+            }
+        }
+    }
+    if (StrEq(tyStr, "Channel")) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkIdChannel * restrict ");
+        } else {
+            C23hPushStr(outBuf, "DkIdChannel * restrict ");
+        }
+        C23hPushStr(outBuf, pName);
+        if (doBind) {
+            var chta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uSlot, text);
+            C23fPushVarFull(
+                vars,
+                p.Name,
+                16,
+                text.Intern("Channel"),
+                p.TypeSlot,
+                chta.Arg0,
+                0,
+                1,
+                isCFlag,
+                0,
+                0,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        return;
+    }
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var chtn)) {
+            if (StrEq(text.Get(chtn.Name), "Channel")) {
+                if (isConst) {
+                    C23hPushStr(outBuf, "const DkIdChannel * restrict ");
+                } else {
+                    C23hPushStr(outBuf, "DkIdChannel * restrict ");
+                }
+                C23hPushStr(outBuf, pName);
+                if (doBind) {
+                    var chta = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        uSlot,
+                        text,
+                    );
+
+                    C23fPushVarFull(
+                        vars,
+                        p.Name,
+                        16,
+                        text.Intern("Channel"),
+                        p.TypeSlot,
+                        chta.Arg0,
+                        0,
+                        1,
+                        isCFlag,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                    );
+                }
+
+                return;
+            }
+        }
+    }
+
+    // 2. `OwnedRegion<Schema, Cap>` parameter (`move` -> by value `DkRegion`, else `DkRegion * restrict`)
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var otn)) {
+            if ((otn.Kind == 13 || StrEq(text.Get(otn.Name), "OwnedRegion"))) {
+                TextId oNameSym = C23fOwnedRegionCName(
+                    typeNodes,
+                    consts,
+                    aliases,
+                    tenv,
+                    uSlot,
+                    text,
+                );
+
+                if (p.ParamMode == 4) {
+                    C23hPushStr(outBuf, "DkRegion ");
+                    C23hPushStr(outBuf, pName);
+                    if (doBind) {
+                        C23fPushVarFull(
+                            vars,
+                            p.Name,
+                            20,
+                            oNameSym,
+                            p.TypeSlot,
+                            oNameSym,
+                            p.Name,
+                            0,
+                            0,
+                            1,
+                            0,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            0,
+                        );
+                    }
+                } else {
+                    if (isConst) {
+                        C23hPushStr(outBuf, "const DkRegion * restrict ");
+                    } else {
+                        C23hPushStr(outBuf, "DkRegion * restrict ");
+                    }
+                    C23hPushStr(outBuf, pName);
+                    if (doBind) {
+                        C23fPushVarFull(
+                            vars,
+                            p.Name,
+                            3,
+                            oNameSym,
+                            p.TypeSlot,
+                            oNameSym,
+                            p.Name,
+                            1,
+                            isCFlag,
+                            0,
+                            0,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            0,
+                        );
+                    }
+                }
+
+                return;
+            }
+        }
+    }
+
+    // 3. Declared region parameter (concrete, qualified, generic, or `where P : has Schema`)
+    TextId cleanReg = C23fStripName(text, C23fStNsSym(st), tyStr);
+    u32 rDeclSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, text.Get(cleanReg));
+    if (rDeclSlot == u32.MaxValue) {
+        if (uSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(uSlot, out var grtn)) {
+                if (grtn.Kind == 4) {
+                    TextId gClean = C23fStripName(text, C23fStNsSym(st), text.Get(grtn.Name));
+                    rDeclSlot = C23fFindDeclByKindAndName(
+                        decls,
+                        text,
+                        DeclsTag.RegionDecl,
+                        text.Get(gClean),
+                    );
+
+                    if (rDeclSlot != u32.MaxValue) {
+                        cleanReg = gClean;
+                    }
+                }
+            }
+        }
+    }
+    if (rDeclSlot != u32.MaxValue) {
+        TextId emitRegSym = cleanReg;
+        u32 mIdx = u32.MaxValue;
+        if (decls.TryGetAt(rDeclSlot, out var rd)) {
+            if (rd.GenericFirst != u32.MaxValue) {
+                if (uSlot != u32.MaxValue) {
+                    var rta = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        uSlot,
+                        text,
+                    );
+
+                    mIdx = C23fFindMonoSpec(monoSpecs, text, rDeclSlot, 2, rta);
+                    bool foundParamRegSpec = false;
+                    if (mIdx != u32.MaxValue) {
+                        if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+                            emitRegSym = ms.SpecName;
+                            foundParamRegSpec = true;
+                        }
+                    }
+                    if (!foundParamRegSpec) {
+                        emitRegSym = C23fBuildMangledSpecName(
+                            aliases,
+                            text,
+                            text.Get(cleanReg),
+                            rta,
+                        );
+                    }
+                }
+            }
+        }
+
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkRegion * restrict ");
+        } else {
+            C23hPushStr(outBuf, "DkRegion * restrict ");
+        }
+        C23hPushStr(outBuf, pName);
+        if (doBind) {
+            C23fPushVarFull(
+                vars,
+                p.Name,
+                3,
+                emitRegSym,
+                p.TypeSlot,
+                emitRegSym,
+                p.Name,
+                1,
+                isCFlag,
+                0,
+                0,
+                rDeclSlot,
+                mIdx,
+                0,
+            );
+        }
+
+        return;
+    }
+
+    // 4. Closure `fn(...) -> ...`, `Span<T>`, `ReadOnlySpan<T>`, `ref`/`out`, or scalar/struct/enum/handle
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        p.TypeSlot,
+        subTySym,
+        text,
+        outBuf,
+    );
+
+    if (p.ParamMode == 2 || p.ParamMode == 3) {
+        C23hPushStr(outBuf, " * restrict ");
+        C23hPushStr(outBuf, pName);
+        if (doBind) {
+            C23fPushVarFull(
+                vars,
+                p.Name,
+                9,
