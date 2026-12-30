@@ -25,6 +25,386 @@ using Dekker1.DirEffects;
 using Dekker1.LirIr;
 using Dekker1.Token;
 
+// ============================================================================
+// Private Lowerer State & Consolidated Staging Slabs (`Lirl*` prefix, 8 slabs)
+// ============================================================================
+// FailCode values:
+//   0 = none, 1 = LirCols/map overflow, 2 = LirFns/map overflow,
+//   3 = LirDynTables/Impls overflow, 4 = Node/Region map overflow,
+//   5 = Per-fn staging slab overflow, 6 = LirBlocks/Preds/Succs overflow,
+//   7 = LirVRegs/Insts/Ops/Consts overflow, 8 = LirPhis/PhiArgs overflow,
+//   9 = Missing live predecessor value for Phi
+[Static]
+region LirlState[16] {
+    u32 CurFnGen;
+    u32 CurBFn;
+    u32 CurLirFn;
+    u8 CurRetTy;
+    u32 CurBlk;
+    u8 CurStratum;
+    u32 LoopDepth;
+    u32 SimdDepth;
+    u32 EntryParamTail;
+    u32 FrameBytes;
+    u32 ErrCount;
+    u32 FailCode;
+    u32 FailLine;
+    u8 Failed;
+    u32 StrippedFnCount;
+    u32 StrippedColCount;
+    u32 ElidedTrapCount;
+    u32 StreamStoreCount;
+    u32 StBlkCount;
+    u32 StInstCount;
+    u32 StOpCount;
+    u32 StPhiCount;
+    u32 StPhiArgCount;
+    u32 StVRegCount;
+    u32 VarCount;
+    u32 SnapCount;
+    u32 FrameTop;
+    u32 LoopTop;
+    u32 LoopPhiCount;
+    u32 ReachCount;
+}
+
+// Whole-module remapping tables (bFn->lFn, bCol->lCol, bDynTable->lDynTable)
+[Static]
+region LirlMaps[8_192] {
+    u32 LirFnIdx;
+    u32 LirColIdx;
+    u32 LirDynIdx;
+}
+
+// Generation-stamped node value & direct region ownership map (plus region depth in 0..65_535)
+[Static]
+region LirlNodeMap[1_048_576] {
+    u32 FnGen;
+    u32 LocalVReg;
+    u32 LocalBlk;
+    u32 OwnerGen;
+    u32 OwnerReg;
+    u32 OwnerDepth;
+    u32 RegDepthGen;
+    u32 RegDepth;
+}
+
+// Per-function staged basic blocks + BFS/DFS/RPO dominator work columns
+[Static]
+region LirlStBlks[8_192] {
+    u32 InstHead;
+    u32 InstTail;
+    u32 PhiHead;
+    u32 PhiTail;
+    u32 LoopDepth;
+    u8 Stratum;
+    u8 Terminated;
+    u32 StructDom;
+    u32 Succ0;
+    u32 Succ1;
+    u8 SuccCount;
+    u32 PredCount;
+    u32 PredWriteCur;
+    u32 FinalPredFirst;
+    u32 FinalSuccFirst;
+    u32 FinalGlobalBlk;
+    u32 VisitedGen;
+    u32 RpoNum;
+    u32 IdomLocal;
+    u32 QBlk;
+    u32 QAux;
+    u32 ReachLocal;
+    u32 RpoOrder;
+}
+
+// Per-function staged instructions, multi-operand pool, and staged VRegs
+[Static]
+region LirlStInsts[65_536] {
+    u8 Op;
+    u8 Ty;
+    u32 DstLocalVReg;
+    u32 SrcA;
+    u32 SrcB;
+    u32 Extra;
+    u32 OpFirst;
+    u32 OpCount;
+    u8 Stratum;
+    u8 Flags;
+    u32 Line;
+    u32 NextInst;
+    u32 OpVal;
+    u32 OpAux;
+    u8 OpKind;
+    u8 VRegTy;
+    u8 VRegDefKind;
+    u8 VRegStratum;
+    u32 VRegDefBlk;
+    u32 VRegFinal;
+}
+
+// Per-function staged Phis and loop-carried Phi links
+[Static]
+region LirlStPhis[8_192] {
+    u32 BlockLocal;
+    u32 DstLocalVReg;
+    u8 Ty;
+    u8 Stratum;
+    u32 ArgHead;
+    u32 ArgTail;
+    u32 NextPhi;
+    u32 LpVarIdx;
+    u32 LpHeaderPhi;
+    u32 LpStepPhi;
+    u32 LpExitPhi;
+    u32 LpHeaderVReg;
+    u32 LpStepVReg;
+    u32 LpExitVReg;
+}
+
+// Per-function staged PhiArgs, SSA local variable table (0..1_023), and branch snapshots
+[Static]
+region LirlAux[65_536] {
+    u32 PaPredBlk;
+    u32 PaValVReg;
+    u32 PaNextArg;
+    u32 VarName;
+    u8 VarTy;
+    u32 VarCurVReg;
+    u32 VarDefBlk;
+    u32 SnapVarIdx;
+    u32 SnapVReg;
+    u32 SnapDefBlk;
+}
+
+// Iterative structured lowering frames (0..127), loop context stack (0..63), cond eval stack (0..63)
+[Static]
+region LirlFrames[512] {
+    u8 Kind;
+    u32 NodeId;
+    u32 RegId;
+    u32 CurNodeIdx;
+    u32 EndNodeIdx;
+    u32 BlkA;
+    u32 BlkB;
+    u32 BlkC;
+    u32 BlkD;
+    u32 AuxA;
+    u32 AuxB;
+    u32 AuxC;
+    u32 AuxD;
+    u8 ResTy;
+    u32 LcHeaderBlk;
+    u32 LcContBlk;
+    u32 LcExitBlk;
+    u32 LcMarkVReg;
+    u32 LcLpStart;
+    u32 LcLpEnd;
+    u32 LcPreVars;
+    u8 LcHasStep;
+    u32 LcIvPhi;
+    u32 LcIvVReg;
+    u32 LcIvStep;
+    u32 CsNodeId;
+    u8 CsStage;
+    u32 CsResA;
+    u32 CsResB;
+    u32 CsResC;
+}
+
+// ============================================================================
+// Section 1: Pure Flag/Type Helpers & Fail-Closed Staged Allocators
+// ============================================================================
+u8 LirlOrU8(u8 a, u8 b) {
+    return (a.ProvenTo<u32>() | b.ProvenTo<u32>()).ClampTo<u8>();
+}
+
+u32 LirlAlign8(u32 n) {
+    u32 rem = n & 7;
+    if (rem == 0) {
+        return n;
+    }
+    return AddU32(n, SubU32(8, rem));
+}
+
+bool LirlIsFailed(in LirlState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.Failed != 0;
+    }
+    return true;
+}
+
+void LirlMarkFail(LirlState st, u32 code, u32 line) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.Failed == 0) {
+            s.FailCode = code;
+            s.FailLine = line;
+        }
+        s.Failed = 1;
+        s.ErrCount = AddU32(s.ErrCount, 1);
+    }
+}
+
+str LirlFailMessage(u32 code) {
+    if (code == 1) {
+        return "LirCols or column map static slab capacity overflow";
+    }
+    if (code == 2) {
+        return "LirFns or function map static slab capacity overflow";
+    }
+    if (code == 3) {
+        return "LirDynTables or LirDynImpls static slab capacity overflow";
+    }
+    if (code == 4) {
+        return "BCAST node or region count exceeds LIR lowerer static map capacity";
+    }
+    if (code == 5) {
+        return "LIR per-function staging slab capacity overflow";
+    }
+    if (code == 6) {
+        return "LirBlocks, LirPreds, or LirSuccs static slab capacity overflow";
+    }
+    if (code == 7) {
+        return "LirVRegs, LirInsts, LirOps, or LirConsts static slab capacity overflow";
+    }
+    if (code == 8) {
+        return "LirPhis or LirPhiArgs static slab capacity overflow";
+    }
+    if (code == 9) {
+        return "LIR phi argument missing live predecessor value";
+    }
+    return "LIR lowering failed closed due to static capacity or invariant violation";
+}
+
+u8 LirlResolveTy(in BcastTypes bTypes, u16 typeId) {
+    u32 tid = typeId.ClampTo<u32>();
+    if (tid < bTypes.LiveCount) {
+        if (bTypes.TryGetAt(tid, out var bt)) {
+            return LirTypeFromBcastKind(bt.Kind, bt.ElemBits);
+        }
+    }
+    return LirTyVoid;
+}
+
+u8 LirlResolveTyNonVoid(in BcastTypes bTypes, u16 typeId, u8 fallbackTy) {
+    u8 ty = LirlResolveTy(bTypes, typeId);
+    if (ty == LirTyVoid) {
+        return fallbackTy;
+    }
+    return ty;
+}
+
+u32 LirlElemBytesForTy(u8 ty) {
+    if (ty == LirTyI8) {
+        return 1;
+    }
+    if (ty == LirTyI16) {
+        return 2;
+    }
+    if (ty == LirTyI32 || ty == LirTyF32) {
+        return 4;
+    }
+    if (ty == LirTyI64 || ty == LirTyF64 || ty == LirTyPtr || ty == LirTyDynHandle) {
+        return 8;
+    }
+    return 4;
+}
+
+u8 LirlBaseInstFlags(in LirlState st, u8 bFlags) {
+    u8 fl = 0;
+    if (BcastFlagIsSimd(bFlags)) {
+        fl = LirlOrU8(fl, LirIflagSimd);
+    }
+    if (BcastFlagIsDps(bFlags)) {
+        fl = LirlOrU8(fl, LirIflagDps);
+    }
+    if (st.TryGetAt(0, out var s)) {
+        if (s.SimdDepth > 0) {
+            fl = LirlOrU8(fl, LirIflagSimd);
+        }
+    }
+    return fl;
+}
+
+void LirlIncElidedTrap(LirlState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.ElidedTrapCount = AddU32(s.ElidedTrapCount, 1);
+    }
+}
+
+void LirlIncStreamStore(LirlState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.StreamStoreCount = AddU32(s.StreamStoreCount, 1);
+    }
+}
+
+void LirlAddFrameBytes(LirlState st, u32 bytes) {
+    u32 addSz = LirlAlign8(bytes);
+    if (addSz == 0) {
+        addSz = 8;
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.FrameBytes = AddU32(s.FrameBytes, addSz);
+    }
+}
+
+u8 LirlGetVRegTy(in LirlStInsts stInsts, u32 lv) {
+    if (lv != u32.MaxValue && lv < stInsts.LiveCount) {
+        if (stInsts.TryGetAt(lv, out var vr)) {
+            return vr.VRegTy;
+        }
+    }
+    return LirTyI32;
+}
+
+bool LirlEnsureMapsCap(LirlMaps maps, u32 need) {
+    while (maps.LiveCount < need && maps.LiveCount < 8_192) {
+        var mid = maps.Spawn();
+        if (maps.TryGet(mid, out var m)) {
+            m.LirFnIdx = u32.MaxValue;
+            m.LirColIdx = u32.MaxValue;
+            m.LirDynIdx = u32.MaxValue;
+        }
+    }
+    return maps.LiveCount >= need;
+}
+
+bool LirlEnsureNodeMapCap(LirlNodeMap nodeMap, u32 need) {
+    while (nodeMap.LiveCount < need && nodeMap.LiveCount < 1_048_576) {
+        var nid = nodeMap.Spawn();
+        if (nodeMap.TryGet(nid, out var nm)) {
+            nm.FnGen = 0;
+            nm.LocalVReg = u32.MaxValue;
+            nm.LocalBlk = u32.MaxValue;
+            nm.OwnerGen = 0;
+            nm.OwnerReg = u32.MaxValue;
+            nm.OwnerDepth = 0;
+            nm.RegDepthGen = 0;
+            nm.RegDepth = 0;
+        }
+    }
+    return nodeMap.LiveCount >= need;
+}
+
+u32 LirlAllocStBlk(LirlState st, LirlStBlks stBlks, u32 structDom, u32 loopDepth, u8 stratum) {
+    u32 idx = 0;
+    if (st.TryGetAt(0, out var s)) {
+        idx = s.StBlkCount;
+        if (idx >= 8_192) {
+            LirlMarkFail(st, 5, 0);
+            return u32.MaxValue;
+        }
+        s.StBlkCount = AddU32(idx, 1);
+    } else {
+        return u32.MaxValue;
+    }
+    while (stBlks.LiveCount <= idx && stBlks.LiveCount < 8_192) {
+        stBlks.Spawn();
+    }
+    if (stBlks.TryGetAt(idx, out var blk)) {
+        blk.InstHead = u32.MaxValue;
+        blk.InstTail = u32.MaxValue;
+        blk.PhiHead = u32.MaxValue;
+        blk.PhiTail = u32.MaxValue;
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
