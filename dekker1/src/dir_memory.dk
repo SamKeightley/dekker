@@ -5330,6 +5330,386 @@ DmemExprVal DmemCheckCallExpr(
             }
             DmemCheckCallArgs(
                 decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                argFirst,
+                u32.MaxValue,
+                callLine,
+                AddU32(depth, 1),
+            );
+
+            if (StrEq(method, "TryRecv") || StrEq(method, "Recv")) {
+                var rv = DmemEmptyExprVal();
+                rv.VarKind = 2;
+                rv.RegName = recvVal.RegName;
+                rv.AffineKind = 1;
+                if (StrEq(method, "TryRecv")) {
+                    rv.HandleFlags = 1 | 2 | 8 | 1024;
+                } else {
+                    rv.HandleFlags = 1 | 8;
+                }
+                return rv;
+            }
+            return DmemEmptyExprVal();
+        }
+
+        if (recvVal.VarKind == 7) {
+            DmemCheckCallArgs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                argFirst,
+                u32.MaxValue,
+                callLine,
+                AddU32(depth, 1),
+            );
+
+            if (StrEq(method, "Get")) {
+                var gv = DmemEmptyExprVal();
+                gv.VarKind = 2;
+                gv.RegName = recvVal.RegName;
+                u32 rf = DmemRegFlags(regInfo, recvVal.RegName);
+                if ((rf & 1) != 0) {
+                    gv.HandleFlags = 2 | 1024;
+                } else {
+                    gv.HandleFlags = 2;
+                }
+                return gv;
+            }
+            if (StrEq(method, "Iter")) {
+                var iv = DmemEmptyExprVal();
+                iv.VarKind = 7;
+                iv.RegName = recvVal.RegName;
+                return iv;
+            }
+            return DmemEmptyExprVal();
+        }
+
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        if (StrEq(method, "AsBytes")) {
+            var sp2 = DmemEmptyExprVal();
+            sp2.VarKind = 3;
+            sp2.IsReadOnly = 1;
+            sp2.SpanOwnerDepth = recvVal.SpanOwnerDepth;
+            sp2.SpanOwnerVar = recvVal.SpanOwnerVar;
+            return sp2;
+        }
+        return DmemEmptyExprVal();
+    }
+
+    // Direct function / pipeline call
+    u32 fnDeclSlot = u32.MaxValue;
+    u32 paramHead = u32.MaxValue;
+    u32 retSlot = u32.MaxValue;
+    TextId retName = 0;
+    if (ce.Tag == ExprsTag.Ident) {
+        fnDeclSlot = DmemFindCallableDecl(decls, ce.Sym);
+        if (fnDeclSlot != u32.MaxValue) {
+            if (decls.TryGetAt(fnDeclSlot, out var fd)) {
+                paramHead = fd.ParamFirst;
+                if (fd.Tag == DeclsTag.FnDecl) {
+                    retSlot = fd.RetTypeSlot;
+                    retName = fd.RetType;
+                }
+            }
+        }
+    } else {
+        DmemCheckExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            calleeSlot,
+            AddU32(depth, 1),
+        );
+    }
+
+    DmemCheckCallArgs(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        regInfo,
+        regDeps,
+        protoStates,
+        fnCtx,
+        locals,
+        snaps,
+        defers,
+        snapStack,
+        ms,
+        text,
+        diags,
+        argFirst,
+        paramHead,
+        callLine,
+        AddU32(depth, 1),
+    );
+
+    if (fnDeclSlot != u32.MaxValue) {
+        return DmemExprValFromType(decls, typeNodes, regInfo, text, retSlot, retName);
+    }
+    return DmemEmptyExprVal();
+}
+
+DmemExprVal DmemCheckExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 64) {
+        return DmemEmptyExprVal();
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return DmemEmptyExprVal();
+    }
+    switch (e.Tag) {
+        case ExprsTag.Ident: {
+            u32 locIdx = DmemFindLocal(locals, e.Sym);
+            if (locIdx == u32.MaxValue) {
+                var ext = DmemEmptyExprVal();
+                ext.SourceVar = e.Sym;
+                return ext;
+            }
+            if (locals.TryGetAt(locIdx, out var loc)) {
+                if (loc.VarKind == 1 && loc.PhaseState == 2) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E321",
+                        "phase",
+                        e.Line,
+                        "use of region `",
+                        loc.Name,
+                        "` after `Reclaim()`",
+                        "do not access a region after it has been reclaimed",
+                        "",
+                    );
+                }
+
+                if (loc.MoveState == 2) {
+                    if (loc.AffineKind == 4) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E317",
+                            "protocol",
+                            e.Line,
+                            "use of moved protocol handle `",
+                            loc.Name,
+                            "`",
+                            "protocol handles are affine and cannot be used after moving",
+                            "",
+                        );
+                    } else if (loc.AffineKind != 0) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E315",
+                            "affine",
+                            e.Line,
+                            "use of moved affine value `",
+                            loc.Name,
+                            "`",
+                            "affine values cannot be used after `move` or `.Drop()`",
+                            "",
+                        );
+                    }
+                }
+
+                if (loc.VarKind == 2 && (loc.HandleFlags & 128) != 0) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E319",
+                        "frame",
+                        e.Line,
+                        "use of `[Frame]` handle `",
+                        loc.Name,
+                        "` after `FlipFrame()`",
+                        "do not hold `[Frame]` handles across `FlipFrame()`",
+                        "",
+                    );
+                } else if (loc.VarKind == 2 && (loc.HandleFlags & 256) != 0) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E503",
+                        "compact",
+                        e.Line,
+                        "use of handle `",
+                        loc.Name,
+                        "` invalidated by `Compact()`",
+                        "do not retain local handles across `Compact()`",
+                        "",
+                    );
+                }
+
+                if (loc.VarKind == 3 && loc.SpanInvalidated == 1) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E311",
+                        "span",
+                        e.Line,
+                        "use of `Span` `",
+                        loc.Name,
+                        "` after backing owner was invalidated",
+                        "re-derive the span after resetting/moving/compacting its owner",
+                        "",
+                    );
+                }
+
+                var res = DmemEmptyExprVal();
+                res.VarKind = loc.VarKind;
+                res.RegName = loc.RegName;
+                res.SourceVar = loc.Name;
+                res.LocalIdx = locIdx;
+                res.IsReadOnly = loc.IsReadOnly;
+                res.HandleFlags = loc.HandleFlags;
+                res.AffineKind = loc.AffineKind;
+                res.ProtoName = loc.ProtoName;
+                res.ProtoState = loc.ProtoState;
+                res.SpanOwnerDepth = loc.SpanOwnerDepth;
+                res.SpanOwnerVar = loc.SpanOwnerVar;
+                res.SpanInvalidated = loc.SpanInvalidated;
+                return res;
+            }
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.MoveExpr: {
+            var inner = DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.InnerExpr,
+                AddU32(depth, 1),
+            );
+
+            if (inner.LocalIdx != u32.MaxValue) {
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
