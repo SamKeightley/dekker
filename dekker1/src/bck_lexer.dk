@@ -1341,60 +1341,246 @@ pub LexStats LexBckArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics 
         TokenKind opKind = TokenKind.Unknown;
         TextId opSym = 0;
         u32 step = 0;
-        if (ch == 58 && nextB == 61) {
-            opKind = TokenKind.ColonAssign;
-            step = 2;
-        } else if (ch == 60 && nextB == 45) {
-            opKind = TokenKind.LeftArrow;
-            step = 2;
-        } else if (ch == 45 && nextB == 62) {
-            opKind = TokenKind.Arrow;
-            step = 2;
-        } else if (ch == 61 && nextB == 62) {
-            opKind = TokenKind.FatArrow;
-            step = 2;
-        } else if (ch == 126 && nextB == 62) {
-            opKind = TokenKind.TildeArrow;
-            step = 2;
-        } else if (ch == 63 && nextB == 62) {
-            opKind = TokenKind.QuestionGt;
-            step = 2;
-        } else if (ch == 124 && nextB == 62) {
-            opKind = TokenKind.PipeArrow;
-            step = 2;
-        } else if (ch == 63 && nextB == 63) {
-            opKind = TokenKind.Coalesce;
-            step = 2;
-        } else if (ch == 46 && nextB == 46) {
-            opKind = TokenKind.DotDot;
-            step = 2;
-        } else if (ch == 61 && nextB == 61) {
-            opKind = TokenKind.EqEq;
-            step = 2;
-        } else if (ch == 33 && nextB == 61) {
-            opKind = TokenKind.NotEq;
-            step = 2;
-        } else if (ch == 60 && nextB == 61) {
-            opKind = TokenKind.Le;
-            step = 2;
-        } else if (ch == 62 && nextB == 61) {
-            opKind = TokenKind.Ge;
-            step = 2;
-        } else if (ch == 43 && nextB == 61) {
-            opKind = TokenKind.PlusEq;
-            step = 2;
-        } else if (ch == 45 && nextB == 61) {
-            opKind = TokenKind.MinusEq;
-            step = 2;
-        } else if (ch == 42 && nextB == 61) {
-            opKind = TokenKind.StarEq;
-            step = 2;
+        bool isBareEq = false;
+        bool needDelimAdj = false;
+        switch (ch) {
+            case 40: {
+                opKind = TokenKind.LParen;
+                opSym = pcache.LParen;
+                step = 1;
+                needDelimAdj = true;
+            }
+            case 41: {
+                opKind = TokenKind.RParen;
+                opSym = pcache.RParen;
+                step = 1;
+                needDelimAdj = true;
+            }
+            case 91: {
+                opKind = TokenKind.LBracket;
+                opSym = pcache.LBracket;
+                step = 1;
+                needDelimAdj = true;
+            }
+            case 93: {
+                opKind = TokenKind.RBracket;
+                opSym = pcache.RBracket;
+                step = 1;
+                needDelimAdj = true;
+            }
+            case 123: {
+                opKind = TokenKind.LBrace;
+                opSym = pcache.LBrace;
+                step = 1;
+            }
+            case 125: {
+                opKind = TokenKind.RBrace;
+                opSym = pcache.RBrace;
+                step = 1;
+            }
+            case 44: {
+                opKind = TokenKind.Comma;
+                opSym = pcache.Comma;
+                step = 1;
+            }
+            case 64: {
+                opKind = TokenKind.At;
+                opSym = pcache.At;
+                step = 1;
+            }
+            case 47: {
+                opKind = TokenKind.Slash;
+                opSym = pcache.Slash;
+                step = 1;
+            }
+            case 37: {
+                opKind = TokenKind.Percent;
+                opSym = pcache.Percent;
+                step = 1;
+            }
+            case 94: {
+                opKind = TokenKind.Caret;
+                opSym = pcache.Caret;
+                step = 1;
+            }
+            case 58: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 61) {
+                    opKind = TokenKind.ColonAssign;
+                    opSym = pcache.ColonAssign;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Colon;
+                    opSym = pcache.Colon;
+                    step = 1;
+                }
+            }
+            case 60: {
+                u8 nextB = srcBuf.ByteAt(AddU32(pos, 1));
+                if (nextB == 45) {
+                    opKind = TokenKind.LeftArrow;
+                    opSym = pcache.LeftArrow;
+                    step = 2;
+                } else if (nextB == 61) {
+                    opKind = TokenKind.Le;
+                    opSym = pcache.Le;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.LAngle;
+                    opSym = pcache.LAngle;
+                    step = 1;
+                }
+            }
+            case 62: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 61) {
+                    opKind = TokenKind.Ge;
+                    opSym = pcache.Ge;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.RAngle;
+                    opSym = pcache.RAngle;
+                    step = 1;
+                }
+            }
+            case 45: {
+                u8 nextB = srcBuf.ByteAt(AddU32(pos, 1));
+                if (nextB == 62) {
+                    opKind = TokenKind.Arrow;
+                    opSym = pcache.Arrow;
+                    step = 2;
+                } else if (nextB == 61) {
+                    opKind = TokenKind.MinusEq;
+                    opSym = pcache.MinusEq;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Minus;
+                    opSym = pcache.Minus;
+                    step = 1;
+                }
+            }
+            case 43: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 61) {
+                    opKind = TokenKind.PlusEq;
+                    opSym = pcache.PlusEq;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Plus;
+                    opSym = pcache.Plus;
+                    step = 1;
+                }
+            }
+            case 42: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 61) {
+                    opKind = TokenKind.StarEq;
+                    opSym = pcache.StarEq;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Star;
+                    opSym = pcache.Star;
+                    step = 1;
+                }
+            }
+            case 61: {
+                u8 nextB = srcBuf.ByteAt(AddU32(pos, 1));
+                if (nextB == 62) {
+                    opKind = TokenKind.FatArrow;
+                    opSym = pcache.FatArrow;
+                    step = 2;
+                } else if (nextB == 61) {
+                    opKind = TokenKind.EqEq;
+                    opSym = pcache.EqEq;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Assign;
+                    opSym = pcache.Assign;
+                    step = 1;
+                    isBareEq = true;
+                }
+            }
+            case 126: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 62) {
+                    opKind = TokenKind.TildeArrow;
+                    opSym = pcache.TildeArrow;
+                    step = 2;
+                }
+            }
+            case 63: {
+                u8 nextB = srcBuf.ByteAt(AddU32(pos, 1));
+                if (nextB == 62) {
+                    opKind = TokenKind.QuestionGt;
+                    opSym = pcache.QuestionGt;
+                    step = 2;
+                } else if (nextB == 63) {
+                    opKind = TokenKind.Coalesce;
+                    opSym = pcache.Coalesce;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Question;
+                    opSym = pcache.Question;
+                    step = 1;
+                }
+            }
+            case 124: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 62) {
+                    opKind = TokenKind.PipeArrow;
+                    opSym = pcache.PipeArrow;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Pipe;
+                    opSym = pcache.Pipe;
+                    step = 1;
+                }
+            }
+            case 46: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 46) {
+                    opKind = TokenKind.DotDot;
+                    opSym = pcache.DotDot;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Dot;
+                    opSym = pcache.Dot;
+                    step = 1;
+                }
+            }
+            case 33: {
+                if (srcBuf.ByteAt(AddU32(pos, 1)) == 61) {
+                    opKind = TokenKind.NotEq;
+                    opSym = pcache.NotEq;
+                    step = 2;
+                } else {
+                    opKind = TokenKind.Bang;
+                    opSym = pcache.Bang;
+                    step = 1;
+                }
+            }
+            default: {
+                step = 0;
+            }
         }
 
         if (step > 0) {
             pos = AddU32(pos, step);
             col = AddU32(col, step);
-            var opSym = text.InternSlice(src, start, step);
+            if (isBareEq) {
+                BckLexEmitDiag(
+                    ls,
+                    diags,
+                    text,
+                    "DK-E150",
+                    "E_BARE_EQ",
+                    "lex",
+                    startLine,
+                    startCol,
+                    start,
+                    pos,
+                    "bare `=` is forbidden in Clean C-Brace (`.bck`) syntax; use `:=` to bind, `<-` to assign, or `==` to compare",
+                    "use `:=` to bind, `<-` to assign, and `==` to compare; bare `=` is forbidden in Clean C-Brace (`.bck`) syntax",
+                    "replace `=` with `:=`, `<-`, or `==`",
+                );
+            }
+
+            if (needDelimAdj) {
+                BckLexAdjustDelims(ls, opKind);
+            }
             if (!BckLexPushToken(
                 ls,
                 tokens,
@@ -1402,7 +1588,7 @@ pub LexStats LexBckArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics 
                 text,
                 opKind,
                 opSym,
-                text.Get(opSym),
+                "",
                 start,
                 step,
                 startLine,
