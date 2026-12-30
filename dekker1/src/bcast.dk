@@ -3302,7 +3302,21 @@ void BcstBuildCols(
                     }
                     if (m.IsInclude == 1) {
                         u32 schSlot = BcstFindColumnsDeclSlot(decls, text, m.Name);
-                        if (schSlot != u32.MaxValue && sp < 8) {
+                        if (schSlot != u32.MaxValue) {
+                            if (sp >= 8) {
+                                BcstEmitErrLeaf(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E140",
+                                    "bcast",
+                                    m.Line,
+                                    "BCAST column include nesting depth exceeded (max 8)",
+                                    1,
+                                );
+
+                                return;
+                            }
                             if (decls.TryGetAt(schSlot, out var sd)) {
                                 if (sd.MemberFirst != u32.MaxValue) {
                                     BcstColIncPush(incStack, sp, sd.MemberFirst);
@@ -3373,29 +3387,19 @@ void BcstBuildCols(
                     }
                     guard = AddU32(guard, 1);
                 }
+                if (sp > 0) {
+                    BcstEmitErrLeaf(
+                        st,
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        d.Line,
+                        "BCAST column scan iteration guard exceeded (max 2048)",
+                        1,
+                    );
 
-                if (d.IsVariant == 1) {
-                    TextId tagSym = text.Intern("Tag");
-                    if (!BcstColsHasRegCol(cols, di, tagSym) && cols.LiveCount < BcstMaxCols) {
-                        var tcid = cols.Spawn();
-                        if (cols.TryGet(tcid, out var tc)) {
-                            tc.RegDeclSlot = di;
-                            tc.RegName = d.Name;
-                            tc.ColName = tagSym;
-                            tc.ColIdx = colOrder;
-                            tc.BitIdx = colOrder;
-                            tc.TypeId = BcstTyIdU32;
-                            tc.ElemBytes = 4;
-                            tc.IsLive = 1;
-                            tc.IsGhost = 0;
-                            tc.IsRead = 0;
-                            tc.IsWrite = 0;
-                            tc.IsStreamWrite = 0;
-                        }
-                        if (st.TryGetAt(0, out var sc2)) {
-                            sc2.LiveColCount = AddU32(sc2.LiveColCount, 1);
-                        }
-                    }
+                    return;
                 }
             }
         }
@@ -3755,6 +3759,8 @@ u32 BcstLookupBcastFnByName(
 u32 BcstScopePush(
     BcstVarScope scope,
     BcstState st,
+    Text text,
+    Diagnostics diags,
     TextId varName,
     u32 nodeId,
     u16 tyId,
@@ -3762,6 +3768,7 @@ u32 BcstScopePush(
     u32 dynTableId,
     u32 varKind,
     u32 isOut,
+    u32 line,
 ) {
     if (varName == 0) {
         return u32.MaxValue;
@@ -3773,6 +3780,17 @@ u32 BcstScopePush(
         prevHead = s0.CurScopeHead;
     }
     if (topIdx >= BcstMaxScope) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            line,
+            "BCAST lexical scope capacity exceeded (max 4096)",
+            1,
+        );
+
         return prevHead;
     }
     if (topIdx < scope.LiveCount) {
@@ -3875,7 +3893,7 @@ u32 BcstAllocRegion(
             "DK-E140",
             "bcast",
             line,
-            "BCAST region table capacity exceeded (max 65536)",
+            "BCAST region table capacity exceeded (max 131072)",
             1,
         );
 
@@ -3923,7 +3941,7 @@ bool BcstEnqueueWork(
             "bcast",
             line,
             "BCAST RVSDG nesting depth exceeded (max 256)",
-            0,
+            1,
         );
 
         return false;
@@ -3982,8 +4000,13 @@ bool BcstEnqueueWork(
     return true;
 }
 
-bool BcstIsExprProvenNoTrap(in C23hProvenElide provenElide, in BcstState st, u32 exprSlot) {
-    if (exprSlot == u32.MaxValue) {
+bool BcstIsExprProvenNoTrap(
+    in C23hProvenElide provenElide,
+    in BcstState st,
+    u32 exprSlot,
+    u32 requiredMask,
+) {
+    if (exprSlot == u32.MaxValue || requiredMask == 0) {
         return false;
     }
     if (st.TryGetAt(0, out var s0)) {
@@ -3991,16 +4014,24 @@ bool BcstIsExprProvenNoTrap(in C23hProvenElide provenElide, in BcstState st, u32
             return false;
         }
     }
-    u32 i = 0;
-    while (i < provenElide.LiveCount) {
-        if (provenElide.TryGetAt(i, out var pe)) {
-            if (pe.ExprSlot == exprSlot && pe.TrapMask != 0) {
-                return true;
-            }
-        }
-        i = AddU32(i, 1);
+    return C23hCanElideBinopTrap(provenElide, exprSlot, requiredMask);
+}
+
+bool BcstIsStmtProvenNoTrap(
+    in C23hProvenElide provenElide,
+    in BcstState st,
+    u32 stmtSlot,
+    u32 requiredMask,
+) {
+    if (stmtSlot == u32.MaxValue || requiredMask == 0) {
+        return false;
     }
-    return false;
+    if (st.TryGetAt(0, out var s0)) {
+        if (s0.ProveElide == 0) {
+            return false;
+        }
+    }
+    return C23hCanElideStmtTrap(provenElide, stmtSlot, requiredMask);
 }
 
 u16 BcstNodeTypeId(in BcastNodes nodes, u32 nodeId) {
@@ -4061,15 +4092,42 @@ u16 BcstDynMetaRetByIdx(in BcstDynMethodMeta meta, u32 tableId, u32 methodIdx) {
 }
 
 u32 BcstResolveDynPackTable(
+    in TypeNodes typeNodes,
     in BcastDynTables dynTables,
     in BcastDynImpls dynImpls,
     in BcstVarScope scope,
     in BcstState st,
     in Exprs exprs,
     in ArgLinks args,
+    u32 callExprSlot,
     u32 argFirst,
-    in Text text,
+    Text text,
 ) {
+    if (callExprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(callExprSlot, out var ce)) {
+            u32 explicitTySlot = ce.TypeSlot;
+            if (explicitTySlot == u32.MaxValue && ce.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(ce.CalleeExpr, out var cal)) {
+                    explicitTySlot = cal.TypeSlot;
+                    if (
+                        explicitTySlot == u32.MaxValue
+                        && cal.Tag == ExprsTag.Field
+                        && cal.BaseExpr != u32.MaxValue
+                    ) {
+                        if (exprs.TryGetAt(cal.BaseExpr, out var calBase)) {
+                            explicitTySlot = calBase.TypeSlot;
+                        }
+                    }
+                }
+            }
+            if (explicitTySlot != u32.MaxValue) {
+                var dp = BcstExtractDynProtoBrand(typeNodes, explicitTySlot, text);
+                if (dp.Valid == 1) {
+                    return BcstFindDynTable(dynTables, text, dp.ProtoSym, dp.BrandSym);
+                }
+            }
+        }
+    }
     if (st.TryGetAt(0, out var s0)) {
         if (s0.ExpectedDynTable < dynTables.LiveCount) {
             return s0.ExpectedDynTable;
@@ -4209,9 +4267,9 @@ u32 BcstEmitBinaryNode(
     u32 lhsNode,
     u32 rhsNode,
     u32 exprSlot,
+    u32 stmtSlot,
     u32 line,
 ) {
-    bool noTrap = BcstIsExprProvenNoTrap(provenElide, st, exprSlot);
     u16 resTy = BcstNodeTypeId(nodes, lhsNode);
     bool isFloat = BcstTypeIsFloat(types, resTy);
     bool isSigned = BcstTypeIsSigned(types, resTy);
@@ -4220,11 +4278,14 @@ u32 BcstEmitBinaryNode(
     }
     u8 op = BcastOpAdd;
     u32 subOp = 0;
+    u32 trapBit = 0;
 
     if (opKind == TokenKind.Plus || opKind == TokenKind.PlusEq) {
         op = BcastOpAdd;
         if (isFloat) {
             subOp = 3;
+        } else {
+            trapBit = 1;
         }
     } else if (opKind == TokenKind.WrapAdd) {
         op = BcastOpAdd;
@@ -4236,6 +4297,8 @@ u32 BcstEmitBinaryNode(
         op = BcastOpSub;
         if (isFloat) {
             subOp = 3;
+        } else {
+            trapBit = 2;
         }
     } else if (opKind == TokenKind.WrapSub) {
         op = BcastOpSub;
@@ -4247,6 +4310,8 @@ u32 BcstEmitBinaryNode(
         op = BcastOpMul;
         if (isFloat) {
             subOp = 3;
+        } else {
+            trapBit = 4;
         }
     } else if (opKind == TokenKind.WrapMul) {
         op = BcastOpMul;
@@ -4260,6 +4325,9 @@ u32 BcstEmitBinaryNode(
             subOp = 4;
         } else if (!isSigned) {
             subOp = 1;
+            trapBit = 8;
+        } else {
+            trapBit = 8;
         }
     } else if (opKind == TokenKind.Percent || opKind == TokenKind.PercentEq) {
         op = BcastOpDiv;
@@ -4267,6 +4335,9 @@ u32 BcstEmitBinaryNode(
             subOp = 2;
         } else {
             subOp = 3;
+        }
+        if (!isFloat) {
+            trapBit = 8;
         }
     } else if (opKind == TokenKind.Amp || opKind == TokenKind.AmpEq) {
         op = BcastOpBitLogic;
@@ -4280,12 +4351,18 @@ u32 BcstEmitBinaryNode(
     } else if (opKind == TokenKind.Shl) {
         op = BcastOpBitLogic;
         subOp = 3;
+        if (!isFloat) {
+            trapBit = 16;
+        }
     } else if (opKind == TokenKind.Shr) {
         op = BcastOpBitLogic;
         if (isSigned) {
             subOp = 5;
         } else {
             subOp = 4;
+        }
+        if (!isFloat) {
+            trapBit = 16;
         }
     } else if (opKind == TokenKind.AndAnd) {
         op = BcastOpBitLogic;
@@ -4352,6 +4429,15 @@ u32 BcstEmitBinaryNode(
     } else {
         op = BcastOpOp;
         subOp = 7;
+    }
+
+    bool noTrap = false;
+    if (trapBit != 0) {
+        if (exprSlot != u32.MaxValue) {
+            noTrap = BcstIsExprProvenNoTrap(provenElide, st, exprSlot, trapBit);
+        } else if (stmtSlot != u32.MaxValue) {
+            noTrap = BcstIsStmtProvenNoTrap(provenElide, st, stmtSlot, trapBit);
+        }
     }
 
     return BcstPushNodeChecked(
@@ -4463,6 +4549,7 @@ u32 BcstEmitCallExprNode(
     in Decls decls,
     in ArgLinks args,
     in Exprs exprs,
+    in TypeNodes typeNodes,
     in BcastFns fns,
     in BcastTypes types,
     in BcastDynTables dynTables,
@@ -4524,12 +4611,14 @@ u32 BcstEmitCallExprNode(
     if (callKind == 1) {
         if (isDynBase && StrEq(calleeStr, "Pack")) {
             tA = BcstResolveDynPackTable(
+                typeNodes,
                 dynTables,
                 dynImpls,
                 scope,
                 st,
                 exprs,
                 args,
+                callExprSlot,
                 astArgFirst,
                 text,
             );
@@ -4662,6 +4751,8 @@ u32 BcstEmitCallExprNode(
                                 BcstScopePush(
                                     scope,
                                     st,
+                                    text,
+                                    diags,
                                     aEx.Sym,
                                     recvNode,
                                     BcstTyIdHandle,
@@ -4669,6 +4760,7 @@ u32 BcstEmitCallExprNode(
                                     u32.MaxValue,
                                     2,
                                     0,
+                                    line,
                                 );
                             }
                         }
@@ -4786,12 +4878,14 @@ u32 BcstEmitCallExprNode(
     if (callKind == 0) {
         if (StrEq(calleeStr, "DynPack")) {
             tA = BcstResolveDynPackTable(
+                typeNodes,
                 dynTables,
                 dynImpls,
                 scope,
                 st,
                 exprs,
                 args,
+                callExprSlot,
                 astArgFirst,
                 text,
             );
@@ -4827,39 +4921,93 @@ u32 BcstEmitCallExprNode(
                     }
                 }
             }
-            if (tB < dynTables.LiveCount && dynCalls.LiveCount < BcstMaxDynCalls) {
+            if (tB < dynTables.LiveCount) {
+                if (dynCalls.LiveCount >= BcstMaxDynCalls) {
+                    BcstEmitErrLeaf(
+                        st,
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        line,
+                        "BCAST Dyn call table capacity exceeded (max 4096)",
+                        1,
+                    );
+
+                    flOut = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+                    return BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpHole,
+                        flOut,
+                        0,
+                        line,
+                        2,
+                        0,
+                        line,
+                    );
+                }
+
                 bool validDc = false;
                 if (dynTables.TryGetAt(tB, out var dtDc)) {
                     if (dtDc.Valid == 1 && dtDc.ImplCount > 0 && dtDc.MethodCount > 0) {
                         validDc = true;
                     }
                 }
-                if (validDc) {
-                    var dc2 = dynCalls.Spawn();
-                    if (dynCalls.TryGet(dc2, out var dcr)) {
-                        dcr.TableId = tB;
-                        dcr.MethodIdx = 0;
-                        dcr.HandleNode = tA;
-                        dcr.ArgFirst = argHead;
-                        dcr.ArgCount = argCount;
-                        dcr.Line = line;
-                    }
-                    tyOut = BcstDynMetaRetByIdx(dynMeta, tB, 0);
-                    flOut = BcastPackFlags(BcastStratumS3, 0, false, false, false, false);
+                if (!validDc) {
+                    BcstEmitErrLeaf(
+                        st,
+                        diags,
+                        text,
+                        "DK-E308",
+                        "bcast",
+                        line,
+                        "invalid `DynCall` dispatch on `Dyn<Proto, @G>` handle",
+                        0,
+                    );
+
+                    flOut = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
                     return BcstPushNodeChecked(
                         nodes,
                         st,
                         text,
                         diags,
-                        BcastOpDynDispatch,
+                        BcastOpHole,
                         flOut,
-                        tyOut,
-                        dc2.Slot,
-                        tB,
+                        0,
+                        line,
+                        1,
                         0,
                         line,
                     );
                 }
+
+                var dc2 = dynCalls.Spawn();
+                if (dynCalls.TryGet(dc2, out var dcr)) {
+                    dcr.TableId = tB;
+                    dcr.MethodIdx = 0;
+                    dcr.HandleNode = tA;
+                    dcr.ArgFirst = argHead;
+                    dcr.ArgCount = argCount;
+                    dcr.Line = line;
+                }
+                tyOut = BcstDynMetaRetByIdx(dynMeta, tB, 0);
+                flOut = BcastPackFlags(BcastStratumS3, 0, false, false, false, false);
+                return BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpDynDispatch,
+                    flOut,
+                    tyOut,
+                    dc2.Slot,
+                    tB,
+                    0,
+                    line,
+                );
             }
         }
 
@@ -4960,7 +5108,7 @@ u32 BcstLowerExpr(
             "bcast",
             1,
             "BCAST expression lowering depth exceeded (max 256)",
-            0,
+            1,
         );
 
         return u32.MaxValue;
@@ -5053,7 +5201,7 @@ u32 BcstLowerExpr(
                 if (iv <= u32.MaxValue.ProvenTo<u64>()) {
                     tyTmp = BcstTyIdU32;
                 }
-                t1 = BcstPushConst(consts, st, text, diags, 0, tyTmp, iv, e.Raw, line);
+                t1 = BcstPushConst(consts, st, text, diags, BcastConstInt, tyTmp, iv, e.Raw, line);
                 if (t1 != u32.MaxValue) {
                     resNode = BcstPushNodeChecked(
                         nodes,
@@ -5064,7 +5212,7 @@ u32 BcstLowerExpr(
                         flTmp,
                         tyTmp,
                         t1,
-                        0,
+                        BcastConstInt.ProvenTo<u32>(),
                         line,
                         line,
                     );
@@ -5073,7 +5221,18 @@ u32 BcstLowerExpr(
                 doneFrame = true;
             }
             case ExprsTag.FloatLit: {
-                t1 = BcstPushConst(consts, st, text, diags, 1, BcstTyIdF64, 0, e.Raw, line);
+                t1 = BcstPushConst(
+                    consts,
+                    st,
+                    text,
+                    diags,
+                    BcastConstFloat,
+                    BcstTyIdF64,
+                    0,
+                    e.Raw,
+                    line,
+                );
+
                 if (t1 != u32.MaxValue) {
                     resNode = BcstPushNodeChecked(
                         nodes,
@@ -5084,7 +5243,7 @@ u32 BcstLowerExpr(
                         flTmp,
                         BcstTyIdF64,
                         t1,
-                        1,
+                        BcastConstFloat.ProvenTo<u32>(),
                         line,
                         line,
                     );
@@ -5093,7 +5252,18 @@ u32 BcstLowerExpr(
                 doneFrame = true;
             }
             case ExprsTag.StrLit: {
-                t1 = BcstPushConst(consts, st, text, diags, 2, BcstTyIdStr, 0, e.Raw, line);
+                t1 = BcstPushConst(
+                    consts,
+                    st,
+                    text,
+                    diags,
+                    BcastConstStr,
+                    BcstTyIdStr,
+                    0,
+                    e.Raw,
+                    line,
+                );
+
                 if (t1 != u32.MaxValue) {
                     resNode = BcstPushNodeChecked(
                         nodes,
@@ -5104,7 +5274,7 @@ u32 BcstLowerExpr(
                         flTmp,
                         BcstTyIdStr,
                         t1,
-                        2,
+                        BcastConstStr.ProvenTo<u32>(),
                         line,
                         line,
                     );
@@ -5117,7 +5287,18 @@ u32 BcstLowerExpr(
                 if (e.BoolVal != 0) {
                     bv = 1;
                 }
-                t1 = BcstPushConst(consts, st, text, diags, 3, BcstTyIdBool, bv, 0, line);
+                t1 = BcstPushConst(
+                    consts,
+                    st,
+                    text,
+                    diags,
+                    BcastConstBool,
+                    BcstTyIdBool,
+                    bv,
+                    0,
+                    line,
+                );
+
                 if (t1 != u32.MaxValue) {
                     resNode = BcstPushNodeChecked(
                         nodes,
@@ -5128,7 +5309,7 @@ u32 BcstLowerExpr(
                         flTmp,
                         BcstTyIdBool,
                         t1,
-                        3,
+                        BcastConstBool.ProvenTo<u32>(),
                         line,
                         line,
                     );
@@ -5142,7 +5323,18 @@ u32 BcstLowerExpr(
                 if (t2 <= 255) {
                     ch64 = t2.ProvenTo<u64>();
                 }
-                t1 = BcstPushConst(consts, st, text, diags, 4, BcstTyIdU8, ch64, e.Raw, line);
+                t1 = BcstPushConst(
+                    consts,
+                    st,
+                    text,
+                    diags,
+                    BcastConstChar,
+                    BcstTyIdU8,
+                    ch64,
+                    e.Raw,
+                    line,
+                );
+
                 if (t1 != u32.MaxValue) {
                     resNode = BcstPushNodeChecked(
                         nodes,
@@ -5153,7 +5345,7 @@ u32 BcstLowerExpr(
                         flTmp,
                         BcstTyIdU8,
                         t1,
-                        4,
+                        BcastConstChar.ProvenTo<u32>(),
                         line,
                         line,
                     );
@@ -5232,7 +5424,7 @@ u32 BcstLowerExpr(
                             "bcast",
                             line,
                             "BCAST expression depth exceeded",
-                            0,
+                            1,
                         );
 
                         doneFrame = true;
@@ -5305,7 +5497,7 @@ u32 BcstLowerExpr(
                             "bcast",
                             line,
                             "BCAST expression depth exceeded",
-                            0,
+                            1,
                         );
 
                         doneFrame = true;
@@ -5324,7 +5516,7 @@ u32 BcstLowerExpr(
                             "bcast",
                             line,
                             "BCAST expression depth exceeded",
-                            0,
+                            1,
                         );
 
                         doneFrame = true;
@@ -5345,6 +5537,7 @@ u32 BcstLowerExpr(
                         valA,
                         valB,
                         eSlot,
+                        u32.MaxValue,
                         line,
                     );
 
@@ -5362,7 +5555,7 @@ u32 BcstLowerExpr(
                             "bcast",
                             line,
                             "BCAST expression depth exceeded",
-                            0,
+                            1,
                         );
 
                         doneFrame = true;
@@ -5435,7 +5628,7 @@ u32 BcstLowerExpr(
                                 false,
                                 false,
                                 false,
-                                BcstIsExprProvenNoTrap(provenElide, st, eSlot),
+                                BcstIsExprProvenNoTrap(provenElide, st, eSlot, 32),
                             );
 
                             resNode = BcstPushNodeChecked(
@@ -5500,6 +5693,17 @@ u32 BcstLowerExpr(
             case ExprsTag.OptField: {
                 if (phase == 0) {
                     if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        BcstEmitErrLeaf(
+                            st,
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            line,
+                            "BCAST expression depth exceeded",
+                            1,
+                        );
+
                         doneFrame = true;
                     } else {
                         BcstExprSetPhase(stk, curIdx, 1);
@@ -5527,6 +5731,17 @@ u32 BcstLowerExpr(
             case ExprsTag.NumericConversion: {
                 if (phase == 0) {
                     if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        BcstEmitErrLeaf(
+                            st,
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            line,
+                            "BCAST expression depth exceeded",
+                            1,
+                        );
+
                         doneFrame = true;
                     } else {
                         BcstExprSetPhase(stk, curIdx, 1);
@@ -5554,14 +5769,7 @@ u32 BcstLowerExpr(
                     } else if (BcstTypeIsSigned(types, srcTy)) {
                         t1 = 3;
                     }
-                    flTmp = BcastPackFlags(
-                        BcastStratumS0,
-                        0,
-                        true,
-                        false,
-                        false,
-                        BcstIsExprProvenNoTrap(provenElide, st, eSlot),
-                    );
+                    flTmp = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
 
                     resNode = BcstPushNodeChecked(
                         nodes,
@@ -5620,7 +5828,7 @@ u32 BcstLowerExpr(
                                 "bcast",
                                 line,
                                 "BCAST expression depth exceeded",
-                                0,
+                                1,
                             );
 
                             doneFrame = true;
@@ -5651,7 +5859,7 @@ u32 BcstLowerExpr(
                                 "bcast",
                                 line,
                                 "BCAST expression depth exceeded",
-                                0,
+                                1,
                             );
 
                             doneFrame = true;
@@ -5665,6 +5873,7 @@ u32 BcstLowerExpr(
                         decls,
                         args,
                         exprs,
+                        typeNodes,
                         fns,
                         types,
                         dynTables,
@@ -5703,6 +5912,17 @@ u32 BcstLowerExpr(
                     BcstExprSetArgCur(stk, curIdx, t2);
                     if (t1 != u32.MaxValue) {
                         if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                            BcstEmitErrLeaf(
+                                st,
+                                diags,
+                                text,
+                                "DK-E140",
+                                "bcast",
+                                line,
+                                "BCAST expression depth exceeded",
+                                1,
+                            );
+
                             doneFrame = true;
                         } else {
                             BcstExprStackPush(stk, sp, t1, AddU32(depth, 1));
