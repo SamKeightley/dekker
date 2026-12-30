@@ -3810,6 +3810,386 @@ void DmemCheckCompactCall(
                     while (li < locals.LiveCount) {
                         if (locals.TryGetAt(li, out var dl)) {
                             if (
+                                dl.Active == 1
+                                && dl.VarKind == 1
+                                && dl.RegName == rd.DepRegion
+                                && dl.MoveState != 2
+                                && dl.PhaseState != 2
+                            ) {
+                                bool passedThis = false;
+                                u32 sk = 0;
+                                while (sk < seen.LiveCount) {
+                                    if (seen.TryGetAt(sk, out var sv4)) {
+                                        if (sv4.ArgVarName == dl.Name) {
+                                            passedThis = true;
+                                            break;
+                                        }
+                                    }
+                                    sk = AddU32(sk, 1);
+                                }
+                                if (!passedThis) {
+                                    DmemEmitSym(
+                                        ms,
+                                        diags,
+                                        text,
+                                        "DK-E503",
+                                        "compact",
+                                        line,
+                                        "`Compact()` is missing live dependent region variable `",
+                                        dl.Name,
+                                        "`",
+                                        "pass `ref <var>` to `Compact(...)` for every live dependent region",
+                                        "",
+                                    );
+                                }
+                            }
+                        }
+
+                        li = AddU32(li, 1);
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // 5. Invalidate all live handles for recvRegName and spans owned by recvVarName
+    DmemInvalidateRegionHandles(locals, recvRegName, 256, false);
+    DmemInvalidateSpansForOwner(locals, recvVarName);
+}
+
+// ============================================================================
+// Pass B: Expression Checking
+// ============================================================================
+bool DmemCheckCallArgs(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 argFirst,
+    u32 paramFirst,
+    u32 callLine,
+    u32 depth,
+) {
+    u32 curA = argFirst;
+    u32 curP = paramFirst;
+    u32 steps = 0;
+    while (curA != u32.MaxValue && steps < 128) {
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+
+        // Peek pre-move local state for protocol state check when arg is MoveExpr(Ident)
+        TextId preProtoName = 0;
+        TextId preProtoState = 0;
+        u32 preAffine = 0;
+        if (exprs.TryGetAt(al.ExprSlot, out var aExpr)) {
+            u32 probeSlot = al.ExprSlot;
+            if (aExpr.Tag == ExprsTag.MoveExpr) {
+                probeSlot = aExpr.InnerExpr;
+            }
+            if (exprs.TryGetAt(probeSlot, out var pExpr)) {
+                if (pExpr.Tag == ExprsTag.Ident) {
+                    u32 pLocIdx = DmemFindLocal(locals, pExpr.Sym);
+                    if (pLocIdx != u32.MaxValue) {
+                        if (locals.TryGetAt(pLocIdx, out var pLoc)) {
+                            preAffine = pLoc.AffineKind;
+                            preProtoName = pLoc.ProtoName;
+                            preProtoState = pLoc.ProtoState;
+                        }
+                    }
+                }
+            }
+        }
+
+        var argVal = DmemCheckExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            al.ExprSlot,
+            AddU32(depth, 1),
+        );
+
+        bool hasParam = false;
+        u32 pMode = 0;
+        u32 pIsIn = 0;
+        u32 pTypeSlot = u32.MaxValue;
+        TextId pTypeName = 0;
+        if (curP != u32.MaxValue) {
+            if (params.TryGetAt(curP, out var p)) {
+                hasParam = true;
+                pMode = p.ParamMode;
+                pIsIn = p.IsIn;
+                pTypeSlot = p.TypeSlot;
+                pTypeName = p.TypeName;
+                curP = p.NextParam;
+            } else {
+                curP = u32.MaxValue;
+            }
+        }
+
+        if (hasParam) {
+            // Frozen region passed to mutable parameter -> DK-E321
+            if (argVal.VarKind == 1 && argVal.LocalIdx != u32.MaxValue) {
+                if (locals.TryGetAt(argVal.LocalIdx, out var rLoc)) {
+                    if (rLoc.PhaseState == 1 && pIsIn == 0 && pMode != 1) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E321",
+                            "phase",
+                            callLine,
+                            "cannot pass frozen region `",
+                            rLoc.Name,
+                            "` to mutable parameter",
+                            "pass the region to an `in` parameter or call before `Freeze()`",
+                            "",
+                        );
+                    }
+                }
+            }
+
+            // Protocol state matching on move parameter
+            if (pMode == 4) {
+                var pTi = DmemUnpackType(decls, typeNodes, regInfo, text, pTypeSlot, pTypeName, 0);
+
+                if (pTi.AffineKind == 4 && preAffine == 4) {
+                    if (
+                        (preProtoName != 0 && preProtoName != pTi.ProtoName)
+                        || (preProtoState != 0 && preProtoState != pTi.ProtoState)
+                    ) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E317",
+                            "protocol",
+                            callLine,
+                            "protocol handle `",
+                            argVal.SourceVar,
+                            "` is not in the state required by the callee",
+                            "transition the handle to the expected protocol state before calling",
+                            "",
+                        );
+                    }
+                }
+
+                // Consume local if not already moved via MoveExpr
+                if (argVal.WasMovedExpr == 0 && argVal.LocalIdx != u32.MaxValue) {
+                    if (locals.TryGetAt(argVal.LocalIdx, out var mLoc)) {
+                        if (mLoc.AffineKind != 0) {
+                            mLoc.MoveState = 2;
+                            if (mLoc.VarKind == 1) {
+                                DmemInvalidateSpansForOwner(locals, mLoc.Name);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if ((al.ArgFlags & 2) != 0 && argVal.WasMovedExpr == 0) {
+            if (argVal.LocalIdx != u32.MaxValue) {
+                if (locals.TryGetAt(argVal.LocalIdx, out var mLoc2)) {
+                    if (mLoc2.AffineKind != 0) {
+                        mLoc2.MoveState = 2;
+                        if (mLoc2.VarKind == 1) {
+                            DmemInvalidateSpansForOwner(locals, mLoc2.Name);
+                        }
+                    }
+                }
+            }
+        }
+
+        curA = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
+    return true;
+}
+
+DmemExprVal DmemExprValFromType(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    Text text,
+    u32 typeSlot,
+    TextId fallbackName,
+) {
+    var ti = DmemUnpackType(decls, typeNodes, regInfo, text, typeSlot, fallbackName, 0);
+    var res = DmemEmptyExprVal();
+    res.VarKind = ti.VarKind;
+    res.RegName = ti.RegName;
+    res.IsReadOnly = ti.IsReadOnly;
+    res.HandleFlags = ti.HandleFlags;
+    res.AffineKind = ti.AffineKind;
+    res.ProtoName = ti.ProtoName;
+    res.ProtoState = ti.ProtoState;
+    return res;
+}
+
+DmemExprVal DmemCheckRegionMethodCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    DmemExprVal recvVal,
+    TextId methodSym,
+    u32 argFirst,
+    u32 callLine,
+    u32 depth,
+) {
+    var method = text.Get(methodSym);
+    TextId regName = recvVal.RegName;
+    u32 rFlags = DmemRegFlags(regInfo, regName);
+    u32 recvReadOnly = recvVal.IsReadOnly;
+    u32 recvPhase = 0;
+    u32 recvScopeDepth = 0;
+    TextId recvVar = recvVal.SourceVar;
+    if (recvVal.LocalIdx != u32.MaxValue) {
+        if (locals.TryGetAt(recvVal.LocalIdx, out var rLoc)) {
+            recvPhase = rLoc.PhaseState;
+            recvScopeDepth = rLoc.ScopeDepth;
+            recvVar = rLoc.Name;
+        }
+    }
+
+    if (StrEq(method, "Compact")) {
+        DmemCheckCompactCall(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            recvVal.LocalIdx,
+            regName,
+            argFirst,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        return DmemEmptyExprVal();
+    }
+
+    if (StrEq(method, "Freeze")) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `Freeze()` on read-only region `",
+                recvVar,
+                "`",
+                "take the region mutably to freeze it",
+                "",
+            );
+        }
+
+        if (recvVal.LocalIdx != u32.MaxValue) {
+            if (locals.TryGetAt(recvVal.LocalIdx, out var rMut)) {
+                if (rMut.PhaseState == 0) {
+                    rMut.PhaseState = 1;
+                }
+            }
+        }
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        return DmemEmptyExprVal();
+    }
+
+    if (StrEq(method, "Reclaim")) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
