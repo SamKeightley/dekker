@@ -5001,6 +5001,137 @@ void SssaHavocMutatedRegionFields(
     }
 }
 
+// Update current (IsOld == 0) substitution entry in-place after havocing a `ref`/`out` argument
+void SssaUpdateSubstCur(
+    in SssaState st,
+    SssaSubst subst,
+    u32 savedSubst,
+    TextId paramSym,
+    u32 newTerm,
+) {
+    if (paramSym == 0 || newTerm == u32.MaxValue) {
+        return;
+    }
+    u32 endSub = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        endSub = s0.SubstCount;
+    }
+    u32 idx = endSub;
+    while (idx > savedSubst) {
+        idx = SubU32(idx, 1);
+        if (subst.TryGetAt(idx, out var sb)) {
+            if (sb.ParamSym == paramSym && sb.IsOld == 0) {
+                sb.TermIdx = newTerm;
+                return;
+            }
+        }
+    }
+}
+
+// Havoc a variable and all of its materialized `sym.<field>` entries; returns new SSA ID of `sym`
+u32 SssaHavocSymAndFields(
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    Text text,
+    TextId sym,
+    bool createIfMissing,
+    SssaTypeInfo createTy,
+) {
+    if (sym == 0) {
+        return u32.MaxValue;
+    }
+    u32 resSsa = u32.MaxValue;
+    bool isReg = false;
+    u32 vIdx = SssaFindVar(st, vars, sym, 0);
+    if (vIdx != u32.MaxValue) {
+        if (vars.TryGetAt(vIdx, out var bv)) {
+            isReg = bv.IsRegion == 1;
+        }
+        resSsa = SssaBumpVar(st, vars, ssaDecls, text, vIdx, u32.MaxValue);
+    } else if (createIfMissing) {
+        u32 nvIdx = SssaPushVar(st, vars, ssaDecls, text, sym, 0, createTy, 0, 0, 0, u32.MaxValue);
+        if (nvIdx != u32.MaxValue) {
+            if (vars.TryGetAt(nvIdx, out var nv)) {
+                resSsa = nv.CurSsaId;
+            }
+        }
+    }
+    TextId capSym = text.Intern("Capacity");
+    u32 vCount = SssaGetVarCount(st);
+    u32 vi = 0;
+    while (vi < vCount) {
+        bool hitField = false;
+        if (vars.TryGetAt(vi, out var fv)) {
+            if (fv.BaseSym == sym && fv.FieldSym != 0) {
+                if (!isReg || fv.FieldSym != capSym) {
+                    hitField = true;
+                }
+            }
+        }
+        if (hitField) {
+            SssaBumpVar(st, vars, ssaDecls, text, vi, u32.MaxValue);
+        }
+        vi = AddU32(vi, 1);
+    }
+    return resSsa;
+}
+
+// Havoc a `ref`/`out` argument expression (Ident, OutVar, or Field / nested Field)
+u32 SssaHavocArgExpr(
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    in Exprs exprs,
+    Text text,
+    u32 argExprSlot,
+    SssaTypeInfo paramTy,
+) {
+    if (argExprSlot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!exprs.TryGetAt(argExprSlot, out var ae)) {
+        return u32.MaxValue;
+    }
+    if (ae.Tag == ExprsTag.Ident) {
+        return SssaHavocSymAndFields(st, vars, ssaDecls, text, ae.Sym, false, paramTy);
+    }
+    if (ae.Tag == ExprsTag.OutVar) {
+        return SssaHavocSymAndFields(st, vars, ssaDecls, text, ae.Sym, true, paramTy);
+    }
+    if (ae.Tag == ExprsTag.Field) {
+        if (exprs.TryGetAt(ae.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                u32 fvIdx = SssaFindVar(st, vars, be.Sym, ae.FieldName);
+                if (fvIdx != u32.MaxValue) {
+                    return SssaBumpVar(st, vars, ssaDecls, text, fvIdx, u32.MaxValue);
+                }
+                return u32.MaxValue;
+            }
+        }
+
+        // Nested field `a.b.c`: peel to root Ident and havoc conservatively
+        u32 rootExpr = ae.BaseExpr;
+        u32 peelGuard = 0;
+        while (rootExpr != u32.MaxValue && peelGuard < 16) {
+            if (!exprs.TryGetAt(rootExpr, out var re)) {
+                break;
+            }
+            if (re.Tag == ExprsTag.Ident) {
+                SssaHavocSymAndFields(st, vars, ssaDecls, text, re.Sym, false, paramTy);
+                return u32.MaxValue;
+            }
+            if (re.Tag == ExprsTag.Field) {
+                rootExpr = re.BaseExpr;
+            } else {
+                break;
+            }
+            peelGuard = AddU32(peelGuard, 1);
+        }
+    }
+    return u32.MaxValue;
+}
+
 // Lower a single expression into `SssaTerms`, emitting all checked VCs when `GhostDepth == 0`
 u32 SssaLowerExpr(
     in Decls decls,
@@ -6277,6 +6408,7 @@ u32 SssaLowerBinaryExpr(
                 terms,
                 ssaDecls,
                 facts,
+                lhsT,
                 rhsT,
                 opTy,
                 exprIdx,
@@ -7086,6 +7218,7 @@ u32 SssaLowerCallExpr(
             calleeImplSym = cfd.ImplTarget;
         }
     }
+    bool selfIsMutRef = false;
     if (isMethodCall && baseTerm != u32.MaxValue) {
         SssaPushSubst(st, subst, text.Intern("self"), baseTerm, baseIdentSym, 0);
 
@@ -7093,11 +7226,15 @@ u32 SssaLowerCallExpr(
         if (calleeParamCur != u32.MaxValue) {
             if (params.TryGetAt(calleeParamCur, out var sp0)) {
                 if (StrEq(text.Get(sp0.Name), "self")) {
+                    if (sp0.ParamMode == 2 || sp0.ParamMode == 3) {
+                        selfIsMutRef = true;
+                    }
                     calleeParamCur = sp0.NextParam;
                 }
             }
         }
     }
+    u32 calleeParamStart = calleeParamCur;
 
     u32 curArg = argFirst;
     u32 aIdx = 0;
@@ -7144,7 +7281,7 @@ u32 SssaLowerCallExpr(
 
         TextId argBase = 0;
         if (exprs.TryGetAt(al.ExprSlot, out var aee)) {
-            if (aee.Tag == ExprsTag.Ident) {
+            if (aee.Tag == ExprsTag.Ident || aee.Tag == ExprsTag.OutVar) {
                 argBase = aee.Sym;
             }
         }
@@ -7157,35 +7294,71 @@ u32 SssaLowerCallExpr(
     }
 
     if (calleeDeclSlot == u32.MaxValue) {
+        // Still havoc any explicit `ref` / `out` arguments passed to unresolved callees
+        u32 uArg = argFirst;
+        u32 uIdx = 0;
+        while (uArg != u32.MaxValue && uIdx < 32) {
+            if (!args.TryGetAt(uArg, out var ual)) {
+                break;
+            }
+            bool uRefOut = (ual.ArgFlags & 1) != 0;
+            if (!uRefOut) {
+                if (exprs.TryGetAt(ual.ExprSlot, out var uae)) {
+                    if (uae.Tag == ExprsTag.OutVar) {
+                        uRefOut = true;
+                    }
+                }
+            }
+            if (uRefOut) {
+                SssaHavocArgExpr(st, vars, ssaDecls, exprs, text, ual.ExprSlot, SssaUnknownType());
+            }
+
+            uArg = ual.NextArg;
+            uIdx = AddU32(uIdx, 1);
+        }
         if (st.TryGetAt(0, out var ssClr)) {
             ssClr.SubstCount = savedSubst;
         }
         return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
     }
 
-    // 4. Inline pure single-return boolean predicate helper (depth <= 2)
+    // 4. Inline pure boolean predicate helper (depth <= 2), folding RIGHT-TO-LEFT via `ite`
     u32 curInline = 0;
     if (st.TryGetAt(0, out var si0)) {
         curInline = si0.InlineDepth;
     }
     if (
         curInline < 2
-        && SssaFnIsPureBoolPredicate(decls, stmts, contracts, fnEffects, text, calleeDeclSlot)
+        && SssaFnIsPureBoolPredicate(decls, params, stmts, contracts, fnEffects, text, calleeDeclSlot)
     ) {
         if (decls.TryGetAt(calleeDeclSlot, out var pfd)) {
             if (st.TryGetAt(0, out var siInc)) {
                 siInc.InlineDepth = AddU32(curInline, 1);
             }
             SssaIncGhostDepth(st);
-            u32 disjTerm = SssaMkBool(terms, false);
+            u32 gCount = 0;
+            u32 gC0 = u32.MaxValue;
+            u32 gR0 = u32.MaxValue;
+            u32 gC1 = u32.MaxValue;
+            u32 gR1 = u32.MaxValue;
+            u32 gC2 = u32.MaxValue;
+            u32 gR2 = u32.MaxValue;
+            u32 gC3 = u32.MaxValue;
+            u32 gR3 = u32.MaxValue;
+            u32 finalRet = u32.MaxValue;
+            bool inlineOk = false;
             u32 bCur = pfd.BodyFirst;
             u32 bSteps = 0;
             while (bCur != u32.MaxValue && bSteps < 6) {
                 if (!stmts.TryGetAt(bCur, out var bs)) {
                     break;
                 }
-                if (bs.Tag == StmtsTag.ReturnStmt && bs.ValueExpr != u32.MaxValue) {
-                    u32 retT = SssaLowerExpr(
+                if (
+                    bs.Tag == StmtsTag.ReturnStmt
+                    && bs.NextStmt == u32.MaxValue
+                    && bs.ValueExpr != u32.MaxValue
+                ) {
+                    finalRet = SssaLowerExpr(
                         decls,
                         params,
                         members,
@@ -7213,12 +7386,22 @@ u32 SssaLowerCallExpr(
                         AddU32(depth, 1),
                     );
 
-                    disjTerm = SssaMkBin(terms, 13, disjTerm, retT);
+                    inlineOk = true;
                     break;
                 }
-                if (bs.Tag == StmtsTag.IfStmt && bs.ThenFirst != u32.MaxValue) {
+                if (
+                    gCount < 4
+                    && bs.Tag == StmtsTag.IfStmt
+                    && bs.ElseFirst == u32.MaxValue
+                    && bs.CondExpr != u32.MaxValue
+                    && bs.ThenFirst != u32.MaxValue
+                ) {
                     if (stmts.TryGetAt(bs.ThenFirst, out var ts)) {
-                        if (ts.Tag == StmtsTag.ReturnStmt && ts.ValueExpr != u32.MaxValue) {
+                        if (
+                            ts.Tag == StmtsTag.ReturnStmt
+                            && ts.NextStmt == u32.MaxValue
+                            && ts.ValueExpr != u32.MaxValue
+                        ) {
                             u32 cT = SssaLowerExpr(
                                 decls,
                                 params,
@@ -7275,23 +7458,50 @@ u32 SssaLowerCallExpr(
                                 AddU32(depth, 1),
                             );
 
-                            if (SssaTermIsBoolConst(terms, tRet) && SssaTermBoolVal(terms, tRet)) {
-                                disjTerm = SssaMkBin(terms, 13, disjTerm, cT);
+                            if (gCount == 0) {
+                                gC0 = cT;
+                                gR0 = tRet;
+                            } else if (gCount == 1) {
+                                gC1 = cT;
+                                gR1 = tRet;
+                            } else if (gCount == 2) {
+                                gC2 = cT;
+                                gR2 = tRet;
                             } else {
-                                disjTerm = SssaMkIte(terms, cT, tRet, disjTerm);
+                                gC3 = cT;
+                                gR3 = tRet;
                             }
+                            gCount = AddU32(gCount, 1);
+                            bCur = bs.NextStmt;
+                            bSteps = AddU32(bSteps, 1);
+                            continue;
                         }
                     }
                 }
-                bCur = bs.NextStmt;
-                bSteps = AddU32(bSteps, 1);
+                break;
             }
             SssaDecGhostDepth(st);
             if (st.TryGetAt(0, out var siDec)) {
                 siDec.InlineDepth = curInline;
                 siDec.SubstCount = savedSubst;
             }
-            return disjTerm;
+            if (!inlineOk) {
+                return SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaBoolType(text));
+            }
+            u32 resExpr = finalRet;
+            if (gCount >= 4) {
+                resExpr = SssaMkIte(terms, gC3, gR3, resExpr);
+            }
+            if (gCount >= 3) {
+                resExpr = SssaMkIte(terms, gC2, gR2, resExpr);
+            }
+            if (gCount >= 2) {
+                resExpr = SssaMkIte(terms, gC1, gR1, resExpr);
+            }
+            if (gCount >= 1) {
+                resExpr = SssaMkIte(terms, gC0, gR0, resExpr);
+            }
+            return resExpr;
         }
     }
 
@@ -7435,6 +7645,82 @@ u32 SssaLowerCallExpr(
 
             sbIdx = AddU32(sbIdx, 1);
         }
+    }
+
+    // 6b. Havoc `ref`/`out` arguments & mutable `ref self`, updating post-call `subst` for `ensures`
+    if (selfIsMutRef && baseIdentSym != 0) {
+        bool baseIsReg = false;
+        u32 baseVarIdx = SssaFindVar(st, vars, baseIdentSym, 0);
+        if (baseVarIdx != u32.MaxValue) {
+            if (vars.TryGetAt(baseVarIdx, out var bv)) {
+                baseIsReg = bv.IsRegion == 1;
+            }
+        }
+        if (!baseIsReg) {
+            u32 newSelfSsa = SssaHavocSymAndFields(
+                st,
+                vars,
+                ssaDecls,
+                text,
+                baseIdentSym,
+                false,
+                SssaUnknownType(),
+            );
+
+            if (newSelfSsa != u32.MaxValue) {
+                SssaUpdateSubstCur(
+                    st,
+                    subst,
+                    savedSubst,
+                    text.Intern("self"),
+                    SssaMkVar(terms, ssaDecls, newSelfSsa),
+                );
+            }
+        }
+    }
+
+    u32 hParam = calleeParamStart;
+    u32 hArg = argFirst;
+    u32 hIdx = 0;
+    while (hArg != u32.MaxValue && hIdx < 32) {
+        if (!args.TryGetAt(hArg, out var hal)) {
+            break;
+        }
+        bool isRefOut = (hal.ArgFlags & 1) != 0;
+        TextId hpName = 0;
+        SssaTypeInfo hpTy = SssaUnknownType();
+        if (hParam != u32.MaxValue) {
+            if (params.TryGetAt(hParam, out var hpr)) {
+                hpName = hpr.Name;
+                hpTy = SssaResolveTypeInfo(decls, typeNodes, text, hpr.TypeName, hpr.TypeSlot);
+                if (hpr.ParamMode == 2 || hpr.ParamMode == 3) {
+                    isRefOut = true;
+                }
+                hParam = hpr.NextParam;
+            }
+        }
+        if (!isRefOut) {
+            if (exprs.TryGetAt(hal.ExprSlot, out var hae)) {
+                if (hae.Tag == ExprsTag.OutVar) {
+                    isRefOut = true;
+                }
+            }
+        }
+        if (isRefOut) {
+            u32 newArgSsa = SssaHavocArgExpr(st, vars, ssaDecls, exprs, text, hal.ExprSlot, hpTy);
+
+            if (hpName != 0) {
+                u32 postArgTerm = u32.MaxValue;
+                if (newArgSsa != u32.MaxValue) {
+                    postArgTerm = SssaMkVar(terms, ssaDecls, newArgSsa);
+                } else {
+                    postArgTerm = SssaFreshUnknownVar(st, terms, ssaDecls, text, hpTy);
+                }
+                SssaUpdateSubstCur(st, subst, savedSubst, hpName, postArgTerm);
+            }
+        }
+        hArg = hal.NextArg;
+        hIdx = AddU32(hIdx, 1);
     }
 
     // 7. Allocate fresh call result SSA var & assume callee `ensures(...)` + return refinements
@@ -7661,6 +7947,7 @@ void SssaScanModifiedTargetExpr(
     SssaState st,
     in SssaVars vars,
     SssaModVars modVars,
+    in Text text,
     u32 startMark,
     u32 outerVarLimit,
     u32 targetExpr,
@@ -7671,10 +7958,33 @@ void SssaScanModifiedTargetExpr(
     if (!exprs.TryGetAt(targetExpr, out var e)) {
         return;
     }
-    if (e.Tag == ExprsTag.Ident) {
-        u32 vIdx = SssaFindVar(st, vars, e.Sym, 0);
+    if (e.Tag == ExprsTag.Ident || e.Tag == ExprsTag.OutVar) {
+        TextId sym = e.Sym;
+        if (sym == 0) {
+            return;
+        }
+        bool isReg = false;
+        u32 vIdx = SssaFindVar(st, vars, sym, 0);
         if (vIdx != u32.MaxValue && vIdx < outerVarLimit) {
             SssaAddModVar(st, modVars, startMark, vIdx);
+            if (vars.TryGetAt(vIdx, out var bv)) {
+                isReg = bv.IsRegion == 1;
+            }
+        }
+        u32 vi = 0;
+        while (vi < outerVarLimit) {
+            bool hit = false;
+            if (vars.TryGetAt(vi, out var fv)) {
+                if (fv.BaseSym == sym && fv.FieldSym != 0) {
+                    if (!isReg || !StrEq(text.Get(fv.FieldSym), "Capacity")) {
+                        hit = true;
+                    }
+                }
+            }
+            if (hit) {
+                SssaAddModVar(st, modVars, startMark, vi);
+            }
+            vi = AddU32(vi, 1);
         }
         return;
     }
@@ -7685,6 +7995,7 @@ void SssaScanModifiedTargetExpr(
                 if (fvIdx != u32.MaxValue && fvIdx < outerVarLimit) {
                     SssaAddModVar(st, modVars, startMark, fvIdx);
                 }
+                return;
             }
         }
     }
