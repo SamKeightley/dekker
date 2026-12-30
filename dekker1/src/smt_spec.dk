@@ -10638,6 +10638,386 @@ void SspcVerifyEquivalencePair(
                 retLocW = AddU32(retLocW, 1);
             }
         }
+        opCur = op.NextParam;
+        k = AddU32(k, 1);
+    }
+
+    // Evaluate OptFn requires
+    SspcEqBool reqOpt = SspcEqEvalFnRequires(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        meta,
+        locals,
+        retLocals,
+        cols,
+        cursors,
+        handles,
+        snapLocals,
+        snapCols,
+        snapRets,
+        declBuf,
+        assertBuf,
+        text,
+        optDeclIdx,
+    );
+
+    if (reqOpt.Valid == 0) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            3,
+            "could not encode optimized requires",
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    // Execute OptFn body
+    SspcEqExecState optInitSt = SspcEqExecState {
+        Valid = 1,
+        IsUnsupported = 0,
+        ErrMsg = 0,
+        Returned = SspcEqBoolConst(text, 0),
+        Broken = SspcEqBoolConst(text, 0),
+        Continued = SspcEqBoolConst(text, 0),
+        Trapped = SspcEqBoolConst(text, 0),
+        HasRetVal = 0,
+        RetVal = SspcEqValErr(0, 0),
+    };
+
+    SspcEqExecState optRes = SspcEqExecStmts(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        meta,
+        locals,
+        retLocals,
+        cols,
+        cursors,
+        handles,
+        snapLocals,
+        snapCols,
+        snapRets,
+        declBuf,
+        assertBuf,
+        text,
+        optBodyFirst,
+        optInitSt,
+        retTy,
+        0,
+    );
+
+    if (optRes.Valid == 0) {
+        u32 failSt2 = 2;
+        if (optRes.IsUnsupported == 1) {
+            failSt2 = 3;
+        }
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            failSt2,
+            text.Get(optRes.ErrMsg),
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    // Assemble QF_BV divergence query:
+    // Assert reqRef, then assert existence of trap mismatch, reqOpt violation,
+    // return mismatch, mutated column mismatch, or mutated ref/out param mismatch!
+    SspcEqDeclare(declBuf, "ref_trapped", "Bool");
+    SspcEqDeclare(declBuf, "opt_trapped", "Bool");
+    SspcEqAssertEq(assertBuf, "ref_trapped", text.Get(refRes.Trapped.SmtExpr));
+    SspcEqAssertEq(assertBuf, "opt_trapped", text.Get(optRes.Trapped.SmtExpr));
+
+    bool anyMayTrap = !(refRes.Trapped.HasConst == 1 && refRes.Trapped.ConstVal == 0) || !(optRes.Trapped.HasConst == 1 && optRes.Trapped.ConstVal == 0);
+
+    SspcEqBool divCond = SspcEqBoolConst(text, 0);
+    if (!(reqOpt.HasConst == 1 && reqOpt.ConstVal != 0)) {
+        SspcEqBool nReqOpt = SspcEqMkNot(meta, declBuf, assertBuf, text, reqOpt);
+        divCond = SspcEqMkOr(meta, declBuf, assertBuf, text, divCond, nReqOpt);
+    }
+    if (anyMayTrap) {
+        SspcEqBool trapDiff = SspcEqBindBool(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            "(not (= ref_trapped opt_trapped))",
+            0,
+            0,
+        );
+
+        divCond = SspcEqMkOr(meta, declBuf, assertBuf, text, divCond, trapDiff);
+    }
+
+    // Guard value comparisons by `(not ref_trapped) && (not opt_trapped)` when traps possible
+    SspcEqBool noTraps = SspcEqBoolConst(text, 1);
+    if (anyMayTrap) {
+        noTraps = SspcEqBindBool(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            "(and (not ref_trapped) (not opt_trapped))",
+            0,
+            0,
+        );
+    }
+
+    if (retTy.Kind != 2) {
+        if (refRes.HasRetVal == 0 || optRes.HasRetVal == 0) {
+            SspcEmitEquivFail(
+                claimDeclIdx,
+                subjSym,
+                descStr,
+                3,
+                "missing return value in equivalence",
+                text,
+                obs,
+            );
+
+            return;
+        }
+        if (retTy.Kind == 0) {
+            SspcEqDeclareBv(declBuf, "ref_out", retTy.Bits);
+            SspcEqDeclareBv(declBuf, "opt_out", retTy.Bits);
+        } else if (retTy.Kind == 1) {
+            SspcEqDeclare(declBuf, "ref_out", "Bool");
+            SspcEqDeclare(declBuf, "opt_out", "Bool");
+        } else {
+            SspcEqDeclareBv(declBuf, "ref_out", 32);
+            SspcEqDeclareBv(declBuf, "opt_out", 32);
+        }
+        SspcEqAssertEq(assertBuf, "ref_out", text.Get(refRes.RetVal.SmtExpr));
+        SspcEqAssertEq(assertBuf, "opt_out", text.Get(optRes.RetVal.SmtExpr));
+        SspcEqBool retDiff = SspcEqBindBool(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            "(not (= ref_out opt_out))",
+            0,
+            0,
+        );
+
+        SspcEqBool guardedRet = SspcEqMkAnd(meta, declBuf, assertBuf, text, noTraps, retDiff);
+        divCond = SspcEqMkOr(meta, declBuf, assertBuf, text, divCond, guardedRet);
+    }
+
+    // Compare final region columns
+    u32 totalCols = 0;
+    if (meta.TryGetAt(0, out var mTc)) {
+        totalCols = mTc.ColLen;
+    }
+    k = 0;
+    while (k < totalCols && k < cols.LiveCount) {
+        if (cols.TryGetAt(k, out var col)) {
+            TextId rFin = col.InitSmt;
+            u32 rci = 0;
+            while (rci < refCols.LiveCount) {
+                if (refCols.TryGetAt(rci, out var rc)) {
+                    if (rc.RegIdx == col.RegIdx && rc.ColName == col.ColName) {
+                        rFin = rc.FinalSmt;
+                        break;
+                    }
+                }
+                rci = AddU32(rci, 1);
+            }
+            SspcEqVal oRetV = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = col.Kind,
+                SmtExpr = col.RetSmt,
+                Bits = col.Bits,
+                IsSigned = col.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal oCurV = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = col.Kind,
+                SmtExpr = col.CurSmt,
+                Bits = col.Bits,
+                IsSigned = col.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal oFinV = SspcEqMkIteVal(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                optRes.Returned,
+                oRetV,
+                oCurV,
+            );
+
+            using var cdBuf = Arena.Scratch(256);
+            SmtcPushStr(cdBuf, "(not (= ");
+            SmtcPushStr(cdBuf, text.Get(rFin));
+            SmtcPushByte(cdBuf, 32);
+            SmtcPushStr(cdBuf, text.Get(oFinV.SmtExpr));
+            SmtcPushStr(cdBuf, "))");
+            SspcEqBool colDiff = SspcEqBindBool(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                cdBuf.AsStr(),
+                0,
+                0,
+            );
+
+            SspcEqBool guardedCol = SspcEqMkAnd(meta, declBuf, assertBuf, text, noTraps, colDiff);
+            divCond = SspcEqMkOr(meta, declBuf, assertBuf, text, divCond, guardedCol);
+        }
+        k = AddU32(k, 1);
+    }
+
+    // Compare mutated ref/out parameters
+    k = 0;
+    while (k < retLocCount && k < retLocals.LiveCount && k < refOutParams.LiveCount) {
+        if (retLocals.TryGetAt(k, out var orl)) {
+            if (refOutParams.TryGetAt(k, out var rop)) {
+                SspcEqVal oCurL = SspcEqLookupLocal(meta, locals, orl.Name);
+                SspcEqVal oRetL = SspcEqVal {
+                    Valid = 1,
+                    IsUnsupported = 0,
+                    Kind = orl.Kind,
+                    SmtExpr = orl.SmtExpr,
+                    Bits = orl.Bits,
+                    IsSigned = orl.IsSigned,
+                    HasConst = orl.HasConst,
+                    ConstVal = orl.ConstVal,
+                    RegIdx = u32.MaxValue,
+                    ErrMsg = 0,
+                };
+
+                SspcEqVal oFinL = SspcEqMkIteVal(
+                    meta,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    optRes.Returned,
+                    oRetL,
+                    oCurL,
+                );
+
+                using var pdBuf = Arena.Scratch(256);
+                SmtcPushStr(pdBuf, "(not (= ");
+                SmtcPushStr(pdBuf, text.Get(rop.FinalSmt));
+                SmtcPushByte(pdBuf, 32);
+                SmtcPushStr(pdBuf, text.Get(oFinL.SmtExpr));
+                SmtcPushStr(pdBuf, "))");
+                SspcEqBool pDiff = SspcEqBindBool(
+                    meta,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    pdBuf.AsStr(),
+                    0,
+                    0,
+                );
+
+                SspcEqBool guardedP = SspcEqMkAnd(meta, declBuf, assertBuf, text, noTraps, pDiff);
+                divCond = SspcEqMkOr(meta, declBuf, assertBuf, text, divCond, guardedP);
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    using var smt2 = Arena.Scratch(64.KB);
+    SmtcPushStr(smt2, "; Dekker Equivalence Claim: ");
+    SspcPushSanitizedComment(smt2, descStr);
+    SmtcPushStr(smt2, "\n; verify equivalence(");
+    SspcPushSanitizedComment(smt2, refName);
+    SmtcPushStr(smt2, ", ");
+    SspcPushSanitizedComment(smt2, optName);
+    SmtcPushStr(smt2, ")\n(set-logic QF_BV)\n");
+    SmtcPushStr(smt2, declBuf.AsStr());
+    SmtcPushStr(smt2, assertBuf.AsStr());
+    if (!(reqRef.HasConst == 1 && reqRef.ConstVal != 0)) {
+        SmtcPushStr(smt2, "(assert ");
+        SmtcPushStr(smt2, text.Get(reqRef.SmtExpr));
+        SmtcPushStr(smt2, ")\n");
+    }
+    SmtcPushStr(smt2, "(assert ");
+    SmtcPushStr(smt2, text.Get(divCond.SmtExpr));
+    SmtcPushStr(smt2, ")\n(check-sat)\n");
+
+    SsolCheckVc(
+        smt2,
+        decls,
+        params,
+        members,
+        typeNodes,
+        claimDeclIdx,
+        subjSym,
+        "claim_equivalence",
+        descStr,
+        u32.MaxValue,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        "functions are not bit-equivalent",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+void SspcVerifyBckDecl(
+    u32 verifyDeclIdx,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (!decls.TryGetAt(verifyDeclIdx, out var vd)) {
+        return;
+    }
+    TextId vName = vd.Name;
+    str vNameStr = text.Get(vName);
+
+    using var meta = SspcEqMeta.Init();
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
