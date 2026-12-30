@@ -1,10 +1,12 @@
 //! Stage 1 structured diagnostic module.
 //!
 //! Provides the dekker0-compatible diagnostic object shape, rustc-style human
-//! rendering, strict JSON escaping, and stable explanations for diagnostic codes.
+//! rendering, strict JSON and agent JSONL serialization, and complete
+//! explanations for all DK-* codes and Binchkn E_* aliases.
 
 [ModulePolicy(
     Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
     Deterministic = true,
     NoDynamicGrowth = true,
     MaxStackBytes = 4096,
