@@ -684,3 +684,374 @@ fn run() {
     assert_eq!(rep.peak_scratch_arena_bytes, 512);
 }
 
+#[test]
+fn wcmc_non_literal_const_expr_and_dynamic_arena_scratch_fail_closed() {
+    // 1. Module `const` identifier `OneMbConst` in `Arena.Scratch(OneMbConst)` must be counted accurately.
+    let src_const = r#"
+[ModulePolicy(MaxMemoryBytes = 65536)]
+namespace Wcmc.ConstScratch;
+
+const u64 OneMbConst = 1048576;
+
+void Main() {
+    using var s = Arena.Scratch(OneMbConst);
+}
+"#;
+    let (m_const, d_const) = parse_and_lower_dk(src_const);
+    let b_const = compute_memory_budget(&m_const, &d_const);
+    assert!(b_const.unbounded_scratch_sites.is_empty());
+    assert_eq!(b_const.peak_scratch_arena_bytes, 1_048_576);
+    assert_eq!(b_const.total_scratch_arena_bytes, 1_048_576);
+    let rep_const = verify_module(&m_const, &d_const, SolverBackend::Builtin);
+    let ob_const = rep_const
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(ob_const.status, ProofStatus::Failed);
+    assert!(ob_const
+        .counterexample
+        .as_deref()
+        .is_some_and(|c| c.contains("scratch=1048576") && c.contains("> MaxMemoryBytes=65536")));
+
+    // Raising the budget above 1 MB + stack proves it.
+    let src_const_ok = src_const.replace("MaxMemoryBytes = 65536", "MaxMemoryBytes = 2097152");
+    let (m_const_ok, d_const_ok) = parse_and_lower_dk(&src_const_ok);
+    let rep_const_ok = verify_module(&m_const_ok, &d_const_ok, SolverBackend::Builtin);
+    let ob_const_ok = rep_const_ok
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(ob_const_ok.status, ProofStatus::Proven, "{ob_const_ok:?}");
+
+    // 2. Constant arithmetic `Arena.Scratch(4 * 1024)` must evaluate to 4096 bytes.
+    let src_arith = r#"
+[ModulePolicy(MaxMemoryBytes = 2048)]
+namespace Wcmc.ArithScratch;
+
+void Main() {
+    using var s = Arena.Scratch(4 * 1024);
+}
+"#;
+    let (m_arith, d_arith) = parse_and_lower_dk(src_arith);
+    let b_arith = compute_memory_budget(&m_arith, &d_arith);
+    assert!(b_arith.unbounded_scratch_sites.is_empty());
+    assert_eq!(b_arith.peak_scratch_arena_bytes, 4_096);
+    assert_eq!(b_arith.total_scratch_arena_bytes, 4_096);
+    let rep_arith = verify_module(&m_arith, &d_arith, SolverBackend::Builtin);
+    let ob_arith = rep_arith
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(ob_arith.status, ProofStatus::Failed);
+    assert!(ob_arith
+        .counterexample
+        .as_deref()
+        .is_some_and(|c| c.contains("scratch=4096") && c.contains("> MaxMemoryBytes=2048")));
+
+    // 3. Dynamic runtime variable `Arena.Scratch(n)` MUST fail closed (never `Proven`)!
+    let src_dyn = r#"
+[ModulePolicy(MaxMemoryBytes = 1073741824)]
+namespace Wcmc.DynScratch;
+
+void DynScratch(u64 n) {
+    using var s = Arena.Scratch(n);
+}
+"#;
+    let (m_dyn, d_dyn) = parse_and_lower_dk(src_dyn);
+    let b_dyn = compute_memory_budget(&m_dyn, &d_dyn);
+    assert_eq!(b_dyn.unbounded_scratch_sites, vec!["DynScratch"]);
+    let rep_dyn = verify_module(&m_dyn, &d_dyn, SolverBackend::Builtin);
+    let ob_dyn = rep_dyn
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(ob_dyn.status, ProofStatus::Failed);
+    assert!(ob_dyn
+        .smt2_script
+        .contains("(declare-const unbounded_memory Bool)"));
+    assert!(
+        ob_dyn.description.contains("DynScratch")
+            && ob_dyn
+                .counterexample
+                .as_deref()
+                .is_some_and(|c| c.contains("DynScratch")),
+        "expected function name `DynScratch` in diagnostic: {ob_dyn:?}"
+    );
+    let dev_dyn = verify_module_with_mode(&m_dyn, &d_dyn, SolverBackend::Builtin, VerifyMode::Dev);
+    assert_eq!(
+        dev_dyn
+            .obligations
+            .iter()
+            .find(|o| o.kind == "memory_budget")
+            .unwrap()
+            .status,
+        ProofStatus::CheckedTrap
+    );
+}
+
+#[test]
+fn wcmc_simultaneous_region_instances_multiply_region_bytes() {
+    // `Buf[128]` single instance: 128*8 (col) + 128*2 (gen) + 2*16 (live/retired) = 1312 B.
+    // Two simultaneously live instances (`using var a = Buf.Init(); using var b = Buf.Init();`) = 2624 B.
+    // `MaxMemoryBytes = 2000` fits 1x `Buf` (1312 + stack) but MUST FAIL for 2x `Buf` (2624 + stack)!
+    let src_two = r#"
+[ModulePolicy(MaxMemoryBytes = 2000)]
+namespace Wcmc.MultiInstance;
+
+region Buf[128] {
+    u64 Val;
+}
+
+void Main() {
+    using var a = Buf.Init();
+    using var b = Buf.Init();
+    Print(a.LiveCount + b.LiveCount);
+}
+"#;
+    let (m_two, d_two) = parse_and_lower_dk(src_two);
+    let b_two = compute_memory_budget(&m_two, &d_two);
+    assert_eq!(b_two.total_region_bytes, 1_312);
+
+    let rep_two = verify_module(&m_two, &d_two, SolverBackend::Builtin);
+    let ob_two = rep_two
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(ob_two.status, ProofStatus::Failed);
+    assert!(
+        ob_two
+            .counterexample
+            .as_deref()
+            .is_some_and(|c| c.contains("regions=2624") && c.contains("> MaxMemoryBytes=2000")),
+        "expected 2x region bytes (2624) in counterexample: {ob_two:?}"
+    );
+
+    // Budget fitting 2x `Buf` + stack proves cleanly.
+    let src_two_ok = src_two.replace("MaxMemoryBytes = 2000", "MaxMemoryBytes = 4096");
+    let (m_two_ok, d_two_ok) = parse_and_lower_dk(&src_two_ok);
+    let rep_two_ok = verify_module(&m_two_ok, &d_two_ok, SolverBackend::Builtin);
+    assert_eq!(
+        rep_two_ok
+            .obligations
+            .iter()
+            .find(|o| o.kind == "memory_budget")
+            .unwrap()
+            .status,
+        ProofStatus::Proven
+    );
+
+    // Cross-call simultaneous instances (`Parent` holds `a` while calling `Child` which holds `b`) => 2x.
+    let src_call = r#"
+[ModulePolicy(MaxMemoryBytes = 2000)]
+namespace Wcmc.CrossCallInstance;
+
+region Buf[128] {
+    u64 Val;
+}
+
+void Child() {
+    using var b = Buf.Init();
+    Print(b.LiveCount);
+}
+
+void Parent() {
+    using var a = Buf.Init();
+    Child();
+    Print(a.LiveCount);
+}
+"#;
+    let (m_call, d_call) = parse_and_lower_dk(src_call);
+    let rep_call = verify_module(&m_call, &d_call, SolverBackend::Builtin);
+    let ob_call = rep_call
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(ob_call.status, ProofStatus::Failed);
+    assert!(ob_call
+        .counterexample
+        .as_deref()
+        .is_some_and(|c| c.contains("regions=2624")));
+
+    // Mutually exclusive branches (`if/else`) only keep 1 live instance at a time => 1x (1312 B).
+    let src_excl = r#"
+[ModulePolicy(MaxMemoryBytes = 2000)]
+namespace Wcmc.ExclusiveInstance;
+
+region Buf[128] {
+    u64 Val;
+}
+
+void Main(bool c) {
+    if (c) {
+        using var a = Buf.Init();
+        Print(a.LiveCount);
+    } else {
+        using var b = Buf.Init();
+        Print(b.LiveCount);
+    }
+}
+"#;
+    let (m_excl, d_excl) = parse_and_lower_dk(src_excl);
+    let rep_excl = verify_module(&m_excl, &d_excl, SolverBackend::Builtin);
+    let ob_excl = rep_excl
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(ob_excl.status, ProofStatus::Proven, "{ob_excl:?}");
+    assert!(ob_excl
+        .smt2_script
+        .contains("(assert (= region_bytes 1312))"));
+}
+
+#[test]
+fn wcmc_parallel_block_sums_concurrent_scratch_allocations() {
+    // Concurrent callees inside `parallel { WorkerA(); WorkerB(); }` with outer 1024 B scratch:
+    // peak = 1024 + (4096 + 2048) = 7168 B (NOT 1024 + max(4096, 2048) = 5120 B).
+    let src = r#"
+[ModulePolicy(MaxMemoryBytes = 6000)]
+namespace Wcmc.ParallelScratch;
+
+void WorkerA() {
+    using var s = Arena.Scratch(4096);
+}
+
+void WorkerB() {
+    using var s = Arena.Scratch(2048);
+}
+
+void Main() {
+    using var outer = Arena.Scratch(1024);
+    parallel {
+        WorkerA();
+        WorkerB();
+    }
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let budget = compute_memory_budget(&module, &dir);
+    assert_eq!(budget.peak_scratch_arena_bytes, 7_168);
+
+    let rep = verify_module(&module, &dir, SolverBackend::Builtin);
+    let ob = rep
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(ob.status, ProofStatus::Failed);
+    assert!(
+        ob.counterexample
+            .as_deref()
+            .is_some_and(|c| c.contains("scratch=7168") && c.contains("> MaxMemoryBytes=6000")),
+        "expected summed parallel scratch 7168 in counterexample: {ob:?}"
+    );
+
+    // Direct scratch allocations as concurrent branches inside `parallel { ... }` also sum.
+    let src_direct = r#"
+[ModulePolicy(MaxMemoryBytes = 6000)]
+namespace Wcmc.ParallelDirectScratch;
+
+void Main() {
+    parallel {
+        using var a = Arena.Scratch(4096);
+        using var b = Arena.Scratch(4096);
+    }
+}
+"#;
+    let (m_dir, d_dir) = parse_and_lower_dk(src_direct);
+    let b_dir = compute_memory_budget(&m_dir, &d_dir);
+    assert_eq!(b_dir.peak_scratch_arena_bytes, 8_192);
+    let rep_dir = verify_module(&m_dir, &d_dir, SolverBackend::Builtin);
+    assert_eq!(
+        rep_dir
+            .obligations
+            .iter()
+            .find(|o| o.kind == "memory_budget")
+            .unwrap()
+            .status,
+        ProofStatus::Failed
+    );
+}
+
+#[test]
+fn wcmc_bck_columnar_new_accounts_for_default_cap_times_element_size() {
+    // `BigStruct` has 4 x `u64` = 32 bytes -> `columnar_new[BigStruct]()` uses
+    // `DEFAULT_BCK_POOL_CAP = 256` matching `bck_emit.rs` -> `256 * 32 + 8 = 8200` bytes.
+    let src = r#"@profile(systems)
+module budget.bck_columnar_new exports [BigStruct, run]
+
+schema BigStruct {
+    a : u64
+    b : u64
+    c : u64
+    d : u64
+}
+
+fn run() {
+    let xs := columnar_new[BigStruct]()
+    return
+}
+"#;
+    let (module, mut dir) = parse_and_lower_bck(src);
+    let rep = compute_memory_budget(&module, &dir);
+    assert_eq!(
+        rep.peak_scratch_arena_bytes,
+        256 * 32 + 8,
+        "columnar_new[BigStruct]() must account for 256 * sizeof(BigStruct) + 8 = 8200 B"
+    );
+
+    // Enforce `MaxMemoryBytes = 4096`: MUST FAIL at 8200 B!
+    dir.policy.max_memory_bytes = Some(4_096);
+    let fail_rep = verify_module(&module, &dir, SolverBackend::Builtin);
+    let fail_ob = fail_rep
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(fail_ob.status, ProofStatus::Failed);
+    assert!(fail_ob
+        .counterexample
+        .as_deref()
+        .is_some_and(|c| c.contains("scratch=8200") && c.contains("> MaxMemoryBytes=4096")));
+
+    // Enforce `MaxMemoryBytes = 16384`: fits 8200 B + stack frame cleanly -> Proven.
+    dir.policy.max_memory_bytes = Some(16_384);
+    let pass_rep = verify_module(&module, &dir, SolverBackend::Builtin);
+    let pass_ob = pass_rep
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .unwrap();
+    assert_eq!(pass_ob.status, ProofStatus::Proven, "{pass_ob:?}");
+
+    // 1-arg omitted-cap `spsc_ring[u32]()` and `topology[BigStruct]()` default to 256 slots too.
+    let src_default_pools = r#"@profile(systems)
+module budget.bck_default_pools exports [BigStruct, run]
+
+schema BigStruct {
+    a : u64
+    b : u64
+    c : u64
+    d : u64
+}
+
+fn run() {
+    var ring := spsc_new[u32]()
+    var pool := topology_new[BigStruct]()
+    return
+}
+"#;
+    let (m_dp, d_dp) = parse_and_lower_bck(src_default_pools);
+    let b_dp = compute_memory_budget(&m_dp, &d_dp);
+    // SpscRing[u32, 256]: align(256*4 + 24, 8) = 1048 B
+    assert_eq!(b_dp.total_channel_vm_bytes, 256 * 4 + 24);
+    // topology[BigStruct, 256]: align(256*(32+5) + 4, 8) = align(9476, 8) = 9480 B
+    assert_eq!(b_dp.total_region_bytes, 9_480);
+}
+
