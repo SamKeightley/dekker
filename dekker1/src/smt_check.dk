@@ -4415,6 +4415,386 @@ void SchkCheckCallArgRefinements(
                         stmtSlot,
                         decls,
                         params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+            } else {
+                using var pPreds = SmtcRefPreds.Init();
+                u32 pCount = SmtcCollectTypeRefinements(
+                    decls,
+                    typeNodes,
+                    text,
+                    pr.TypeName,
+                    pr.TypeSlot,
+                    pPreds,
+                );
+
+                if (pCount > 0) {
+                    u32 sIdx = SchkFindSubst(argSubst, pr.Name);
+                    if (sIdx != u32.MaxValue) {
+                        if (argSubst.TryGetAt(sIdx, out var selfSub)) {
+                            using var fullSubst = SchkSubst.Init();
+                            SchkPushSubst(fullSubst, selfSym, selfSub.SmtText, selfSub.IsBool);
+                            u32 si = 0;
+                            while (si < argSubst.LiveCount) {
+                                if (argSubst.TryGetAt(si, out var asr)) {
+                                    SchkPushSubst(fullSubst, asr.Key, asr.SmtText, asr.IsBool);
+                                }
+                                si = AddU32(si, 1);
+                            }
+                            SchkEmitRefPredsVc(
+                                fnDeclSlot,
+                                subjectSym,
+                                "refinement_arg",
+                                lblBuf.AsStr(),
+                                callExprSlot,
+                                stmtSlot,
+                                pPreds,
+                                0,
+                                pCount,
+                                true,
+                                fullSubst,
+                                argMent,
+                                vars,
+                                prems,
+                                premVars,
+                                decls,
+                                params,
+                                members,
+                                exprs,
+                                typeNodes,
+                                opts,
+                                text,
+                                obs,
+                                scratchModel,
+                            );
+                        }
+                    } else {
+                        using var failSubst = SchkSubst.Init();
+                        SchkEmitRefPredsVc(
+                            fnDeclSlot,
+                            subjectSym,
+                            "refinement_arg",
+                            lblBuf.AsStr(),
+                            callExprSlot,
+                            stmtSlot,
+                            pPreds,
+                            0,
+                            pCount,
+                            false,
+                            failSubst,
+                            argMent,
+                            vars,
+                            prems,
+                            premVars,
+                            decls,
+                            params,
+                            members,
+                            exprs,
+                            typeNodes,
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                        );
+                    }
+                }
+            }
+        }
+
+        pCur = pr.NextParam;
+        pIdx = AddU32(pIdx, 1);
+    }
+
+    SchkRestoreBranchScope(vars, prems, undoLog, vMark, pMark, uMark);
+}
+
+void SchkVerifyPackedBitsWrite(
+    u32 fnDeclSlot,
+    TextId subjectSym,
+    SchkColResolve targetCol,
+    TokenKind assignOp,
+    u32 valueExpr,
+    u32 stmtSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in SchkVars vars,
+    in SchkPremises prems,
+    in SchkPremVars premVars,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    u32 pbAttr = AstFindMemberAttr(attrs, text, targetCol.MemIdx, "PackedBits");
+    if (pbAttr == u32.MaxValue) {
+        return;
+    }
+    if (!members.TryGetAt(targetCol.MemIdx, out var colM)) {
+        return;
+    }
+    SchkTypeWrap tw = SchkInspectTypeWrap(decls, typeNodes, text, colM.TypeName, colM.TypeSlot);
+    if (tw.IsOpt == 1 || tw.IsRes == 1) {
+        return;
+    }
+    u64 w64 = AstParseU64Lit(AstAttrRaw(attrs, text, pbAttr));
+
+    // Invalid width (0 or > 64) fails closed
+    if (w64 == 0 || w64 > 64) {
+        using var smtBad = Arena.Scratch(2.KB);
+        using var descBad = Arena.Scratch(1.KB);
+        using var cexBad = Arena.Scratch(1.KB);
+        SmtcPushStr(
+            smtBad,
+            "; Dekker M9/M24 PackedBits invalid width\n(set-logic QF_LIA)\n(assert true)\n(check-sat)\n",
+        );
+
+        SmtcPushStr(descBad, "write to `[PackedBits]` column `");
+        SmtcPushStr(descBad, text.Get(targetCol.RegName));
+        SmtcPushByte(descBad, 46);
+        SmtcPushStr(descBad, text.Get(targetCol.ColName));
+        SmtcPushByte(descBad, 96);
+        SmtcPushStr(cexBad, "column `");
+        SmtcPushStr(cexBad, text.Get(targetCol.RegName));
+        SmtcPushByte(cexBad, 46);
+        SmtcPushStr(cexBad, text.Get(targetCol.ColName));
+        SmtcPushStr(cexBad, "` has invalid `[PackedBits]` width");
+        SsolCheckVc(
+            smtBad,
+            decls,
+            params,
+            members,
+            typeNodes,
+            fnDeclSlot,
+            subjectSym,
+            "packed_bits_range",
+            descBad.AsStr(),
+            valueExpr,
+            stmtSlot,
+            u32.MaxValue,
+            0,
+            0,
+            cexBad.AsStr(),
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    SmtcIntRange natRng = SmtcIntTypeRange(text.Get(tw.BaseName));
+    if (natRng.Valid == 0) {
+        return;
+    }
+    u32 width = w64.ClampTo<u32>();
+    if (width >= natRng.Bits) {
+        return;
+    }
+    SchkBitRange pbRng = SchkPackedBitRange(width, natRng.IsSigned);
+    if (pbRng.Valid == 0) {
+        return;
+    }
+
+    using var smtBuf = Arena.Scratch(16.KB);
+    SmtcPushStr(smtBuf, "; Dekker M9/M24 PackedBits(");
+    SmtcPushU64(smtBuf, width.ProvenTo<u64>());
+    SmtcPushStr(smtBuf, ") range VC in `");
+    SchkPushSanitizedComment(smtBuf, text.Get(subjectSym));
+    SmtcPushStr(smtBuf, "` on `");
+    SchkPushSanitizedComment(smtBuf, text.Get(targetCol.RegName));
+    SmtcPushByte(smtBuf, 46);
+    SchkPushSanitizedComment(smtBuf, text.Get(targetCol.ColName));
+    SmtcPushStr(smtBuf, "`\n(set-logic QF_LIA)\n");
+
+    using var emptySubst = SchkSubst.Init();
+    using var rhsMent = SchkMentioned.Init();
+    using var rhsBuf = Arena.Scratch(4.KB);
+    bool rhsLowered = SchkLowerIntExpr(
+        valueExpr,
+        decls,
+        exprs,
+        vars,
+        emptySubst,
+        text,
+        rhsMent,
+        rhsBuf,
+        0,
+    );
+
+    if (assignOp == TokenKind.Assign) {
+        if (rhsLowered) {
+            SchkCollectActivePremiseVars(prems, premVars, vars, rhsMent);
+            SchkEmitMentionedDeclsAndDomains(rhsMent, text, smtBuf);
+            SchkEmitActivePremises(prems, text, smtBuf);
+            SmtcPushStr(smtBuf, "(assert (or (< ");
+            SmtcPushStr(smtBuf, rhsBuf.AsStr());
+            SmtcPushByte(smtBuf, 32);
+            SmtcFmtSmtInt(pbRng.Min, smtBuf);
+            SmtcPushStr(smtBuf, ") (> ");
+            SmtcPushStr(smtBuf, rhsBuf.AsStr());
+            SmtcPushByte(smtBuf, 32);
+            SmtcFmtSmtInt(pbRng.Max, smtBuf);
+            SmtcPushStr(smtBuf, ")))\n");
+        } else {
+            // Fallback: check if RHS is itself a region column read with a known effective range
+            SchkColResolve srcCol = SchkResolveColumnTarget(valueExpr, decls, members, exprs, vars);
+            bool usedSrcRange = false;
+            if (srcCol.Found == 1) {
+                SchkBitRange srcRng = SchkColEffectiveRange(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    text,
+                    srcCol.MemIdx,
+                );
+
+                if (srcRng.Valid == 1) {
+                    usedSrcRange = true;
+                    SmtcPushStr(smtBuf, "(declare-const rhs_val Int)\n(assert (and (>= rhs_val ");
+                    SmtcFmtSmtInt(srcRng.Min, smtBuf);
+                    SmtcPushStr(smtBuf, ") (<= rhs_val ");
+                    SmtcFmtSmtInt(srcRng.Max, smtBuf);
+                    SmtcPushStr(smtBuf, ")))\n(assert (or (< rhs_val ");
+                    SmtcFmtSmtInt(pbRng.Min, smtBuf);
+                    SmtcPushStr(smtBuf, ") (> rhs_val ");
+                    SmtcFmtSmtInt(pbRng.Max, smtBuf);
+                    SmtcPushStr(smtBuf, ")))\n");
+                }
+            }
+            if (!usedSrcRange) {
+                SmtcPushStr(smtBuf, "(assert true) ; fail-closed: unlowerable [PackedBits] RHS\n");
+            }
+        }
+    } else if (assignOp == TokenKind.PlusEq || assignOp == TokenKind.MinusEq) {
+        if (rhsLowered) {
+            SchkCollectActivePremiseVars(prems, premVars, vars, rhsMent);
+            SmtcPushStr(smtBuf, "(declare-const old_val Int)\n(assert (and (>= old_val ");
+            SmtcFmtSmtInt(pbRng.Min, smtBuf);
+            SmtcPushStr(smtBuf, ") (<= old_val ");
+            SmtcFmtSmtInt(pbRng.Max, smtBuf);
+            SmtcPushStr(smtBuf, ")))\n");
+            SchkEmitMentionedDeclsAndDomains(rhsMent, text, smtBuf);
+            SchkEmitActivePremises(prems, text, smtBuf);
+            using var combBuf = Arena.Scratch(4.KB);
+            if (assignOp == TokenKind.PlusEq) {
+                SmtcPushStr(combBuf, "(+ old_val ");
+            } else {
+                SmtcPushStr(combBuf, "(- old_val ");
+            }
+            SmtcPushStr(combBuf, rhsBuf.AsStr());
+            SmtcPushByte(combBuf, 41);
+            SmtcPushStr(smtBuf, "(assert (or (< ");
+            SmtcPushStr(smtBuf, combBuf.AsStr());
+            SmtcPushByte(smtBuf, 32);
+            SmtcFmtSmtInt(pbRng.Min, smtBuf);
+            SmtcPushStr(smtBuf, ") (> ");
+            SmtcPushStr(smtBuf, combBuf.AsStr());
+            SmtcPushByte(smtBuf, 32);
+            SmtcFmtSmtInt(pbRng.Max, smtBuf);
+            SmtcPushStr(smtBuf, ")))\n");
+        } else {
+            SmtcPushStr(
+                smtBuf,
+                "(assert true) ; fail-closed: unlowerable compound [PackedBits] RHS\n",
+            );
+        }
+    } else {
+        SmtcPushStr(smtBuf, "(assert true) ; fail-closed: nonlinear compound assignment\n");
+    }
+    SmtcPushStr(smtBuf, "(check-sat)\n");
+
+    using var descBuf = Arena.Scratch(1.KB);
+    using var cexBuf = Arena.Scratch(1.KB);
+    SmtcPushStr(descBuf, "write fits in `[PackedBits(");
+    SmtcPushU64(descBuf, width.ProvenTo<u64>());
+    SmtcPushStr(descBuf, ")]` range on `");
+    SmtcPushStr(descBuf, text.Get(targetCol.RegName));
+    SmtcPushByte(descBuf, 46);
+    SmtcPushStr(descBuf, text.Get(targetCol.ColName));
+    SmtcPushByte(descBuf, 96);
+
+    SmtcPushStr(cexBuf, "cannot prove write fits in `[PackedBits(");
+    SmtcPushU64(cexBuf, width.ProvenTo<u64>());
+    SmtcPushStr(cexBuf, ")]` range on `");
+    SmtcPushStr(cexBuf, text.Get(targetCol.RegName));
+    SmtcPushByte(cexBuf, 46);
+    SmtcPushStr(cexBuf, text.Get(targetCol.ColName));
+    SmtcPushByte(cexBuf, 96);
+
+    SsolCheckVc(
+        smtBuf,
+        decls,
+        params,
+        members,
+        typeNodes,
+        fnDeclSlot,
+        subjectSym,
+        "packed_bits_range",
+        descBuf.AsStr(),
+        valueExpr,
+        stmtSlot,
+        u32.MaxValue,
+        0,
+        0,
+        cexBuf.AsStr(),
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+TextId SchkInferExprScalarType(
+    u32 exprIdx,
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in SchkVars vars,
+    Text text,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 16) {
+        return 0;
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return 0;
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        return text.Intern("u64");
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        return text.Intern("bool");
+    }
+    if (e.Tag == ExprsTag.CharLit) {
+        return text.Intern("u8");
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 vIdx = SchkFindVar(vars, e.Sym);
+        if (vIdx != u32.MaxValue) {
     }
 }
 
