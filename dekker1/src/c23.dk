@@ -28117,3 +28117,383 @@ void C23fEmitParamAndBind(
                 vars,
                 p.Name,
                 9,
+                subTySym,
+                p.TypeSlot,
+                0,
+                0,
+                1,
+                0,
+                0,
+                p.Name,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        return;
+    }
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, pName);
+    if (doBind) {
+        u32 vKind = 1;
+        TextId vRegName = 0;
+        TextId vSlotVar = 0;
+        u32 vOrig = u32.MaxValue;
+        u32 vMono = u32.MaxValue;
+        bool handledParamTn = false;
+        if (uSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(uSlot, out var ptn)) {
+                handledParamTn = true;
+                if (ptn.Kind == 3) {
+                    vKind = 19;
+                    if (ptn.InnerSlot != u32.MaxValue) {
+                        u32 rIn = C23fUnwrapRefinedNode(typeNodes, ptn.InnerSlot);
+                        if (typeNodes.TryGetAt(rIn, out var rtn)) {
+                            vSlotVar = C23fSubstSym(tenv, rtn.Name);
+                        }
+                    }
+                } else if (ptn.Kind == 11) {
+                    vKind = 17;
+                    var sta2 = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        uSlot,
+                        text,
+                    );
+
+                    vRegName = sta2.Arg0;
+                } else if (ptn.Kind == 12) {
+                    vKind = 18;
+                    var rsta2 = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        uSlot,
+                        text,
+                    );
+
+                    vRegName = rsta2.Arg0;
+                } else if (ptn.Kind == 4 && ptn.ArgFirst != u32.MaxValue) {
+                    str bS = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(ptn.Name)));
+                    u32 sDecl = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, bS);
+                    if (sDecl != u32.MaxValue) {
+                        var sTa3 = C23fResolveNodeTypeArgs(
+                            typeNodes,
+                            consts,
+                            aliases,
+                            tenv,
+                            uSlot,
+                            text,
+                        );
+
+                        vOrig = sDecl;
+                        vMono = C23fFindMonoSpec(monoSpecs, text, sDecl, 1, sTa3);
+                    }
+                }
+            }
+        }
+        if (!handledParamTn && StrEq(tyStr, "ChunkRange")) {
+            vKind = 12;
+        }
+        C23fPushVarFull(
+            vars,
+            p.Name,
+            vKind,
+            subTySym,
+            p.TypeSlot,
+            vRegName,
+            0,
+            0,
+            isCFlag,
+            0,
+            vSlotVar,
+            vOrig,
+            vMono,
+            0,
+        );
+    }
+}
+
+void C23fEmitFnSignature(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    C23fVars vars,
+    u32 declSlot,
+    str cFnName,
+    bool isExternal,
+    bool doBind,
+    TextId hasSchemaParam,
+    TextId hasSchemaConcreteReg,
+    Text text,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    if (!isExternal) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    }
+    if (d.Tag == DeclsTag.PipelineDecl) {
+        C23hPushStr(outBuf, "void");
+    } else {
+        C23fEmitReturnCTypeSpec(
+            decls,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            tenv,
+            d.RetTypeSlot,
+            d.RetType,
+            d.RetErrType,
+            text,
+            outBuf,
+        );
+    }
+
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, cFnName);
+    C23hPushByte(outBuf, 40);
+
+    u32 pCount = 0;
+
+    // Method `implement` receiver (`self` -> region ptr)
+    if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
+        str tStr = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(d.ImplTarget)));
+        C23hPushStr(outBuf, "DkRegion * restrict self");
+        if (doBind) {
+            u32 rS = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, tStr);
+            TextId selfSym = text.Intern("self");
+            TextId tSym = text.Intern(tStr);
+            C23fPushVarFull(
+                vars,
+                selfSym,
+                3,
+                tSym,
+                u32.MaxValue,
+                tSym,
+                selfSym,
+                1,
+                0,
+                0,
+                0,
+                rS,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        pCount = 1;
+    }
+
+    u32 curP = d.ParamFirst;
+    while (curP != u32.MaxValue) {
+        if (!params.TryGetAt(curP, out var pm)) {
+            break;
+        }
+        if (pm.ParamMode != 5) {
+            if (pCount > 0) {
+                C23hPushStr(outBuf, ", ");
+            }
+            C23fEmitParamAndBind(
+                decls,
+                params,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                st,
+                vars,
+                curP,
+                doBind,
+                hasSchemaParam,
+                hasSchemaConcreteReg,
+                text,
+                outBuf,
+            );
+
+            pCount = AddU32(pCount, 1);
+        }
+        curP = pm.NextParam;
+    }
+    if (pCount == 0) {
+        C23hPushStr(outBuf, "void");
+    }
+    C23hPushByte(outBuf, 41);
+}
+
+void C23fEmitFnImpl(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 declSlot,
+    str cFnName,
+    bool isExternal,
+    TextId hasSchemaParam,
+    TextId hasSchemaConcreteReg,
+    Text text,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    using var vars = C23fVars.Init();
+    using var defers = C23fDefers.Init();
+    using var loops = C23fLoops.Init();
+    using var snaps = C23fSnapshots.Init();
+    using var hoisted = C23fHoisted.Init();
+
+    u32 isStream = 0;
+    if (C23hHasRegionAttr(attrs, text, declSlot, "StreamWrite")) {
+        isStream = 1;
+    }
+    C23fSetFnCtx(
+        st,
+        C23fSubstSym(tenv, d.RetType),
+        C23fSubstSym(tenv, d.RetErrType),
+        d.RetTypeSlot,
+        isStream,
+        0,
+    );
+
+    bool hasLam = (d.IsTodo == 0 && C23fStmtsHaveLambda(args, arms, stmts, exprs, d.BodyFirst, 0));
+    if (hasLam) {
+        using var trampBuf = Arena.Scratch(64.KB);
+        using var fnBuf = Arena.Scratch(256.KB);
+        C23fEmitFnSignature(
+            decls,
+            params,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            tenv,
+            st,
+            vars,
+            declSlot,
+            cFnName,
+            isExternal,
+            true,
+            hasSchemaParam,
+            hasSchemaConcreteReg,
+            text,
+            fnBuf,
+        );
+
+        C23hEmitLn(fnBuf, " {");
+        C23fEmitStmtList(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            defers,
+            loops,
+            snaps,
+            hoisted,
+            tenv,
+            st,
+            d.BodyFirst,
+            0,
+            1,
+            text,
+            trampBuf,
+            fnBuf,
+        );
+
+        if (!C23fStmtListEndsWithTerm(stmts, d.BodyFirst)) {
+            C23fEmitCleanupAll(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                0,
+                1,
+                false,
+                text,
+                trampBuf,
+                fnBuf,
+            );
+        }
+
+        C23hEmitLn(fnBuf, "}");
+        C23hEmitLn(fnBuf, "");
+        if (trampBuf.UsedBytes > 0) {
+            C23hPushStr(outBuf, trampBuf.AsStr());
+        }
+        C23hPushStr(outBuf, fnBuf.AsStr());
+        return;
+    }
+
+    using var emptyTramp = Arena.Scratch(256);
+    C23fEmitFnSignature(
+        decls,
+        params,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        st,
+        vars,
+        declSlot,
+        cFnName,
+        isExternal,
+        true,
+        hasSchemaParam,
+        hasSchemaConcreteReg,
+        text,
+        outBuf,
+    );
+
