@@ -3857,6 +3857,386 @@ void FmtFormatTopItemClassic(
             u32 curV = d.MemberFirst;
             while (curV != u32.MaxValue) {
                 if (!members.TryGetAt(curV, out var vm)) {
+                    break;
+                }
+                rawBuf.AppendStr("    ");
+                rawBuf.AppendStr(text.Get(vm.Name));
+                if ((vm.Flags & 1) != 0) {
+                    rawBuf.AppendStr(" = ");
+                    FmtAppendI64(rawBuf, vm.I64Val);
+                }
+                rawBuf.AppendStr(",\n");
+                curV = vm.NextMember;
+            }
+            rawBuf.AppendStr("}\n");
+        }
+        case 5: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            if ((d.Flags & 1) != 0) {
+                rawBuf.AppendStr("wire ");
+            }
+            rawBuf.AppendStr("struct ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            if (d.GenFirst != u32.MaxValue) {
+                CastFormatGenericParams(meta, types, text, d.GenFirst, rawBuf);
+            }
+            rawBuf.AppendStr(" {\n");
+            u32 curF = d.MemberFirst;
+            while (curF != u32.MaxValue) {
+                if (!members.TryGetAt(curF, out var fm)) {
+                    break;
+                }
+                rawBuf.AppendStr("    ");
+                if (fm.AttrFirst != u32.MaxValue) {
+                    rawBuf.AppendByte(91);
+                    FmtRenderAttrsClassic(attrs, aargs, text, fm.AttrFirst, rawBuf);
+                    rawBuf.AppendStr("] ");
+                }
+                CastFormatTypeRef(types, text, fm.TySlot, rawBuf);
+                rawBuf.AppendByte(32);
+                rawBuf.AppendStr(text.Get(fm.Name));
+                rawBuf.AppendStr(";\n");
+                curF = fm.NextMember;
+            }
+            rawBuf.AppendStr("}\n");
+        }
+        case 6: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            rawBuf.AppendStr("columns ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            rawBuf.AppendStr(" {\n");
+            u32 curCol = d.MemberFirst;
+            while (curCol != u32.MaxValue) {
+                if (!members.TryGetAt(curCol, out var cm)) {
+                    break;
+                }
+                FmtFormatColumnDeclClassic(
+                    curCol,
+                    4,
+                    attrs,
+                    aargs,
+                    types,
+                    meta,
+                    contracts,
+                    members,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    rawBuf,
+                );
+
+                curCol = cm.NextMember;
+            }
+            rawBuf.AppendStr("}\n");
+        }
+        case 7: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            rawBuf.AppendStr("interface ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            rawBuf.AppendStr(" {\n");
+            u32 curM = d.MemberFirst;
+            while (curM != u32.MaxValue) {
+                if (!members.TryGetAt(curM, out var im)) {
+                    break;
+                }
+                u32 mMark = scratch.Mark();
+                scratch.AppendStr("    ");
+                if (im.AttrFirst != u32.MaxValue) {
+                    scratch.AppendByte(91);
+                    FmtRenderAttrsClassic(attrs, aargs, text, im.AttrFirst, scratch);
+                    scratch.AppendStr("] ");
+                }
+                CastFormatTypeRef(types, text, im.TySlot, scratch);
+                scratch.AppendByte(32);
+                scratch.AppendStr(text.Get(im.Name));
+                scratch.AppendByte(40);
+                FmtRenderParamsClassic(meta, types, text, im.SubFirst, scratch);
+                scratch.AppendByte(41);
+                u32 curIe = im.ExprSlot;
+                while (curIe != u32.MaxValue) {
+                    if (!meta.TryGetAt(curIe, out var ie)) {
+                        break;
+                    }
+                    scratch.AppendByte(32);
+                    FmtRenderEffectClassic(meta, text, curIe, scratch);
+                    curIe = ie.NextNode;
+                }
+                u32 curIc = im.ContractFirst;
+                while (curIc != u32.MaxValue) {
+                    if (!contracts.TryGetAt(curIc, out var ic)) {
+                        break;
+                    }
+                    scratch.AppendByte(32);
+                    FmtRenderContractClassic(
+                        exprs,
+                        eaux,
+                        stmts,
+                        types,
+                        meta,
+                        contracts,
+                        text,
+                        curIc,
+                        scratch,
+                    );
+
+                    curIc = ic.NextContract;
+                }
+                scratch.AppendByte(59);
+                u32 mSingleLen = SubU32(scratch.UsedBytes, mMark);
+                if (mSingleLen <= 100 || im.SubFirst == u32.MaxValue) {
+                    FmtCopyRange(scratch, mMark, scratch.UsedBytes, rawBuf);
+                    rawBuf.AppendByte(10);
+                    scratch.Restore(mMark);
+                } else {
+                    scratch.Restore(mMark);
+                    rawBuf.AppendStr("    ");
+                    if (im.AttrFirst != u32.MaxValue) {
+                        rawBuf.AppendByte(91);
+                        FmtRenderAttrsClassic(attrs, aargs, text, im.AttrFirst, rawBuf);
+                        rawBuf.AppendStr("] ");
+                    }
+                    CastFormatTypeRef(types, text, im.TySlot, rawBuf);
+                    rawBuf.AppendByte(32);
+                    rawBuf.AppendStr(text.Get(im.Name));
+                    rawBuf.AppendStr("(\n");
+                    u32 curIp = im.SubFirst;
+                    while (curIp != u32.MaxValue) {
+                        if (!meta.TryGetAt(curIp, out var ip)) {
+                            break;
+                        }
+                        rawBuf.AppendStr("        ");
+                        FmtAppendParamModePrefix(ip.Mode, rawBuf);
+                        CastFormatTypeRef(types, text, ip.TySlot, rawBuf);
+                        rawBuf.AppendByte(32);
+                        rawBuf.AppendStr(text.Get(ip.Name));
+                        rawBuf.AppendStr(",\n");
+                        curIp = ip.NextNode;
+                    }
+                    rawBuf.AppendStr("    )");
+                    u32 curIe2 = im.ExprSlot;
+                    while (curIe2 != u32.MaxValue) {
+                        if (!meta.TryGetAt(curIe2, out var ie2)) {
+                            break;
+                        }
+                        rawBuf.AppendByte(32);
+                        FmtRenderEffectClassic(meta, text, curIe2, rawBuf);
+                        curIe2 = ie2.NextNode;
+                    }
+                    u32 curIc2 = im.ContractFirst;
+                    while (curIc2 != u32.MaxValue) {
+                        if (!contracts.TryGetAt(curIc2, out var ic2)) {
+                            break;
+                        }
+                        rawBuf.AppendByte(32);
+                        FmtRenderContractClassic(
+                            exprs,
+                            eaux,
+                            stmts,
+                            types,
+                            meta,
+                            contracts,
+                            text,
+                            curIc2,
+                            rawBuf,
+                        );
+
+                        curIc2 = ic2.NextContract;
+                    }
+                    rawBuf.AppendStr(";\n");
+                }
+                curM = im.NextMember;
+            }
+            rawBuf.AppendStr("}\n");
+        }
+        case 8: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            rawBuf.AppendStr("protocol ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            rawBuf.AppendStr(" {\n");
+            u32 curSt = d.MemberFirst;
+            while (curSt != u32.MaxValue) {
+                if (!members.TryGetAt(curSt, out var sm)) {
+                    break;
+                }
+                FmtFormatAttrsLineClassic(attrs, aargs, text, sm.AttrFirst, 4, rawBuf);
+                if (sm.SubFirst == u32.MaxValue) {
+                    rawBuf.AppendStr("    state ");
+                    rawBuf.AppendStr(text.Get(sm.Name));
+                    rawBuf.AppendStr(";\n");
+                } else {
+                    rawBuf.AppendStr("    state ");
+                    rawBuf.AppendStr(text.Get(sm.Name));
+                    rawBuf.AppendStr(" {\n");
+                    u32 curTr = sm.SubFirst;
+                    while (curTr != u32.MaxValue) {
+                        if (!members.TryGetAt(curTr, out var tr)) {
+                            break;
+                        }
+                        rawBuf.AppendStr("        on ");
+                        rawBuf.AppendStr(text.Get(tr.Name));
+                        rawBuf.AppendStr(" -> ");
+                        rawBuf.AppendStr(text.Get(tr.AuxSym));
+                        rawBuf.AppendStr(";\n");
+                        curTr = tr.NextMember;
+                    }
+                    rawBuf.AppendStr("    }\n");
+                }
+                curSt = sm.NextMember;
+            }
+            rawBuf.AppendStr("}\n");
+        }
+        case 9: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            u32 phMark = scratch.Mark();
+            if (d.IsPub != 0) {
+                scratch.AppendStr("pub ");
+            }
+            scratch.AppendStr("phase ");
+            scratch.AppendStr(text.Get(d.Name));
+            scratch.AppendStr(" { ");
+            u32 stStart = scratch.UsedBytes;
+            u32 curSg = d.ParamFirst;
+            u32 sgIdx = 0;
+            while (curSg != u32.MaxValue) {
+                if (!meta.TryGetAt(curSg, out var sg)) {
+                    break;
+                }
+                if (sgIdx > 0) {
+                    scratch.AppendStr(" -> ");
+                }
+                scratch.AppendStr(text.Get(sg.Name));
+                sgIdx = AddU32(sgIdx, 1);
+                curSg = sg.NextNode;
+            }
+            u32 stEnd = scratch.UsedBytes;
+            scratch.AppendStr("; }");
+            u32 phSingleLen = SubU32(scratch.UsedBytes, phMark);
+            if (phSingleLen <= 100) {
+                FmtCopyRange(scratch, phMark, scratch.UsedBytes, rawBuf);
+                rawBuf.AppendByte(10);
+            } else {
+                if (d.IsPub != 0) {
+                    rawBuf.AppendStr("pub ");
+                }
+                rawBuf.AppendStr("phase ");
+                rawBuf.AppendStr(text.Get(d.Name));
+                rawBuf.AppendStr(" {\n    ");
+                FmtCopyRange(scratch, stStart, stEnd, rawBuf);
+                rawBuf.AppendStr(";\n}\n");
+            }
+            scratch.Restore(phMark);
+        }
+        case 10: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            if (d.IsPub != 0) {
+                rawBuf.AppendStr("pub ");
+            }
+            if ((d.Flags & 1) != 0) {
+                rawBuf.AppendStr("variant ");
+            }
+            rawBuf.AppendStr("region ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            if (d.GenFirst != u32.MaxValue) {
+                CastFormatGenericParams(meta, types, text, d.GenFirst, rawBuf);
+            }
+            rawBuf.AppendByte(91);
+            if ((d.Flags & 2) != 0) {
+                rawBuf.AppendStr(text.Get(d.AuxSym));
+            } else {
+                CastFormatGroupedU32(d.CapVal, rawBuf);
+            }
+            rawBuf.AppendByte(93);
+            if ((d.Flags & 4) != 0) {
+                rawBuf.AppendStr(" in ");
+                rawBuf.AppendStr(text.Get(d.AuxSym2));
+                rawBuf.AppendByte(46);
+                rawBuf.AppendStr(text.Get(d.AuxSym3));
+            }
+            rawBuf.AppendStr(" {\n");
+            u32 curRm = d.MemberFirst;
+            while (curRm != u32.MaxValue) {
+                if (!members.TryGetAt(curRm, out var rm)) {
+                    break;
+                }
+                FmtFormatRegionMemberClassic(
+                    curRm,
+                    4,
+                    attrs,
+                    aargs,
+                    types,
+                    meta,
+                    contracts,
+                    members,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    rawBuf,
+                );
+
+                curRm = rm.NextMember;
+            }
+            u32 curCase = d.BodyFirst;
+            while (curCase != u32.MaxValue) {
+                if (!members.TryGetAt(curCase, out var vc)) {
+                    break;
+                }
+                FmtFlushCommentsBefore(srcBuf, cmts, cur, vc.StartOff, 4, false, rawBuf);
+                rawBuf.AppendStr("    case ");
+                rawBuf.AppendStr(text.Get(vc.Name));
+                rawBuf.AppendStr(" {\n");
+                u32 curCm = vc.SubFirst;
+                while (curCm != u32.MaxValue) {
+                    if (!members.TryGetAt(curCm, out var cm2)) {
+                        break;
+                    }
+                    FmtFormatRegionMemberClassic(
+                        curCm,
+                        8,
+                        attrs,
+                        aargs,
+                        types,
+                        meta,
+                        contracts,
+                        members,
+                        stmts,
+                        exprs,
+                        eaux,
+                        text,
+                        rawBuf,
+                    );
+
+                    curCm = cm2.NextMember;
+                }
+                rawBuf.AppendStr("    }\n");
+                curCase = vc.NextMember;
+            }
+            rawBuf.AppendStr("}\n");
+        }
+        case 11: {
+            FmtFormatAttrsLineClassic(attrs, aargs, text, d.AttrFirst, 0, rawBuf);
+            rawBuf.AppendStr("implement ");
+            rawBuf.AppendStr(text.Get(d.Name));
+            rawBuf.AppendStr(" for ");
+            rawBuf.AppendStr(text.Get(d.AuxSym));
+            rawBuf.AppendStr(" {\n");
+            u32 curIm = d.BodyFirst;
+            u32 imIdx = 0;
+            while (curIm != u32.MaxValue) {
+                if (!decls.TryGetAt(curIm, out var imd)) {
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
