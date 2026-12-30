@@ -942,6 +942,7 @@ bool DtypIsBuiltinGenericName(str s) {
         || StrEq(s, "ChunkRange")
         || StrEq(s, "SliceBuilder")
         || StrEq(s, "Link")
+        || StrEq(s, "Dyn")
     ) {
         return true;
     }
@@ -2369,6 +2370,27 @@ DtypTy DtypResolveTypeNode(
         return resolved;
     }
 
+    // Kind 15: Bounded slab-backed `Dyn<Proto, @G>`
+    if (tn.Kind == 15) {
+        TextId protoSym = 0;
+        if (tn.InnerSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.InnerSlot, out var ptn)) {
+                protoSym = DtypStripQualSym(text, ptn.Name);
+            }
+        }
+        return DtypTy {
+            Kind = 25,
+            Bits = 0,
+            Signed = 0,
+            Name = protoSym,
+            ErrName = tn.UnitOrBrand,
+            TypeSlot = tSlot,
+            UnitDimSlot = u32.MaxValue,
+            InnerKind = 0,
+            Flags = 0,
+        };
+    }
+
     // Kind 9: Slice/array `T[N]`
     if (tn.Kind == 9) {
         return DtypTy {
@@ -3458,6 +3480,131 @@ void DtypCheckInterfaces(
     }
 }
 
+u32 DtypCountIfaceImpls(in Decls decls, Text text, TextId protoSym) {
+    TextId baseProto = DtypStripQualSym(text, protoSym);
+    u32 count = 0;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ImplementDecl) {
+                TextId impBase = DtypStripQualSym(text, d.Name);
+                if (impBase == baseProto) {
+                    count = AddU32(count, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return count;
+}
+
+bool DtypRegionImplementsIface(in Decls decls, Text text, TextId protoSym, TextId regSym) {
+    TextId baseProto = DtypStripQualSym(text, protoSym);
+    TextId baseReg = DtypStripQualSym(text, regSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ImplementDecl) {
+                if (
+                    DtypStripQualSym(text, d.Name) == baseProto
+                    && DtypStripQualSym(text, d.TargetType) == baseReg
+                ) {
+                    return true;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool DtypRegionIsBounded(in Decls decls, in Attrs attrs, Text text, TextId regSym) {
+    u32 rSlot = DtypFindRegionDecl(decls, text, regSym);
+    if (rSlot == u32.MaxValue) {
+        return false;
+    }
+    if (
+        AstFindDeclAttr(attrs, text, rSlot, "Resizable") != u32.MaxValue
+        || AstFindDeclAttr(attrs, text, rSlot, "Dynamic") != u32.MaxValue
+    ) {
+        return false;
+    }
+    if (decls.TryGetAt(rSlot, out var rd)) {
+        if (rd.Tag == DeclsTag.RegionDecl && rd.CapacityLit != 0) {
+            return StrLen(text.Get(rd.CapacityLit)) > 0;
+        }
+    }
+    return false;
+}
+
+void DtypCheckAllDynTypeNodes(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(i, out var tn)) {
+            if (tn.Kind == 15) {
+                u32 line = tn.Line;
+                TextId protoSym = 0;
+                if (tn.InnerSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(tn.InnerSlot, out var ptn)) {
+                        protoSym = DtypStripQualSym(text, ptn.Name);
+                    }
+                }
+                if (protoSym == 0 || DtypFindInterfaceDecl(decls, text, protoSym) == u32.MaxValue) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E220",
+                        "interface",
+                        line,
+                        "Dyn protocol `",
+                        protoSym,
+                        "` does not name a declared `interface`",
+                        "declare or import the interface referenced by `Dyn<Proto, @G>`",
+                        "declare `interface Proto { ... }` before using `Dyn<Proto, @G>`",
+                    );
+                } else if (DtypCountIfaceImpls(decls, text, protoSym) == 0) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E307",
+                        "interface",
+                        line,
+                        "Dyn protocol `",
+                        protoSym,
+                        "` has zero concrete `implement` blocks",
+                        "declare at least one `implement Proto for Region { ... }` block",
+                        "add an `implement` block for a bounded region",
+                    );
+                }
+
+                if (tn.UnitOrBrand == 0 || StrLen(text.Get(tn.UnitOrBrand)) == 0) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E330",
+                        "brand",
+                        line,
+                        "bounded `Dyn<Proto, @G>` requires an explicit `@Brand` parameter",
+                        "annotate `Dyn` with an explicit brand parameter such as `Dyn<Proto, @G>`",
+                        "add `, @G` to `Dyn<Proto, @G>`",
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
 void DtypCheckReplicatedRegions(
     in Decls decls,
     in Members members,
@@ -4520,6 +4667,96 @@ void DtypCheckAssignCompatDepth(
             "handles cannot be coerced to integers; use `.Slot` if an index is needed",
             "use an explicit handle type or `.Slot`",
         );
+
+        return;
+    }
+
+    // Bounded slab-backed Dyn<Proto, @G> checks (DK-E328 forgery, DK-E330 brand, DK-E303 proto)
+    if (want.Kind == 25 && got.Kind == 25) {
+        if (want.Name != 0 && got.Name != 0 && want.Name != got.Name) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "Dyn interface mismatch between `Dyn<ProtoA, @G>` and `Dyn<ProtoB, @G>`",
+                "ensure both `Dyn` handles share the same interface",
+                "align the `Dyn` interface type",
+            );
+
+            return;
+        }
+        if (
+            want.ErrName != 0
+            && got.ErrName != 0
+            && StrLen(text.Get(want.ErrName)) > 0
+            && StrLen(text.Get(got.ErrName)) > 0
+            && want.ErrName != got.ErrName
+        ) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E330",
+                "brand",
+                line,
+                "Dyn brand mismatch: cannot assign or pass `Dyn<Proto, @A>` where `Dyn<Proto, @B>` is expected",
+                "match `@Brand` parameters on `Dyn<Proto, @G>` handles",
+                "align `@G` brand parameters",
+            );
+        }
+
+        return;
+    }
+    if (want.Kind == 25) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "cannot forge unforgeable `Dyn<Proto, @G>` handle from an integer or raw handle",
+            "construct `Dyn<Proto, @G>` handles exclusively via `DynPack<Proto, @G>(region, id)`",
+            "replace the value with `DynPack<Proto, @G>(region, id)`",
+        );
+
+        return;
+    }
+    if (got.Kind == 25) {
+        if (
+            want.Kind == 3
+            || want.Kind == 19
+            || want.Kind == 4
+            || want.Kind == 20
+            || want.Kind == 10
+        ) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E328",
+                "handle",
+                line,
+                "cannot coerce unforgeable `Dyn<Proto, @G>` handle to a numeric or raw handle type",
+                "`Dyn<Proto, @G>` handles are opaque and unforgeable; only equality, copy, and method calls are permitted",
+                "remove the numeric/handle coercion",
+            );
+        } else {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "type mismatch: cannot assign `Dyn<Proto, @G>` to incompatible target type",
+                "make the value type match the expected type",
+                "align the target type with `Dyn<Proto, @G>`",
+            );
+        }
 
         return;
     }
