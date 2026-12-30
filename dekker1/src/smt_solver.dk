@@ -771,6 +771,386 @@ SsolI128Res SsolParseDecU128Strict(str s) {
     }
     return SsolI128Res { Valid = 1, Val = acc };
 }
+
+SsolRat SsolRatInvalid() {
+    return SsolRat { Valid = 0, Num = SmtcI128Zero(), DenHi = 0, DenLo = 1 };
+}
+
+SsolRat SsolRatZero() {
+    return SsolRat { Valid = 1, Num = SmtcI128Zero(), DenHi = 0, DenLo = 1 };
+}
+
+SsolRat SsolRatInt(SmtcI128 v) {
+    return SsolRat { Valid = 1, Num = SsolNorm128(v.Neg, v.Hi, v.Lo), DenHi = 0, DenLo = 1 };
+}
+
+SsolRat SsolRatNew(SmtcI128 num, u64 dHi, u64 dLo) {
+    if (dHi == 0 && dLo == 0) {
+        return SsolRatInvalid();
+    }
+    SmtcI128 nn = SsolNorm128(num.Neg, num.Hi, num.Lo);
+    if (SsolIsZero128(nn)) {
+        return SsolRatZero();
+    }
+    if (dHi == 0 && dLo == 1) {
+        return SsolRat { Valid = 1, Num = nn, DenHi = 0, DenLo = 1 };
+    }
+    SmtcI128 g = SsolU128Gcd(nn.Hi, nn.Lo, dHi, dLo);
+    if (g.Hi == 0 && g.Lo <= 1) {
+        return SsolRat { Valid = 1, Num = nn, DenHi = dHi, DenLo = dLo };
+    }
+    SsolU128DivRes dn = SsolU128DivMod(nn.Hi, nn.Lo, g.Hi, g.Lo);
+    SsolU128DivRes dd = SsolU128DivMod(dHi, dLo, g.Hi, g.Lo);
+    if (dn.Valid == 0 || dd.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    return SsolRat {
+        Valid = 1,
+        Num = SsolNorm128(nn.Neg, dn.QHi, dn.QLo),
+        DenHi = dd.QHi,
+        DenLo = dd.QLo,
+    };
+}
+
+SsolRat SsolRatNeg(SsolRat r) {
+    if (r.Valid == 0) {
+        return r;
+    }
+    return SsolRat { Valid = 1, Num = SmtcI128Neg(r.Num), DenHi = r.DenHi, DenLo = r.DenLo };
+}
+
+SsolRat SsolRatAdd(SsolRat a, SsolRat b) {
+    if (a.Valid == 0 || b.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    if (SsolIsZero128(a.Num)) {
+        return b;
+    }
+    if (SsolIsZero128(b.Num)) {
+        return a;
+    }
+    if (a.DenHi == b.DenHi && a.DenLo == b.DenLo) {
+        SsolI128Res s = SsolI128AddChk(a.Num, b.Num);
+        if (s.Valid == 0) {
+            return SsolRatInvalid();
+        }
+        return SsolRatNew(s.Val, a.DenHi, a.DenLo);
+    }
+    SmtcI128 g = SsolU128Gcd(a.DenHi, a.DenLo, b.DenHi, b.DenLo);
+    SsolU128DivRes d1 = SsolU128DivMod(a.DenHi, a.DenLo, g.Hi, g.Lo);
+    SsolU128DivRes d2 = SsolU128DivMod(b.DenHi, b.DenLo, g.Hi, g.Lo);
+    if (d1.Valid == 0 || d2.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    SsolI128Res t1 = SsolI128MulChk(a.Num, SsolNorm128(0, d2.QHi, d2.QLo));
+    SsolI128Res t2 = SsolI128MulChk(b.Num, SsolNorm128(0, d1.QHi, d1.QLo));
+    if (t1.Valid == 0 || t2.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    SsolI128Res numSum = SsolI128AddChk(t1.Val, t2.Val);
+    SsolI128Res denProd = SsolI128MulChk(
+        SsolNorm128(0, d1.QHi, d1.QLo),
+        SsolNorm128(0, b.DenHi, b.DenLo),
+    );
+
+    if (numSum.Valid == 0 || denProd.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    return SsolRatNew(numSum.Val, denProd.Val.Hi, denProd.Val.Lo);
+}
+
+SsolRat SsolRatSub(SsolRat a, SsolRat b) {
+    return SsolRatAdd(a, SsolRatNeg(b));
+}
+
+SsolRat SsolRatMul(SsolRat a, SsolRat b) {
+    if (a.Valid == 0 || b.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    if (SsolIsZero128(a.Num) || SsolIsZero128(b.Num)) {
+        return SsolRatZero();
+    }
+    if (a.DenHi == 0 && a.DenLo == 1 && b.DenHi == 0 && b.DenLo == 1) {
+        SsolI128Res p = SsolI128MulChk(a.Num, b.Num);
+        if (p.Valid == 0) {
+            return SsolRatInvalid();
+        }
+        return SsolRatInt(p.Val);
+    }
+    SmtcI128 g1 = SsolU128Gcd(a.Num.Hi, a.Num.Lo, b.DenHi, b.DenLo);
+    SmtcI128 g2 = SsolU128Gcd(b.Num.Hi, b.Num.Lo, a.DenHi, a.DenLo);
+    SsolU128DivRes an = SsolU128DivMod(a.Num.Hi, a.Num.Lo, g1.Hi, g1.Lo);
+    SsolU128DivRes bd = SsolU128DivMod(b.DenHi, b.DenLo, g1.Hi, g1.Lo);
+    SsolU128DivRes bn = SsolU128DivMod(b.Num.Hi, b.Num.Lo, g2.Hi, g2.Lo);
+    SsolU128DivRes ad = SsolU128DivMod(a.DenHi, a.DenLo, g2.Hi, g2.Lo);
+    if (an.Valid == 0 || bd.Valid == 0 || bn.Valid == 0 || ad.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    SsolI128Res nProd = SsolI128MulChk(
+        SsolNorm128(a.Num.Neg, an.QHi, an.QLo),
+        SsolNorm128(b.Num.Neg, bn.QHi, bn.QLo),
+    );
+
+    SsolI128Res dProd = SsolI128MulChk(
+        SsolNorm128(0, ad.QHi, ad.QLo),
+        SsolNorm128(0, bd.QHi, bd.QLo),
+    );
+
+    if (nProd.Valid == 0 || dProd.Valid == 0) {
+        return SsolRatInvalid();
+    }
+    return SsolRatNew(nProd.Val, dProd.Val.Hi, dProd.Val.Lo);
+}
+
+SsolRat SsolRatDiv(SsolRat a, SsolRat b) {
+    if (a.Valid == 0 || b.Valid == 0 || SsolIsZero128(b.Num)) {
+        return SsolRatInvalid();
+    }
+    SsolRat recip = SsolRat {
+        Valid = 1,
+        Num = SsolNorm128(b.Num.Neg, b.DenHi, b.DenLo),
+        DenHi = b.Num.Hi,
+        DenLo = b.Num.Lo,
+    };
+    return SsolRatMul(a, recip);
+}
+
+// 0 if a < b, 1 if a == b, 2 if a > b, 3 if overflow/invalid
+u32 SsolRatCmp(SsolRat a, SsolRat b) {
+    if (a.Valid == 0 || b.Valid == 0) {
+        return 3;
+    }
+    SmtcI128 na = SsolNorm128(a.Num.Neg, a.Num.Hi, a.Num.Lo);
+    SmtcI128 nb = SsolNorm128(b.Num.Neg, b.Num.Hi, b.Num.Lo);
+    if (na.Neg != 0 && nb.Neg == 0) {
+        return 0;
+    }
+    if (na.Neg == 0 && nb.Neg != 0) {
+        return 2;
+    }
+    if (a.DenHi == b.DenHi && a.DenLo == b.DenLo) {
+        i32 c = SmtcI128Cmp(na, nb);
+        if (c < 0) {
+            return 0;
+        }
+        if (c > 0) {
+            return 2;
+        }
+        return 1;
+    }
+    SmtcI128 g = SsolU128Gcd(a.DenHi, a.DenLo, b.DenHi, b.DenLo);
+    SsolU128DivRes d1 = SsolU128DivMod(a.DenHi, a.DenLo, g.Hi, g.Lo);
+    SsolU128DivRes d2 = SsolU128DivMod(b.DenHi, b.DenLo, g.Hi, g.Lo);
+    if (d1.Valid == 0 || d2.Valid == 0) {
+        return 3;
+    }
+    SsolI128Res lhs = SsolI128MulChk(na, SsolNorm128(0, d2.QHi, d2.QLo));
+    SsolI128Res rhs = SsolI128MulChk(nb, SsolNorm128(0, d1.QHi, d1.QLo));
+    if (lhs.Valid == 0 || rhs.Valid == 0) {
+        return 3;
+    }
+    i32 c2 = SmtcI128Cmp(lhs.Val, rhs.Val);
+    if (c2 < 0) {
+        return 0;
+    }
+    if (c2 > 0) {
+        return 2;
+    }
+    return 1;
+}
+
+SsolI128Res SsolRatFloor(SsolRat r) {
+    if (r.Valid == 0) {
+        return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (r.DenHi == 0 && r.DenLo == 1) {
+        return SsolI128Res { Valid = 1, Val = r.Num };
+    }
+    return SsolI128DivFloorPos(r.Num, r.DenHi, r.DenLo);
+}
+
+SsolI128Res SsolRatCeil(SsolRat r) {
+    if (r.Valid == 0) {
+        return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (r.DenHi == 0 && r.DenLo == 1) {
+        return SsolI128Res { Valid = 1, Val = r.Num };
+    }
+    return SsolI128DivCeilPos(r.Num, r.DenHi, r.DenLo);
+}
+
+// ============================================================================
+// Section B: Zero-Heap Iterative SMT-LIB2 S-Expression & Command Parser
+// ============================================================================
+bool SsolIsWs(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
+}
+
+u32 SsolSpawnSexp(SsolSexps sexps, u32 kind, TextId atomSym) {
+    if (sexps.LiveCount >= 65_536) {
+        return u32.MaxValue;
+    }
+    var sid = sexps.Spawn();
+    if (sexps.TryGet(sid, out var nd)) {
+        nd.Kind = kind;
+        nd.Atom = atomSym;
+        nd.FirstChild = u32.MaxValue;
+        nd.NextSibling = u32.MaxValue;
+        nd.ChildCount = 0;
+        return sid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+void SsolAttachChild(SsolSexps sexps, SsolParseStack stk, u32 depth, u32 childIdx) {
+    u32 parentNode = 0;
+    u32 prevLast = u32.MaxValue;
+    if (stk.TryGetAt(depth, out var st)) {
+        parentNode = st.ListNode;
+        prevLast = st.LastChild;
+    }
+    if (prevLast == u32.MaxValue) {
+        if (sexps.TryGetAt(parentNode, out var pn)) {
+            pn.FirstChild = childIdx;
+            pn.ChildCount = AddU32(pn.ChildCount, 1);
+        }
+    } else {
+        if (sexps.TryGetAt(prevLast, out var pl)) {
+            pl.NextSibling = childIdx;
+        }
+        if (sexps.TryGetAt(parentNode, out var pn2)) {
+            pn2.ChildCount = AddU32(pn2.ChildCount, 1);
+        }
+    }
+    if (stk.TryGetAt(depth, out var st2)) {
+        st2.LastChild = childIdx;
+    }
+}
+
+void SsolSetStackFrame(SsolParseStack stk, u32 depth, u32 listNode) {
+    if (depth < stk.LiveCount) {
+        if (stk.TryGetAt(depth, out var ex)) {
+            ex.ListNode = listNode;
+            ex.LastChild = u32.MaxValue;
+        }
+    } else if (stk.LiveCount < 512) {
+        var fid = stk.Spawn();
+        if (stk.TryGet(fid, out var nw)) {
+            nw.ListNode = listNode;
+            nw.LastChild = u32.MaxValue;
+        }
+    }
+}
+
+u8 SsolBufByte(in Arena buf, u32 pos) {
+    if (pos < buf.UsedBytes) {
+        return buf.ByteAt(pos);
+    }
+    return 0;
+}
+
+// Parses SMT-LIB2 buffer into root list node 0. Returns true on well-formed input.
+bool SsolParseSexpBuf(in Arena buf, u32 rawLen, Text text, SsolSexps sexps) {
+    u32 len = rawLen;
+    if (len > buf.UsedBytes) {
+        len = buf.UsedBytes;
+    }
+    u32 rootIdx = SsolSpawnSexp(sexps, 1, 0);
+    if (rootIdx != 0) {
+        return false;
+    }
+    using var stk = SsolParseStack.Init();
+    using var tok = Arena.Scratch(4.KB);
+    SsolSetStackFrame(stk, 0, 0);
+    u32 depth = 0;
+    u32 pos = 0;
+    while (pos < len) {
+        u8 b = SsolBufByte(buf, pos);
+        if (SsolIsWs(b)) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 59) {
+            // ';' line comment
+            while (pos < len && SsolBufByte(buf, pos) != 10) {
+                pos = AddU32(pos, 1);
+            }
+            continue;
+        }
+        if (b == 40) {
+            // '('
+            if (depth >= 256) {
+                return false;
+            }
+            u32 listIdx = SsolSpawnSexp(sexps, 1, 0);
+            if (listIdx == u32.MaxValue) {
+                return false;
+            }
+            SsolAttachChild(sexps, stk, depth, listIdx);
+            depth = AddU32(depth, 1);
+            SsolSetStackFrame(stk, depth, listIdx);
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 41) {
+            // ')'
+            if (depth == 0) {
+                return false;
+            }
+            depth = SubU32(depth, 1);
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (b == 124) {
+            // '|' quoted symbol
+            pos = AddU32(pos, 1);
+            tok.Reset();
+            bool closed = false;
+            while (pos < len) {
+                u8 q = SsolBufByte(buf, pos);
+                if (q == 124) {
+                    pos = AddU32(pos, 1);
+                    closed = true;
+                    break;
+                }
+                if (q == 92) {
+                    return false;
+                }
+                if (!SmtcPushByte(tok, q)) {
+                    return false;
+                }
+                pos = AddU32(pos, 1);
+            }
+            if (!closed) {
+                return false;
+            }
+            u32 qIdx = SsolSpawnSexp(sexps, 0, text.Intern(tok.AsStr()));
+            if (qIdx == u32.MaxValue) {
+                return false;
+            }
+            SsolAttachChild(sexps, stk, depth, qIdx);
+            continue;
+        }
+        if (b == 34) {
+            // '"' string literal
+            pos = AddU32(pos, 1);
+            tok.Reset();
+            bool closedStr = false;
+            while (pos < len) {
+                u8 sc = SsolBufByte(buf, pos);
+                pos = AddU32(pos, 1);
+                if (sc == 34) {
+                    if (pos < len && SsolBufByte(buf, pos) == 34) {
+                        if (!SmtcPushByte(tok, 34)) {
+                            return false;
+                        }
+                        pos = AddU32(pos, 1);
+                        continue;
+                    }
+                    closedStr = true;
+                    break;
+                }
+                if (!SmtcPushByte(tok, sc)) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
