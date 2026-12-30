@@ -771,6 +771,386 @@ C23pHeaderUsage C23pScanParUsage(
             }
         }
         aIdx = AddU32(aIdx, 1);
+    }
+
+    return C23pHeaderUsage {
+        HasPar = hasPar,
+        HasChan = hasChan,
+        HasReduce = hasReduce,
+        HasQuery = hasQuery,
+        HasPipe = hasPipe,
+    };
+}
+
+void C23pEmitPtrCoercionHelpers(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkRegion *dk_reg_ptr_from_val(void *p) { return (DkRegion *)p; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkRegion *dk_reg_ptr_from_ptr(const void *pp) { DkRegion *r = NULL; memcpy(&r, pp, sizeof(r)); return r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const DkRegion *dk_reg_cptr_from_val(const void *p) { return (const DkRegion *)p; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const DkRegion *dk_reg_cptr_from_ptr(const void *pp) { const DkRegion *r = NULL; memcpy(&r, pp, sizeof(r)); return r; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REG_PTR(x) _Generic((x), DkRegion *: dk_reg_ptr_from_ptr, default: dk_reg_ptr_from_val)((void *)&(x))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REG_CPTR(x) _Generic((x), DkRegion *: dk_reg_cptr_from_ptr, const DkRegion *: dk_reg_cptr_from_ptr, default: dk_reg_cptr_from_val)((const void *)&(x))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkIdChannel *dk_chan_ptr_from_val(void *p) { return (DkIdChannel *)p; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkIdChannel *dk_chan_ptr_from_ptr(const void *pp) { DkIdChannel *c = NULL; memcpy(&c, pp, sizeof(c)); return c; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const DkIdChannel *dk_chan_cptr_from_val(const void *p) { return (const DkIdChannel *)p; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline const DkIdChannel *dk_chan_cptr_from_ptr(const void *pp) { const DkIdChannel *c = NULL; memcpy(&c, pp, sizeof(c)); return c; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_CHAN_PTR(x) _Generic((x), DkIdChannel *: dk_chan_ptr_from_ptr, default: dk_chan_ptr_from_val)((void *)&(x))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_CHAN_CPTR(x) _Generic((x), DkIdChannel *: dk_chan_cptr_from_ptr, const DkIdChannel *: dk_chan_cptr_from_ptr, default: dk_chan_cptr_from_val)((const void *)&(x))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_region_slot_is_live(const DkRegion *p, uint32_t slot) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (!p || !p->vm_base) { return false; }");
+    C23hEmitLn(
+        outBuf,
+        "    if (p->is_monotonic || p->is_frame || !p->liveness) { return slot < p->live_count; }",
+    );
+
+    C23hEmitLn(outBuf, "    if (slot >= p->capacity) { return false; }");
+    C23hEmitLn(outBuf, "    return ((p->liveness[slot >> 6] >> (slot & 63u)) & 1ULL) != 0ULL;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_region_scan_limit(const DkRegion *p) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (!p || !p->vm_base) { return 0u; }");
+    C23hEmitLn(
+        outBuf,
+        "    if (p->is_monotonic || p->is_frame || !p->liveness) { return p->live_count; }",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t lim = (uint64_t)p->high_water_word * 64ULL;");
+    C23hEmitLn(outBuf, "    if (lim > (uint64_t)p->capacity) { lim = (uint64_t)p->capacity; }");
+    C23hEmitLn(outBuf, "    return (uint32_t)lim;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_region_slot_id(const DkRegion *p, uint32_t slot) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (!p || p->is_monotonic || p->is_frame || !p->generations) { return dk_id_pack_monotonic(slot); }",
+    );
+
+    C23hEmitLn(outBuf, "    return dk_id_pack(slot, p->generations[slot]);");
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23pEmitChannelHelpers(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_chan_init(DkIdChannel *ch, uint32_t cap) {",
+    );
+
+    C23hEmitLn(outBuf, "    dk_assert(ch != NULL, \"Channel.Init null\");");
+    C23hEmitLn(outBuf, "    dk_assert(dk_channel_init(ch, cap), \"Channel.Init failed\");");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkIdChannel dk_chan_init_val(uint32_t cap) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkIdChannel ch;");
+    C23hEmitLn(outBuf, "    dk_assert(dk_channel_init(&ch, cap), \"Channel.Init failed\");");
+    C23hEmitLn(outBuf, "    return ch;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline void dk_chan_free(DkIdChannel *ch) {");
+    C23hEmitLn(outBuf, "    if (ch != NULL) { dk_channel_close(ch); dk_channel_free(ch); }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline void dk_chan_close(DkIdChannel *ch) {");
+    C23hEmitLn(outBuf, "    if (ch != NULL) { dk_channel_close(ch); }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_chan_is_closed(const DkIdChannel *ch) { return dk_channel_is_closed(ch); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_chan_capacity(const DkIdChannel *ch) { return dk_channel_capacity(ch); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_chan_len(const DkIdChannel *ch) { return dk_channel_len(ch); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_chan_count(const DkIdChannel *ch) { return dk_channel_len(ch); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_chan_is_empty(const DkIdChannel *ch) { return dk_channel_len(ch) == 0u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_chan_is_full(const DkIdChannel *ch) { return !ch || dk_channel_len(ch) >= ch->capacity; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_chan_send(DkIdChannel *ch, DkId id) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(ch != NULL && id != DK_ID_NONE, \"Channel.Send invalid handle\");",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(dk_channel_send(ch, id), \"Channel.Send on closed channel\");",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_chan_try_send_opt(DkIdChannel *ch, DkId id) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    dk_assert(ch != NULL && id != DK_ID_NONE, \"Channel.TrySend invalid handle\");",
+    );
+
+    C23hEmitLn(outBuf, "    return dk_channel_try_send(ch, id) ? DK_ID_NONE : id;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_chan_try_recv_out(DkIdChannel *ch, DkId *out_id) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (ch == NULL || out_id == NULL) { return false; }");
+    C23hEmitLn(outBuf, "    if (dk_channel_try_recv(ch, out_id)) { return true; }");
+    C23hEmitLn(outBuf, "    *out_id = DK_ID_NONE; return false;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkId dk_chan_try_recv_opt(DkIdChannel *ch) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    DkId out_id = DK_ID_NONE; return dk_chan_try_recv_out(ch, &out_id) ? out_id : DK_ID_NONE;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+}
+
+void C23pEmitReduceMergeHelpers(Arena outBuf) {
+    // Deterministic add merge helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_reduce_add_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_reduce_add_u64(uint64_t a, uint64_t b) { return a + b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_reduce_add_i32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_reduce_add_u32(uint32_t a, uint32_t b) { return a + b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline float dk_reduce_add_f32(float a, float b) { return a + b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline double dk_reduce_add_f64(double a, double b) { return a + b; }",
+    );
+
+    // Deterministic mul merge helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_reduce_mul_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_reduce_mul_u64(uint64_t a, uint64_t b) { return a * b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_reduce_mul_i32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_reduce_mul_u32(uint32_t a, uint32_t b) { return a * b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline float dk_reduce_mul_f32(float a, float b) { return a * b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline double dk_reduce_mul_f64(double a, double b) { return a * b; }",
+    );
+
+    // Deterministic min merge helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_reduce_min_i64(int64_t a, int64_t b) { return a < b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_reduce_min_u64(uint64_t a, uint64_t b) { return a < b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_reduce_min_i32(int32_t a, int32_t b) { return a < b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_reduce_min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline float dk_reduce_min_f32(float a, float b) { return a < b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline double dk_reduce_min_f64(double a, double b) { return a < b ? a : b; }",
+    );
+
+    // Deterministic max merge helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_reduce_max_i64(int64_t a, int64_t b) { return a > b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_reduce_max_u64(uint64_t a, uint64_t b) { return a > b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_reduce_max_i32(int32_t a, int32_t b) { return a > b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_reduce_max_u32(uint32_t a, uint32_t b) { return a > b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline float dk_reduce_max_f32(float a, float b) { return a > b ? a : b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline double dk_reduce_max_f64(double a, double b) { return a > b ? a : b; }",
+    );
+
+    // Deterministic bitand / bitor merge helpers
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_reduce_bitand_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a & (uint64_t)b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_reduce_bitand_u64(uint64_t a, uint64_t b) { return a & b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_reduce_bitand_i32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a & (uint32_t)b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_reduce_bitand_u32(uint32_t a, uint32_t b) { return a & b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_reduce_bitor_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a | (uint64_t)b); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_reduce_bitor_u64(uint64_t a, uint64_t b) { return a | b; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int32_t dk_reduce_bitor_i32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a | (uint32_t)b); }",
+    );
+
 pub void C23pEmitParRuntimeHelpers(
     in Decls decls,
     in Stmts stmts,
