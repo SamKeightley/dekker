@@ -8,7 +8,11 @@
 namespace Dekker1.C23Bck;
 
 using Dekker1.Ast;
+using Dekker1.Bcast;
+using Dekker1.BcastIr;
 using Dekker1.C23Helpers;
+using Dekker1.Diag;
+using Dekker1.DirEffects;
 using Dekker1.Token;
 
 // Stage 1 Tier-2 Clean C-Brace (.bck) C11/C23 module & --emit=c-lib header emitter (P4.3 Wave 1 W3)
@@ -16,12 +20,12 @@ using Dekker1.Token;
 // Type Kind codes in C23bTypes:
 //   0=Unit, 1=Scalar, 2=Str, 3=Link, 4=Mmio, 5=ReadFile, 6=WriteDir, 7=Lines, 8=IoErr,
 //   9=Schema, 10=Variant, 11=Enum, 12=Slice, 13=Option, 14=Result,
-//   15=Columnar, 16=Topology, 17=SpscRing
+//   15=Columnar, 16=Topology, 17=SpscRing, 18=Dyn
 // Scalar SubKind codes:
 //   1=bool, 2=u8, 3=u16, 4=u32, 5=u64, 6=usize,
 //   7=i8, 8=i16, 9=i32, 10=i64, 11=isize, 12=f32, 13=f64
 [Static]
-region C23bCtx[4] {
+region C23bCtx[2_048] {
     u32 LibraryMode;
     u32 SingleThreadDet;
     u32 OptSize;
@@ -38,6 +42,16 @@ region C23bCtx[4] {
     u32 HasMainFn;
     u32 MainFnDecl;
     u32 LoopDepth;
+    u32 DynTabCount;
+    u32 DynImplCount;
+    TextId DynProtoName;
+    TextId DynBrandSym;
+    u16 DynBrandId;
+    u32 DynImplTableId;
+    u16 DynImplTag;
+    TextId DynImplRegName;
+    TextId DynImplMethodName;
+    u32 DynImplTargetDecl;
 }
 
 [Static]
@@ -225,7 +239,7 @@ struct C23bCapPair {
 // 1. Context, Identifier Sanitization & Literal Formatting Helpers
 // ============================================================================
 void C23bInitCtx(C23bCtx ctx, in C23hOpts opts, in Text text) {
-    if (ctx.LiveCount >= 4) {
+    if (ctx.LiveCount > 0) {
         return;
     }
     u32 libMode = 0;
@@ -258,11 +272,222 @@ void C23bInitCtx(C23bCtx ctx, in C23hOpts opts, in Text text) {
         c.HasMainFn = 0;
         c.MainFnDecl = u32.MaxValue;
         c.LoopDepth = 0;
+        c.DynTabCount = 0;
+        c.DynImplCount = 0;
+        c.DynProtoName = 0;
+        c.DynBrandSym = 0;
+        c.DynBrandId = 0;
+        c.DynImplTableId = u32.MaxValue;
+        c.DynImplTag = 0;
+        c.DynImplRegName = 0;
+        c.DynImplMethodName = 0;
+        c.DynImplTargetDecl = u32.MaxValue;
     }
     u32 sink = text.Count;
     if (sink == u32.MaxValue) {
         return;
     }
+}
+
+void C23bBuildAndLoadDynTables(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    Text text,
+    C23bCtx ctx,
+) {
+    using var emptyReach = DeffReachable.Init();
+    using var dynDiags = Diagnostics.Init();
+    using var dynTables = BcastDynTables.Init();
+    using var dynImpls = BcastDynImpls.Init();
+    u32 dynErrs = BcastBuildDynTables(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        emptyReach,
+        1,
+        text,
+        dynDiags,
+        dynTables,
+        dynImpls,
+    );
+
+    if (dynErrs == u32.MaxValue) {
+        return;
+    }
+    u32 tabCount = dynTables.LiveCount;
+    if (tabCount > 256) {
+        tabCount = 256;
+    }
+    u32 impCount = dynImpls.LiveCount;
+    if (impCount > 2_048) {
+        impCount = 2_048;
+    }
+    u32 needSlots = tabCount;
+    if (impCount > needSlots) {
+        needSlots = impCount;
+    }
+    while (ctx.LiveCount < needSlots && ctx.LiveCount < 2_048) {
+        var nCid = ctx.Spawn();
+        if (ctx.TryGet(nCid, out var cNew)) {
+            cNew.LibraryMode = 0;
+            cNew.SingleThreadDet = 0;
+            cNew.OptSize = 0;
+            cNew.ProveElide = 0;
+            cNew.TmpId = 0;
+            cNew.ScopeDepth = 0;
+            cNew.InDefer = 0;
+            cNew.HasInterpBuf = 0;
+            cNew.CurFnDecl = u32.MaxValue;
+            cNew.CurRetTy = 0;
+            cNew.CurRetIsSecret = 0;
+            cNew.CurVerifyName = 0;
+            cNew.HasAnyExport = 0;
+            cNew.HasMainFn = 0;
+            cNew.MainFnDecl = u32.MaxValue;
+            cNew.LoopDepth = 0;
+            cNew.DynTabCount = 0;
+            cNew.DynImplCount = 0;
+            cNew.DynProtoName = 0;
+            cNew.DynBrandSym = 0;
+            cNew.DynBrandId = 0;
+            cNew.DynImplTableId = u32.MaxValue;
+            cNew.DynImplTag = 0;
+            cNew.DynImplRegName = 0;
+            cNew.DynImplMethodName = 0;
+            cNew.DynImplTargetDecl = u32.MaxValue;
+        }
+    }
+    if (ctx.TryGetAt(0, out var c0)) {
+        c0.DynTabCount = tabCount;
+        c0.DynImplCount = impCount;
+    }
+    u32 ti = 0;
+    while (ti < tabCount) {
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            if (ctx.TryGetAt(ti, out var cTab)) {
+                cTab.DynProtoName = dt.ProtoName;
+                cTab.DynBrandSym = dt.BrandSym;
+                cTab.DynBrandId = dt.BrandId;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    u32 ii = 0;
+    while (ii < impCount) {
+        if (dynImpls.TryGetAt(ii, out var di)) {
+            if (ctx.TryGetAt(ii, out var cImp)) {
+                cImp.DynImplTableId = di.TableId;
+                cImp.DynImplTag = di.ImplTag;
+                cImp.DynImplRegName = di.ImplRegName;
+                cImp.DynImplMethodName = di.MethodName;
+                cImp.DynImplTargetDecl = di.TargetDeclSlot;
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+}
+
+u32 C23bDynTabCount(in C23bCtx ctx) {
+    if (ctx.LiveCount > 0) {
+        if (ctx.TryGetAt(0, out var c0)) {
+            return c0.DynTabCount;
+        }
+    }
+    return 0;
+}
+
+u32 C23bDynImplCount(in C23bCtx ctx) {
+    if (ctx.LiveCount > 0) {
+        if (ctx.TryGetAt(0, out var c0)) {
+            return c0.DynImplCount;
+        }
+    }
+    return 0;
+}
+
+bool C23bBrandEq(str a, str b) {
+    u32 aLen = StrLen(a);
+    u32 bLen = StrLen(b);
+    u32 ai = 0;
+    u32 bi = 0;
+    if (aLen > 0 && StrByteAt(a, 0) == 64) {
+        ai = 1;
+    }
+    if (bLen > 0 && StrByteAt(b, 0) == 64) {
+        bi = 1;
+    }
+    if (SubU32(aLen, ai) != SubU32(bLen, bi)) {
+        return false;
+    }
+    while (ai < aLen && bi < bLen) {
+        if (StrByteAt(a, ai) != StrByteAt(b, bi)) {
+            return false;
+        }
+        ai = AddU32(ai, 1);
+        bi = AddU32(bi, 1);
+    }
+    return true;
+}
+
+u32 C23bFindDynTableIdx(in C23bCtx ctx, in Text text, str protoName, str brandStr) {
+    u32 tCount = C23bDynTabCount(ctx);
+    u32 i = 0;
+    while (i < tCount && i < ctx.LiveCount) {
+        if (ctx.TryGetAt(i, out var cTab)) {
+            if (
+                StrEq(text.Get(cTab.DynProtoName), protoName)
+                && C23bBrandEq(text.Get(cTab.DynBrandSym), brandStr)
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Fallback: proto match when brand was omitted on an expression
+    if (StrLen(brandStr) == 0) {
+        u32 j = 0;
+        while (j < tCount && j < ctx.LiveCount) {
+            if (ctx.TryGetAt(j, out var cTab2)) {
+                if (StrEq(text.Get(cTab2.DynProtoName), protoName)) {
+                    return j;
+                }
+            }
+            j = AddU32(j, 1);
+        }
+    }
+    return u32.MaxValue;
+}
+
+u16 C23bDynTableBrandId(in C23bCtx ctx, u32 tableIdx) {
+    if (tableIdx < C23bDynTabCount(ctx) && tableIdx < ctx.LiveCount) {
+        if (ctx.TryGetAt(tableIdx, out var cTab)) {
+            return cTab.DynBrandId;
+        }
+    }
+    return 0;
+}
+
+u16 C23bFindDynImplTag(in C23bCtx ctx, in Text text, u32 tableIdx, str regName) {
+    if (tableIdx == u32.MaxValue || StrLen(regName) == 0) {
+        return 0;
+    }
+    u32 iCount = C23bDynImplCount(ctx);
+    u32 i = 0;
+    while (i < iCount && i < ctx.LiveCount) {
+        if (ctx.TryGetAt(i, out var cImp)) {
+            if (cImp.DynImplTableId == tableIdx && StrEq(text.Get(cImp.DynImplRegName), regName)) {
+                return cImp.DynImplTag;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
 }
 
 void C23bInitTypes(C23bTypes types) {
@@ -1029,6 +1254,10 @@ u32 C23bMkLink(C23bTypes types, TextId targetName, TextId brand) {
     return C23bInternType(types, 3, 0, targetName, brand, 0, 0, 0, u32.MaxValue);
 }
 
+u32 C23bMkDyn(C23bTypes types, TextId protoName, TextId brand) {
+    return C23bInternType(types, 18, 0, protoName, brand, 0, 0, 0, u32.MaxValue);
+}
+
 u32 C23bTypeKind(in C23bTypes types, u32 tyId) {
     if (types.TryGetAt(tyId, out var t)) {
         return t.Kind;
@@ -1087,7 +1316,7 @@ bool C23bTypesSameCType(in C23bTypes types, u32 a, u32 b) {
     if (ka != kb) {
         return false;
     }
-    if (ka == 3) {
+    if (ka == 3 || ka == 18) {
         return true;
     }
     if (ka == 16) {
@@ -1188,6 +1417,9 @@ void C23bEmitTypeMangleDepth(in C23bTypes types, in Text text, u32 tyId, u32 dep
             C23hPushByte(outBuf, 95);
             C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
         }
+        case 18: {
+            C23hPushStr(outBuf, "DkDynLink");
+        }
         default: {
             C23hPushStr(outBuf, "unit");
         }
@@ -1274,6 +1506,9 @@ void C23bEmitTypeC(in C23bTypes types, in Text text, u32 tyId, Arena outBuf) {
             C23bEmitTypeMangle(types, text, t.InnerTy, outBuf);
             C23hPushByte(outBuf, 95);
             C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
+        }
+        case 18: {
+            C23hPushStr(outBuf, "DkDynLink");
         }
         default: {
             C23hPushStr(outBuf, "uint8_t");
@@ -1854,6 +2089,38 @@ u32 C23bResolveTypeNodeDepth(
             }
         }
         return C23bMkLink(types, tgtName, brandSym);
+    }
+
+    // Dyn[Proto @G] / Dyn[Proto, @G]
+    if (tn.Kind == 15 || StrEq(baseName, "Dyn")) {
+        TextId protoName = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        if (arg0 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg0, out var a0D)) {
+                protoName = a0D.Name;
+                if (StrLen(text.Get(brandSym)) == 0) {
+                    brandSym = a0D.UnitOrBrand;
+                }
+            }
+        }
+        if (protoName == 0 && tn.InnerSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.InnerSlot, out var innD)) {
+                protoName = innD.Name;
+                if (StrLen(text.Get(brandSym)) == 0) {
+                    brandSym = innD.UnitOrBrand;
+                }
+            }
+        }
+        if (StrLen(text.Get(brandSym)) == 0 && arg1 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg1, out var a1D)) {
+                if (StrLen(text.Get(a1D.UnitOrBrand)) > 0) {
+                    brandSym = a1D.UnitOrBrand;
+                } else {
+                    brandSym = a1D.Name;
+                }
+            }
+        }
+        return C23bMkDyn(types, protoName, brandSym);
     }
 
     // topology[Elem, Cap?] @G
@@ -2814,6 +3081,83 @@ u32 C23bFindDefaultFnSpec(in C23bFnSpecs fnSpecs, in Text text, str fnName) {
     return u32.MaxValue;
 }
 
+u32 C23bFindFnSpecByDecl(in C23bFnSpecs fnSpecs, u32 declSlot, u32 capVal0, u32 capVal1) {
+    u32 i = 0;
+    while (i < fnSpecs.LiveCount) {
+        if (fnSpecs.TryGetAt(i, out var sp)) {
+            if (sp.DeclSlot == declSlot && sp.CapVal0 == capVal0 && sp.CapVal1 == capVal1) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bFindAnyFnSpecByDecl(in C23bFnSpecs fnSpecs, u32 declSlot) {
+    u32 i = 0;
+    while (i < fnSpecs.LiveCount) {
+        if (fnSpecs.TryGetAt(i, out var sp)) {
+            if (sp.DeclSlot == declSlot) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23bImplMethodNeedsImplicitSelf(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 declSlot,
+) {
+    if (!decls.TryGetAt(declSlot, out var fd)) {
+        return false;
+    }
+    if (fd.ImplTarget == 0) {
+        return false;
+    }
+    if (fd.ParamFirst == u32.MaxValue || fd.ParamCount == 0) {
+        return true;
+    }
+    if (!params.TryGetAt(fd.ParamFirst, out var p0)) {
+        return true;
+    }
+    str p0Name = text.Get(p0.Name);
+    if (StrEq(p0Name, "self")) {
+        return false;
+    }
+    str tgtName = text.Get(fd.ImplTarget);
+    if (p0.TypeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(p0.TypeSlot, out var tn0)) {
+            str b0 = text.Get(tn0.Name);
+            if (
+                tn0.Kind == 7
+                || tn0.Kind == 8
+                || StrEq(b0, "Link")
+                || StrEq(b0, "topology")
+                || StrEq(b0, "Topology")
+                || StrEq(b0, tgtName)
+            ) {
+                return false;
+            }
+        }
+    }
+    str p0TyStr = text.Get(p0.TypeName);
+    if (
+        StrEq(p0TyStr, tgtName)
+        || C23bStartsWithStr(p0TyStr, "Link")
+        || C23bStartsWithStr(p0TyStr, "topology")
+        || C23bStartsWithStr(p0TyStr, "Topology")
+    ) {
+        return false;
+    }
+    return true;
+}
+
 void C23bRegisterFnSpec(
     in Decls decls,
     in TypeNodes typeNodes,
@@ -2839,9 +3183,15 @@ void C23bRegisterFnSpec(
         return;
     }
     str fnStr = text.Get(d.Name);
-    if (C23bFindFnSpec(fnSpecs, text, fnStr, capVal0, capVal1) != u32.MaxValue) {
+    bool isImplMethod = d.ImplTarget != 0;
+    if (isImplMethod) {
+        if (C23bFindFnSpecByDecl(fnSpecs, declSlot, capVal0, capVal1) != u32.MaxValue) {
+            return;
+        }
+    } else if (C23bFindFnSpec(fnSpecs, text, fnStr, capVal0, capVal1) != u32.MaxValue) {
         return;
     }
+
     C23bClearCapSub(capSub);
     if (capParam0 != 0) {
         C23bSetCapSub(capSub, capParam0, capVal0);
@@ -2870,8 +3220,22 @@ void C23bRegisterFnSpec(
         retSec = 1;
     }
     using var cnameBuf = Arena.Scratch(256);
-    C23hPushStr(cnameBuf, "bck_");
-    C23bSanitizeIdentPart(fnStr, cnameBuf);
+    TextId fnKeySym = d.Name;
+    if (isImplMethod) {
+        str tgtStr = text.Get(d.ImplTarget);
+        C23hPushStr(cnameBuf, "dk_");
+        C23bSanitizeIdentPart(tgtStr, cnameBuf);
+        C23hPushByte(cnameBuf, 95);
+        C23bSanitizeIdentPart(fnStr, cnameBuf);
+        using var kBuf = Arena.Scratch(256);
+        C23hPushStr(kBuf, tgtStr);
+        C23hPushByte(kBuf, 46);
+        C23hPushStr(kBuf, fnStr);
+        fnKeySym = text.Intern(kBuf.AsStr());
+    } else {
+        C23hPushStr(cnameBuf, "bck_");
+        C23bSanitizeIdentPart(fnStr, cnameBuf);
+    }
     if (!isDefaultSpec) {
         C23hPushStr(cnameBuf, "__cap_");
         C23hPushU64(cnameBuf, capVal0.ProvenTo<u64>());
@@ -2884,7 +3248,7 @@ void C23bRegisterFnSpec(
     var id = fnSpecs.Spawn();
     if (fnSpecs.TryGet(id, out var sp)) {
         sp.DeclSlot = declSlot;
-        sp.FnName = d.Name;
+        sp.FnName = fnKeySym;
         sp.CName = cNameSym;
         sp.CapParam0 = capParam0;
         sp.CapVal0 = capVal0;
