@@ -9225,6 +9225,386 @@ fn collect_stmts_calls_and_req_sites<'a>(
                     req_calls,
                 );
                 collect_expr_calls_and_req_sites(*end, arena, requires_targets, callees, req_calls);
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                collect_expr_calls_and_req_sites(
+                    *region_expr,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn collect_expr_calls_and_req_sites<'a>(
+    expr_id: ExprId,
+    arena: &'a AstArena,
+    requires_targets: &BTreeSet<String>,
+    callees: &mut BTreeSet<String>,
+    req_calls: &mut Vec<(ExprId, &'a [ExprId])>,
+) {
+    match arena.expr(expr_id) {
+        Expr::Call { callee, args } => {
+            let target_name = match arena.expr(unwrap_proof_grouped(*callee, arena)) {
+                Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+                Expr::GenericInst { name, .. } => Some(arena.text.resolve(*name).to_string()),
+                Expr::Field { field, .. } | Expr::OptionalField { field, .. } => {
+                    Some(arena.text.resolve(*field).to_string())
+                }
+                _ => None,
+            };
+            if let Some(tname) = target_name {
+                if requires_targets.contains(&tname) {
+                    req_calls.push((*callee, args.as_slice()));
+                }
+                callees.insert(tname);
+            }
+            collect_expr_calls_and_req_sites(*callee, arena, requires_targets, callees, req_calls);
+            for &arg in args {
+                collect_expr_calls_and_req_sites(arg, arena, requires_targets, callees, req_calls);
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => {
+            collect_expr_calls_and_req_sites(*base, arena, requires_targets, callees, req_calls);
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            collect_expr_calls_and_req_sites(*lhs, arena, requires_targets, callees, req_calls);
+            collect_expr_calls_and_req_sites(*rhs, arena, requires_targets, callees, req_calls);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_expr_calls_and_req_sites(*base, arena, requires_targets, callees, req_calls);
+            collect_expr_calls_and_req_sites(*hi, arena, requires_targets, callees, req_calls);
+            collect_expr_calls_and_req_sites(*lo, arena, requires_targets, callees, req_calls);
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, val) in fields {
+                collect_expr_calls_and_req_sites(val, arena, requires_targets, callees, req_calls);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_expr_calls_and_req_sites(
+                *scrutinee,
+                arena,
+                requires_targets,
+                callees,
+                req_calls,
+            );
+            for arm in arms {
+                if let SwitchPattern::Expr(p) = arm.pattern {
+                    collect_expr_calls_and_req_sites(
+                        p,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                collect_expr_calls_and_req_sites(
+                    arm.value,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+        }
+        Expr::Query { source, stages } => {
+            collect_expr_calls_and_req_sites(*source, arena, requires_targets, callees, req_calls);
+            for stage in stages {
+                if let Some(rhs) = stage.rhs_region {
+                    collect_expr_calls_and_req_sites(
+                        rhs,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                collect_expr_calls_and_req_sites(
+                    stage.lambda_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_expr_calls_and_req_sites(
+                        *e,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => {
+                collect_expr_calls_and_req_sites(*e, arena, requires_targets, callees, req_calls);
+            }
+            LambdaBody::Block(stmts) => {
+                collect_stmts_calls_and_req_sites(
+                    stmts,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+        },
+        Expr::Ident(sym) => {
+            // Also track bare function-value references passed to higher-order parameters.
+            callees.insert(arena.text.resolve(*sym).to_string());
+        }
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::GenericInst { .. }
+        | Expr::OutVar(_)
+        | Expr::OkVal(None) => {}
+    }
+}
+
+fn unwrap_proof_grouped(mut id: ExprId, arena: &AstArena) -> ExprId {
+    while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) = arena.expr(id) {
+        id = *inner;
+    }
+    id
+}
+
+fn proof_scalar_int_range(ty: &str) -> Option<(i128, i128)> {
+    match ty {
+        "u8" | "byte" => Some((0, u8::MAX.into())),
+        "u16" => Some((0, u16::MAX.into())),
+        "u32" => Some((0, u32::MAX.into())),
+        "u64" | "usize" => Some((0, u64::MAX.into())),
+        "i8" => Some((i8::MIN.into(), i8::MAX.into())),
+        "i16" => Some((i16::MIN.into(), i16::MAX.into())),
+        "i32" => Some((i32::MIN.into(), i32::MAX.into())),
+        "i64" | "isize" => Some((i64::MIN.into(), i64::MAX.into())),
+        _ => None,
+    }
+}
+
+fn proof_int_lit(id: ExprId, arena: &AstArena) -> Option<i128> {
+    match arena.expr(id) {
+        Expr::Grouped(inner) => proof_int_lit(*inner, arena),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            rhs,
+        } => proof_int_lit(*rhs, arena)?.checked_neg(),
+        Expr::IntLit(raw) => {
+            let clean: String = raw.chars().filter(|&c| c != '_').collect();
+            if let Some(hex) = clean
+                .strip_prefix("0x")
+                .or_else(|| clean.strip_prefix("0X"))
+            {
+                i128::from_str_radix(hex, 16).ok()
+            } else if let Some(bin) = clean
+                .strip_prefix("0b")
+                .or_else(|| clean.strip_prefix("0B"))
+            {
+                i128::from_str_radix(bin, 2).ok()
+            } else {
+                clean.parse::<i128>().ok()
+            }
+        }
+        _ => None,
+    }
+}
+
+fn proof_const_int(id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    if let Some(v) = proof_int_lit(id, arena) {
+        return Some(v);
+    }
+    match arena.expr(id) {
+        Expr::Ident(sym) => match dir.const_values.get(arena.text.resolve(*sym)) {
+            Some(comptime::ConstValue::Int(n)) => Some(*n),
+            _ => None,
+        },
+        Expr::Field { base, field } => {
+            if let Expr::Ident(bsym) = arena.expr(*base) {
+                let (lo, hi) = proof_scalar_int_range(arena.text.resolve(*bsym))?;
+                match arena.text.resolve(*field) {
+                    "MinValue" => Some(lo),
+                    "MaxValue" => Some(hi),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Computes the `F6` liquid-type return refinement predicates synthesized from
+/// `callee_fn`'s body so `canonical_proof_interface_sha256` invalidates callers
+/// whenever a callee's synthesized return summary changes.
+fn proof_iface_synthesized_return_predicates(
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> Vec<String> {
+    let mut preds =
+        refinement::effective_refinement_predicates(&callee_fn.ret_ty, &dir.type_aliases);
+    if let Some(param_name) = proof_returned_parameter(callee_fn, arena, dir, normalize_zero_add) {
+        if let Some(param) = callee_fn.params.iter().find(|p| p.name == param_name) {
+            for pred in refinement::effective_refinement_predicates(&param.ty, &dir.type_aliases) {
+                if !preds.iter().any(|existing| existing == &pred) {
+                    preds.push(pred);
+                }
+            }
+        }
+    }
+    let base = refinement::unwrap_alias_type_ref(&callee_fn.ret_ty, &dir.type_aliases);
+    if base.optional || base.error_ty.is_some() || proof_scalar_int_range(&base.name).is_none() {
+        return preds;
+    }
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return preds;
+    };
+    let mut returns = Vec::new();
+    proof_collect_guarded_returns(stmts, arena, &[], &mut returns);
+    if returns.is_empty() {
+        return preds;
+    }
+    let mut candidates = vec![
+        "self != 0".to_string(),
+        "self > 0".to_string(),
+        "self >= 1".to_string(),
+    ];
+    let mut body_consts = Vec::new();
+    for &(expr, ref guards) in &returns {
+        if let Some(n) = proof_int_lit(expr, arena) {
+            body_consts.push(n);
+        }
+        for &(cond, _) in guards {
+            proof_collect_cond_consts(cond, arena, dir, &mut body_consts);
+        }
+    }
+    body_consts.sort_unstable();
+    body_consts.dedup();
+    for c in body_consts {
+        candidates.push(format!("self <= {c}"));
+        candidates.push(format!("self < {c}"));
+        candidates.push(format!("self >= {c}"));
+        candidates.push(format!("self == {c}"));
+    }
+    for param in &callee_fn.params {
+        let pbase = refinement::unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+        if proof_scalar_int_range(&pbase.name).is_some() {
+            candidates.push(format!("self == {}", param.name));
+            candidates.push(format!("self < {}", param.name));
+            candidates.push(format!("self <= {}", param.name));
+        }
+    }
+    candidates.retain(|pred| {
+        returns.iter().all(|(expr, guards)| {
+            proof_return_satisfies_pred(
+                *expr,
+                guards,
+                pred,
+                callee_fn,
+                arena,
+                dir,
+                normalize_zero_add,
+            )
+        })
+    });
+    for pred in candidates {
+        if !preds.iter().any(|existing| existing == &pred) {
+            preds.push(pred);
+        }
+    }
+    preds
+}
+
+fn proof_collect_guarded_returns(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    guards: &[(ExprId, bool)],
+    out: &mut Vec<(ExprId, Vec<(ExprId, bool)>)>,
+) {
+    let mut live = guards.to_vec();
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => out.push((*expr, live.clone())),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let mut then_guards = live.clone();
+                then_guards.push((*cond, true));
+                proof_collect_guarded_returns(then_body, arena, &then_guards, out);
+                let mut else_guards = live.clone();
+                else_guards.push((*cond, false));
+                proof_collect_guarded_returns(else_body, arena, &else_guards, out);
+                let then_ret = proof_block_always_returns(then_body, arena);
+                let else_ret = proof_block_always_returns(else_body, arena);
+                if then_ret && else_ret {
+                    return;
+                }
+                if then_ret {
+                    live.push((*cond, false));
+                } else if else_ret {
+                    live.push((*cond, true));
+                }
 }
 
 #[cfg(test)]
