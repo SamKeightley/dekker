@@ -17097,3 +17097,383 @@ void C23fEmitUserFnCallArgs(
         if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
             if (ae.Tag == ExprsTag.OutVar) {
                 C23hPushByte(outBuf, 38);
+                C23hPushStr(outBuf, text.Get(ae.Sym));
+                handled = true;
+            } else if (ae.Tag == ExprsTag.MoveExpr) {
+                if (exprs.TryGetAt(ae.InnerExpr, out var mie)) {
+                    if (mie.Tag == ExprsTag.Ident) {
+                        u32 mSlot = C23fFindActiveVar(vars, mie.Sym);
+                        if (mSlot != u32.MaxValue) {
+                            if (vars.TryGetAt(mSlot, out var mv)) {
+                                if (mv.Kind == 2 || mv.Kind == 20) {
+                                    C23hPushStr(outBuf, "dk_region_move(&");
+                                    C23hPushStr(outBuf, text.Get(mv.Name));
+                                    C23hPushByte(outBuf, 41);
+                                    handled = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (ae.Tag == ExprsTag.Ident) {
+                u32 aSlot = C23fFindActiveVar(vars, ae.Sym);
+                if (aSlot != u32.MaxValue) {
+                    if (vars.TryGetAt(aSlot, out var av)) {
+                        if (
+                            av.Kind == 2
+                            || av.Kind == 3
+                            || av.Kind == 4
+                            || av.Kind == 5
+                            || av.Kind == 6
+                            || av.Kind == 7
+                            || av.Kind == 10
+                            || av.Kind == 11
+                            || av.Kind == 13
+                            || av.Kind == 14
+                            || av.Kind == 15
+                            || av.Kind == 16
+                        ) {
+                            C23fEmitVarPtr(vars, text, aSlot, outBuf);
+                            handled = true;
+                        } else if (av.Kind == 20) {
+                            if (pMode == 4) {
+                                C23hPushStr(outBuf, "dk_region_move(&");
+                                C23hPushStr(outBuf, text.Get(av.Name));
+                                C23hPushByte(outBuf, 41);
+                            } else {
+                                C23fEmitVarPtr(vars, text, aSlot, outBuf);
+                            }
+                            handled = true;
+                        } else if ((pMode == 2 || al.ArgFlags == 1) && av.Kind == 1) {
+                            C23hPushByte(outBuf, 38);
+                            C23hPushStr(outBuf, text.Get(av.Name));
+                            handled = true;
+                        } else if (pMode == 2 && av.Kind == 9) {
+                            C23fEmitVarPtr(vars, text, aSlot, outBuf);
+                            handled = true;
+                        } else if (av.Kind == 17 && pTySlot != u32.MaxValue) {
+                            // Coerce Span<T> -> ReadOnlySpan<T>
+                            u32 pu = C23fUnwrapRefinedNode(typeNodes, pTySlot);
+                            if (typeNodes.TryGetAt(pu, out var ptn)) {
+                                if (ptn.Kind == 12) {
+                                    C23hPushStr(outBuf, "(DkRoSpan_");
+                                    C23hMangleTypeAtom(
+                                        aliases,
+                                        text,
+                                        text.Get(av.RegionName),
+                                        outBuf,
+                                    );
+
+                                    C23hPushStr(outBuf, "){ .ptr = (");
+                                    C23hPushStr(outBuf, text.Get(av.Name));
+                                    C23hPushStr(outBuf, ").ptr, .len = (");
+                                    C23hPushStr(outBuf, text.Get(av.Name));
+                                    C23hPushStr(outBuf, ").len }");
+                                    handled = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!handled) {
+            C23fEmitExprAs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                al.ExprSlot,
+                pDkTy,
+                pTySlot,
+                text,
+                outBuf,
+            );
+        }
+
+        idx = AddU32(idx, 1);
+        curA = al.NextArg;
+    }
+
+    // Fill omitted trailing arguments using Params.DefaultExpr
+    while (curP != u32.MaxValue) {
+        if (!params.TryGetAt(curP, out var dp)) {
+            break;
+        }
+        if (dp.DefaultExpr != u32.MaxValue) {
+            if (idx > 0) {
+                C23hPushStr(outBuf, ", ");
+            }
+            C23fEmitExprAs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                dp.DefaultExpr,
+                dp.TypeName,
+                dp.TypeSlot,
+                text,
+                outBuf,
+            );
+
+            idx = AddU32(idx, 1);
+        }
+        curP = dp.NextParam;
+    }
+}
+
+void C23fEmitRegionMethodCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 callExprSlot,
+    u32 vSlot,
+    str rName,
+    u32 isConst,
+    str method,
+    u32 argFirst,
+    u32 argCount,
+    Text text,
+    Arena outBuf,
+) {
+    if (StrEq(method, "Spawn") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_spawn(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Spawn") && argCount == 1) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_spawn_case(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            GetArgExprAt(args, argFirst, 0),
+            text,
+            outBuf,
+        );
+
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "TrySpawn") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_try_spawn(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "TrySpawn") && argCount == 1) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_try_spawn_case(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            GetArgExprAt(args, argFirst, 0),
+            text,
+            outBuf,
+        );
+
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "SpawnDefault") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_spawn_default(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "TrySpawnDefault") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_try_spawn_default(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Destroy") && argCount == 1) {
+        C23hPushStr(outBuf, "dk_region_destroy(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            GetArgExprAt(args, argFirst, 0),
+            text,
+            outBuf,
+        );
+
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Compact")) {
+        C23fEmitCompactCall(
+            decls,
+            members,
+            args,
+            exprs,
+            typeNodes,
+            aliases,
+            vars,
+            st,
+            vSlot,
+            rName,
+            argFirst,
+            text,
+            outBuf,
+        );
+
+        return;
+    }
+    if (StrEq(method, "FlipFrame") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_region_frame_flip(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "AcquireOwned") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_acquire_owned(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "TryAcquireOwned") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_try_acquire_owned(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Release") && argCount == 1) {
+        u32 a0 = GetArgExprAt(args, argFirst, 0);
+        u32 innerA = a0;
+        if (exprs.TryGetAt(a0, out var ae0)) {
+            if (ae0.Tag == ExprsTag.MoveExpr) {
+                innerA = ae0.InnerExpr;
+            }
+        }
+        if (exprs.TryGetAt(innerA, out var ie0)) {
+            if (ie0.Tag == ExprsTag.Ident) {
+                C23hPushStr(outBuf, "dk_region_release_owned(");
+                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                C23hPushStr(outBuf, ", &");
+                C23hPushStr(outBuf, text.Get(ie0.Sym));
+                C23hPushByte(outBuf, 41);
+                return;
+            }
+        }
+        C23hPushStr(outBuf, "(void)dk_region_destroy(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
