@@ -773,6 +773,386 @@ SssaTypeInfo SssaBoolType(Text text) {
         Max = SmtcI128FromU64(1),
     };
 }
+
+SssaTypeInfo SssaIntTypeFromName(Text text, str tyName) {
+    SmtcIntRange r = SmtcIntTypeRange(tyName);
+    if (r.Valid == 0) {
+        return SssaUnknownType();
+    }
+    return SssaTypeInfo {
+        Kind = 1,
+        TypeSym = text.Intern(tyName),
+        TypeSlot = u32.MaxValue,
+        Bits = r.Bits,
+        IsSigned = r.IsSigned,
+        Min = r.Min,
+        Max = r.Max,
+    };
+}
+
+SssaTypeInfo SssaResolveTypeInfo(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId typeSym,
+    u32 typeSlot,
+) {
+    SmtcAliasUnwrap uw = SmtcUnwrapAliasType(decls, typeNodes, text, typeSym, typeSlot);
+    str baseStr = text.Get(uw.BaseTypeName);
+    if (StrLen(baseStr) == 0) {
+        return SssaUnknownType();
+    }
+    SmtcIntRange r = SmtcIntTypeRange(baseStr);
+    if (r.Valid == 1) {
+        return SssaTypeInfo {
+            Kind = 1,
+            TypeSym = uw.BaseTypeName,
+            TypeSlot = typeSlot,
+            Bits = r.Bits,
+            IsSigned = r.IsSigned,
+            Min = r.Min,
+            Max = r.Max,
+        };
+    }
+    if (StrEq(baseStr, "bool")) {
+        return SssaTypeInfo {
+            Kind = 2,
+            TypeSym = uw.BaseTypeName,
+            TypeSlot = typeSlot,
+            Bits = 1,
+            IsSigned = 0,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128FromU64(1),
+        };
+    }
+    if (StrEq(baseStr, "f32") || StrEq(baseStr, "f64")) {
+        u32 fb = 64;
+        if (StrEq(baseStr, "f32")) {
+            fb = 32;
+        }
+        return SssaTypeInfo {
+            Kind = 3,
+            TypeSym = uw.BaseTypeName,
+            TypeSlot = typeSlot,
+            Bits = fb,
+            IsSigned = 1,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128Zero(),
+        };
+    }
+    if (StrEq(baseStr, "Arena")) {
+        return SssaTypeInfo {
+            Kind = 6,
+            TypeSym = uw.BaseTypeName,
+            TypeSlot = typeSlot,
+            Bits = 0,
+            IsSigned = 0,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128Zero(),
+        };
+    }
+    if (SssaFindDeclByTag(decls, uw.BaseTypeName, DeclsTag.RegionDecl) != u32.MaxValue) {
+        return SssaTypeInfo {
+            Kind = 4,
+            TypeSym = uw.BaseTypeName,
+            TypeSlot = typeSlot,
+            Bits = 0,
+            IsSigned = 0,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128Zero(),
+        };
+    }
+    if (SssaFindDeclByTag(decls, uw.BaseTypeName, DeclsTag.StructDecl) != u32.MaxValue) {
+        return SssaTypeInfo {
+            Kind = 5,
+            TypeSym = uw.BaseTypeName,
+            TypeSlot = typeSlot,
+            Bits = 0,
+            IsSigned = 0,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128Zero(),
+        };
+    }
+    return SssaTypeInfo {
+        Kind = 0,
+        TypeSym = uw.BaseTypeName,
+        TypeSlot = typeSlot,
+        Bits = 0,
+        IsSigned = 0,
+        Min = SmtcI128Zero(),
+        Max = SmtcI128Zero(),
+    };
+}
+
+u32 SssaFindMemberInList(
+    in Decls decls,
+    in Members members,
+    u32 memberFirst,
+    TextId fieldSym,
+    u32 depth,
+) {
+    if (depth >= 4 || fieldSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 cur = memberFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1024) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 colDecl = SssaFindDeclByTag(decls, m.Name, DeclsTag.ColumnsDecl);
+            if (colDecl != u32.MaxValue) {
+                if (decls.TryGetAt(colDecl, out var cd)) {
+                    u32 found = SssaFindMemberInList(
+                        decls,
+                        members,
+                        cd.MemberFirst,
+                        fieldSym,
+                        AddU32(depth, 1),
+                    );
+
+                    if (found != u32.MaxValue) {
+                        return found;
+                    }
+                }
+            }
+        } else if (m.IsCase == 0 && m.Name == fieldSym) {
+            return cur;
+        }
+        cur = m.NextMember;
+        guard = AddU32(guard, 1);
+    }
+    return u32.MaxValue;
+}
+
+SssaTypeInfo SssaLookupFieldType(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    Text text,
+    TextId ownerTypeSym,
+    TextId fieldSym,
+) {
+    str fStr = text.Get(fieldSym);
+    if (
+        StrEq(fStr, "LiveCount")
+        || StrEq(fStr, "RetiredCount")
+        || StrEq(fStr, "Capacity")
+        || StrEq(fStr, "UsedBytes")
+        || StrEq(fStr, "CapacityBytes")
+        || StrEq(fStr, "Len")
+        || StrEq(fStr, "Length")
+        || StrEq(fStr, "Slot")
+    ) {
+        return SssaIntTypeFromName(text, "u32");
+    }
+    if (StrEq(fStr, "Gen")) {
+        return SssaIntTypeFromName(text, "u32");
+    }
+    if (ownerTypeSym != 0) {
+        u32 rDecl = SssaFindDeclByTag(decls, ownerTypeSym, DeclsTag.RegionDecl);
+        if (rDecl != u32.MaxValue) {
+            if (decls.TryGetAt(rDecl, out var rd)) {
+                u32 mSlot = SssaFindMemberInList(decls, members, rd.MemberFirst, fieldSym, 0);
+                if (mSlot != u32.MaxValue) {
+                    if (members.TryGetAt(mSlot, out var m)) {
+                        return SssaResolveTypeInfo(decls, typeNodes, text, m.TypeName, m.TypeSlot);
+                    }
+                }
+            }
+        }
+        u32 sDecl = SssaFindDeclByTag(decls, ownerTypeSym, DeclsTag.StructDecl);
+        if (sDecl != u32.MaxValue) {
+            if (decls.TryGetAt(sDecl, out var sd)) {
+                u32 mSlot = SssaFindMemberInList(decls, members, sd.MemberFirst, fieldSym, 0);
+                if (mSlot != u32.MaxValue) {
+                    if (members.TryGetAt(mSlot, out var m)) {
+                        return SssaResolveTypeInfo(decls, typeNodes, text, m.TypeName, m.TypeSlot);
+                    }
+                }
+            }
+        }
+        u32 cDecl = SssaFindDeclByTag(decls, ownerTypeSym, DeclsTag.ColumnsDecl);
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                u32 mSlot = SssaFindMemberInList(decls, members, cd.MemberFirst, fieldSym, 0);
+                if (mSlot != u32.MaxValue) {
+                    if (members.TryGetAt(mSlot, out var m)) {
+                        return SssaResolveTypeInfo(decls, typeNodes, text, m.TypeName, m.TypeSlot);
+                    }
+                }
+            }
+        }
+    }
+    return SssaUnknownType();
+}
+
+u32 SssaFindVar(in SssaState st, in SssaVars vars, TextId baseSym, TextId fieldSym) {
+    u32 n = SssaGetVarCount(st);
+    while (n > 0) {
+        n = SubU32(n, 1);
+        if (vars.TryGetAt(n, out var v)) {
+            if (v.BaseSym == baseSym && v.FieldSym == fieldSym) {
+                return n;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+SssaTypeInfo SssaInferExprType(
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in SssaState st,
+    in SssaVars vars,
+    Text text,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 24) {
+        return SssaUnknownType();
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return SssaUnknownType();
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        return SssaTypeInfo {
+            Kind = 7,
+            TypeSym = 0,
+            TypeSlot = u32.MaxValue,
+            Bits = 0,
+            IsSigned = 0,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128Zero(),
+        };
+    }
+    if (e.Tag == ExprsTag.CharLit) {
+        return SssaIntTypeFromName(text, "u8");
+    }
+    if (e.Tag == ExprsTag.BoolLit || e.Tag == ExprsTag.IsPat) {
+        return SssaBoolType(text);
+    }
+    if (e.Tag == ExprsTag.FloatLit) {
+        return SssaResolveTypeInfo(decls, typeNodes, text, text.Intern("f64"), u32.MaxValue);
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 vIdx = SssaFindVar(st, vars, e.Sym, 0);
+        if (vIdx != u32.MaxValue) {
+            if (vars.TryGetAt(vIdx, out var v)) {
+                if (v.CursorRegionType != 0) {
+                    return SssaResolveTypeInfo(
+                        decls,
+                        typeNodes,
+                        text,
+                        v.CursorRegionType,
+                        u32.MaxValue,
+                    );
+                }
+
+                return SssaResolveTypeInfo(decls, typeNodes, text, v.TypeSym, v.TypeSlot);
+            }
+        }
+        u32 cDecl = SssaFindDeclByTag(decls, e.Sym, DeclsTag.ConstDecl);
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                return SssaResolveTypeInfo(decls, typeNodes, text, cd.RetType, cd.RetTypeSlot);
+            }
+        }
+        return SssaUnknownType();
+    }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        if (e.ConversionKind == 1 || e.ConversionKind == 3) {
+            return SssaResolveTypeInfo(decls, typeNodes, text, e.ConversionTarget, u32.MaxValue);
+        }
+        return SssaUnknownType();
+    }
+    if (e.Tag == ExprsTag.Field) {
+        if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str baseStr = text.Get(be.Sym);
+                str fStr = text.Get(e.FieldName);
+                if (StrEq(fStr, "MaxValue") || StrEq(fStr, "MinValue")) {
+                    SmtcIntRange r = SmtcIntTypeRange(baseStr);
+                    if (r.Valid == 1) {
+                        return SssaIntTypeFromName(text, baseStr);
+                    }
+                }
+                u32 fvIdx = SssaFindVar(st, vars, be.Sym, e.FieldName);
+                if (fvIdx != u32.MaxValue) {
+                    if (vars.TryGetAt(fvIdx, out var fv)) {
+                        return SssaResolveTypeInfo(decls, typeNodes, text, fv.TypeSym, fv.TypeSlot);
+                    }
+                }
+            }
+        }
+        SssaTypeInfo bTy = SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            e.BaseExpr,
+            AddU32(depth, 1),
+        );
+
+        if (bTy.TypeSym != 0) {
+            return SssaLookupFieldType(decls, members, typeNodes, text, bTy.TypeSym, e.FieldName);
+        }
+        return SssaLookupFieldType(decls, members, typeNodes, text, 0, e.FieldName);
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        if (e.OpKind == TokenKind.Bang) {
+            return SssaBoolType(text);
+        }
+        return SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            e.RhsExpr,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (e.Tag == ExprsTag.Binary) {
+        TokenKind op = e.OpKind;
+        if (
+            op == TokenKind.EqEq
+            || op == TokenKind.NotEq
+            || op == TokenKind.LAngle
+            || op == TokenKind.Le
+            || op == TokenKind.RAngle
+            || op == TokenKind.Ge
+            || op == TokenKind.AndAnd
+            || op == TokenKind.OrOr
+        ) {
+            return SssaBoolType(text);
+        }
+        if (op == TokenKind.FatArrow) {
+            return SssaBoolType(text);
+        }
+        SssaTypeInfo lTy = SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            e.LhsExpr,
+            AddU32(depth, 1),
+        );
+
+        if (lTy.Kind == 1 || lTy.Kind == 3) {
+            return lTy;
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
