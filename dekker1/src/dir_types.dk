@@ -10693,6 +10693,42 @@ DtypTy DtypCheckExpr(
         case ExprsTag.Call: {
             if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
                 if (ce.Tag == ExprsTag.Field) {
+                    str mfStr = text.Get(ce.FieldName);
+                    if (
+                        ce.TypeSlot != u32.MaxValue
+                        && (StrEq(mfStr, "ProvenTo") || StrEq(mfStr, "ClampTo") || StrEq(mfStr, "TryTo"))
+                    ) {
+                        bool convDynTarget = false;
+                        if (typeNodes.TryGetAt(ce.TypeSlot, out var mtn)) {
+                            if (mtn.Kind == 15) {
+                                convDynTarget = true;
+                            } else if (mtn.ArgFirst != u32.MaxValue) {
+                                if (typeNodes.TryGetAt(mtn.ArgFirst, out var atn)) {
+                                    if (
+                                        atn.Kind == 15
+                                        || (atn.Name != 0 && StrEq(text.Get(atn.Name), "Dyn"))
+                                    ) {
+                                        convDynTarget = true;
+                                    }
+                                }
+                            }
+                        }
+                        if (convDynTarget) {
+                            DtypEmitErr(
+                                st,
+                                diags,
+                                text,
+                                "DK-E328",
+                                "type",
+                                e.Line,
+                                "cannot forge unforgeable `Dyn<Proto, @G>` handle via numeric conversion",
+                                "construct `Dyn<Proto, @G>` handles exclusively via `DynPack<Proto, @G>(region, id)`",
+                                "replace the numeric conversion with `DynPack<Proto, @G>(region, id)`",
+                            );
+
+                            return DtypUnknownTy();
+                        }
+                    }
                     return DtypCheckMethodCall(
                         ce.BaseExpr,
                         ce.FieldName,
@@ -12517,7 +12553,21 @@ void DtypCheckStmt(
                 AddU32(depth, 1),
             );
 
-            if (rhsWant.Kind != 0) {
+            bool isCompoundAssign = (s.AssignOp != TokenKind.Assign && s.AssignOp != TokenKind.LeftArrow && s.AssignOp != TokenKind.Eof);
+
+            if (isCompoundAssign && (lhsTy.Kind == 25 || rhsTy.Kind == 25)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "handle",
+                    s.Line,
+                    "compound assignment on unforgeable `Dyn<Proto, @G>` handle is forbidden",
+                    "only plain assignment (`=`), copy, equality, and interface method calls are permitted on `Dyn<Proto, @G>`",
+                    "remove compound assignment on `Dyn<Proto, @G>`",
+                );
+            } else if (rhsWant.Kind != 0) {
                 DtypCheckAssignCompat(
                     rhsWant,
                     rhsTy,
@@ -14038,7 +14088,7 @@ void DtypCheckOneFnDecl(
         );
 
         u32 pFlags = 0;
-        if (p.IsIn == 1) {
+        if (p.IsIn == 1 || p.ParamMode == 1) {
             pFlags = 4;
         }
         DtypBindLocal(locals, st, p.Name, pTy, pFlags);
