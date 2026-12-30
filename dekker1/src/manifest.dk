@@ -48,7 +48,385 @@ pub region MfstDeps[64] {
     u32 Line;
 }
 
-// Pure dekker.toml parser + policy/capability ceiling & C2/C5 helpers (P4.2 Wave 1 W6)
+// Module namespace registry for cross-module `using` verification (DK-E230/E231)
+[Static]
+pub region MfstModNamespaces[256] {
+    u32 ModIdx;
+    TextId Namespace;
+}
+
+// Directed `using` import edges (FromModIdx imports TargetNs at Line)
+[Static]
+pub region MfstUsingEdges[1_024] {
+    u32 FromModIdx;
+    TextId TargetNs;
+    u32 Line;
+}
+
+// Internal streaming TOML parser cursor (single live slot)
+[Static]
+region MfstCursor[4] {
+    u32 Pos;
+    u32 Len;
+    u32 Line;
+    u32 Section;
+    u32 HasPkgSec;
+    u32 ActiveDepSlot;
+    u32 ErrCount;
+}
+
+// Duplicate-key tracker scoped by `(SectionScope, KeyName)`
+[Static]
+region MfstSeenKeys[512] {
+    u32 Scope;
+    TextId KeyName;
+}
+
+// Kahn topological sort state for `using` cycle detection
+[Static]
+region MfstKahnNodes[256] {
+    u32 InDeg;
+    u32 Visited;
+}
+
+[Static]
+region MfstKahnEdges[1_024] {
+    u32 FromIdx;
+    u32 ToIdx;
+}
+
+// ============================================================================
+// String, Path, Capability & Diagnostic Helpers
+// ============================================================================
+bool MfstIsHorizSpace(u8 b) {
+    return b == 32 || b == 9;
+}
+
+bool MfstIsAnySpace(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+bool MfstIsAsciiAlpha(u8 b) {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+}
+
+bool MfstIsAsciiDigit(u8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool MfstIsBareKeyChar(u8 b) {
+    return MfstIsAsciiAlpha(b) || MfstIsAsciiDigit(b) || b == 95 || b == 45 || b == 46;
+}
+
+bool MfstPushByte(Arena buf, u8 b) {
+    if (buf.UsedBytes >= buf.CapacityBytes) {
+        return false;
+    }
+    buf.AppendByte(b);
+    return true;
+}
+
+bool MfstPushStr(Arena buf, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return true;
+    }
+    if (len > SubU32(buf.CapacityBytes, buf.UsedBytes)) {
+        return false;
+    }
+    buf.AppendStr(s);
+    return true;
+}
+
+bool MfstStrStartsWith(str s, str prefix) {
+    u32 ls = StrLen(s);
+    u32 lp = StrLen(prefix);
+    if (ls < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        if (StrByteAt(s, i) != StrByteAt(prefix, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u8 MfstLowerAscii(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return AddU32(b.ProvenTo<u32>(), 32).ClampTo<u8>();
+    }
+    return b;
+}
+
+bool MfstStrStartsWithHexIgnoreCase(str actual, str pin) {
+    u32 la = StrLen(actual);
+    u32 lp = StrLen(pin);
+    if (lp == 0 || lp > 64 || la < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        u8 pb = MfstLowerAscii(StrByteAt(pin, i));
+        bool isHex = (pb >= 48 && pb <= 57) || (pb >= 97 && pb <= 102);
+        if (!isHex) {
+            return false;
+        }
+        if (MfstLowerAscii(StrByteAt(actual, i)) != pb) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+void MfstEmitErr(
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str msg,
+    str repair,
+) {
+    u32 effLine = line;
+    if (effLine == 0) {
+        effLine = 1;
+    }
+    EmitDiag(diags, text, code, category, effLine, 1, 0, 1, msg, "", repair);
+}
+
+void MfstCurAddErr(MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        c.ErrCount = AddU32(c.ErrCount, 1);
+    }
+}
+
+u32 MfstCurLine(in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.Line;
+    }
+    return 1;
+}
+
+u32 MfstCurPos(in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.Pos;
+    }
+    return 0;
+}
+
+bool MfstAtEof(in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.Pos >= c.Len;
+    }
+    return true;
+}
+
+u8 MfstPeek(in Arena buf, in MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        if (c.Pos < c.Len) {
+            return buf.ByteAt(c.Pos);
+        }
+    }
+    return 0;
+}
+
+void MfstAdvance(in Arena buf, MfstCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        if (c.Pos < c.Len) {
+            if (buf.ByteAt(c.Pos) == 10) {
+                c.Line = AddU32(c.Line, 1);
+            }
+            c.Pos = AddU32(c.Pos, 1);
+        }
+    }
+}
+
+void MfstSkipHoriz(in Arena buf, MfstCursor cur) {
+    while (!MfstAtEof(cur) && MfstIsHorizSpace(MfstPeek(buf, cur))) {
+        MfstAdvance(buf, cur);
+    }
+}
+
+void MfstSkipToEol(in Arena buf, MfstCursor cur) {
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        MfstAdvance(buf, cur);
+        if (ch == 10) {
+            break;
+        }
+    }
+}
+
+void MfstSkipWsAndComments(in Arena buf, MfstCursor cur) {
+    while (!MfstAtEof(cur)) {
+        u8 ch = MfstPeek(buf, cur);
+        if (MfstIsAnySpace(ch)) {
+            MfstAdvance(buf, cur);
+        } else if (ch == 35) {
+            MfstSkipToEol(buf, cur);
+        } else {
+            break;
+        }
+    }
+}
+
+void MfstSkipLineTail(in Arena buf, MfstCursor cur, Diagnostics diags, Text text) {
+    MfstSkipHoriz(buf, cur);
+    if (MfstAtEof(cur)) {
+        return;
+    }
+    u8 ch = MfstPeek(buf, cur);
+    if (ch == 35) {
+        MfstSkipToEol(buf, cur);
+        return;
+    }
+    if (ch == 13) {
+        MfstAdvance(buf, cur);
+        if (!MfstAtEof(cur) && MfstPeek(buf, cur) == 10) {
+            MfstAdvance(buf, cur);
+        }
+        return;
+    }
+    if (ch == 10) {
+        MfstAdvance(buf, cur);
+        return;
+    }
+    MfstEmitErr(
+        diags,
+        text,
+        "DK-E711",
+        "manifest",
+        MfstCurLine(cur),
+        "unexpected trailing tokens on `dekker.toml` line",
+        "remove trailing characters after the entry value",
+    );
+
+    MfstCurAddErr(cur);
+    MfstSkipToEol(buf, cur);
+}
+
+void MfstStripCapPrefix(str raw, Arena outBuf) {
+    outBuf.Reset();
+    u32 len = StrLen(raw);
+    u32 start = 0;
+    while (start < len && MfstIsAnySpace(StrByteAt(raw, start))) {
+        start = AddU32(start, 1);
+    }
+    u32 end = len;
+    while (end > start && MfstIsAnySpace(StrByteAt(raw, SubU32(end, 1)))) {
+        end = SubU32(end, 1);
+    }
+    using var trimmed = Arena.Scratch(4.KB);
+    u32 i = start;
+    while (i < end) {
+        MfstPushByte(trimmed, StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+    str s = trimmed.AsStr();
+    if (MfstStrStartsWith(s, "Capability.")) {
+        u32 sLen = StrLen(s);
+        u32 k = 11;
+        while (k < sLen) {
+            MfstPushByte(outBuf, StrByteAt(s, k));
+            k = AddU32(k, 1);
+        }
+    } else {
+        MfstPushStr(outBuf, s);
+    }
+}
+
+bool MfstIsValidCapability(str cap) {
+    if (StrLen(cap) == 0) {
+        return false;
+    }
+    if (StrEq(cap, "Net") || StrEq(cap, "Fs") || StrEq(cap, "Ffi") || StrEq(cap, "Io")) {
+        return true;
+    }
+    if (StrEq(cap, "Mmio") || StrEq(cap, "Asm") || StrEq(cap, "Clock") || StrEq(cap, "Env")) {
+        return true;
+    }
+    if (StrEq(cap, "Console") || StrEq(cap, "Gpu") || StrEq(cap, "Rng") || StrEq(cap, "UnsafeHw")) {
+        return true;
+    }
+    if (StrEq(cap, "Store") || StrEq(cap, "Telemetry") || StrEq(cap, "Proc") || StrEq(cap, "Sys")) {
+        return true;
+    }
+    if (StrEq(cap, "Time") || StrEq(cap, "Random") || StrEq(cap, "Crypto") || StrEq(cap, "Db")) {
+        return true;
+    }
+    if (
+        StrEq(cap, "ReadFile")
+        || StrEq(cap, "WriteFile")
+        || StrEq(cap, "ReadDir")
+        || StrEq(cap, "WriteDir")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool MfstIsContainedRelPath(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return false;
+    }
+    u8 first = StrByteAt(raw, 0);
+    if (first == 47 || first == 92) {
+        return false;
+    }
+    if (len >= 2 && MfstIsAsciiAlpha(first) && StrByteAt(raw, 1) == 58) {
+        return false;
+    }
+    bool hasNormal = false;
+    u32 segStart = 0;
+    u32 i = 0;
+    while (i <= len) {
+        bool atSep = i == len;
+        if (!atSep) {
+            u8 ch = StrByteAt(raw, i);
+            if (ch == 0) {
+                return false;
+            }
+            if (ch == 47 || ch == 92) {
+                atSep = true;
+            }
+        }
+        if (atSep) {
+            u32 segLen = SubU32(i, segStart);
+            if (segLen == 2) {
+                if (StrByteAt(raw, segStart) == 46 && StrByteAt(raw, AddU32(segStart, 1)) == 46) {
+                    return false;
+                }
+                hasNormal = true;
+            } else if (segLen == 1) {
+                if (StrByteAt(raw, segStart) != 46) {
+                    hasNormal = true;
+                }
+            } else if (segLen > 0) {
+                hasNormal = true;
+            }
+            segStart = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    return hasNormal;
+}
+
+bool MfstCsvContains(str csv, str needle) {
+    if (StrLen(needle) == 0) {
+        return false;
+    }
+    u32 len = StrLen(csv);
+    u32 start = 0;
+    u32 i = 0;
+    using var item = Arena.Scratch(4.KB);
+    while (i <= len) {
+        bool atSep = i == len;
+        if (!atSep && StrByteAt(csv, i) == 44) {
 pub u32 MfstParseManifest(
     in Arena tomlBuf,
     MfstPackage pkg,
