@@ -3236,6 +3236,386 @@ pub void C23pEmitQueryExpr(
     if (exprSlot == u32.MaxValue) {
         return;
     }
+    u32 qSlot = exprSlot;
+    u32 fallbackSlot = u32.MaxValue;
+    bool hasCoalesce = false;
+    if (exprs.TryGetAt(exprSlot, out var rootE)) {
+        if (rootE.Tag == ExprsTag.Binary && rootE.OpKind == TokenKind.Coalesce) {
+            qSlot = rootE.LhsExpr;
+            fallbackSlot = rootE.RhsExpr;
+            hasCoalesce = true;
+        }
+    }
+    if (qSlot == u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(qSlot, out var qe)) {
+        return;
+    }
+    if (qe.Tag != ExprsTag.Query) {
+        return;
+    }
+
+    u32 attrGuard = attrs.LiveCount;
+    if (attrGuard == u32.MaxValue) {
+        return;
+    }
+
+    // 1. Collect accessed columns per side and resolve region declarations
+    using var lhsCols = C23pColNames.Init();
+    using var rhsCols = C23pColNames.Init();
+    C23pCollectColsInExpr(
+        args,
+        exprs,
+        qe.WhereBody,
+        qe.WhereParam,
+        qe.JoinParamL,
+        qe.AggParam,
+        lhsCols,
+    );
+
+    C23pCollectColsInExpr(args, exprs, qe.JoinPred, qe.JoinParamL, 0, 0, lhsCols);
+    C23pCollectColsInExpr(args, exprs, qe.AggBody, qe.AggParam, qe.JoinParamL, 0, lhsCols);
+    bool hasJoin = qe.JoinTarget != u32.MaxValue;
+    if (hasJoin) {
+        C23pCollectColsInExpr(args, exprs, qe.JoinPred, qe.JoinParamR, 0, 0, rhsCols);
+        C23pCollectColsInExpr(args, exprs, qe.WhereBody, qe.JoinParamR, qe.AggParamR, 0, rhsCols);
+        C23pCollectColsInExpr(args, exprs, qe.AggBody, qe.AggParamR, qe.JoinParamR, 0, rhsCols);
+    }
+
+    u32 r1Decl = C23pResolveRegionDeclFromExpr(
+        decls,
+        members,
+        exprs,
+        typeNodes,
+        qe.SourceExpr,
+        lhsCols,
+        text,
+    );
+
+    u32 r2Decl = u32.MaxValue;
+    if (hasJoin) {
+        r2Decl = C23pResolveRegionDeclFromExpr(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            qe.JoinTarget,
+            rhsCols,
+            text,
+        );
+    }
+
+    using var noCursors = C23pCursors.Init();
+    using var joinCursors = C23pCursors.Init();
+    using var whereCursors = C23pCursors.Init();
+    using var aggCursors = C23pCursors.Init();
+    using var emptyLocals = C23pLocalVars.Init();
+
+    C23pAddCursor(joinCursors, decls, members, text, qe.JoinParamL, r1Decl, 0);
+    if (hasJoin) {
+        C23pAddCursor(joinCursors, decls, members, text, qe.JoinParamR, r2Decl, 1);
+    }
+    C23pAddCursor(whereCursors, decls, members, text, qe.WhereParam, r1Decl, 0);
+    if (hasJoin) {
+        C23pAddCursor(whereCursors, decls, members, text, qe.JoinParamR, r2Decl, 1);
+    }
+    C23pAddCursor(aggCursors, decls, members, text, qe.AggParam, r1Decl, 0);
+    if (hasJoin) {
+        if (qe.AggParamR != 0) {
+            C23pAddCursor(aggCursors, decls, members, text, qe.AggParamR, r2Decl, 1);
+        } else if (qe.JoinParamR != 0 && qe.JoinParamR != qe.AggParam) {
+            C23pAddCursor(aggCursors, decls, members, text, qe.JoinParamR, r2Decl, 1);
+        }
+    }
+
+    str aggOpStr = text.Get(qe.AggOp);
+    bool isCount = StrEq(aggOpStr, "count");
+    bool isAny = StrEq(aggOpStr, "any");
+    bool isSemiJoin = hasJoin && qe.AggParamR == 0 && !isCount && !isAny;
+    u32 accKind = 0;
+    if (!isCount && !isAny) {
+        accKind = C23pInferExprScalarKind(
+            decls,
+            members,
+            exprs,
+            aliases,
+            aggCursors,
+            emptyLocals,
+            qe.AggBody,
+            text,
+            0,
+        );
+    }
+
+    str accCTy = C23pScalarKindCType(accKind);
+    str accZero = C23pScalarKindZeroLit(accKind);
+
+    // 2. Emit scoped query execution block
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "{");
+    u32 blk = AddU32(indent, 1);
+
+    C23hEmitIndent(outBuf, blk);
+    C23hPushStr(outBuf, "const DkRegion *dk_qr1 = DK_REG_CPTR(");
+    C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, qe.SourceExpr, text, outBuf, 0);
+    C23hEmitLn(outBuf, ");");
+    C23hEmitIndent(outBuf, blk);
+    C23hEmitLn(outBuf, "const uint32_t dk_qlim1 = dk_region_scan_limit(dk_qr1);");
+
+    if (hasJoin) {
+        C23hEmitIndent(outBuf, blk);
+        C23hPushStr(outBuf, "const DkRegion *dk_qr2 = DK_REG_CPTR(");
+        C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, qe.JoinTarget, text, outBuf, 0);
+        C23hEmitLn(outBuf, ");");
+        C23hEmitIndent(outBuf, blk);
+        C23hEmitLn(outBuf, "const uint32_t dk_qlim2 = dk_region_scan_limit(dk_qr2);");
+    }
+
+    if (isCount) {
+        C23hEmitIndent(outBuf, blk);
+        C23hEmitLn(outBuf, "uint32_t dk_q_cnt = 0u;");
+    } else if (isAny) {
+        C23hEmitIndent(outBuf, blk);
+        C23hEmitLn(outBuf, "bool dk_q_any = false;");
+    } else {
+        C23hEmitIndent(outBuf, blk);
+        C23hPushStr(outBuf, accCTy);
+        C23hPushStr(outBuf, " dk_q_acc = ");
+        C23hPushStr(outBuf, accZero);
+        C23hEmitLn(outBuf, ";");
+        C23hEmitIndent(outBuf, blk);
+        C23hEmitLn(outBuf, "bool dk_q_found = false;");
+    }
+
+    C23hEmitIndent(outBuf, blk);
+    if (isAny) {
+        C23hEmitLn(
+            outBuf,
+            "for (uint32_t dk_qs1 = 0u; dk_qs1 < dk_qlim1 && !dk_q_any; dk_qs1++) {",
+        );
+    } else {
+        C23hEmitLn(outBuf, "for (uint32_t dk_qs1 = 0u; dk_qs1 < dk_qlim1; dk_qs1++) {");
+    }
+    u32 lp1 = AddU32(blk, 1);
+    C23hEmitIndent(outBuf, lp1);
+    C23hEmitLn(outBuf, "if (!dk_region_slot_is_live(dk_qr1, dk_qs1)) { continue; }");
+
+    if (hasJoin) {
+        C23hEmitIndent(outBuf, lp1);
+        if (isAny) {
+            C23hEmitLn(
+                outBuf,
+                "for (uint32_t dk_qs2 = 0u; dk_qs2 < dk_qlim2 && !dk_q_any; dk_qs2++) {",
+            );
+        } else {
+            C23hEmitLn(outBuf, "for (uint32_t dk_qs2 = 0u; dk_qs2 < dk_qlim2; dk_qs2++) {");
+        }
+        u32 lp2 = AddU32(lp1, 1);
+        C23hEmitIndent(outBuf, lp2);
+        C23hEmitLn(outBuf, "if (!dk_region_slot_is_live(dk_qr2, dk_qs2)) { continue; }");
+
+        u32 bodyInd = lp2;
+        if (qe.JoinPred != u32.MaxValue) {
+            C23hEmitIndent(outBuf, lp2);
+            C23hPushStr(outBuf, "if (");
+            C23pEmitExpr(decls, args, exprs, typeNodes, joinCursors, qe.JoinPred, text, outBuf, 0);
+
+            C23hEmitLn(outBuf, ") {");
+            bodyInd = AddU32(lp2, 1);
+        }
+        u32 aggInd = bodyInd;
+        if (qe.WhereBody != u32.MaxValue) {
+            C23hEmitIndent(outBuf, bodyInd);
+            C23hPushStr(outBuf, "if (");
+            C23pEmitExpr(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                whereCursors,
+                qe.WhereBody,
+                text,
+                outBuf,
+                0,
+            );
+
+            C23hEmitLn(outBuf, ") {");
+            aggInd = AddU32(bodyInd, 1);
+        }
+        C23pEmitQueryAggStep(
+            decls,
+            args,
+            exprs,
+            typeNodes,
+            aggCursors,
+            aggOpStr,
+            qe.AggBody,
+            accKind,
+            aggInd,
+            text,
+            outBuf,
+        );
+
+        if (isSemiJoin) {
+            C23hEmitIndent(outBuf, aggInd);
+            C23hEmitLn(outBuf, "break;");
+        }
+        if (qe.WhereBody != u32.MaxValue) {
+            C23hEmitIndent(outBuf, bodyInd);
+            C23hEmitLn(outBuf, "}");
+        }
+        if (qe.JoinPred != u32.MaxValue) {
+            C23hEmitIndent(outBuf, lp2);
+            C23hEmitLn(outBuf, "}");
+        }
+        C23hEmitIndent(outBuf, lp1);
+        C23hEmitLn(outBuf, "}");
+    } else {
+        u32 aggInd2 = lp1;
+        if (qe.WhereBody != u32.MaxValue) {
+            C23hEmitIndent(outBuf, lp1);
+            C23hPushStr(outBuf, "if (");
+            C23pEmitExpr(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                whereCursors,
+                qe.WhereBody,
+                text,
+                outBuf,
+                0,
+            );
+
+            C23hEmitLn(outBuf, ") {");
+            aggInd2 = AddU32(lp1, 1);
+        }
+        C23pEmitQueryAggStep(
+            decls,
+            args,
+            exprs,
+            typeNodes,
+            aggCursors,
+            aggOpStr,
+            qe.AggBody,
+            accKind,
+            aggInd2,
+            text,
+            outBuf,
+        );
+
+        if (qe.WhereBody != u32.MaxValue) {
+            C23hEmitIndent(outBuf, lp1);
+            C23hEmitLn(outBuf, "}");
+        }
+    }
+
+    C23hEmitIndent(outBuf, blk);
+    C23hEmitLn(outBuf, "}");
+
+    // 3. Assign result into dstVar
+    str dstName = text.Get(dstVar);
+    if (StrLen(dstName) > 0) {
+        if (isCount) {
+            C23hEmitIndent(outBuf, blk);
+            C23hPushStr(outBuf, dstName);
+            C23hEmitLn(outBuf, " = dk_q_cnt;");
+        } else if (isAny) {
+            C23hEmitIndent(outBuf, blk);
+            C23hPushStr(outBuf, dstName);
+            C23hEmitLn(outBuf, " = dk_q_any;");
+        } else if (hasCoalesce) {
+            C23hEmitIndent(outBuf, blk);
+            C23hPushStr(outBuf, dstName);
+            C23hPushStr(outBuf, " = dk_q_found ? dk_q_acc : (");
+            C23hPushStr(outBuf, accCTy);
+            C23hPushStr(outBuf, ")(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, fallbackSlot, text, outBuf, 0);
+            C23hEmitLn(outBuf, ");");
+        } else {
+            C23hEmitIndent(outBuf, blk);
+            C23hPushStr(outBuf, dstName);
+            C23hEmitLn(outBuf, ".is_some = dk_q_found;");
+            C23hEmitIndent(outBuf, blk);
+            C23hPushStr(outBuf, dstName);
+            C23hEmitLn(outBuf, ".val = dk_q_acc;");
+        }
+    }
+
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "}");
+}
+
+// ============================================================================
+// Section 5: Parallel Reduce Foreach (Public Locked Entrypoint #4)
+// ============================================================================
+void C23pPushStmtWork(C23pStmtStack stk, u32 topLen, u32 stmtSlot) {
+    if (stmtSlot == u32.MaxValue || topLen >= 256) {
+        return;
+    }
+    if (topLen < stk.LiveCount) {
+        if (stk.TryGetAt(topLen, out var item)) {
+            item.StmtSlot = stmtSlot;
+        }
+    } else if (stk.LiveCount < 256) {
+        var sid = stk.Spawn();
+        if (stk.TryGet(sid, out var item2)) {
+            item2.StmtSlot = stmtSlot;
+        }
+    }
+}
+
+void C23pAddLocalVar(
+    C23pLocalVars locals,
+    TextId varName,
+    TextId typeName,
+    u32 typeSlot,
+    u32 regDeclSlot,
+) {
+    if (varName == 0 || locals.LiveCount >= 128) {
+        return;
+    }
+    u32 i = 0;
+    while (i < locals.LiveCount) {
+        if (locals.TryGetAt(i, out var existing)) {
+            if (existing.VarName == varName) {
+                if (typeName != 0) {
+                    existing.TypeName = typeName;
+                }
+                if (typeSlot != u32.MaxValue) {
+                    existing.TypeSlot = typeSlot;
+                }
+                if (regDeclSlot != u32.MaxValue) {
+                    existing.RegDeclSlot = regDeclSlot;
+                }
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    var id = locals.Spawn();
+    if (locals.TryGet(id, out var lv)) {
+        lv.VarName = varName;
+        lv.TypeName = typeName;
+        lv.TypeSlot = typeSlot;
+        lv.RegDeclSlot = regDeclSlot;
+    }
+}
+
+u32 C23pExtractInitRegionDecl(in Decls decls, in Exprs exprs, in Text text, u32 initExpr) {
+    if (initExpr == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!exprs.TryGetAt(initExpr, out var ie)) {
+        return u32.MaxValue;
+    }
+    if (ie.Tag != ExprsTag.Call || ie.CalleeExpr == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!exprs.TryGetAt(ie.CalleeExpr, out var ce)) {
+        return u32.MaxValue;
+    }
 }
 
 pub void C23pEmitParReduceForeach(
