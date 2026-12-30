@@ -8356,6 +8356,386 @@ bool SchkLowerMigBoolExpr(
             );
 
             SchkMigLowerRes rRes = SchkLowerMigIntExpr(
+                e.RhsExpr,
+                oldRegDecl,
+                fromRegSym,
+                0,
+                0,
+                decls,
+                members,
+                exprs,
+                attrs,
+                typeNodes,
+                text,
+                mentioned,
+                subChecks,
+                AddU32(depth, 1),
+            );
+
+            if (lRes.Valid == 0 || rRes.Valid == 0) {
+                return false;
+            }
+            if (e.OpKind == TokenKind.LAngle) {
+                SmtcPushStr(outBuf, "(< ");
+            } else if (e.OpKind == TokenKind.Le) {
+                SmtcPushStr(outBuf, "(<= ");
+            } else if (e.OpKind == TokenKind.RAngle) {
+                SmtcPushStr(outBuf, "(> ");
+            } else {
+                SmtcPushStr(outBuf, "(>= ");
+            }
+            SmtcPushStr(outBuf, text.Get(lRes.SmtText));
+            SmtcPushByte(outBuf, 32);
+            SmtcPushStr(outBuf, text.Get(rRes.SmtText));
+            SmtcPushByte(outBuf, 41);
+            return true;
+        }
+        if (e.OpKind == TokenKind.EqEq || e.OpKind == TokenKind.NotEq) {
+            SchkMigLowerRes lInt = SchkLowerMigIntExpr(
+                e.LhsExpr,
+                oldRegDecl,
+                fromRegSym,
+                0,
+                0,
+                decls,
+                members,
+                exprs,
+                attrs,
+                typeNodes,
+                text,
+                mentioned,
+                subChecks,
+                AddU32(depth, 1),
+            );
+
+            SchkMigLowerRes rInt = SchkLowerMigIntExpr(
+                e.RhsExpr,
+                oldRegDecl,
+                fromRegSym,
+                0,
+                0,
+                decls,
+                members,
+                exprs,
+                attrs,
+                typeNodes,
+                text,
+                mentioned,
+                subChecks,
+                AddU32(depth, 1),
+            );
+
+            if (lInt.Valid == 1 && rInt.Valid == 1) {
+                if (e.OpKind == TokenKind.NotEq) {
+                    SmtcPushStr(outBuf, "(not (= ");
+                    SmtcPushStr(outBuf, text.Get(lInt.SmtText));
+                    SmtcPushByte(outBuf, 32);
+                    SmtcPushStr(outBuf, text.Get(rInt.SmtText));
+                    SmtcPushStr(outBuf, "))");
+                } else {
+                    SmtcPushStr(outBuf, "(= ");
+                    SmtcPushStr(outBuf, text.Get(lInt.SmtText));
+                    SmtcPushByte(outBuf, 32);
+                    SmtcPushStr(outBuf, text.Get(rInt.SmtText));
+                    SmtcPushByte(outBuf, 41);
+                }
+                return true;
+            }
+            using var lb = Arena.Scratch(2.KB);
+            using var rb = Arena.Scratch(2.KB);
+            if (
+                SchkLowerMigBoolExpr(e.LhsExpr, oldRegDecl, fromRegSym, decls, members, exprs, attrs, typeNodes, text, mentioned, subChecks, lb, AddU32(depth, 1))
+                && SchkLowerMigBoolExpr(e.RhsExpr, oldRegDecl, fromRegSym, decls, members, exprs, attrs, typeNodes, text, mentioned, subChecks, rb, AddU32(depth, 1))
+            ) {
+                if (e.OpKind == TokenKind.NotEq) {
+                    SmtcPushStr(outBuf, "(not (= ");
+                    SmtcPushStr(outBuf, lb.AsStr());
+                    SmtcPushByte(outBuf, 32);
+                    SmtcPushStr(outBuf, rb.AsStr());
+                    SmtcPushStr(outBuf, "))");
+                } else {
+                    SmtcPushStr(outBuf, "(= ");
+                    SmtcPushStr(outBuf, lb.AsStr());
+                    SmtcPushByte(outBuf, 32);
+                    SmtcPushStr(outBuf, rb.AsStr());
+                    SmtcPushByte(outBuf, 41);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void SchkEmitMigSubChecks(
+    u32 migDeclIdx,
+    TextId subjectSym,
+    u32 oldRegDecl,
+    in SchkMigSubChecks subChecks,
+    in SchkMentioned allVars,
+    in SchkMigPremises migPrems,
+    in Decls decls,
+    in Params emptyParams,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    u32 i = 0;
+    while (i < subChecks.LiveCount) {
+        if (subChecks.TryGetAt(i, out var sc)) {
+            SmtcI128 loVal = SmtcI128 { Neg = sc.LoNeg, Hi = sc.LoHi, Lo = sc.LoLo };
+            SmtcI128 hiVal = SmtcI128 { Neg = sc.HiNeg, Hi = sc.HiHi, Lo = sc.HiLo };
+            using var smtBuf = Arena.Scratch(8.KB);
+            SmtcPushStr(smtBuf, "; Dekker F17 Migration Sub-Check in `");
+            SchkPushSanitizedComment(smtBuf, text.Get(subjectSym));
+            SmtcPushStr(smtBuf, "`\n(set-logic QF_LIA)\n");
+            SchkEmitMigDeclsAndDomains(
+                allVars,
+                oldRegDecl,
+                decls,
+                members,
+                attrs,
+                typeNodes,
+                text,
+                smtBuf,
+            );
+
+            SchkEmitMigPremises(migPrems, text, smtBuf);
+            SmtcPushStr(smtBuf, "(assert (or (< ");
+            SmtcPushStr(smtBuf, text.Get(sc.ExprSmt));
+            SmtcPushByte(smtBuf, 32);
+            SmtcFmtSmtInt(loVal, smtBuf);
+            SmtcPushStr(smtBuf, ") (> ");
+            SmtcPushStr(smtBuf, text.Get(sc.ExprSmt));
+            SmtcPushByte(smtBuf, 32);
+            SmtcFmtSmtInt(hiVal, smtBuf);
+            SmtcPushStr(smtBuf, ")))\n(check-sat)\n");
+
+            SsolCheckVc(
+                smtBuf,
+                decls,
+                emptyParams,
+                members,
+                typeNodes,
+                migDeclIdx,
+                subjectSym,
+                text.Get(sc.Kind),
+                text.Get(sc.Label),
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+                0,
+                "intermediate migration conversion or arithmetic may overflow/truncate",
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+bool SchkIsMigIdentityExpr(
+    u32 exprIdx,
+    in Exprs exprs,
+    in Text text,
+    TextId fromRegSym,
+    TextId fromColSym,
+) {
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        return e.Sym == fromColSym || StrEq(text.Get(e.Sym), "self");
+    }
+    if (e.Tag == ExprsTag.Field && e.FieldName == fromColSym) {
+        u32 bIdx = SchkUnwrapMoveExpr(exprs, e.BaseExpr);
+        if (exprs.TryGetAt(bIdx, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str bStr = text.Get(be.Sym);
+                return StrEq(bStr, "Old") || StrEq(bStr, "old") || be.Sym == fromRegSym;
+            }
+        }
+    }
+    return false;
+}
+
+bool SchkExtractSumCall(
+    u32 exprIdx,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Text text,
+    Arena regOut,
+    Arena colOut,
+) {
+    regOut.Reset();
+    colOut.Reset();
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var ce)) {
+        return false;
+    }
+    if (ce.Tag != ExprsTag.Call) {
+        return false;
+    }
+
+    // Unwrap optional `old(...)` call wrapper
+    u32 calIdx = SchkUnwrapMoveExpr(exprs, ce.CalleeExpr);
+    if (exprs.TryGetAt(calIdx, out var calIdent)) {
+        if (
+            calIdent.Tag == ExprsTag.Ident
+            && StrEq(text.Get(calIdent.Sym), "old")
+            && ce.ArgCount == 1
+        ) {
+            if (ce.ArgFirst != u32.MaxValue) {
+                if (args.TryGetAt(ce.ArgFirst, out var innerArg)) {
+                    return SchkExtractSumCall(innerArg.ExprSlot, args, exprs, text, regOut, colOut);
+                }
+            }
+            return false;
+        }
+    }
+    if (ce.ArgCount != 1 || ce.ArgFirst == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(calIdx, out var fe)) {
+        return false;
+    }
+    if (fe.Tag != ExprsTag.Field || !StrEq(text.Get(fe.FieldName), "Sum")) {
+        return false;
+    }
+    u32 bIdx = SchkUnwrapMoveExpr(exprs, fe.BaseExpr);
+    if (!exprs.TryGetAt(bIdx, out var be)) {
+        return false;
+    }
+    if (be.Tag != ExprsTag.Ident) {
+        return false;
+    }
+    if (!args.TryGetAt(ce.ArgFirst, out var al)) {
+        return false;
+    }
+    u32 aIdx = SchkUnwrapMoveExpr(exprs, al.ExprSlot);
+    if (!exprs.TryGetAt(aIdx, out var ae)) {
+        return false;
+    }
+    if (ae.Tag != ExprsTag.Ident) {
+        return false;
+    }
+    SmtcPushStr(regOut, text.Get(be.Sym));
+    SmtcPushStr(colOut, text.Get(ae.Sym));
+    return true;
+}
+
+SchkConservTarget SchkParseMigConservation(
+    u32 exprIdx,
+    TextId fromRegSym,
+    TextId toRegSym,
+    in ArgLinks args,
+    in Exprs exprs,
+    Text text,
+) {
+    SchkConservTarget noneT = SchkConservTarget { Valid = 0, OldCol = 0, NewCol = 0 };
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return noneT;
+    }
+    if (e.Tag != ExprsTag.Binary || e.OpKind != TokenKind.EqEq) {
+        return noneT;
+    }
+    using var lReg = Arena.Scratch(1.KB);
+    using var lCol = Arena.Scratch(1.KB);
+    using var rReg = Arena.Scratch(1.KB);
+    using var rCol = Arena.Scratch(1.KB);
+    if (!SchkExtractSumCall(e.LhsExpr, args, exprs, text, lReg, lCol)) {
+        return noneT;
+    }
+    if (!SchkExtractSumCall(e.RhsExpr, args, exprs, text, rReg, rCol)) {
+        return noneT;
+    }
+    str fromStr = text.Get(fromRegSym);
+    str toStr = text.Get(toRegSym);
+    str lr = lReg.AsStr();
+    str rr = rReg.AsStr();
+    bool lIsNew = StrEq(lr, "New") || StrEq(lr, "new") || StrEq(lr, toStr);
+    bool lIsOld = StrEq(lr, "Old") || StrEq(lr, "old") || StrEq(lr, fromStr);
+    bool rIsNew = StrEq(rr, "New") || StrEq(rr, "new") || StrEq(rr, toStr);
+    bool rIsOld = StrEq(rr, "Old") || StrEq(rr, "old") || StrEq(rr, fromStr);
+    if (lIsNew && rIsOld) {
+        return SchkConservTarget {
+            Valid = 1,
+            OldCol = text.Intern(rCol.AsStr()),
+            NewCol = text.Intern(lCol.AsStr()),
+        };
+    }
+    if (lIsOld && rIsNew) {
+        return SchkConservTarget {
+            Valid = 1,
+            OldCol = text.Intern(lCol.AsStr()),
+            NewCol = text.Intern(rCol.AsStr()),
+        };
+    }
+    return noneT;
+}
+
+void SchkVerifySingleMigration(
+    u32 migDeclIdx,
+    TextId fromRegSym,
+    TextId toRegSym,
+    u32 memberFirst,
+    in Decls decls,
+    in Params emptyParams,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var subjBuf = Arena.Scratch(1.KB);
+    SmtcPushStr(subjBuf, "migrate ");
+    SmtcPushStr(subjBuf, text.Get(fromRegSym));
+    SmtcPushStr(subjBuf, " -> ");
+    SmtcPushStr(subjBuf, text.Get(toRegSym));
+    TextId subjectSym = text.Intern(subjBuf.AsStr());
+
+    u32 oldRegDecl = SchkFindDeclByTag(decls, fromRegSym, DeclsTag.RegionDecl);
+    u32 newRegDecl = SchkFindDeclByTag(decls, toRegSym, DeclsTag.RegionDecl);
+    if (oldRegDecl == u32.MaxValue || newRegDecl == u32.MaxValue) {
+        using var missSmt = Arena.Scratch(2.KB);
+        SmtcPushStr(
+            missSmt,
+            "; Dekker F17 Migration missing region\n(set-logic QF_BOOL)\n(declare-const ok_reg Bool)\n(assert (= ok_reg false))\n(assert (not ok_reg))\n(check-sat)\n",
+        );
+
+        SsolCheckVc(
+            missSmt,
+            decls,
+            emptyParams,
+            members,
+            typeNodes,
+            migDeclIdx,
+            subjectSym,
+            "migrate_region_missing",
+            "source and target regions exist for migration",
+            u32.MaxValue,
+            u32.MaxValue,
+            u32.MaxValue,
+            0,
+            0,
+            "migration references unknown region",
+            opts,
+            text,
     }
 }
 
