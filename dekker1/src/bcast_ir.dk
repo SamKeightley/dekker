@@ -180,7 +180,7 @@ pub struct BcastSummary {
 // Public [Static] SoA BCAST RVSDG Regions (Zero Heap)
 // ============================================================================
 [Static]
-pub region BcastNodes[262_144] {
+pub region BcastNodes[1_048_576] {
     u8 Opcode;
     u8 Flags;
     u16 TypeId;
@@ -208,7 +208,7 @@ pub region BcastFns[8_192] {
 }
 
 [Static]
-pub region BcastRegions[65_536] {
+pub region BcastRegions[131_072] {
     u32 OwnerFn;
     u32 ParentRegion;
     u32 NodeFirst;
@@ -232,7 +232,7 @@ pub region BcastTypes[16_384] {
 }
 
 [Static]
-pub region BcastConsts[32_768] {
+pub region BcastConsts[131_072] {
     u8 Kind;
     u16 TypeId;
     u64 IntVal;
@@ -241,7 +241,7 @@ pub region BcastConsts[32_768] {
 }
 
 [Static]
-pub region BcastArgs[131_072] {
+pub region BcastArgs[524_288] {
     u32 NodeId;
     u32 AuxTag;
     u32 NextArg;
@@ -552,7 +552,7 @@ pub BcastNode16 BcastReadNode16(in BcastNodes nodes, u32 nodeIdx) {
 }
 
 pub u32 BcastPushNode(BcastNodes nodes, u8 op, u8 flags, u16 typeId, u32 inA, u32 inB, u32 inC) {
-    if (nodes.LiveCount >= 262_144) {
+    if (nodes.LiveCount >= 1_048_576) {
         return u32.MaxValue;
     }
     var nid = nodes.Spawn();
@@ -643,7 +643,7 @@ u32 BcirReadLe32(in Arena buf, u32 off) {
 pub bool BcastEncodeBinary(in BcastNodes nodes, Arena outBuf) {
     outBuf.Reset();
     u32 count = nodes.LiveCount;
-    if (count > 262_144) {
+    if (count > 1_048_576) {
         return false;
     }
     u64 need = 16 + count.ProvenTo<u64>() * 16;
@@ -710,7 +710,7 @@ pub bool BcastDecodeBinary(in Arena inBuf, BcastNodes outNodes) {
         return false;
     }
     u32 count = BcirReadLe32(inBuf, 12);
-    if (count > 262_144) {
+    if (count > 1_048_576) {
         return false;
     }
     u64 expectedLen = 16 + count.ProvenTo<u64>() * 16;
