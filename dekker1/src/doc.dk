@@ -7474,6 +7474,386 @@ void DocExtractFnCapsSorted(
                             }
                             if (tmp.TryGetAt(ti, out var tins)) {
                                 tins.Val = capSym;
+                            }
+                        }
+                    }
+                    curArg = arg.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        curA = a.NextAttr;
+    }
+    u32 i = 0;
+    while (i < tmp.LiveCount && fnCaps.LiveCount < 4_096) {
+        if (tmp.TryGetAt(i, out var t)) {
+            var cid = fnCaps.Spawn();
+            if (fnCaps.TryGet(cid, out var fc)) {
+                fc.FnIdx = fnIdx;
+                fc.Cap = t.Val;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DocSortEffects(DocEffects effs, in Text text) {
+    u32 n = effs.LiveCount;
+    u32 i = 1;
+    while (i < n) {
+        u32 keyOwner = 0;
+        TextId keyReg = 0;
+        TextId keyCol = 0;
+        u32 keyAcc = 0;
+        if (effs.TryGetAt(i, out var kr)) {
+            keyOwner = kr.OwnerIdx;
+            keyReg = kr.RegSym;
+            keyCol = kr.ColSym;
+            keyAcc = kr.Access;
+        }
+        var keyRegStr = text.Get(keyReg);
+        var keyColStr = text.Get(keyCol);
+        u32 j = i;
+        while (j > 0) {
+            u32 prevIdx = SubU32(j, 1);
+            u32 pOwner = 0;
+            TextId pReg = 0;
+            TextId pCol = 0;
+            u32 pAcc = 0;
+            if (effs.TryGetAt(prevIdx, out var pr)) {
+                pOwner = pr.OwnerIdx;
+                pReg = pr.RegSym;
+                pCol = pr.ColSym;
+                pAcc = pr.Access;
+            }
+            bool gt = false;
+            if (pOwner > keyOwner) {
+                gt = true;
+            } else if (pOwner == keyOwner) {
+                u32 cr = DocStrCmp(text.Get(pReg), keyRegStr);
+                if (cr == 2) {
+                    gt = true;
+                } else if (cr == 1) {
+                    u32 cc = DocStrCmp(text.Get(pCol), keyColStr);
+                    if (cc == 2 || (cc == 1 && pAcc > keyAcc)) {
+                        gt = true;
+                    }
+                }
+            }
+            if (!gt) {
+                break;
+            }
+            if (effs.TryGetAt(j, out var jr)) {
+                jr.OwnerIdx = pOwner;
+                jr.RegSym = pReg;
+                jr.ColSym = pCol;
+                jr.Access = pAcc;
+            }
+            j = prevIdx;
+        }
+        if (effs.TryGetAt(j, out var ins)) {
+            ins.OwnerIdx = keyOwner;
+            ins.RegSym = keyReg;
+            ins.ColSym = keyCol;
+            ins.Access = keyAcc;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DocLowerFnsAndEffects(
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocConsts consts,
+    in DocRegions regs,
+    in DocCols cols,
+    in DocColAux colAux,
+    in DocColDeps colDeps,
+    Text text,
+    DocFns fns,
+    DocFnCaps fnCaps,
+    DocEffects effs,
+    DocCallEdges callEdges,
+    DocCallRemaps callRemaps,
+) {
+    // 1. Register all free functions (Kind == 12)
+    u32 dCount = decls.LiveCount;
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 12 && fns.LiveCount < 2_048) {
+                u32 fnIdx = fns.LiveCount;
+                u32 capStart = fnCaps.LiveCount;
+                DocExtractFnCapsSorted(attrs, aargs, text, d.AttrFirst, fnIdx, fnCaps);
+                u32 capCount = SubU32(fnCaps.LiveCount, capStart);
+                u32 fFl = 0;
+                if (DocHasAttr(attrs, text, d.AttrFirst, "Vectorize")) {
+                    fFl = fFl | 1;
+                }
+                if (DocHasAttr(attrs, text, d.AttrFirst, "Hot")) {
+                    fFl = fFl | 2;
+                }
+                if (DocHasAttr(attrs, text, d.AttrFirst, "SealLogic")) {
+                    fFl = fFl | 4;
+                }
+                if ((d.Flags & 2) != 0) {
+                    fFl = fFl | 8;
+                }
+                if (DocHasAttr(attrs, text, d.AttrFirst, "Diff")) {
+                    fFl = fFl | 16;
+                }
+                if ((d.Flags & 1) != 0) {
+                    fFl = fFl | 32;
+                }
+                if (DocHasAttr(attrs, text, d.AttrFirst, "StreamWrite")) {
+                    fFl = fFl | 128;
+                }
+                var fid = fns.Spawn();
+                if (fns.TryGet(fid, out var fr)) {
+                    fr.DeclSlot = di;
+                    fr.Name = d.Name;
+                    fr.ImplTarget = 0;
+                    fr.FnFlags = fFl;
+                    fr.CapStart = capStart;
+                    fr.CapCount = capCount;
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // 2. Register all `implement` methods (Kind == 11 -> BodyFirst chain of Kind == 17)
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var impD)) {
+            if (impD.Kind == 11) {
+                TextId resTgt = DocResolveRegionAliasSym(decls, types, impD.AuxSym);
+                u32 mc = impD.BodyFirst;
+                while (mc != u32.MaxValue && fns.LiveCount < 2_048) {
+                    if (decls.TryGetAt(mc, out var md)) {
+                        using var kb = Arena.Scratch(1.KB);
+                        DocBufPushStr(kb, text.Get(resTgt));
+                        DocBufPushByte(kb, 46);
+                        DocBufPushStr(kb, text.Get(md.Name));
+                        TextId keySym = text.Intern(kb.AsStr());
+                        u32 mFl = 64;
+                        if ((md.Flags & 2) != 0) {
+                            mFl = mFl | 8;
+                        }
+                        if ((md.Flags & 1) != 0) {
+                            mFl = mFl | 32;
+                        }
+                        var mfid = fns.Spawn();
+                        if (fns.TryGet(mfid, out var mfr)) {
+                            mfr.DeclSlot = mc;
+                            mfr.Name = keySym;
+                            mfr.ImplTarget = resTgt;
+                            mfr.FnFlags = mFl;
+                            mfr.CapStart = 0;
+                            mfr.CapCount = 0;
+                        }
+                        mc = md.NextDecl;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // 3. Direct intra-procedural effects + call-graph edges for all functions & impl methods
+    TextId starSym = text.Intern("*");
+    TextId selfSym = text.Intern("self");
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        u32 dSlot = 0;
+        u32 fFl = 0;
+        TextId impTgt = 0;
+        if (fns.TryGetAt(fi, out var fr)) {
+            dSlot = fr.DeclSlot;
+            fFl = fr.FnFlags;
+            impTgt = fr.ImplTarget;
+        }
+        using var vm = DocVarMap.Init();
+        if ((fFl & 64) != 0 && DocFindRegionIdx(regs, impTgt) != u32.MaxValue) {
+            DocVarSet(vm, 0, selfSym, impTgt);
+        }
+        u32 bodyFirst = u32.MaxValue;
+        if (decls.TryGetAt(dSlot, out var fd)) {
+            bodyFirst = fd.BodyFirst;
+            u32 pc = fd.ParamFirst;
+            while (pc != u32.MaxValue) {
+                if (meta.TryGetAt(pc, out var pm)) {
+                    if (pm.Mode == 1) {
+                        DocVarSet(vm, 2, pm.Name, pm.Name);
+                    }
+                    if (pm.TySlot != u32.MaxValue) {
+                        if (types.TryGetAt(pm.TySlot, out var pt)) {
+                            TextId resR = DocResolveRegionAliasSym(decls, types, pt.Name);
+                            if (DocFindRegionIdx(regs, resR) != u32.MaxValue) {
+                                DocVarSet(vm, 0, pm.Name, resR);
+                            } else {
+                                u32 wc = fd.WhereFirst;
+                                while (wc != u32.MaxValue) {
+                                    if (meta.TryGetAt(wc, out var wp)) {
+                                        if (wp.Mode == 1 && wp.Name == pt.Name) {
+                                            DocVarSet(vm, 0, pm.Name, wp.AuxSym);
+                                            break;
+                                        }
+                                        wc = wp.NextNode;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    pc = pm.NextNode;
+                } else {
+                    break;
+                }
+            }
+        }
+        if ((fFl & 8) != 0) {
+            u32 vi = 0;
+            while (vi < vm.LiveCount) {
+                if (vm.TryGetAt(vi, out var vr)) {
+                    if (vr.Kind == 0 && vr.RegSym != 0) {
+                        DocAddEffect(effs, fi, vr.RegSym, starSym, 0);
+                        if (DocVarGet(vm, 2, vr.VarSym) == 0) {
+                            DocAddEffect(effs, fi, vr.RegSym, starSym, 1);
+                        }
+                    }
+                }
+                vi = AddU32(vi, 1);
+            }
+        } else {
+            DocCollectStmtListEffects(
+                decls,
+                attrs,
+                types,
+                meta,
+                stmts,
+                exprs,
+                eaux,
+                consts,
+                regs,
+                cols,
+                colAux,
+                colDeps,
+                fns,
+                text,
+                vm,
+                effs,
+                callEdges,
+                callRemaps,
+                fi,
+                fi,
+                bodyFirst,
+                0,
+            );
+        }
+
+        fi = AddU32(fi, 1);
+    }
+
+    // 4. Fixed-point interprocedural column-effect propagation
+    u32 iter = 0;
+    while (iter < 64) {
+        bool changed = false;
+        u32 ei = 0;
+        while (ei < callEdges.LiveCount) {
+            u32 callerIdx = 0;
+            u32 calleeIdx = 0;
+            u32 rStart = 0;
+            u32 rCount = 0;
+            if (callEdges.TryGetAt(ei, out var edge)) {
+                callerIdx = edge.CallerFnIdx;
+                calleeIdx = edge.CalleeFnIdx;
+                rStart = edge.RemapStart;
+                rCount = edge.RemapCount;
+            }
+            u32 snapLen = effs.LiveCount;
+            u32 efIdx = 0;
+            while (efIdx < snapLen) {
+                u32 eOwner = 0;
+                TextId eReg = 0;
+                TextId eCol = 0;
+                u32 eAcc = 0;
+                if (effs.TryGetAt(efIdx, out var ef)) {
+                    eOwner = ef.OwnerIdx;
+                    eReg = ef.RegSym;
+                    eCol = ef.ColSym;
+                    eAcc = ef.Access;
+                }
+                if (eOwner == calleeIdx) {
+                    TextId mappedReg = eReg;
+                    u32 ri = 0;
+                    while (ri < rCount) {
+                        if (callRemaps.TryGetAt(AddU32(rStart, ri), out var rm)) {
+                            if (rm.FromReg == eReg) {
+                                mappedReg = rm.ToReg;
+                                break;
+                            }
+                        }
+                        ri = AddU32(ri, 1);
+                    }
+                    u32 before = effs.LiveCount;
+                    DocExpandMappedEffect(regs, cols, text, effs, callerIdx, mappedReg, eCol, eAcc);
+                    if (effs.LiveCount > before) {
+                        changed = true;
+                    }
+                }
+                efIdx = AddU32(efIdx, 1);
+            }
+            ei = AddU32(ei, 1);
+        }
+        if (!changed) {
+            break;
+        }
+        iter = AddU32(iter, 1);
+    }
+
+    DocSortEffects(effs, text);
+}
+
+bool DocEffectsConflict(
+    TextId regA,
+    TextId colA,
+    u32 accA,
+    TextId regB,
+    TextId colB,
+    u32 accB,
+    TextId starSym,
+) {
+    if (regA != regB) {
+        return false;
+    }
+    if (accA >= 2 || accB >= 2) {
+        return true;
+    }
+    if (colA != colB && colA != starSym && colB != starSym) {
+        return false;
+    }
+    return accA == 1 || accB == 1;
+}
+
+bool DocStepPairConflicts(
+    in DocEffects stepEffs,
+    u32 effStartA,
+    u32 effCountA,
+    u32 effStartB,
+    u32 effCountB,
+    TextId starSym,
+) {
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
