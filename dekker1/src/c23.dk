@@ -6837,3 +6837,383 @@ void C23fEmitCTypeSpec(
             if (tn.Kind == 11 || tn.Kind == 12) {
                 if (tn.Kind == 12) {
                     C23hPushStr(outBuf, "DkRoSpan_");
+                } else {
+                    C23hPushStr(outBuf, "DkSpan_");
+                }
+                if (tn.ArgFirst != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(tn.ArgFirst, out var argTn)) {
+                        TextId elemSym = C23fSubstSym(tenv, argTn.Name);
+                        C23hMangleTypeAtom(aliases, text, text.Get(elemSym), outBuf);
+                        return;
+                    }
+                }
+                C23hPushStr(outBuf, "u8");
+                return;
+            }
+            if (tn.Kind == 13) {
+                C23hPushStr(outBuf, "DkRegion");
+                return;
+            }
+            if (tn.Kind == 14) {
+                C23hPushStr(outBuf, "DkIdChannel");
+                return;
+            }
+            if (tn.Kind == 4) {
+                str baseStr = text.Get(C23fStripName(text, 0, text.Get(tn.Name)));
+                if (C23fIsIdLikeName(baseStr)) {
+                    C23hPushStr(outBuf, "DkId");
+                    return;
+                }
+                if (StrEq(baseStr, "OwnedRegion")) {
+                    C23hPushStr(outBuf, "DkRegion");
+                    return;
+                }
+                if (StrEq(baseStr, "Channel")) {
+                    C23hPushStr(outBuf, "DkIdChannel");
+                    return;
+                }
+                if (StrEq(baseStr, "ChunkPool")) {
+                    C23hPushStr(outBuf, "DkChunkPool");
+                    return;
+                }
+                if (StrEq(baseStr, "ChunkRange")) {
+                    C23hPushStr(outBuf, "DkChunkRange");
+                    return;
+                }
+                if (StrEq(baseStr, "SliceBuilder")) {
+                    C23hPushStr(outBuf, "DkSliceBuilder");
+                    return;
+                }
+                if (StrEq(baseStr, "SliceRange")) {
+                    C23hPushStr(outBuf, "DkSliceRange");
+                    return;
+                }
+                u32 sSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, baseStr);
+                if (sSlot != u32.MaxValue) {
+                    var ta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uSlot, text);
+                    u32 mIdx = C23fFindMonoSpec(monoSpecs, text, sSlot, 1, ta);
+                    if (mIdx != u32.MaxValue) {
+                        if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+                            C23hPushStr(outBuf, text.Get(ms.SpecName));
+                            return;
+                        }
+                    }
+                    TextId fbSpec = C23fBuildMangledSpecName(aliases, text, baseStr, ta);
+                    C23hPushStr(outBuf, text.Get(fbSpec));
+                    return;
+                }
+                u32 rSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, baseStr);
+                if (rSlot != u32.MaxValue) {
+                    C23hPushStr(outBuf, "DkRegion");
+                    return;
+                }
+            }
+            if (tn.Kind == 2 && tn.InnerSlot != u32.MaxValue && tn.ErrSlot != u32.MaxValue) {
+                u32 okSlot = C23fUnwrapRefinedNode(typeNodes, tn.InnerSlot);
+                u32 errSlot = C23fUnwrapRefinedNode(typeNodes, tn.ErrSlot);
+                str okStr = text.Get(C23fSubstSym(tenv, tn.Name));
+                str errStr = "u32";
+                if (okSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(okSlot, out var okTn)) {
+                        okStr = text.Get(C23fSubstSym(tenv, okTn.Name));
+                    }
+                }
+                if (errSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(errSlot, out var errTn)) {
+                        errStr = text.Get(C23fSubstSym(tenv, errTn.Name));
+                    }
+                }
+                C23hPushStr(outBuf, "DkRes_");
+                C23hMangleTypeAtom(aliases, text, okStr, outBuf);
+                C23hPushByte(outBuf, 95);
+                C23hMangleTypeAtom(aliases, text, errStr, outBuf);
+                return;
+            }
+            if (tn.Kind == 1 && tn.InnerSlot != u32.MaxValue) {
+                u32 inSlot = C23fUnwrapRefinedNode(typeNodes, tn.InnerSlot);
+                if (typeNodes.TryGetAt(inSlot, out var inTn)) {
+                    TextId inSub = C23fSubstSym(tenv, inTn.Name);
+                    str inStr = text.Get(inSub);
+                    using var resIn = Arena.Scratch(256);
+                    C23hResolveAliasToArena(aliases, text, inStr, resIn);
+                    if (C23fIsIdLikeName(resIn.AsStr())) {
+                        C23hPushStr(outBuf, "DkId");
+                        return;
+                    }
+                    C23hPushStr(outBuf, "DkOpt_");
+                    C23hMangleTypeAtom(aliases, text, resIn.AsStr(), outBuf);
+                    return;
+                }
+            }
+            if (tn.Kind == 0 || tn.Kind == 5) {
+                TextId subSym = C23fSubstSym(tenv, tn.Name);
+                str subStr = text.Get(subSym);
+                if (C23fFindMonoBySpecName(monoSpecs, text, 1, subStr) != u32.MaxValue) {
+                    C23hPushStr(outBuf, subStr);
+                    return;
+                }
+                C23hEmitCType(decls, aliases, text, subStr, outBuf);
+                return;
+            }
+        }
+    }
+    TextId fbSub = C23fSubstSym(tenv, fallbackSym);
+    str fbStr = text.Get(fbSub);
+    if (C23fFindMonoBySpecName(monoSpecs, text, 1, fbStr) != u32.MaxValue) {
+        C23hPushStr(outBuf, fbStr);
+        return;
+    }
+    C23hEmitCType(decls, aliases, text, fbStr, outBuf);
+}
+
+void C23fEmitReturnCTypeSpec(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    u32 retTypeSlot,
+    TextId retTy,
+    TextId retErrTy,
+    Text text,
+    Arena outBuf,
+) {
+    if (retErrTy != 0) {
+        C23hPushStr(outBuf, "DkRes_");
+        C23hMangleTypeAtom(aliases, text, text.Get(C23fSubstSym(tenv, retTy)), outBuf);
+        C23hPushByte(outBuf, 95);
+        C23hMangleTypeAtom(aliases, text, text.Get(C23fSubstSym(tenv, retErrTy)), outBuf);
+        return;
+    }
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        retTypeSlot,
+        retTy,
+        text,
+        outBuf,
+    );
+}
+
+C23fIntWidth C23fScalarWidthOf(in C23hAliases aliases, in Text text, str rawTy) {
+    using var resBuf = Arena.Scratch(256);
+    C23hResolveAliasToArena(aliases, text, rawTy, resBuf);
+    str s = resBuf.AsStr();
+    if (StrEq(s, "f32")) {
+        return C23fIntWidth { Bits = 32, IsSigned = 1, IsFloat = 1 };
+    }
+    if (StrEq(s, "f64")) {
+        return C23fIntWidth { Bits = 64, IsSigned = 1, IsFloat = 1 };
+    }
+    if (StrEq(s, "u8") || StrEq(s, "byte")) {
+        return C23fIntWidth { Bits = 8, IsSigned = 0, IsFloat = 0 };
+    }
+    if (StrEq(s, "u16")) {
+        return C23fIntWidth { Bits = 16, IsSigned = 0, IsFloat = 0 };
+    }
+    if (StrEq(s, "u32")) {
+        return C23fIntWidth { Bits = 32, IsSigned = 0, IsFloat = 0 };
+    }
+    if (StrEq(s, "u64") || StrEq(s, "usize")) {
+        return C23fIntWidth { Bits = 64, IsSigned = 0, IsFloat = 0 };
+    }
+    if (StrEq(s, "i8")) {
+        return C23fIntWidth { Bits = 8, IsSigned = 1, IsFloat = 0 };
+    }
+    if (StrEq(s, "i16")) {
+        return C23fIntWidth { Bits = 16, IsSigned = 1, IsFloat = 0 };
+    }
+    if (StrEq(s, "i32")) {
+        return C23fIntWidth { Bits = 32, IsSigned = 1, IsFloat = 0 };
+    }
+    if (StrEq(s, "i64") || StrEq(s, "isize")) {
+        return C23fIntWidth { Bits = 64, IsSigned = 1, IsFloat = 0 };
+    }
+    return C23fIntWidth { Bits = 0, IsSigned = 0, IsFloat = 0 };
+}
+
+C23fExprInfo C23fEmptyInfo() {
+    return C23fExprInfo {
+        DkType = 0,
+        ErrType = 0,
+        TypeSlot = u32.MaxValue,
+        RegionName = 0,
+        RegionVar = 0,
+        OrigDeclSlot = u32.MaxValue,
+        MonoIdx = u32.MaxValue,
+        Kind = 0,
+    };
+}
+
+C23fExprInfo C23fLookupColInfo(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hMonoSpecs monoSpecs,
+    Text text,
+    str regName,
+    str colName,
+) {
+    if (StrEq(colName, "Tag")) {
+        using var tagBuf = Arena.Scratch(256);
+        C23hPushStr(tagBuf, regName);
+        C23hPushStr(tagBuf, "Tag");
+        var inf = C23fEmptyInfo();
+        inf.DkType = text.Intern(tagBuf.AsStr());
+        inf.Kind = 1;
+        return inf;
+    }
+
+    // Check if regName is Owned_<Columns>_<Cap>
+    if (
+        StrLen(regName) > 6
+        && StrByteAt(regName, 0) == 79
+        && StrByteAt(regName, 1) == 119
+        && StrByteAt(regName, 2) == 110
+        && StrByteAt(regName, 3) == 101
+        && StrByteAt(regName, 4) == 100
+        && StrByteAt(regName, 5) == 95
+    ) {
+        u32 rLen = StrLen(regName);
+        u32 lastUs = rLen;
+        u32 pos = 6;
+        while (pos < rLen) {
+            if (StrByteAt(regName, pos) == 95) {
+                lastUs = pos;
+            }
+            pos = AddU32(pos, 1);
+        }
+        using var schBuf = Arena.Scratch(256);
+        C23hPushSlice(schBuf, regName, 6, lastUs);
+        u32 cDecl = C23fFindDeclByKindAndName(decls, text, DeclsTag.ColumnsDecl, schBuf.AsStr());
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                u32 curC = cd.MemberFirst;
+                while (curC != u32.MaxValue) {
+                    if (members.TryGetAt(curC, out var cm)) {
+                        if (StrEq(text.Get(cm.Name), colName)) {
+                            var inf = C23fEmptyInfo();
+                            inf.DkType = cm.TypeName;
+                            inf.TypeSlot = cm.TypeSlot;
+                            inf.Kind = 1;
+                            return inf;
+                        }
+                        curC = cm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Check monomorphized generic region
+    u32 monoIdx = C23fFindMonoBySpecName(monoSpecs, text, 2, regName);
+    u32 regDeclSlot = u32.MaxValue;
+    if (monoIdx != u32.MaxValue) {
+        if (monoSpecs.TryGetAt(monoIdx, out var ms)) {
+            regDeclSlot = ms.DeclSlot;
+        }
+    } else {
+        regDeclSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, regName);
+    }
+    if (regDeclSlot == u32.MaxValue) {
+        return C23fEmptyInfo();
+    }
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return C23fEmptyInfo();
+    }
+    u32 curM = rd.MemberFirst;
+    while (curM != u32.MaxValue) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 schSlot = C23fFindDeclByKindAndName(
+                decls,
+                text,
+                DeclsTag.ColumnsDecl,
+                text.Get(m.Name),
+            );
+
+            if (schSlot != u32.MaxValue) {
+                if (decls.TryGetAt(schSlot, out var sd)) {
+                    u32 curS = sd.MemberFirst;
+                    while (curS != u32.MaxValue) {
+                        if (members.TryGetAt(curS, out var sm)) {
+                            if (StrEq(text.Get(sm.Name), colName)) {
+                                var inf = C23fEmptyInfo();
+                                inf.DkType = sm.TypeName;
+                                inf.TypeSlot = sm.TypeSlot;
+                                inf.Kind = 1;
+                                return inf;
+                            }
+                            curS = sm.NextMember;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (m.IsCase == 0 && StrEq(text.Get(m.Name), colName)) {
+            TextId colTy = m.TypeName;
+            u32 colTySlot = m.TypeSlot;
+            if (monoIdx != u32.MaxValue) {
+                using var localEnv = C23fTypeEnv.Init();
+                C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, monoIdx, localEnv);
+                colTy = C23fSubstSym(localEnv, colTy);
+            }
+            var inf = C23fEmptyInfo();
+            inf.DkType = colTy;
+            inf.TypeSlot = colTySlot;
+            inf.Kind = 1;
+            return inf;
+        }
+        curM = m.NextMember;
+    }
+    return C23fEmptyInfo();
+}
+
+C23fExprInfo C23fLookupStructFieldInfo(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    Text text,
+    str structName,
+    str fieldName,
+) {
+    u32 monoIdx = C23fFindMonoBySpecName(monoSpecs, text, 1, structName);
+    u32 sSlot = u32.MaxValue;
+    if (monoIdx != u32.MaxValue) {
+        if (monoSpecs.TryGetAt(monoIdx, out var ms)) {
+            sSlot = ms.DeclSlot;
+        }
+    } else {
+        sSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, structName);
+    }
+    if (sSlot == u32.MaxValue) {
+        return C23fEmptyInfo();
+    }
+    if (!decls.TryGetAt(sSlot, out var sd)) {
+        return C23fEmptyInfo();
+    }
+    u32 curF = sd.MemberFirst;
+    while (curF != u32.MaxValue) {
+        if (!members.TryGetAt(curF, out var f)) {
+            break;
+        }
+        if (StrEq(text.Get(f.Name), fieldName)) {
+            var inf = C23fEmptyInfo();
+            inf.Kind = 1;
+            if (monoIdx != u32.MaxValue) {
+                using var localEnv = C23fTypeEnv.Init();
+                C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, monoIdx, localEnv);
