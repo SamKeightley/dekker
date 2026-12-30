@@ -3045,6 +3045,386 @@ void C23lPushTypeEnv(
     if (len >= 256 || paramName == 0) {
         return;
     }
+    if (len < env.LiveCount) {
+        if (env.TryGetAt(len, out var e)) {
+            e.ParamName = paramName;
+            e.ValueSym = valueSym;
+            e.IsConst = isConst;
+        }
+    } else {
+        var eid = env.Spawn();
+        if (env.TryGet(eid, out var e2)) {
+            e2.ParamName = paramName;
+            e2.ValueSym = valueSym;
+            e2.IsConst = isConst;
+        }
+    }
+    C23lCurSet(cur, AddU32(len, 1));
+}
+
+TextId C23lLookupTypeEnv(in C23lTypeEnv env, in C23lCursor cur, in Text text, str paramName) {
+    u32 len = C23lCurGet(cur);
+    u32 idx = len;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (env.TryGetAt(idx, out var e)) {
+            if (StrEq(text.Get(e.ParamName), paramName)) {
+                return e.ValueSym;
+            }
+        }
+    }
+    return 0;
+}
+
+void C23lPushLocalTy(
+    C23lLocalTy locals,
+    C23lCursor cur,
+    TextId varName,
+    TextId typeStr,
+    u32 typeSlot,
+) {
+    if (varName == 0) {
+        return;
+    }
+    u32 len = C23lCurGet(cur);
+    if (len >= 1_024) {
+        return;
+    }
+    if (len < locals.LiveCount) {
+        if (locals.TryGetAt(len, out var l)) {
+            l.VarName = varName;
+            l.TypeStr = typeStr;
+            l.TypeSlot = typeSlot;
+        }
+    } else {
+        var lid = locals.Spawn();
+        if (locals.TryGet(lid, out var l2)) {
+            l2.VarName = varName;
+            l2.TypeStr = typeStr;
+            l2.TypeSlot = typeSlot;
+        }
+    }
+    C23lCurSet(cur, AddU32(len, 1));
+}
+
+u32 C23lLookupLocalTy(in C23lLocalTy locals, in C23lCursor cur, TextId varName) {
+    if (varName == 0) {
+        return u32.MaxValue;
+    }
+    u32 len = C23lCurGet(cur);
+    u32 idx = len;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (locals.TryGetAt(idx, out var l)) {
+            if (l.VarName == varName) {
+                return idx;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+void C23lPushStrucLocal(C23lStrucLocal locals, C23lCursor cur, TextId varName, u32 dependsOnT) {
+    if (varName == 0) {
+        return;
+    }
+    u32 len = C23lCurGet(cur);
+    if (len >= 512) {
+        return;
+    }
+    if (len < locals.LiveCount) {
+        if (locals.TryGetAt(len, out var l)) {
+            l.VarName = varName;
+            l.DependsOnT = dependsOnT;
+        }
+    } else {
+        var lid = locals.Spawn();
+        if (locals.TryGet(lid, out var l2)) {
+            l2.VarName = varName;
+            l2.DependsOnT = dependsOnT;
+        }
+    }
+    C23lCurSet(cur, AddU32(len, 1));
+}
+
+u32 C23lLookupStrucLocal(in C23lStrucLocal locals, in C23lCursor cur, TextId varName) {
+    if (varName == 0) {
+        return 0;
+    }
+    u32 len = C23lCurGet(cur);
+    u32 idx = len;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (locals.TryGetAt(idx, out var l)) {
+            if (l.VarName == varName) {
+                return l.DependsOnT;
+            }
+        }
+    }
+    return 0;
+}
+
+bool C23lIsGenericParamOfDecl(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 declSlot,
+    str name,
+) {
+    if (!C23lIsGenericDecl(decls, typeNodes, declSlot)) {
+        return false;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return false;
+    }
+    u32 cur = d.GenericFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 32) {
+        if (!typeNodes.TryGetAt(cur, out var gp)) {
+            break;
+        }
+        if (StrEq(text.Get(gp.Name), name)) {
+            return true;
+        }
+        cur = gp.NextType;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+u32 C23lGenericParamCount(in Decls decls, in TypeNodes typeNodes, u32 declSlot) {
+    if (!C23lIsGenericDecl(decls, typeNodes, declSlot)) {
+        return 0;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return 0;
+    }
+    u32 count = 0;
+    u32 cur = d.GenericFirst;
+    while (cur != u32.MaxValue && count < 16) {
+        if (!typeNodes.TryGetAt(cur, out var gp)) {
+            break;
+        }
+        count = AddU32(count, 1);
+        cur = gp.NextType;
+    }
+    return count;
+}
+
+u32 C23lGenericParamAt(in Decls decls, in TypeNodes typeNodes, u32 declSlot, u32 idx) {
+    if (!C23lIsGenericDecl(decls, typeNodes, declSlot)) {
+        return u32.MaxValue;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return u32.MaxValue;
+    }
+    u32 cur = d.GenericFirst;
+    u32 k = 0;
+    while (cur != u32.MaxValue && k < 16) {
+        if (k == idx) {
+            return cur;
+        }
+        if (!typeNodes.TryGetAt(cur, out var gp)) {
+            break;
+        }
+        cur = gp.NextType;
+        k = AddU32(k, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId C23lArgQuadGet(C23lArgQuad q, u32 idx) {
+    if (idx == 0) {
+        return q.A0;
+    }
+    if (idx == 1) {
+        return q.A1;
+    }
+    if (idx == 2) {
+        return q.A2;
+    }
+    if (idx == 3) {
+        return q.A3;
+    }
+    return 0;
+}
+
+C23lArgQuad C23lArgQuadSet(C23lArgQuad q, u32 idx, TextId val) {
+    var outQ = q;
+    if (idx == 0) {
+        outQ.A0 = val;
+    } else if (idx == 1) {
+        outQ.A1 = val;
+    } else if (idx == 2) {
+        outQ.A2 = val;
+    } else if (idx == 3) {
+        outQ.A3 = val;
+    }
+    return outQ;
+}
+
+// Compute deterministic (Size, Align) in bytes for C11 ABI size-class grouping
+C23lLayout C23lComputeTypeLayout(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in Text text,
+    str rawTy,
+    u32 depth,
+) {
+    if (depth >= 16 || StrLen(rawTy) == 0) {
+        return C23lLayout { Size = 0, Align = 1, Valid = 0 };
+    }
+    using var cleanBuf = Arena.Scratch(1.KB);
+    C23lPushTrimmed(cleanBuf, rawTy);
+    str trimmed = cleanBuf.AsStr();
+
+    // Result `T ! E`
+    u32 bangPos = C23lFindTopLevelBang(trimmed);
+    if (bangPos != u32.MaxValue) {
+        using var okBuf = Arena.Scratch(512);
+        using var errBuf = Arena.Scratch(512);
+        C23hPushSlice(okBuf, trimmed, 0, bangPos);
+        C23hPushSlice(errBuf, trimmed, AddU32(bangPos, 1), StrLen(trimmed));
+        var errL = C23lComputeTypeLayout(
+            decls,
+            members,
+            attrs,
+            typeNodes,
+            aliases,
+            monoSpecs,
+            text,
+            errBuf.AsStr(),
+            AddU32(depth, 1),
+        );
+
+        if (errL.Valid == 0) {
+            return C23lLayout { Size = 0, Align = 1, Valid = 0 };
+        }
+        u32 off = 1;
+        u32 maxA = 1;
+        using var okTrim = Arena.Scratch(512);
+        C23lPushTrimmed(okTrim, okBuf.AsStr());
+        if (!StrEq(okTrim.AsStr(), "void")) {
+            var okL = C23lComputeTypeLayout(
+                decls,
+                members,
+                attrs,
+                typeNodes,
+                aliases,
+                monoSpecs,
+                text,
+                okTrim.AsStr(),
+                AddU32(depth, 1),
+            );
+
+            if (okL.Valid == 0) {
+                return C23lLayout { Size = 0, Align = 1, Valid = 0 };
+            }
+            off = C23lAlignUp(off, okL.Align);
+            off = AddU32(off, okL.Size);
+            maxA = C23lMaxU32(maxA, okL.Align);
+        }
+        off = C23lAlignUp(off, errL.Align);
+        off = AddU32(off, errL.Size);
+        maxA = C23lMaxU32(maxA, errL.Align);
+        return C23lLayout { Size = C23lAlignUp(off, maxA), Align = maxA, Valid = 1 };
+    }
+
+    using var resBuf = Arena.Scratch(1.KB);
+    C23hResolveAliasToArena(aliases, text, trimmed, resBuf);
+    str s = resBuf.AsStr();
+
+    // Optional `T?`
+    if (C23lStrEndsWithByte(s, 63)) {
+        using var inBuf = Arena.Scratch(512);
+        C23hPushSlice(inBuf, s, 0, SubU32(StrLen(s), 1));
+        str inner = inBuf.AsStr();
+        if (C23lIsIdTypeName(inner)) {
+            return C23lLayout { Size = 4, Align = 4, Valid = 1 };
+        }
+        var inL = C23lComputeTypeLayout(
+            decls,
+            members,
+            attrs,
+            typeNodes,
+            aliases,
+            monoSpecs,
+            text,
+            inner,
+            AddU32(depth, 1),
+        );
+
+        if (inL.Valid == 0) {
+            return C23lLayout { Size = 0, Align = 1, Valid = 0 };
+        }
+        u32 off = C23lAlignUp(1, inL.Align);
+        u32 maxA = C23lMaxU32(1, inL.Align);
+        return C23lLayout {
+            Size = C23lAlignUp(AddU32(off, inL.Size), maxA),
+            Align = maxA,
+            Valid = 1,
+        };
+    }
+
+    // Primitive & builtin runtime scalars
+    if (StrEq(s, "void")) {
+        return C23lLayout { Size = 0, Align = 1, Valid = 1 };
+    }
+    if (StrEq(s, "bool") || StrEq(s, "byte") || StrEq(s, "u8") || StrEq(s, "i8")) {
+        return C23lLayout { Size = 1, Align = 1, Valid = 1 };
+    }
+    if (StrEq(s, "u16") || StrEq(s, "i16")) {
+        return C23lLayout { Size = 2, Align = 2, Valid = 1 };
+    }
+    if (
+        StrEq(s, "u32")
+        || StrEq(s, "i32")
+        || StrEq(s, "f32")
+        || StrEq(s, "TextId")
+        || C23lIsIdTypeName(s)
+    ) {
+        return C23lLayout { Size = 4, Align = 4, Valid = 1 };
+    }
+    if (
+        StrEq(s, "u64")
+        || StrEq(s, "i64")
+        || StrEq(s, "f64")
+        || StrEq(s, "usize")
+        || StrEq(s, "isize")
+        || StrEq(s, "str")
+    ) {
+        return C23lLayout { Size = 8, Align = 8, Valid = 1 };
+    }
+    if (C23lStartsWithPrefix(s, "SliceRange")) {
+        return C23lLayout { Size = 8, Align = 4, Valid = 1 };
+    }
+    if (C23lStartsWithPrefix(s, "Span") || C23lStartsWithPrefix(s, "ReadOnlySpan")) {
+        return C23lLayout { Size = 16, Align = 8, Valid = 1 };
+    }
+    if (
+        StrEq(s, "Arena")
+        || StrEq(s, "Text")
+        || C23lStartsWithPrefix(s, "OwnedRegion")
+        || C23lStartsWithPrefix(s, "Channel")
+        || C23lStartsWithPrefix(s, "ChunkPool")
+        || C23lStartsWithPrefix(s, "SliceBuilder")
+    ) {
+        return C23lLayout { Size = 8, Align = 8, Valid = 1 };
+    }
+
+    // Strip module namespace qualifier for declared type lookup
+    using var tailBuf = Arena.Scratch(512);
+    C23hStripLastDotSegment(s, tailBuf);
+    str tail = tailBuf.AsStr();
+
+    // Monomorphized struct in monoSpecs (Kind == 1)
+    u32 msIdx = C23lFindMonoSpecBySpecName(monoSpecs, text, tail, 1);
+    if (msIdx != u32.MaxValue) {
+    }
 }
 
 pub void C23lPlanMonoAndSizeClass(
