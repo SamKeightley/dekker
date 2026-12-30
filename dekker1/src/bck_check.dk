@@ -7240,6 +7240,386 @@ BchkVal BchkCheckExpr(
                         stmts,
                         exprs,
                         typeNodes,
+                        ctx,
+                        uCur,
+                        units,
+                        tyPool,
+                        states,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        consts,
+                        aliases,
+                        fns,
+                        fnParams,
+                        callEdges,
+                        fnCaps,
+                        effects,
+                        locals,
+                        moveSnap,
+                        borrowBuf,
+                        armCov,
+                        bindBuf,
+                        holes,
+                        text,
+                        diags,
+                        al.ExprSlot,
+                        0,
+                        AddU32(depth, 1),
+                    );
+
+                    curF = al.NextArg;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+            return BchkMakeRval(expTy, 0);
+        }
+        default: {
+            return BchkMakeUnknownVal();
+        }
+    }
+}
+
+// =========================================================================
+// Statement & Control-Flow Checker
+// =========================================================================
+u32 BchkSnapMoves(in BchkCtx ctx, in BchkLocals locals, BchkMoveSnap moveSnap) {
+    u32 snapStart = moveSnap.LiveCount;
+    u32 locStart = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        locStart = c.LocalStart;
+    }
+    u32 idx = locStart;
+    while (idx < locals.LiveCount && moveSnap.LiveCount < 8192) {
+        if (locals.TryGetAt(idx, out var loc)) {
+            if (loc.Active == 1) {
+                var sid = moveSnap.Spawn();
+                if (moveSnap.TryGet(sid, out var ms)) {
+                    ms.LocalIdx = idx;
+                    ms.PreMoved = loc.IsMoved;
+                    ms.MergedMoved = loc.IsMoved;
+                }
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return snapStart;
+}
+
+void BchkRestorePreMoves(in BchkMoveSnap moveSnap, u32 snapStart, u32 snapEnd, BchkLocals locals) {
+    u32 idx = snapStart;
+    while (idx < snapEnd) {
+        if (moveSnap.TryGetAt(idx, out var ms)) {
+            if (locals.TryGetAt(ms.LocalIdx, out var loc)) {
+                loc.IsMoved = ms.PreMoved;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+}
+
+void BchkMergeBranchMoves(BchkMoveSnap moveSnap, u32 snapStart, u32 snapEnd, in BchkLocals locals) {
+    u32 idx = snapStart;
+    while (idx < snapEnd) {
+        if (moveSnap.TryGetAt(idx, out var ms)) {
+            if (locals.TryGetAt(ms.LocalIdx, out var loc)) {
+                if (loc.IsMoved == 1) {
+                    ms.MergedMoved = 1;
+                }
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+}
+
+void BchkApplyMergedMoves(in BchkMoveSnap moveSnap, u32 snapStart, u32 snapEnd, BchkLocals locals) {
+    u32 idx = snapStart;
+    while (idx < snapEnd) {
+        if (moveSnap.TryGetAt(idx, out var ms)) {
+            if (locals.TryGetAt(ms.LocalIdx, out var loc)) {
+                loc.IsMoved = ms.MergedMoved;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+}
+
+bool BchkCheckSwitchStmt(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    u32 scrutSlot,
+    u32 armFirst,
+    u32 armCount,
+    u32 line,
+    u32 depth,
+) {
+    BchkVal scrutV = BchkCheckExpr(
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        ctx,
+        uCur,
+        units,
+        tyPool,
+        states,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        consts,
+        aliases,
+        fns,
+        fnParams,
+        callEdges,
+        fnCaps,
+        effects,
+        locals,
+        moveSnap,
+        borrowBuf,
+        armCov,
+        bindBuf,
+        holes,
+        text,
+        diags,
+        scrutSlot,
+        0,
+        AddU32(depth, 1),
+    );
+
+    if (scrutV.IsSecret == 1) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E920",
+            "E_SECRET_BRANCH",
+            line,
+            "`match` scrutinee cannot depend on `secret` data",
+            "never branch on `secret` data; use constant-time selection or `secret_eq`",
+            "eliminate branch on `secret` scrutinee",
+        );
+    }
+
+    BchkConsumeExprIfAffine(exprs, ctx, locals, text, scrutSlot, false);
+
+    bool hasWildcard = false;
+    bool covSome = false;
+    bool covNone = false;
+    bool covTrue = false;
+    bool covFalse = false;
+    u32 covStart = armCov.LiveCount;
+
+    u32 snapStart = BchkSnapMoves(ctx, locals, moveSnap);
+    u32 snapEnd = moveSnap.LiveCount;
+    bool allDiv = armCount > 0;
+
+    u32 curArm = armFirst;
+    u32 guard = 0;
+    while (curArm != u32.MaxValue && guard < 256) {
+        u32 patE = u32.MaxValue;
+        u32 bodyF = u32.MaxValue;
+        u32 patK = 1;
+        TextId bindV = 0;
+        u32 nextA = u32.MaxValue;
+        if (arms.TryGetAt(curArm, out var ar)) {
+            patE = ar.PatExpr;
+            bodyF = ar.BodyFirst;
+            patK = ar.PatKind;
+            bindV = ar.BindVar;
+            nextA = ar.NextArm;
+        }
+
+        if (patK == 0) {
+            hasWildcard = true;
+        } else if (patK == 4) {
+            covSome = true;
+        } else if (patK == 5) {
+            covNone = true;
+        } else if (patE != u32.MaxValue) {
+            if (exprs.TryGetAt(patE, out var pe)) {
+                if (pe.Tag == ExprsTag.BoolLit) {
+                    if (pe.BoolVal == 1) {
+                        covTrue = true;
+                    } else {
+                        covFalse = true;
+                    }
+                } else if (pe.Tag == ExprsTag.Ident) {
+                    if (armCov.LiveCount < 2048) {
+                        var acid = armCov.Spawn();
+                        if (armCov.TryGet(acid, out var ac)) {
+                            ac.ArmName = pe.Sym;
+                        }
+                    }
+                } else if (pe.Tag == ExprsTag.Field) {
+                    if (armCov.LiveCount < 2048) {
+                        var acid2 = armCov.Spawn();
+                        if (armCov.TryGet(acid2, out var ac2)) {
+                            ac2.ArmName = pe.FieldName;
+                        }
+                    }
+                }
+            }
+        }
+
+        BchkRestorePreMoves(moveSnap, snapStart, snapEnd, locals);
+        u32 newDepth = 1;
+        if (ctx.TryGetAt(0, out var cd)) {
+            cd.ScopeDepth = AddU32(cd.ScopeDepth, 1);
+            newDepth = cd.ScopeDepth;
+        }
+        if (bindV != 0 && StrLen(text.Get(bindV)) > 0) {
+            u32 bindTy = 0;
+            if (patK == 4 && BchkTyKind(tyPool, scrutV.TyIdx) == 19) {
+                bindTy = BchkTyInner(tyPool, scrutV.TyIdx);
+            }
+            BchkAddLocal(
+                locals,
+                bindV,
+                bindTy,
+                BchkTyCap(tyPool, bindTy),
+                scrutV.IsSecret | BchkTySecret(tyPool, bindTy),
+                scrutV.OriginKind,
+                scrutV.OriginDepth,
+                0,
+                0,
+                0,
+                0,
+                0,
+                newDepth,
+                0,
+            );
+        }
+
+        bool armDiv = BchkCheckStmtList(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            bodyF,
+            AddU32(depth, 1),
+        );
+
+        BchkPopLocalsAtDepth(ctx, locals, newDepth);
+        if (ctx.TryGetAt(0, out var cd2)) {
+            cd2.ScopeDepth = SubU32(cd2.ScopeDepth, 1);
+        }
+        if (!armDiv) {
+            allDiv = false;
+            BchkMergeBranchMoves(moveSnap, snapStart, snapEnd, locals);
+        }
+        curArm = nextA;
+        guard = AddU32(guard, 1);
+    }
+
+    BchkApplyMergedMoves(moveSnap, snapStart, snapEnd, locals);
+
+    // Exhaustiveness check (`DK-E320` / `E_NONEXHAUSTIVE`)
+    if (!hasWildcard) {
+        u32 sk = BchkTyKind(tyPool, scrutV.TyIdx);
+        u32 covEnd = armCov.LiveCount;
+        if (sk == 18) {
+            TextId vName = 0;
+            if (tyPool.TryGetAt(scrutV.TyIdx, out var vt)) {
+                vName = vt.Name;
+            }
+            u32 vIdx = BchkFindVariant(variants, text, text.Get(vName));
+            if (vIdx != u32.MaxValue) {
+                u32 vaCur = u32.MaxValue;
+                if (variants.TryGetAt(vIdx, out var vi)) {
+                    vaCur = vi.ArmFirst;
+                }
+                bool anyMissing = false;
+                u32 vGuard = 0;
+                while (vaCur != u32.MaxValue && vGuard < 256) {
+                    if (varms.TryGetAt(vaCur, out var va)) {
+                        str reqArm = text.Get(va.ArmName);
+                        bool covered = false;
+                        u32 ci = covStart;
+                        while (ci < covEnd) {
+                            if (armCov.TryGetAt(ci, out var ac)) {
+                                if (StrEq(text.Get(ac.ArmName), reqArm)) {
+                                    covered = true;
+                                    break;
+                                }
+                            }
+                            ci = AddU32(ci, 1);
+                        }
+                        if (!covered) {
+                            anyMissing = true;
+                            break;
+                        }
+                        vaCur = va.NextArm;
+                    } else {
+                        break;
+                    }
+                    vGuard = AddU32(vGuard, 1);
+                }
+                if (anyMissing) {
+                    BchkEmitDiagSym(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E320",
+                        "E_NONEXHAUSTIVE",
+                        line,
+                        "non-exhaustive `match` on variant `",
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
