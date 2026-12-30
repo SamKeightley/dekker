@@ -6126,6 +6126,386 @@ void DeffAddAllowedTarget(
             decls,
             buckets,
             nextLinks,
+            regs,
+            scope,
+            st,
+            selfRegion,
+            pfxBuf.AsStr(),
+            text,
+        );
+
+        if (regName == 0) {
+            return;
+        }
+        if (kind == 6) {
+            DeffAccAddLayout(st, DeffRegAllMask(regs, regName));
+            DeffAccAddRead(st, DeffRegBaseBit(regs, regName));
+            return;
+        }
+        str colStr = colBuf.AsStr();
+        u64 cMask = 0;
+        if (StrEq(colStr, "*") || StrLen(colStr) == 0) {
+            cMask = DeffRegAllMask(regs, regName);
+        } else {
+            var colSym = text.Intern(colStr);
+            cMask = DeffLookupColBit(regs, cols, regName, colSym);
+            if (cMask == 0) {
+                cMask = DeffRegBaseBit(regs, regName);
+            }
+        }
+        if (kind == 4) {
+            DeffAccAddRead(st, cMask | DeffRegBaseBit(regs, regName));
+        } else if (kind == 5) {
+            DeffAccAddWrite(st, cMask);
+            DeffAccAddRead(st, cMask | DeffRegBaseBit(regs, regName));
+        }
+    } else {
+        using var tokBuf = Arena.Scratch(256);
+        u32 t = lo;
+        while (t < hi && tokBuf.UsedBytes < 250) {
+            u8 ch = StrByteAt(targetRaw, t);
+            if (ch != 32 && ch != 9) {
+                tokBuf.AppendByte(ch);
+            }
+            t = AddU32(t, 1);
+        }
+        str tokStr = tokBuf.AsStr();
+        if (kind == 6) {
+            TextId lReg = DeffResolveEffectPrefix(
+                decls,
+                buckets,
+                nextLinks,
+                regs,
+                scope,
+                st,
+                selfRegion,
+                tokStr,
+                text,
+            );
+
+            if (lReg != 0) {
+                DeffAccAddLayout(st, DeffRegAllMask(regs, lReg));
+                DeffAccAddRead(st, DeffRegBaseBit(regs, lReg));
+            }
+            return;
+        }
+        if (StrEq(tokStr, "self") || StrEq(tokStr, "Self")) {
+            if (selfRegion != 0) {
+                u64 allM = DeffRegAllMask(regs, selfRegion);
+                if (kind == 4) {
+                    DeffAccAddRead(st, allM);
+                } else if (kind == 5) {
+                    DeffAccAddWrite(st, allM);
+                    DeffAccAddRead(st, allM);
+                }
+            }
+            return;
+        }
+        if (selfRegion != 0) {
+            var cSym = text.Intern(tokStr);
+            u64 selfColBit = DeffLookupColBit(regs, cols, selfRegion, cSym);
+            if (selfColBit != 0) {
+                if (kind == 4) {
+                    DeffAccAddRead(st, selfColBit | DeffRegBaseBit(regs, selfRegion));
+                } else if (kind == 5) {
+                    DeffAccAddWrite(st, selfColBit);
+                    DeffAccAddRead(st, selfColBit | DeffRegBaseBit(regs, selfRegion));
+                }
+                return;
+            }
+        }
+        TextId rReg = DeffResolveEffectPrefix(
+            decls,
+            buckets,
+            nextLinks,
+            regs,
+            scope,
+            st,
+            selfRegion,
+            tokStr,
+            text,
+        );
+
+        if (rReg != 0) {
+            u64 rAll = DeffRegAllMask(regs, rReg);
+            if (kind == 4) {
+                DeffAccAddRead(st, rAll);
+            } else if (kind == 5) {
+                DeffAccAddWrite(st, rAll);
+                DeffAccAddRead(st, rAll);
+            }
+        }
+    }
+}
+
+void DeffParseEffectRawList(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffBindScope scope,
+    DeffState st,
+    TextId selfRegion,
+    u32 kind,
+    str rawText,
+    Text text,
+) {
+    u32 len = StrLen(rawText);
+    u32 segStart = 0;
+    u32 i = 0;
+    while (i <= len) {
+        bool atSep = false;
+        if (i == len) {
+            atSep = true;
+        } else if (StrByteAt(rawText, i) == 44) {
+            atSep = true;
+        }
+        if (atSep) {
+            if (i > segStart) {
+                using var partBuf = Arena.Scratch(256);
+                u32 k = segStart;
+                while (k < i && partBuf.UsedBytes < 250) {
+                    partBuf.AppendByte(StrByteAt(rawText, k));
+                    k = AddU32(k, 1);
+                }
+                DeffAddAllowedTarget(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    scope,
+                    st,
+                    selfRegion,
+                    kind,
+                    partBuf.AsStr(),
+                    text,
+                );
+            }
+
+            segStart = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DeffVerifyCeilingAgainstInferred(
+    in Decls decls,
+    in Contracts contracts,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffBindScope scope,
+    DeffState st,
+    Text text,
+    Diagnostics diags,
+    u32 ownerKind,
+    u32 ownerSlot,
+    TextId selfRegion,
+    TextId fnName,
+    u32 fnLine,
+    u64 infRead,
+    u64 infWrite,
+    u64 infLayout,
+) {
+    bool hasAnyClause = false;
+    DeffAccReset(st);
+    u32 cCount = contracts.LiveCount;
+    u32 ci = 0;
+    while (ci < cCount) {
+        if (contracts.TryGetAt(ci, out var c)) {
+            if (c.OwnerKind == ownerKind && c.OwnerSlot == ownerSlot) {
+                if (c.Kind == 4 || c.Kind == 5 || c.Kind == 6) {
+                    hasAnyClause = true;
+                    DeffParseEffectRawList(
+                        decls,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        scope,
+                        st,
+                        selfRegion,
+                        c.Kind,
+                        text.Get(c.RawText),
+                        text,
+                    );
+                }
+            }
+        }
+
+        ci = AddU32(ci, 1);
+    }
+    if (!hasAnyClause) {
+        return;
+    }
+    u64 allowR = 0;
+    u64 allowW = 0;
+    u64 allowL = 0;
+    if (st.TryGetAt(0, out var acc)) {
+        allowR = acc.AccRead;
+        allowW = acc.AccWrite;
+        allowL = acc.AccLayout;
+    }
+    u64 extraW = infWrite & (u64.MaxValue ^ allowW);
+    u64 extraL = infLayout & (u64.MaxValue ^ allowL);
+    u64 extraR = infRead & (u64.MaxValue ^ allowR);
+    if (extraW != 0 || extraL != 0 || extraR != 0) {
+        DeffEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E504",
+            "effects",
+            fnLine,
+            "effect contract violation in `",
+            fnName,
+            "`: inferred column or layout effects exceed declared `reads`/`writes`/`mutates_layout` ceiling",
+            "keep inferred column effects within the declared `reads`/`writes`/`mutates_layout` and `interface` effect contract",
+            "remove the disallowed write/layout mutation or expand the declared effect contract",
+        );
+    }
+}
+
+void DeffCheckEffectContracts(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Contracts contracts,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffFnMeta fnMeta,
+    DeffBindScope scope,
+    DeffState st,
+    Text text,
+    Diagnostics diags,
+) {
+    if (contracts.LiveCount == 0) {
+        return;
+    }
+    u32 fnCount = fnEffects.LiveCount;
+    u32 fIdx = 0;
+    while (fIdx < fnCount) {
+        u32 fnDecl = u32.MaxValue;
+        TextId fnName = 0;
+        TextId implTarget = 0;
+        TextId implIface = 0;
+        u64 infR = 0;
+        u64 infW = 0;
+        u64 infL = 0;
+        u32 fnLine = 1;
+        if (fnEffects.TryGetAt(fIdx, out var fe)) {
+            fnDecl = fe.DeclSlot;
+            fnName = fe.FnName;
+            infR = fe.ReadMask;
+            infW = fe.WriteMask;
+            infL = fe.LayoutMask;
+        }
+        if (fnMeta.TryGetAt(fIdx, out var fm)) {
+            implTarget = fm.ImplTarget;
+            implIface = fm.ImplInterface;
+        }
+        if (fnDecl != u32.MaxValue) {
+            if (decls.TryGetAt(fnDecl, out var fd)) {
+                fnLine = fd.Line;
+            }
+        }
+        if (fnDecl != u32.MaxValue) {
+            DeffBindFnParams(decls, params, buckets, nextLinks, regs, scope, st, fnDecl, text);
+            TextId selfReg = 0;
+            if (implTarget != 0) {
+                TextId baseSelf = DeffStripTypeSuffix(text, implTarget);
+                selfReg = DeffResolveRegionAlias(decls, buckets, nextLinks, text, baseSelf);
+            }
+
+            // 1. Check function's own declared `reads`/`writes`/`mutates_layout` contracts (OwnerKind == 0)
+            DeffVerifyCeilingAgainstInferred(
+                decls,
+                contracts,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                scope,
+                st,
+                text,
+                diags,
+                0,
+                fnDecl,
+                selfReg,
+                fnName,
+                fnLine,
+                infR,
+                infW,
+                infL,
+            );
+
+            // 2. Check implementing interface method's effect ceiling (OwnerKind == 1)
+            if (implIface != 0) {
+                u32 ifaceDecl = DeffFindDeclWithTag(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    implIface,
+                    DeclsTag.InterfaceDecl,
+                );
+
+                if (ifaceDecl != u32.MaxValue) {
+                    if (decls.TryGetAt(ifaceDecl, out var ifd)) {
+                        u32 curM = ifd.MemberFirst;
+                        u32 mGuard = 0;
+                        while (curM != u32.MaxValue && mGuard < 256) {
+                            if (!members.TryGetAt(curM, out var im)) {
+                                break;
+                            }
+                            if ((im.MemberFlags & 256) != 0 && im.Name == fnName) {
+                                DeffVerifyCeilingAgainstInferred(
+                                    decls,
+                                    contracts,
+                                    buckets,
+                                    nextLinks,
+                                    regs,
+                                    cols,
+                                    scope,
+                                    st,
+                                    text,
+                                    diags,
+                                    1,
+                                    curM,
+                                    selfReg,
+                                    fnName,
+                                    fnLine,
+                                    infR,
+                                    infW,
+                                    infL,
+                                );
+
+                                break;
+                            }
+                            curM = im.NextMember;
+                            mGuard = AddU32(mGuard, 1);
+                        }
+                    }
+                }
+            }
+        }
+        fIdx = AddU32(fIdx, 1);
+    }
+}
+
+// ============================================================================
+// Section 5: Kahn Topological Wave Scheduler (`DeffWaves`)
+// ============================================================================
+TextId DeffExtractStepName(in Stmts stmts, in Exprs exprs, Text text, u32 stmtIdx) {
+    if (stmtIdx == u32.MaxValue) {
+        return text.Intern("");
+    }
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
