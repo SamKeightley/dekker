@@ -3810,6 +3810,386 @@ void C23bScanStmtListCompositesDepth(
                     variants,
                     consts,
                     capSub,
+                    types,
+                    comps,
+                    text,
+                    s.CondExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ThenFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ElseFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.MustElseStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.InitExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ElseFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.WhileStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.CondExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.BodyFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.ForeachStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.RegionExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.BodyFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.RangeForStmt: {
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.BodyFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.DeferStmt: {
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.BodyFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.HandleStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ExprSlot,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                C23bScanStmtListCompositesDepth(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.BodyFirst,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.SwitchStmt: {
+                C23bScanExprCompositesDepth(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    comps,
+                    text,
+                    s.ScrutineeExpr,
+                    encErrTy,
+                    AddU32(depth, 1),
+                );
+
+                u32 aCur = s.ArmFirst;
+                u32 aGuard = 0;
+                while (aCur != u32.MaxValue && aGuard < 256) {
+                    if (!arms.TryGetAt(aCur, out var arm)) {
+                        break;
+                    }
+                    C23bScanStmtListCompositesDepth(
+                        decls,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        schemas,
+                        variants,
+                        consts,
+                        capSub,
+                        types,
+                        comps,
+                        text,
+                        arm.BodyFirst,
+                        encErrTy,
+                        AddU32(depth, 1),
+                    );
+
+                    aCur = arm.NextArm;
+                    aGuard = AddU32(aGuard, 1);
+                }
+            }
+            default: {
+            }
+        }
+
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void C23bCollectDeclsComposites(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    C23bCapSub capSub,
+    C23bTypes types,
+    C23bComposites comps,
+    Text text,
+) {
+    u32 si = 0;
+    while (si < schemas.LiveCount) {
+        if (schemas.TryGetAt(si, out var sc)) {
+            if (sc.IsGenericTemplate == 0) {
+                u32 sTy = C23bInternType(types, 9, 0, sc.Name, 0, 0, 0, 0, sc.DeclSlot);
+                C23bAddComposite(comps, 1, sTy, sc.DeclSlot, sc.Name, 0);
+                u32 fCur = sc.FieldFirst;
+                u32 fGuard = 0;
+                while (fCur != u32.MaxValue && fGuard < 256) {
+                    if (!sfields.TryGetAt(fCur, out var sf)) {
+                        break;
+                    }
+                    C23bVisitCompositeType(schemas, variants, types, comps, text, sf.TyId);
+                    fCur = sf.NextField;
+                    fGuard = AddU32(fGuard, 1);
+                }
+            }
+        }
+        si = AddU32(si, 1);
+    }
+
+    u32 vi = 0;
+    while (vi < variants.LiveCount) {
+        if (variants.TryGetAt(vi, out var vr)) {
+            if (vr.IsGenericTemplate == 0) {
+                u32 vTy = C23bInternType(types, 10, 0, vr.Name, 0, 0, 0, 0, vr.DeclSlot);
+                C23bAddComposite(comps, 2, vTy, vr.DeclSlot, vr.Name, 0);
+                u32 aCur = vr.ArmFirst;
+                u32 aGuard = 0;
+                while (aCur != u32.MaxValue && aGuard < 256) {
+                    if (!varms.TryGetAt(aCur, out var va)) {
+                        break;
+                    }
+                    u32 pCur = va.PayFirst;
+                    u32 pGuard = 0;
+                    while (pCur != u32.MaxValue && pGuard < 64) {
+                        if (!vpay.TryGetAt(pCur, out var vp)) {
+                            break;
+                        }
+                        C23bVisitCompositeType(schemas, variants, types, comps, text, vp.TyId);
+                        pCur = vp.NextPay;
+                        pGuard = AddU32(pGuard, 1);
+                    }
+                    aCur = va.NextArm;
+                    aGuard = AddU32(aGuard, 1);
+                }
+            }
+        }
+        vi = AddU32(vi, 1);
+    }
+
+    u32 ci = 0;
+    while (ci < consts.LiveCount) {
+        if (consts.TryGetAt(ci, out var c)) {
+            C23bVisitCompositeType(schemas, variants, types, comps, text, c.TyId);
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    u32 fi = 0;
+    while (fi < fnSpecs.LiveCount) {
+        if (fnSpecs.TryGetAt(fi, out var sp)) {
+            C23bClearCapSub(capSub);
+            if (sp.CapParam0 != 0) {
+                C23bSetCapSub(capSub, sp.CapParam0, sp.CapVal0);
+            }
+            if (sp.CapParam1 != 0) {
+                C23bSetCapSub(capSub, sp.CapParam1, sp.CapVal1);
+            }
+            C23bVisitCompositeType(schemas, variants, types, comps, text, sp.RetTy);
+            if (decls.TryGetAt(sp.DeclSlot, out var fd)) {
+                u32 pCur = fd.ParamFirst;
+                u32 pGuard = 0;
+                while (pCur != u32.MaxValue && pGuard < 64) {
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
