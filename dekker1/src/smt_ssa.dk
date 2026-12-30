@@ -3813,6 +3813,386 @@ void SssaCheckAdd(
     in SssaFacts facts,
     u32 lhsTerm,
     u32 rhsTerm,
+    SssaTypeInfo ty,
+    u32 exprSlot,
+    u32 stmtSlot,
+    str descStr,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (ty.Kind != 1 || SssaGetGhostDepth(st) > 0) {
+        return;
+    }
+    u32 fCount = SssaGetFactCount(st);
+    u32 sumTerm = SssaMkBin(terms, 1, lhsTerm, rhsTerm);
+    SssaInterval li = SssaEvalInterval(terms, ssaDecls, facts, fCount, lhsTerm, u32.MaxValue, 0);
+    SssaInterval ri = SssaEvalInterval(terms, ssaDecls, facts, fCount, rhsTerm, u32.MaxValue, 0);
+    bool fastOk = false;
+    u32 negGoal = u32.MaxValue;
+    if (ty.IsSigned == 0) {
+        u32 maxT = SssaMkInt(terms, ty.Max);
+        negGoal = SssaMkBin(terms, 10, sumTerm, maxT);
+        if (
+            li.HasHi == 1
+            && ri.HasHi == 1
+            && li.Hi.Neg == 0
+            && ri.Hi.Neg == 0
+            && li.Hi.Hi == 0
+            && ri.Hi.Hi == 0
+        ) {
+            SmtcI128 hiSum = SmtcI128Add(li.Hi, ri.Hi);
+            if (SmtcI128Cmp(hiSum, ty.Max) <= 0) {
+                fastOk = true;
+            }
+        }
+        if (!fastOk) {
+            fastOk = SssaFactsEntailAddSafe(
+                terms,
+                ssaDecls,
+                facts,
+                fCount,
+                lhsTerm,
+                rhsTerm,
+                ty.Max,
+            );
+        }
+    } else {
+        u32 minT = SssaMkInt(terms, ty.Min);
+        u32 maxT = SssaMkInt(terms, ty.Max);
+        u32 under = SssaMkBin(terms, 8, sumTerm, minT);
+        u32 over = SssaMkBin(terms, 10, sumTerm, maxT);
+        negGoal = SssaMkBin(terms, 13, under, over);
+        if (
+            li.HasLo == 1
+            && li.HasHi == 1
+            && ri.HasLo == 1
+            && ri.HasHi == 1
+            && li.Lo.Hi == 0
+            && li.Hi.Hi == 0
+            && ri.Lo.Hi == 0
+            && ri.Hi.Hi == 0
+        ) {
+            SmtcI128 loSum = SmtcI128Add(li.Lo, ri.Lo);
+            SmtcI128 hiSum = SmtcI128Add(li.Hi, ri.Hi);
+            if (SmtcI128Cmp(loSum, ty.Min) >= 0 && SmtcI128Cmp(hiSum, ty.Max) <= 0) {
+                fastOk = true;
+            }
+        }
+    }
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        negGoal,
+        fastOk,
+        u32.MaxValue,
+        "overflow_guard",
+        descStr,
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        1,
+        "possible integer addition overflow",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+void SssaCheckSub(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 lhsTerm,
+    u32 rhsTerm,
+    SssaTypeInfo ty,
+    u32 exprSlot,
+    u32 stmtSlot,
+    str descStr,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (ty.Kind != 1 || SssaGetGhostDepth(st) > 0) {
+        return;
+    }
+    u32 fCount = SssaGetFactCount(st);
+    SssaInterval li = SssaEvalInterval(terms, ssaDecls, facts, fCount, lhsTerm, u32.MaxValue, 0);
+    SssaInterval ri = SssaEvalInterval(terms, ssaDecls, facts, fCount, rhsTerm, u32.MaxValue, 0);
+    bool fastOk = false;
+    u32 negGoal = u32.MaxValue;
+    str kindStr = "underflow_guard";
+    if (ty.IsSigned == 0) {
+        negGoal = SssaMkBin(terms, 8, lhsTerm, rhsTerm);
+        if (li.HasLo == 1 && ri.HasHi == 1 && SmtcI128Cmp(li.Lo, ri.Hi) >= 0) {
+            fastOk = true;
+        }
+        if (!fastOk) {
+            fastOk = SssaFactsEntailGe(terms, facts, fCount, lhsTerm, rhsTerm);
+        }
+    } else {
+        kindStr = "overflow_guard";
+        u32 diffTerm = SssaMkBin(terms, 2, lhsTerm, rhsTerm);
+        u32 minT = SssaMkInt(terms, ty.Min);
+        u32 maxT = SssaMkInt(terms, ty.Max);
+        u32 under = SssaMkBin(terms, 8, diffTerm, minT);
+        u32 over = SssaMkBin(terms, 10, diffTerm, maxT);
+        negGoal = SssaMkBin(terms, 13, under, over);
+        if (
+            li.HasLo == 1
+            && li.HasHi == 1
+            && ri.HasLo == 1
+            && ri.HasHi == 1
+            && li.Lo.Hi == 0
+            && li.Hi.Hi == 0
+            && ri.Lo.Hi == 0
+            && ri.Hi.Hi == 0
+        ) {
+            SmtcI128 loDif = SmtcI128Sub(li.Lo, ri.Hi);
+            SmtcI128 hiDif = SmtcI128Sub(li.Hi, ri.Lo);
+            if (SmtcI128Cmp(loDif, ty.Min) >= 0 && SmtcI128Cmp(hiDif, ty.Max) <= 0) {
+                fastOk = true;
+            }
+        }
+    }
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        negGoal,
+        fastOk,
+        u32.MaxValue,
+        kindStr,
+        descStr,
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        2,
+        "possible integer subtraction underflow/overflow",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+void SssaCheckUnaryNeg(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 rhsTerm,
+    SssaTypeInfo ty,
+    u32 exprSlot,
+    u32 stmtSlot,
+    str descStr,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (ty.Kind != 1 || ty.IsSigned == 0 || SssaGetGhostDepth(st) > 0) {
+        return;
+    }
+    u32 fCount = SssaGetFactCount(st);
+    SssaInterval ri = SssaEvalInterval(terms, ssaDecls, facts, fCount, rhsTerm, u32.MaxValue, 0);
+    bool fastOk = ri.HasLo == 1 && SmtcI128Cmp(ri.Lo, ty.Min) > 0;
+    u32 minT = SssaMkInt(terms, ty.Min);
+    u32 negGoal = SssaMkBin(terms, 6, rhsTerm, minT);
+    SssaEmitLiaVc(
+        decls,
+        params,
+        members,
+        typeNodes,
+        st,
+        terms,
+        ssaDecls,
+        facts,
+        negGoal,
+        fastOk,
+        u32.MaxValue,
+        "overflow_guard",
+        descStr,
+        exprSlot,
+        stmtSlot,
+        u32.MaxValue,
+        1,
+        2,
+        "possible signed negation overflow on MinValue",
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+void SssaCheckMul(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    in SssaFacts facts,
+    u32 lhsTerm,
+    u32 rhsTerm,
+    SssaTypeInfo ty,
+    u32 exprSlot,
+    u32 stmtSlot,
+    str descStr,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (ty.Kind != 1 || SssaGetGhostDepth(st) > 0) {
+        return;
+    }
+    u32 fCount = SssaGetFactCount(st);
+    SmtcI128Parse lc = SssaTryConstI128(terms, ssaDecls, lhsTerm, u32.MaxValue, 0);
+    SmtcI128Parse rc = SssaTryConstI128(terms, ssaDecls, rhsTerm, u32.MaxValue, 0);
+    SssaInterval li = SssaEvalInterval(terms, ssaDecls, facts, fCount, lhsTerm, u32.MaxValue, 0);
+    SssaInterval ri = SssaEvalInterval(terms, ssaDecls, facts, fCount, rhsTerm, u32.MaxValue, 0);
+
+    bool intervalSafe = false;
+    if (li.HasLo == 1 && li.HasHi == 1 && ri.HasLo == 1 && ri.HasHi == 1) {
+        SmtcI128Parse p1 = SssaI128MulExact(li.Lo, ri.Lo);
+        SmtcI128Parse p2 = SssaI128MulExact(li.Lo, ri.Hi);
+        SmtcI128Parse p3 = SssaI128MulExact(li.Hi, ri.Lo);
+        SmtcI128Parse p4 = SssaI128MulExact(li.Hi, ri.Hi);
+        if (p1.Valid == 1 && p2.Valid == 1 && p3.Valid == 1 && p4.Valid == 1) {
+            SmtcI128 mn = SssaI128Min(SssaI128Min(p1.Val, p2.Val), SssaI128Min(p3.Val, p4.Val));
+            SmtcI128 mx = SssaI128Max(SssaI128Max(p1.Val, p2.Val), SssaI128Max(p3.Val, p4.Val));
+            if (SmtcI128Cmp(mn, ty.Min) >= 0 && SmtcI128Cmp(mx, ty.Max) <= 0) {
+                intervalSafe = true;
+            }
+        }
+    }
+
+    if (lc.Valid == 1 || rc.Valid == 1) {
+        u32 linL = lhsTerm;
+        u32 linR = rhsTerm;
+        if (lc.Valid == 1) {
+            linL = SssaMkInt(terms, lc.Val);
+        } else {
+            linR = SssaMkInt(terms, rc.Val);
+        }
+        u32 prodTerm = SssaMkBin(terms, 3, linL, linR);
+        u32 negGoal = u32.MaxValue;
+        if (ty.IsSigned == 0) {
+            negGoal = SssaMkBin(terms, 10, prodTerm, SssaMkInt(terms, ty.Max));
+        } else {
+            u32 under = SssaMkBin(terms, 8, prodTerm, SssaMkInt(terms, ty.Min));
+            u32 over = SssaMkBin(terms, 10, prodTerm, SssaMkInt(terms, ty.Max));
+            negGoal = SssaMkBin(terms, 13, under, over);
+        }
+        SssaEmitLiaVc(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
+            ssaDecls,
+            facts,
+            negGoal,
+            intervalSafe,
+            u32.MaxValue,
+            "overflow_guard",
+            descStr,
+            exprSlot,
+            stmtSlot,
+            u32.MaxValue,
+            1,
+            4,
+            "possible integer multiplication overflow",
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    // Nonlinear var * var: if interval-safe, emit sound QF_LIA interval certificate;
+    // otherwise fail closed (or emit QF_BV for <= 32-bit).
+    if (intervalSafe) {
+        u32 lLoT = SssaMkBin(terms, 8, lhsTerm, SssaMkInt(terms, li.Lo));
+        u32 lHiT = SssaMkBin(terms, 10, lhsTerm, SssaMkInt(terms, li.Hi));
+        u32 rLoT = SssaMkBin(terms, 8, rhsTerm, SssaMkInt(terms, ri.Lo));
+        u32 rHiT = SssaMkBin(terms, 10, rhsTerm, SssaMkInt(terms, ri.Hi));
+        u32 negGoal = SssaMkBin(
+            terms,
+            13,
+            SssaMkBin(terms, 13, lLoT, lHiT),
+            SssaMkBin(terms, 13, rLoT, rHiT),
+        );
+
+        SssaEmitLiaVc(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
+            ssaDecls,
+            facts,
+            negGoal,
+            true,
+            u32.MaxValue,
+            "overflow_guard",
+            descStr,
+            exprSlot,
+            stmtSlot,
+            u32.MaxValue,
+            1,
+            4,
+            "possible integer multiplication overflow",
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    // Algebraic division-guarded multiplication (`b > 0 && a <= M / b && M <= MAX => a * b <= M`)
+    if (ty.IsSigned == 0) {
+        u32 boundL = SssaFindDivGuardBound(
+            terms,
+            ssaDecls,
+            facts,
+            fCount,
+            lhsTerm,
+            rhsTerm,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
