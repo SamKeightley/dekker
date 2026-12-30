@@ -884,3 +884,378 @@ fn kind_and_width(kind: &SafetyCheckKind) -> (&'static str, u32, bool) {
         SafetyCheckKind::LoopInvariant { step: true } => (KIND_LOOP_INVARIANT_STEP, 64, false),
     }
 }
+
+fn smt_mentions(body: &str, name: &str) -> bool {
+    let bytes = body.as_bytes();
+    let needle = name.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = body[start..].find(name) {
+        let i = start + rel;
+        let before_ok = i == 0 || !is_smt_ident_byte(bytes[i - 1]);
+        let after = i + needle.len();
+        let after_ok = after >= bytes.len() || !is_smt_ident_byte(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = i + 1;
+    }
+    false
+}
+
+fn is_smt_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn declare_used_vars(
+    cfg: &SsaFnCfg,
+    index: &CfgIndex,
+    body: &str,
+    skolem_decls: &[String],
+    smt: &mut String,
+    lia: bool,
+) {
+    let mut declared = String::new();
+    declare_vars(cfg, index, &mut declared, lia);
+    for line in declared.lines() {
+        let name = line
+            .strip_prefix("(declare-const ")
+            .and_then(|rest| rest.split_whitespace().next());
+        if let Some(name) = name {
+            if name == "lhs" || name == "rhs" || smt_mentions(body, name) {
+                let _ = writeln!(smt, "{line}");
+            }
+            continue;
+        }
+        let mut keep = false;
+        for token in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if token.is_empty() || token.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if matches!(token, "assert" | "and" | "or" | "not" | "bvule" | "bvuge") {
+                continue;
+            }
+            if smt_mentions(body, token) {
+                keep = true;
+                break;
+            }
+        }
+        if keep {
+            let _ = writeln!(smt, "{line}");
+        }
+    }
+    for decl in skolem_decls {
+        let _ = writeln!(smt, "{decl}");
+    }
+}
+
+fn declare_vars(cfg: &SsaFnCfg, index: &CfgIndex, smt: &mut String, lia: bool) {
+    let mut seen = BTreeSet::new();
+    for (_, var) in &cfg.param_vars {
+        seen.insert(var.smt_name());
+        declare_one(smt, &var.smt_name(), &var.sort, lia);
+        if matches!(var.sort, SsaSort::Span { .. } | SsaSort::Arena) {
+            for prefix in [
+                "len_",
+                "prev_len_",
+                "used_",
+                "prev_used_",
+                "cap_",
+                "prev_cap_",
+            ] {
+                let m = format!("{prefix}{}", var.smt_name());
+                if seen.insert(m.clone()) {
+                    declare_nonneg_metric(smt, &m, lia);
+                }
+            }
+        }
+    }
+    for block in &cfg.blocks {
+        for phi in &block.phis {
+            if seen.insert(phi.dst.smt_name()) {
+                declare_one(smt, &phi.dst.smt_name(), &phi.dst.sort, lia);
+            }
+        }
+        for inst in &block.insts {
+            if let SsaInst::Assign { dst, .. } = inst {
+                if seen.insert(dst.smt_name()) {
+                    declare_one(smt, &dst.smt_name(), &dst.sort, lia);
+                }
+                if matches!(dst.sort, SsaSort::Span { .. } | SsaSort::Arena) {
+                    for prefix in [
+                        "len_",
+                        "prev_len_",
+                        "used_",
+                        "prev_used_",
+                        "cap_",
+                        "prev_cap_",
+                    ] {
+                        let m = format!("{prefix}{}", dst.smt_name());
+                        if seen.insert(m.clone()) {
+                            declare_nonneg_metric(smt, &m, lia);
+                        }
+                    }
+                }
+            }
+        }
+        let reach = format!("reach_b{}", block.id.0);
+        if seen.insert(reach.clone()) {
+            let _ = writeln!(smt, "(declare-const {reach} Bool)");
+        }
+        if index.is_header(block.id) {
+            let lb = format!("loop_back_b{}", block.id.0);
+            if seen.insert(lb.clone()) {
+                let _ = writeln!(smt, "(declare-const {lb} Bool)");
+            }
+            for &rb in index.region(block.id) {
+                let pr = index.prev_reach_name(block.id, rb);
+                if seen.insert(pr.clone()) {
+                    let _ = writeln!(smt, "(declare-const {pr} Bool)");
+                }
+            }
+        }
+    }
+    for var in &index.vars {
+        if seen.insert(var.smt_name()) {
+            declare_one(smt, &var.smt_name(), &var.sort, lia);
+        }
+        let prev = format!("prev_{}", var.smt_name());
+        if seen.insert(prev.clone()) {
+            declare_one(smt, &prev, &var.sort, lia);
+        }
+        if matches!(var.sort, SsaSort::Span { .. } | SsaSort::Arena) {
+            for prefix in [
+                "len_",
+                "prev_len_",
+                "used_",
+                "prev_used_",
+                "cap_",
+                "prev_cap_",
+            ] {
+                let m = format!("{prefix}{}", var.smt_name());
+                if seen.insert(m.clone()) {
+                    declare_nonneg_metric(smt, &m, lia);
+                }
+            }
+        }
+    }
+    for (name, sort) in uninterp_names(cfg) {
+        for decl in [name.clone(), format!("prev_{name}")] {
+            if seen.insert(decl.clone()) {
+                if matches!(sort, SsaSort::Bool) {
+                    let _ = writeln!(smt, "(declare-const {decl} Bool)");
+                } else if lia {
+                    let _ = writeln!(smt, "(declare-const {decl} Int)");
+                } else {
+                    let bits =
+                        if decl.contains("len_") || decl.contains("used_") || decl.contains("cap_")
+                        {
+                            32
+                        } else {
+                            match sort {
+                                SsaSort::Int { bits, .. } => bits,
+                                _ => 64,
+                            }
+                        };
+                    let _ = writeln!(smt, "(declare-const {decl} (_ BitVec {bits}))");
+                }
+            }
+        }
+    }
+}
+
+fn cfg_vars(cfg: &SsaFnCfg) -> Vec<SsaVar> {
+    let mut vars = Vec::new();
+    fn walk(expr: &SsaExpr, vars: &mut Vec<SsaVar>) {
+        match expr {
+            SsaExpr::Var(v)
+            | SsaExpr::SpanLen(v)
+            | SsaExpr::ArenaUsed(v)
+            | SsaExpr::ArenaCap(v) => {
+                vars.push(v.clone());
+            }
+            SsaExpr::Unary { rhs, .. } => walk(rhs, vars),
+            SsaExpr::Binary { lhs, rhs, .. } => {
+                walk(lhs, vars);
+                walk(rhs, vars);
+            }
+            SsaExpr::Ite {
+                cond,
+                then_val,
+                else_val,
+                ..
+            } => {
+                walk(cond, vars);
+                walk(then_val, vars);
+                walk(else_val, vars);
+            }
+            SsaExpr::Conversion { src, .. } => walk(src, vars),
+            _ => {}
+        }
+    }
+    for (_, var) in &cfg.param_vars {
+        vars.push(var.clone());
+    }
+    for block in &cfg.blocks {
+        for phi in &block.phis {
+            vars.push(phi.dst.clone());
+            for (_, expr) in &phi.incoming {
+                walk(expr, &mut vars);
+            }
+        }
+        for inst in &block.insts {
+            match inst {
+                SsaInst::Assign { dst, val } => {
+                    vars.push(dst.clone());
+                    walk(val, &mut vars);
+                }
+                SsaInst::Assume { pred, .. } => walk(pred, &mut vars),
+                SsaInst::Check(site) => {
+                    walk(&site.lhs, &mut vars);
+                    if let Some(rhs) = &site.rhs {
+                        walk(rhs, &mut vars);
+                    }
+                    if let Some(extra) = &site.extra {
+                        walk(extra, &mut vars);
+                    }
+                    for g in &site.inline_guard {
+                        walk(g, &mut vars);
+                    }
+                }
+            }
+        }
+        match &block.term {
+            SsaTerminator::Branch { cond, .. } => walk(cond, &mut vars),
+            SsaTerminator::Return { val: Some(v), .. } => walk(v, &mut vars),
+            _ => {}
+        }
+    }
+    vars
+}
+
+fn uninterp_names(cfg: &SsaFnCfg) -> BTreeMap<String, SsaSort> {
+    let mut names = BTreeMap::new();
+    fn walk(expr: &SsaExpr, names: &mut BTreeMap<String, SsaSort>) {
+        match expr {
+            SsaExpr::OldVar(n, sort) => {
+                names.insert(format!("old_{}", smt_id(n)), sort.clone());
+            }
+            SsaExpr::Uninterp { tag, sort } => {
+                names.insert(format!("u_{}", smt_id(tag)), sort.clone());
+            }
+            SsaExpr::RegionMetric { region, metric } => {
+                names.insert(
+                    format!("m_{}_{}", smt_id(region), smt_id(metric)),
+                    SsaSort::UnboundedInt,
+                );
+            }
+            SsaExpr::RegionSum { region, col, old } => {
+                names.insert(
+                    format!(
+                        "{}_{}_{}",
+                        if *old { "oldsum" } else { "sum" },
+                        smt_id(region),
+                        smt_id(col)
+                    ),
+                    SsaSort::UnboundedInt,
+                );
+            }
+            SsaExpr::ArenaUsed(v) => {
+                names.insert(format!("used_{}", v.smt_name()), SsaSort::UnboundedInt);
+            }
+            SsaExpr::ArenaCap(v) => {
+                names.insert(format!("cap_{}", v.smt_name()), SsaSort::UnboundedInt);
+            }
+            SsaExpr::Unary { rhs, .. } => walk(rhs, names),
+            SsaExpr::Binary { lhs, rhs, .. } => {
+                walk(lhs, names);
+                walk(rhs, names);
+            }
+            SsaExpr::Ite {
+                cond,
+                then_val,
+                else_val,
+                ..
+            } => {
+                walk(cond, names);
+                walk(then_val, names);
+                walk(else_val, names);
+            }
+            SsaExpr::Conversion { src, .. } => walk(src, names),
+            _ => {}
+        }
+    }
+    for block in &cfg.blocks {
+        for phi in &block.phis {
+            for (_, expr) in &phi.incoming {
+                walk(expr, &mut names);
+            }
+        }
+        for inst in &block.insts {
+            match inst {
+                SsaInst::Assign { val, .. } => walk(val, &mut names),
+                SsaInst::Assume { pred, .. } => walk(pred, &mut names),
+                SsaInst::Check(site) => {
+                    walk(&site.lhs, &mut names);
+                    if let Some(rhs) = &site.rhs {
+                        walk(rhs, &mut names);
+                    }
+                    if let Some(extra) = &site.extra {
+                        walk(extra, &mut names);
+                    }
+                    for g in &site.inline_guard {
+                        walk(g, &mut names);
+                    }
+                }
+            }
+        }
+        if let SsaTerminator::Branch { cond, .. } = &block.term {
+            walk(cond, &mut names);
+        }
+    }
+    names
+}
+
+fn smt_id(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "anon".into()
+    } else {
+        out
+    }
+}
+
+fn declare_nonneg_metric(smt: &mut String, name: &str, lia: bool) {
+    if lia {
+        let _ = writeln!(smt, "(declare-const {name} Int)");
+        let _ = writeln!(smt, "(assert (>= {name} 0))");
+    } else {
+        let _ = writeln!(smt, "(declare-const {name} (_ BitVec 32))");
+    }
+}
+
+fn declare_one(smt: &mut String, name: &str, sort: &SsaSort, lia: bool) {
+    if matches!(sort, SsaSort::Bool) {
+        let _ = writeln!(smt, "(declare-const {name} Bool)");
+        return;
+    }
+    if lia {
+        let _ = writeln!(smt, "(declare-const {name} Int)");
+        if let Some((lo, hi)) = sort.int_bounds() {
+            let _ = writeln!(smt, "(assert (<= {} {name}))", fmt_int(lo));
+            let _ = writeln!(smt, "(assert (<= {name} {}))", fmt_int(hi));
+        }
+    } else {
+        let bits = match sort {
+            SsaSort::Int { bits, .. } => *bits,
+            _ => 64,
+        };
+        let _ = writeln!(smt, "(declare-const {name} (_ BitVec {bits}))");
+    }
+}
