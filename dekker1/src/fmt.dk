@@ -7613,25 +7613,25 @@ void FmtCleanStmtFromCast(
                 }
                 if (re.Kind == 27) {
                     if ((re.Flags & 1) == 0) {
-                        rawBuf.AppendStr("return\n");
+                        FmtBufPushStr(rawBuf, "return\n");
                     } else {
-                        rawBuf.AppendStr("return ");
+                        FmtBufPushStr(rawBuf, "return ");
                         FmtCleanExprFromCast(re.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-                        rawBuf.AppendByte(10);
+                        FmtBufPushByte(rawBuf, 10);
                     }
                     return;
                 }
             }
-            rawBuf.AppendStr("return ");
+            FmtBufPushStr(rawBuf, "return ");
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendByte(10);
+            FmtBufPushByte(rawBuf, 10);
         }
         case 3: {
             FmtPushSpaces(rawBuf, indentSpaces);
             if (s.ElseFirst == u32.MaxValue) {
-                rawBuf.AppendStr("when ");
+                FmtBufPushStr(rawBuf, "when ");
                 FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-                rawBuf.AppendStr(" => {\n");
+                FmtBufPushStr(rawBuf, " => {\n");
                 FmtCleanStmtListFromCast(
                     s.BodyFirst,
                     inner,
@@ -7649,11 +7649,11 @@ void FmtCleanStmtFromCast(
                 );
 
                 FmtPushSpaces(rawBuf, indentSpaces);
-                rawBuf.AppendStr("}\n");
+                FmtBufPushStr(rawBuf, "}\n");
             } else {
-                rawBuf.AppendStr("if ");
+                FmtBufPushStr(rawBuf, "if ");
                 FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-                rawBuf.AppendStr(" {\n");
+                FmtBufPushStr(rawBuf, " {\n");
                 FmtCleanStmtListFromCast(
                     s.BodyFirst,
                     inner,
@@ -7671,7 +7671,7 @@ void FmtCleanStmtFromCast(
                 );
 
                 FmtPushSpaces(rawBuf, indentSpaces);
-                rawBuf.AppendStr("} else {\n");
+                FmtBufPushStr(rawBuf, "} else {\n");
                 FmtCleanStmtListFromCast(
                     s.ElseFirst,
                     inner,
@@ -7689,19 +7689,19 @@ void FmtCleanStmtFromCast(
                 );
 
                 FmtPushSpaces(rawBuf, indentSpaces);
-                rawBuf.AppendStr("}\n");
+                FmtBufPushStr(rawBuf, "}\n");
             }
         }
         case 4: {
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("match ");
+            FmtBufPushStr(rawBuf, "match ");
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendStr(" {\n");
+            FmtBufPushStr(rawBuf, " {\n");
             u32 armInner = AddU32(indentSpaces, 8);
             FmtPushSpaces(rawBuf, inner);
-            rawBuf.AppendStr("some(");
-            rawBuf.AppendStr(text.Get(s.Sym));
-            rawBuf.AppendStr(") => {\n");
+            FmtBufPushStr(rawBuf, "some(");
+            FmtBufPushStr(rawBuf, text.Get(s.Sym));
+            FmtBufPushStr(rawBuf, ") => {\n");
             FmtCleanStmtListFromCast(
                 s.BodyFirst,
                 armInner,
@@ -7719,9 +7719,9 @@ void FmtCleanStmtFromCast(
             );
 
             FmtPushSpaces(rawBuf, inner);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
             FmtPushSpaces(rawBuf, inner);
-            rawBuf.AppendStr("none => {\n");
+            FmtBufPushStr(rawBuf, "none => {\n");
             FmtCleanStmtListFromCast(
                 s.ElseFirst,
                 armInner,
@@ -7739,15 +7739,15 @@ void FmtCleanStmtFromCast(
             );
 
             FmtPushSpaces(rawBuf, inner);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
         }
         case 5: {
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("match ");
+            FmtBufPushStr(rawBuf, "match ");
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendStr(" {\n");
+            FmtBufPushStr(rawBuf, " {\n");
             u32 bodyInd = AddU32(indentSpaces, 8);
             u32 curA = s.AuxFirst;
             while (curA != u32.MaxValue) {
@@ -7767,9 +7767,9 @@ void FmtCleanStmtFromCast(
                     }
                 }
                 if (isInlineRet) {
-                    rawBuf.AppendStr(" => ");
+                    FmtBufPushStr(rawBuf, " => ");
                     if (retExprSlot == u32.MaxValue) {
-                        rawBuf.AppendStr("return\n");
+                        FmtBufPushStr(rawBuf, "return\n");
                     } else {
                         bool wasErr = false;
                         u32 errInner = u32.MaxValue;
@@ -7780,7 +7780,7 @@ void FmtCleanStmtFromCast(
                             }
                         }
                         if (wasErr) {
-                            rawBuf.AppendStr("fail ");
+                            FmtBufPushStr(rawBuf, "fail ");
                             FmtCleanExprFromCast(
                                 errInner,
                                 exprs,
@@ -7792,9 +7792,9 @@ void FmtCleanStmtFromCast(
                                 0,
                             );
 
-                            rawBuf.AppendByte(10);
+                            FmtBufPushByte(rawBuf, 10);
                         } else {
-                            rawBuf.AppendStr("return ");
+                            FmtBufPushStr(rawBuf, "return ");
                             FmtCleanExprFromCast(
                                 retExprSlot,
                                 exprs,
@@ -7806,11 +7806,11 @@ void FmtCleanStmtFromCast(
                                 0,
                             );
 
-                            rawBuf.AppendByte(10);
+                            FmtBufPushByte(rawBuf, 10);
                         }
                     }
                 } else {
-                    rawBuf.AppendStr(" => {\n");
+                    FmtBufPushStr(rawBuf, " => {\n");
                     FmtCleanStmtListFromCast(
                         arm.BodyFirst,
                         bodyInd,
@@ -7828,18 +7828,18 @@ void FmtCleanStmtFromCast(
                     );
 
                     FmtPushSpaces(rawBuf, inner);
-                    rawBuf.AppendStr("}\n");
+                    FmtBufPushStr(rawBuf, "}\n");
                 }
                 curA = arm.NextAux;
             }
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
         }
         case 6: {
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("while ");
+            FmtBufPushStr(rawBuf, "while ");
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendStr(" {\n");
+            FmtBufPushStr(rawBuf, " {\n");
             FmtCleanStmtListFromCast(
                 s.BodyFirst,
                 inner,
@@ -7857,17 +7857,17 @@ void FmtCleanStmtFromCast(
             );
 
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
         }
         case 8: {
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("for ");
-            rawBuf.AppendStr(text.Get(s.Sym));
-            rawBuf.AppendStr(" in ");
+            FmtBufPushStr(rawBuf, "for ");
+            FmtBufPushStr(rawBuf, text.Get(s.Sym));
+            FmtBufPushStr(rawBuf, " in ");
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendStr("..");
+            FmtBufPushStr(rawBuf, "..");
             FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendStr(" {\n");
+            FmtBufPushStr(rawBuf, " {\n");
             FmtCleanStmtListFromCast(
                 s.BodyFirst,
                 inner,
@@ -7885,15 +7885,15 @@ void FmtCleanStmtFromCast(
             );
 
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
         }
         case 13: {
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("for ");
-            rawBuf.AppendStr(text.Get(s.Sym));
-            rawBuf.AppendStr(" in ");
+            FmtBufPushStr(rawBuf, "for ");
+            FmtBufPushStr(rawBuf, text.Get(s.Sym));
+            FmtBufPushStr(rawBuf, " in ");
             FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
-            rawBuf.AppendStr(" {\n");
+            FmtBufPushStr(rawBuf, " {\n");
             FmtCleanStmtListFromCast(
                 s.BodyFirst,
                 inner,
@@ -7911,7 +7911,7 @@ void FmtCleanStmtFromCast(
             );
 
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
         }
         case 7: {
             if (s.A != u32.MaxValue) {
@@ -7933,13 +7933,13 @@ void FmtCleanStmtFromCast(
             }
 
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("while ");
+            FmtBufPushStr(rawBuf, "while ");
             if (s.B != u32.MaxValue) {
                 FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
             } else {
-                rawBuf.AppendStr("true");
+                FmtBufPushStr(rawBuf, "true");
             }
-            rawBuf.AppendStr(" {\n");
+            FmtBufPushStr(rawBuf, " {\n");
             FmtCleanStmtListFromCast(
                 s.BodyFirst,
                 inner,
@@ -7975,7 +7975,7 @@ void FmtCleanStmtFromCast(
             }
 
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("}\n");
+            FmtBufPushStr(rawBuf, "}\n");
         }
         case 9: {
             FmtCleanStmtListFromCast(
@@ -8030,11 +8030,11 @@ void FmtCleanStmtFromCast(
         }
         case 10: {
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("break\n");
+            FmtBufPushStr(rawBuf, "break\n");
         }
         case 11: {
             FmtPushSpaces(rawBuf, indentSpaces);
-            rawBuf.AppendStr("continue\n");
+            FmtBufPushStr(rawBuf, "continue\n");
         }
         default: {
             return;
@@ -8124,15 +8124,15 @@ void FmtCleanRenderRegionCols(
                 di = AddU32(di, 1);
             }
         } else if ((m.Flags & 1) == 0) {
-            rawBuf.AppendStr("    ");
-            rawBuf.AppendStr(text.Get(m.Name));
-            rawBuf.AppendStr(" : ");
+            FmtBufPushStr(rawBuf, "    ");
+            FmtBufPushStr(rawBuf, text.Get(m.Name));
+            FmtBufPushStr(rawBuf, " : ");
             FmtCleanTypeFromCast(types, text, m.TySlot, 0, scratch, rawBuf, 0);
             if ((m.Flags & 2) != 0 && m.ExprSlot != u32.MaxValue) {
-                rawBuf.AppendStr(" := ");
+                FmtBufPushStr(rawBuf, " := ");
                 FmtCleanExprFromCast(m.ExprSlot, exprs, eaux, meta, text, scratch, rawBuf, 0);
             }
-            rawBuf.AppendByte(10);
+            FmtBufPushByte(rawBuf, 10);
         }
         cur = m.NextMember;
     }
@@ -8178,10 +8178,10 @@ u32 FmtCleanRenderVariantCaseFields(
             }
         } else {
             if (idx > 0) {
-                rawBuf.AppendStr(", ");
+                FmtBufPushStr(rawBuf, ", ");
             }
-            rawBuf.AppendStr(text.Get(m.Name));
-            rawBuf.AppendStr(" : ");
+            FmtBufPushStr(rawBuf, text.Get(m.Name));
+            FmtBufPushStr(rawBuf, " : ");
             FmtCleanTypeFromCast(types, text, m.TySlot, 0, scratch, rawBuf, 0);
             idx = AddU32(idx, 1);
         }
@@ -8204,10 +8204,15 @@ void FmtCleanFnFromCast(
     in CastExprAux eaux,
     in Text text,
     FmtMutLocals muts,
+    FmtStatus st,
     Arena scratch,
     Arena rawBuf,
 ) {
     if (declSlot == u32.MaxValue) {
+        return;
+    }
+    if (FmtStatusHasFailed(st) || FmtBufOverflowed(rawBuf)) {
+        FmtStatusMarkFail(st);
         return;
     }
     if (!decls.TryGetAt(declSlot, out var f)) {
@@ -8235,18 +8240,18 @@ void FmtCleanFnFromCast(
                 || FmtStrEqAsciiIgnoreCase(aname, "vectorize", scratch)
             ) {
                 if (!sawHot) {
-                    rawBuf.AppendStr("@hot\n");
+                    FmtBufPushStr(rawBuf, "@hot\n");
                     sawHot = true;
                 }
             } else if (FmtStrEqAsciiIgnoreCase(aname, "tail", scratch)) {
                 if (!sawTail) {
-                    rawBuf.AppendStr("@tail\n");
+                    FmtBufPushStr(rawBuf, "@tail\n");
                     sawTail = true;
                 }
             } else if (FmtStrEqAsciiIgnoreCase(aname, "isr", scratch)) {
                 if (!sawIsr) {
                     FmtRenderCleanAttrFromCast(attrs, aargs, text, curA, scratch, rawBuf);
-                    rawBuf.AppendByte(10);
+                    FmtBufPushByte(rawBuf, 10);
                     sawIsr = true;
                 }
             } else if (
@@ -8256,33 +8261,33 @@ void FmtCleanFnFromCast(
                 if (!sawScratch) {
                     if (a.ArgFirst != u32.MaxValue) {
                         if (aargs.TryGetAt(a.ArgFirst, out var msArg)) {
-                            rawBuf.AppendStr("@max_scratch(");
-                            rawBuf.AppendStr(text.Get(msArg.Value));
-                            rawBuf.AppendStr(")\n");
+                            FmtBufPushStr(rawBuf, "@max_scratch(");
+                            FmtBufPushStr(rawBuf, text.Get(msArg.Value));
+                            FmtBufPushStr(rawBuf, ")\n");
                         } else {
-                            rawBuf.AppendStr("@max_scratch\n");
+                            FmtBufPushStr(rawBuf, "@max_scratch\n");
                         }
                     } else {
-                        rawBuf.AppendStr("@max_scratch\n");
+                        FmtBufPushStr(rawBuf, "@max_scratch\n");
                     }
                     sawScratch = true;
                 }
             } else {
                 FmtRenderCleanAttrFromCast(attrs, aargs, text, curA, scratch, rawBuf);
-                rawBuf.AppendByte(10);
+                FmtBufPushByte(rawBuf, 10);
             }
         }
         curA = a.NextAttr;
     }
 
-    rawBuf.AppendStr("fn ");
+    FmtBufPushStr(rawBuf, "fn ");
     if (StrLen(overridePrefix) > 0) {
-        rawBuf.AppendStr(overridePrefix);
-        rawBuf.AppendByte(95);
+        FmtBufPushStr(rawBuf, overridePrefix);
+        FmtBufPushByte(rawBuf, 95);
     }
-    rawBuf.AppendStr(text.Get(f.Name));
+    FmtBufPushStr(rawBuf, text.Get(f.Name));
     FmtCleanGenParamsFromCast(meta, types, text, f.GenFirst, scratch, rawBuf);
-    rawBuf.AppendByte(40);
+    FmtBufPushByte(rawBuf, 40);
     u32 curP = f.ParamFirst;
     u32 pIdx = 0;
     while (curP != u32.MaxValue) {
@@ -8290,13 +8295,13 @@ void FmtCleanFnFromCast(
             break;
         }
         if (pIdx > 0) {
-            rawBuf.AppendStr(", ");
+            FmtBufPushStr(rawBuf, ", ");
         }
         FmtCleanParamFromCast(decls, types, meta, text, curP, scratch, rawBuf);
         pIdx = AddU32(pIdx, 1);
         curP = p.NextNode;
     }
-    rawBuf.AppendByte(41);
+    FmtBufPushByte(rawBuf, 41);
     FmtCleanRetSpecFromCast(types, text, f.RetTySlot, scratch, rawBuf);
 
     // Declared `[Capability(...)]` -> ` using [...]`
@@ -8321,7 +8326,7 @@ void FmtCleanFnFromCast(
         curCa = ca.NextAttr;
     }
     if (capCount > 0) {
-        rawBuf.AppendStr(" using [");
+        FmtBufPushStr(rawBuf, " using [");
         u32 cIdx = 0;
         u32 curCa2 = f.AttrFirst;
         while (curCa2 != u32.MaxValue) {
@@ -8335,7 +8340,7 @@ void FmtCleanFnFromCast(
                         break;
                     }
                     u32 tMark = scratch.Mark();
-                    scratch.AppendStr(text.Get(cag2.Value));
+                    FmtBufPushStr(scratch, text.Get(cag2.Value));
                     u32 ts = FmtTrimStartSlice(scratch, tMark, scratch.UsedBytes);
                     u32 te = FmtTrimEndSlice(scratch, ts, scratch.UsedBytes);
                     if (
@@ -8346,33 +8351,33 @@ void FmtCleanFnFromCast(
                     }
                     if (ts < te) {
                         if (cIdx > 0) {
-                            rawBuf.AppendStr(", ");
+                            FmtBufPushStr(rawBuf, ", ");
                         }
                         FmtCopyRange(scratch, ts, te, rawBuf);
                         cIdx = AddU32(cIdx, 1);
                     }
-                    scratch.Restore(tMark);
+                    FmtRestoreScratchSt(scratch, tMark, st);
                     curArg2 = cag2.NextArg;
                 }
             }
             curCa2 = ca2.NextAttr;
         }
-        rawBuf.AppendByte(93);
+        FmtBufPushByte(rawBuf, 93);
     }
 
     if (f.ContractFirst != u32.MaxValue) {
-        rawBuf.AppendByte(10);
+        FmtBufPushByte(rawBuf, 10);
         u32 curC = f.ContractFirst;
         while (curC != u32.MaxValue) {
             if (!contracts.TryGetAt(curC, out var ct)) {
                 break;
             }
             if (ct.Kind == 0) {
-                rawBuf.AppendStr("require ");
+                FmtBufPushStr(rawBuf, "require ");
             } else if (ct.Kind == 2) {
-                rawBuf.AppendStr("invariant ");
+                FmtBufPushStr(rawBuf, "invariant ");
             } else {
-                rawBuf.AppendStr("ensure ");
+                FmtBufPushStr(rawBuf, "ensure ");
             }
             if (ct.ExprSlot != u32.MaxValue) {
                 FmtCleanExprFromCast(ct.ExprSlot, exprs, eaux, meta, text, scratch, rawBuf, 0);
@@ -8381,25 +8386,39 @@ void FmtCleanFnFromCast(
                     if (!eaux.TryGetAt(curEx, out var ex)) {
                         break;
                     }
-                    rawBuf.AppendStr(", ");
+                    FmtBufPushStr(rawBuf, ", ");
                     FmtCleanExprFromCast(ex.Expr1, exprs, eaux, meta, text, scratch, rawBuf, 0);
                     curEx = ex.NextAux;
                 }
             } else {
-                rawBuf.AppendStr(text.Get(ct.RawText));
+                FmtBufPushStr(rawBuf, text.Get(ct.RawText));
             }
-            rawBuf.AppendByte(10);
+            FmtBufPushByte(rawBuf, 10);
             curC = ct.NextContract;
         }
-        rawBuf.AppendStr("{\n");
+        FmtBufPushStr(rawBuf, "{\n");
     } else {
-        rawBuf.AppendStr(" {\n");
+        FmtBufPushStr(rawBuf, " {\n");
     }
 
     if ((f.Flags & 2) != 0) {
-        rawBuf.AppendStr("    ??\n");
+        FmtBufPushStr(rawBuf, "    ??\n");
     } else {
-        u32 mutCount = FmtCollectCastMutLocals(f.BodyFirst, stmts, exprs, eaux, text, muts, 0, 0);
+        u32 mutCount = FmtCollectCastMutLocals(
+            f.BodyFirst,
+            stmts,
+            exprs,
+            eaux,
+            text,
+            muts,
+            0,
+            st,
+            0,
+        );
+
+        if (FmtStatusHasFailed(st)) {
+            return;
+        }
         FmtCleanStmtListFromCast(
             f.BodyFirst,
             4,
@@ -8417,7 +8436,7 @@ void FmtCleanFnFromCast(
         );
     }
 
-    rawBuf.AppendStr("}\n");
+    FmtBufPushStr(rawBuf, "}\n");
 }
 
 u32 FmtCleanAttrOrSpan(in CastAttrs attrs, u32 attrFirst, u32 fallback) {
@@ -8458,6 +8477,12 @@ pub bool FmtConvertClassicToClean(
     using var exps = FmtExportNames.Init();
     using var muts = FmtMutLocals.Init();
     using var items = FmtTopItems.Init();
+    using var st = FmtStatus.Init();
+
+    if (!FmtInitStatus(st)) {
+        outBuf.Reset();
+        return false;
+    }
 
     // 1. Infer `@profile(...)` from `[ModulePolicy(Environment = ...)]`
     if (cmod.HasPolicy) {
@@ -8469,13 +8494,13 @@ pub bool FmtConvertClassicToClean(
             if (pa.HasKey != 0 && StrEq(text.Get(pa.Key), "Environment")) {
                 var envStr = text.Get(pa.Value);
                 if (StrEq(envStr, "Std.Env.Freestanding")) {
-                    rawBuf.AppendStr("@profile(freestanding)\n");
+                    FmtBufPushStr(rawBuf, "@profile(freestanding)\n");
                 } else if (StrEq(envStr, "Std.Env.Sys")) {
-                    rawBuf.AppendStr("@profile(systems)\n");
+                    FmtBufPushStr(rawBuf, "@profile(systems)\n");
                 } else if (StrEq(envStr, "Std.Env.App")) {
-                    rawBuf.AppendStr("@profile(app)\n");
+                    FmtBufPushStr(rawBuf, "@profile(app)\n");
                 } else if (StrEq(envStr, "Std.Env.Script")) {
-                    rawBuf.AppendStr("@profile(script)\n");
+                    FmtBufPushStr(rawBuf, "@profile(script)\n");
                 }
                 break;
             }
@@ -8515,7 +8540,11 @@ pub bool FmtConvertClassicToClean(
         while (di0 < decls.LiveCount) {
             if (decls.TryGetAt(di0, out var ed)) {
                 if (ed.Kind == wantKind && ed.IsPub != 0) {
-                    expCount = FmtPushUniqueExport(exps, expCount, ed.Name, text);
+                    expCount = FmtPushUniqueExport(exps, expCount, ed.Name, text, st);
+                    if (FmtStatusHasFailed(st)) {
+                        outBuf.Reset();
+                        return false;
+                    }
                 }
             }
             di0 = AddU32(di0, 1);
@@ -8526,24 +8555,24 @@ pub bool FmtConvertClassicToClean(
     // 3. Emit `module <ns> exports [...] [using [...]]`
     var nsStr = text.Get(cmod.NamespaceSym);
     if (StrLen(nsStr) > 0 || cmod.HasNamespace || expCount > 0) {
-        rawBuf.AppendStr("module ");
+        FmtBufPushStr(rawBuf, "module ");
         if (StrLen(nsStr) > 0) {
-            rawBuf.AppendStr(nsStr);
+            FmtBufPushStr(rawBuf, nsStr);
         } else {
-            rawBuf.AppendStr("app");
+            FmtBufPushStr(rawBuf, "app");
         }
-        rawBuf.AppendStr(" exports [");
+        FmtBufPushStr(rawBuf, " exports [");
         u32 ei = 0;
         while (ei < expCount) {
             if (exps.TryGetAt(ei, out var ex)) {
                 if (ei > 0) {
-                    rawBuf.AppendStr(", ");
+                    FmtBufPushStr(rawBuf, ", ");
                 }
-                rawBuf.AppendStr(text.Get(ex.Name));
+                FmtBufPushStr(rawBuf, text.Get(ex.Name));
             }
             ei = AddU32(ei, 1);
         }
-        rawBuf.AppendByte(93);
+        FmtBufPushByte(rawBuf, 93);
 
         // Optional ceiling capabilities from `[ModulePolicy(Using|UsingCaps|ModuleUsing|CeilingCaps = [...])]`
         if (cmod.HasPolicy) {
@@ -8563,7 +8592,7 @@ pub bool FmtConvertClassicToClean(
                         || StrEq(pkStr, "CeilingCaps")
                     ) {
                         u32 vMark = scratch.Mark();
-                        scratch.AppendStr(text.Get(pa2.Value));
+                        FmtBufPushStr(scratch, text.Get(pa2.Value));
                         u32 vs = FmtTrimStartSlice(scratch, vMark, scratch.UsedBytes);
                         u32 ve = FmtTrimEndSlice(scratch, vs, scratch.UsedBytes);
                         if (vs < ve && vs < scratch.UsedBytes && scratch.ByteAt(vs) == 91) {
@@ -8593,9 +8622,9 @@ pub bool FmtConvertClassicToClean(
                             }
                             if (isS < isE) {
                                 if (ceilCount == 0) {
-                                    rawBuf.AppendStr(" using [");
+                                    FmtBufPushStr(rawBuf, " using [");
                                 } else {
-                                    rawBuf.AppendStr(", ");
+                                    FmtBufPushStr(rawBuf, ", ");
                                 }
                                 FmtCopyRange(scratch, isS, isE, rawBuf);
                                 ceilCount = AddU32(ceilCount, 1);
@@ -8605,31 +8634,31 @@ pub bool FmtConvertClassicToClean(
                             }
                             curItem = AddU32(cm, 1);
                         }
-                        scratch.Restore(vMark);
+                        FmtRestoreScratchSt(scratch, vMark, st);
                     }
                 }
                 curP2 = pa2.NextArg;
             }
             if (ceilCount > 0) {
-                rawBuf.AppendByte(93);
+                FmtBufPushByte(rawBuf, 93);
             }
-            scratch.Restore(capMark);
+            FmtRestoreScratchSt(scratch, capMark, st);
         }
-        rawBuf.AppendByte(10);
+        FmtBufPushByte(rawBuf, 10);
     }
 
     // 4. Imports (`using` -> `import`)
     if (cmod.UsingCount > 0) {
         if (rawBuf.UsedBytes > 0) {
-            rawBuf.AppendByte(10);
+            FmtBufPushByte(rawBuf, 10);
         }
         u32 ui = 0;
         while (ui < decls.LiveCount) {
             if (decls.TryGetAt(ui, out var ud)) {
                 if (ud.Kind == 0) {
-                    rawBuf.AppendStr("import ");
-                    rawBuf.AppendStr(text.Get(ud.Name));
-                    rawBuf.AppendByte(10);
+                    FmtBufPushStr(rawBuf, "import ");
+                    FmtBufPushStr(rawBuf, text.Get(ud.Name));
+                    FmtBufPushByte(rawBuf, 10);
                 }
             }
             ui = AddU32(ui, 1);
@@ -8650,16 +8679,23 @@ pub bool FmtConvertClassicToClean(
                 if (d.Kind != 1 && d.Kind != 3 && d.Kind != 16) {
                     startOff = FmtCleanAttrOrSpan(attrs, d.AttrFirst, baseStart);
                 }
-                if (items.LiveCount < 16_384) {
-                    var tid = items.Spawn();
-                    if (items.TryGet(tid, out var it)) {
-                        it.StartOff = startOff;
-                        it.Kind = d.Kind;
-                        it.DeclIdx = di;
-                        it.Seq = seq;
-                    }
-                    seq = AddU32(seq, 1);
+                if (items.LiveCount >= 16_384) {
+                    FmtStatusMarkFail(st);
+                    outBuf.Reset();
+                    return false;
                 }
+                var tid = items.Spawn();
+                if (items.TryGet(tid, out var it)) {
+                    it.StartOff = startOff;
+                    it.Kind = d.Kind;
+                    it.DeclIdx = di;
+                    it.Seq = seq;
+                } else {
+                    FmtStatusMarkFail(st);
+                    outBuf.Reset();
+                    return false;
+                }
+                seq = AddU32(seq, 1);
             }
         }
         di = AddU32(di, 1);
@@ -8669,6 +8705,10 @@ pub bool FmtConvertClassicToClean(
     bool prevCompact = false;
     u32 ii = 0;
     while (ii < items.LiveCount) {
+        if (FmtStatusHasFailed(st) || FmtBufOverflowed(rawBuf) || FmtBufOverflowed(scratch)) {
+            outBuf.Reset();
+            return false;
+        }
         u32 dIdx = u32.MaxValue;
         u32 dKind = 0;
         if (items.TryGetAt(ii, out var it)) {
@@ -8678,32 +8718,32 @@ pub bool FmtConvertClassicToClean(
         if (dIdx != u32.MaxValue) {
             bool isCompact = dKind == 1 || dKind == 2 || dKind == 3;
             if (rawBuf.UsedBytes > 0 && !(isCompact && prevCompact)) {
-                rawBuf.AppendByte(10);
+                FmtBufPushByte(rawBuf, 10);
             }
             if (decls.TryGetAt(dIdx, out var d)) {
                 switch (d.Kind) {
                     case 1: {
-                        rawBuf.AppendStr("// unit ");
-                        rawBuf.AppendStr(text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, "// unit ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
                         if ((d.Flags & 1) != 0) {
-                            rawBuf.AppendStr(" := ");
+                            FmtBufPushStr(rawBuf, " := ");
                             FmtFormatUnitSpacingStr(text.Get(d.AuxSym), scratch, rawBuf);
                         }
-                        rawBuf.AppendByte(10);
+                        FmtBufPushByte(rawBuf, 10);
                     }
                     case 2: {
-                        rawBuf.AppendStr("type ");
-                        rawBuf.AppendStr(text.Get(d.Name));
-                        rawBuf.AppendStr(" := ");
+                        FmtBufPushStr(rawBuf, "type ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, " := ");
                         FmtCleanTypeFromCast(types, text, d.RetTySlot, 0, scratch, rawBuf, 0);
-                        rawBuf.AppendByte(10);
+                        FmtBufPushByte(rawBuf, 10);
                     }
                     case 3: {
-                        rawBuf.AppendStr("const ");
-                        rawBuf.AppendStr(text.Get(d.Name));
-                        rawBuf.AppendStr(" : ");
+                        FmtBufPushStr(rawBuf, "const ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, " : ");
                         FmtCleanTypeFromCast(types, text, d.RetTySlot, 0, scratch, rawBuf, 0);
-                        rawBuf.AppendStr(" := ");
+                        FmtBufPushStr(rawBuf, " := ");
                         FmtCleanExprFromCast(
                             d.BodyFirst,
                             exprs,
@@ -8715,12 +8755,12 @@ pub bool FmtConvertClassicToClean(
                             0,
                         );
 
-                        rawBuf.AppendByte(10);
+                        FmtBufPushByte(rawBuf, 10);
                     }
                     case 8: {
-                        rawBuf.AppendStr("state ");
-                        rawBuf.AppendStr(text.Get(d.Name));
-                        rawBuf.AppendStr(" { ");
+                        FmtBufPushStr(rawBuf, "state ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, " { ");
                         u32 curPs = d.MemberFirst;
                         u32 psIdx = 0;
                         while (curPs != u32.MaxValue) {
@@ -8728,18 +8768,18 @@ pub bool FmtConvertClassicToClean(
                                 break;
                             }
                             if (psIdx > 0) {
-                                rawBuf.AppendStr(" | ");
+                                FmtBufPushStr(rawBuf, " | ");
                             }
-                            rawBuf.AppendStr(text.Get(ps.Name));
+                            FmtBufPushStr(rawBuf, text.Get(ps.Name));
                             psIdx = AddU32(psIdx, 1);
                             curPs = ps.NextMember;
                         }
-                        rawBuf.AppendStr(" }\n");
+                        FmtBufPushStr(rawBuf, " }\n");
                     }
                     case 9: {
-                        rawBuf.AppendStr("state ");
-                        rawBuf.AppendStr(text.Get(d.Name));
-                        rawBuf.AppendStr(" { ");
+                        FmtBufPushStr(rawBuf, "state ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, " { ");
                         u32 curSg = d.ParamFirst;
                         u32 sgIdx = 0;
                         while (curSg != u32.MaxValue) {
@@ -8747,34 +8787,34 @@ pub bool FmtConvertClassicToClean(
                                 break;
                             }
                             if (sgIdx > 0) {
-                                rawBuf.AppendStr(" | ");
+                                FmtBufPushStr(rawBuf, " | ");
                             }
-                            rawBuf.AppendStr(text.Get(sg.Name));
+                            FmtBufPushStr(rawBuf, text.Get(sg.Name));
                             sgIdx = AddU32(sgIdx, 1);
                             curSg = sg.NextNode;
                         }
-                        rawBuf.AppendStr(" }\n");
+                        FmtBufPushStr(rawBuf, " }\n");
                     }
                     case 4: {
-                        rawBuf.AppendStr("variant ");
-                        rawBuf.AppendStr(text.Get(d.Name));
-                        rawBuf.AppendStr(" {\n");
+                        FmtBufPushStr(rawBuf, "variant ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, " {\n");
                         u32 curEv = d.MemberFirst;
                         while (curEv != u32.MaxValue) {
                             if (!members.TryGetAt(curEv, out var ev)) {
                                 break;
                             }
-                            rawBuf.AppendStr("    ");
-                            rawBuf.AppendStr(text.Get(ev.Name));
-                            rawBuf.AppendByte(10);
+                            FmtBufPushStr(rawBuf, "    ");
+                            FmtBufPushStr(rawBuf, text.Get(ev.Name));
+                            FmtBufPushByte(rawBuf, 10);
                             curEv = ev.NextMember;
                         }
-                        rawBuf.AppendStr("}\n");
+                        FmtBufPushStr(rawBuf, "}\n");
                     }
                     case 6: {
-                        rawBuf.AppendStr("schema ");
-                        rawBuf.AppendStr(text.Get(d.Name));
-                        rawBuf.AppendStr(" {\n");
+                        FmtBufPushStr(rawBuf, "schema ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, " {\n");
                         FmtCleanRenderRegionCols(
                             d.MemberFirst,
                             decls,
@@ -8788,13 +8828,13 @@ pub bool FmtConvertClassicToClean(
                             rawBuf,
                         );
 
-                        rawBuf.AppendStr("}\n");
+                        FmtBufPushStr(rawBuf, "}\n");
                     }
                     case 5: {
-                        rawBuf.AppendStr("schema ");
-                        rawBuf.AppendStr(text.Get(d.Name));
+                        FmtBufPushStr(rawBuf, "schema ");
+                        FmtBufPushStr(rawBuf, text.Get(d.Name));
                         FmtCleanGenParamsFromCast(meta, types, text, d.GenFirst, scratch, rawBuf);
-                        rawBuf.AppendStr(" {\n");
+                        FmtBufPushStr(rawBuf, " {\n");
                         u32 curSf = d.MemberFirst;
                         while (curSf != u32.MaxValue) {
                             if (!members.TryGetAt(curSf, out var sf)) {
@@ -8806,7 +8846,7 @@ pub bool FmtConvertClassicToClean(
                                     break;
                                 }
                                 if (!FmtStrStartsWithPrefix(text.Get(fa.Name), "__bck_", scratch)) {
-                                    rawBuf.AppendStr("    ");
+                                    FmtBufPushStr(rawBuf, "    ");
                                     FmtRenderCleanAttrFromCast(
                                         attrs,
                                         aargs,
@@ -8816,13 +8856,13 @@ pub bool FmtConvertClassicToClean(
                                         rawBuf,
                                     );
 
-                                    rawBuf.AppendByte(10);
+                                    FmtBufPushByte(rawBuf, 10);
                                 }
                                 curFa = fa.NextAttr;
                             }
-                            rawBuf.AppendStr("    ");
-                            rawBuf.AppendStr(text.Get(sf.Name));
-                            rawBuf.AppendStr(" : ");
+                            FmtBufPushStr(rawBuf, "    ");
+                            FmtBufPushStr(rawBuf, text.Get(sf.Name));
+                            FmtBufPushStr(rawBuf, " : ");
                             FmtCleanTypeFromCast(types, text, sf.TySlot, 0, scratch, rawBuf, 0);
                             rawBuf.AppendByte(10);
                             curSf = sf.NextMember;
