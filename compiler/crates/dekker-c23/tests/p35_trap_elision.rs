@@ -912,3 +912,383 @@ i32 Main() {
 
     attach_div(
         &mut proven,
+        "DivPow2U",
+        false,
+        false,
+        DivStrengthPlan::UnsignedShift { k: 3 },
+    );
+    attach_div(
+        &mut proven,
+        "RemPow2U",
+        false,
+        false,
+        DivStrengthPlan::UnsignedShift { k: 3 },
+    );
+    attach_div(
+        &mut proven,
+        "DivNonNegPow2I",
+        true,
+        true,
+        DivStrengthPlan::SignedNonNegShift { k: 2 },
+    );
+    attach_div(
+        &mut proven,
+        "RemNonNegPow2I",
+        true,
+        true,
+        DivStrengthPlan::SignedNonNegShift { k: 2 },
+    );
+    attach_div(
+        &mut proven,
+        "DivBranchlessI",
+        true,
+        true,
+        DivStrengthPlan::SignedPow2Branchless { k: 2, bits: 32 },
+    );
+    attach_div(
+        &mut proven,
+        "RemBranchlessI",
+        true,
+        true,
+        DivStrengthPlan::SignedPow2Branchless { k: 2, bits: 32 },
+    );
+    let plan3 = DivStrengthPlan::UnsignedMagicMulU32 {
+        divisor: 3,
+        magic: 0xAAAA_AAAB,
+        add_indicator: false,
+        post_shift: 1,
+    };
+    attach_div(&mut proven, "DivMagic3", false, false, plan3.clone());
+    attach_div(&mut proven, "RemMagic3", false, false, plan3);
+
+    let plan10 = DivStrengthPlan::UnsignedMagicMulU32 {
+        divisor: 10,
+        magic: 0xCCCC_CCCD,
+        add_indicator: false,
+        post_shift: 3,
+    };
+    attach_div(&mut proven, "DivMagic10", false, false, plan10.clone());
+    attach_div(&mut proven, "RemMagic10", false, false, plan10);
+
+    let plan7 = DivStrengthPlan::UnsignedMagicMulU32 {
+        divisor: 7,
+        magic: 0x2492_4925,
+        add_indicator: true,
+        post_shift: 3,
+    };
+    attach_div(&mut proven, "DivMagic7Add", false, false, plan7.clone());
+    attach_div(&mut proven, "RemMagic7Add", false, false, plan7);
+
+    // Also verify passing full 33-bit magic (0x1_2492_4925) works identically for add_indicator=true
+    attach_div(
+        &mut proven,
+        "DivMagic14Add33Bit",
+        false,
+        false,
+        DivStrengthPlan::UnsignedMagicMulU32 {
+            divisor: 14,
+            magic: 0x1_2492_4925,
+            add_indicator: true,
+            post_shift: 4,
+        },
+    );
+
+    // Fail-closed: signed div with ONLY DivByZero MUST NOT apply DivStrengthPlan!
+    attach_div(
+        &mut proven,
+        "PartialSignedDivNotReduced",
+        true,
+        false,
+        DivStrengthPlan::SignedPow2Branchless { k: 2, bits: 32 },
+    );
+
+    // Fail-closed: UnsignedMagicMulU32 MUST NOT truncate u64!
+    attach_div(
+        &mut proven,
+        "Magic32RejectedOnU64",
+        false,
+        false,
+        DivStrengthPlan::UnsignedMagicMulU32 {
+            divisor: 7,
+            magic: 0x2492_4925,
+            add_indicator: true,
+            post_shift: 3,
+        },
+    );
+
+    let c23 = emit_c23_with_options(
+        &module,
+        &dir,
+        &C23EmitOptions {
+            proven_ops: Some(proven),
+            ..C23EmitOptions::default()
+        },
+    );
+
+    assert!(extract_c_fn_body(&c23, "dk_DivPow2U").contains(">> 3u"));
+    assert!(extract_c_fn_body(&c23, "dk_RemPow2U").contains("& 7ULL"));
+    assert!(extract_c_fn_body(&c23, "dk_DivNonNegPow2I").contains(">> 2u"));
+    assert!(extract_c_fn_body(&c23, "dk_RemNonNegPow2I").contains("& 3ULL"));
+    assert!(extract_c_fn_body(&c23, "dk_DivBranchlessI").contains("dk_div_pow2_branchless_i"));
+    assert!(extract_c_fn_body(&c23, "dk_RemBranchlessI").contains("dk_rem_pow2_branchless_i"));
+    assert!(extract_c_fn_body(&c23, "dk_DivMagic3").contains("dk_div_magic_u32"));
+    assert!(extract_c_fn_body(&c23, "dk_RemMagic3").contains("dk_rem_magic_u32"));
+    assert!(extract_c_fn_body(&c23, "dk_DivMagic10").contains("dk_div_magic_u32"));
+    assert!(extract_c_fn_body(&c23, "dk_RemMagic10").contains("dk_rem_magic_u32"));
+    assert!(extract_c_fn_body(&c23, "dk_DivMagic7Add").contains("dk_div_magic_add_u32"));
+    assert!(extract_c_fn_body(&c23, "dk_RemMagic7Add").contains("dk_rem_magic_add_u32"));
+    assert!(extract_c_fn_body(&c23, "dk_DivMagic14Add33Bit").contains("dk_div_magic_add_u32"));
+
+    let partial = extract_c_fn_body(&c23, "dk_PartialSignedDivNotReduced");
+    assert!(partial.contains("dk_div_trap_i"), "{partial}");
+    assert!(!partial.contains("dk_div_pow2_branchless_i"), "{partial}");
+
+    let u64_body = extract_c_fn_body(&c23, "dk_Magic32RejectedOnU64");
+    assert!(u64_body.contains("dk_unchecked_div_u"), "{u64_body}");
+    assert!(!u64_body.contains("dk_div_magic_"), "{u64_body}");
+
+    compile_and_run_strict_c11(&c23, "dk_div_strength_all4");
+}
+
+#[test]
+fn dk_superopt_all_three_rewrites_and_single_eval_of_impure_operands() {
+    let src = r#"
+namespace P35.Superopt;
+
+[Monotonic]
+region Counter[4] {
+    u32 Calls;
+}
+
+u32 NextVal(ref Counter c, Id<Counter> id, u32 val) {
+    c[id].Calls += 1;
+    return val;
+}
+
+u32 SuperBitOr(u32 a, u32 b) {
+    return (a & b) + (a ^ b);
+}
+
+u32 SuperWrapAdd(u32 a, u32 b) {
+    return (a & b) +% (a | b);
+}
+
+u32 SuperFloorAvgU(u32 a, u32 b) {
+    return ((a ^ b) >> 1) + (a & b);
+}
+
+i32 SuperFloorAvgI(i32 a, i32 b) {
+    return ((a ^ b) >> 1) + (a & b);
+}
+
+u32 ImpureBitOrSingleEval(ref Counter c, Id<Counter> id) {
+    return (NextVal(ref c, id, 240) & NextVal(ref c, id, 15)) + (NextVal(ref c, id, 240) ^ NextVal(ref c, id, 15));
+}
+
+u32 ImpureAvgSingleEval(ref Counter c, Id<Counter> id) {
+    return ((NextVal(ref c, id, 4294967294) ^ NextVal(ref c, id, 4294967295)) >> 1) + (NextVal(ref c, id, 4294967294) & NextVal(ref c, id, 4294967295));
+}
+
+i32 Main() {
+    if (SuperBitOr(240, 15) != 255) { return 1; }
+    if (SuperBitOr(170, 85) != 255) { return 2; }
+    if (SuperWrapAdd(4294967295, 5) != 4) { return 3; }
+    if (SuperFloorAvgU(4294967295, 4294967295) != 4294967295) { return 4; }
+    if (SuperFloorAvgU(4294967295, 4294967294) != 4294967294) { return 5; }
+    if (SuperFloorAvgU(10, 20) != 15) { return 6; }
+    if (SuperFloorAvgI(-3, -2) != -3) { return 7; }
+    if (SuperFloorAvgI(-1, 0) != -1) { return 8; }
+    if (SuperFloorAvgI(2147483647, 2147483647) != 2147483647) { return 9; }
+
+    using var c = Counter.Init();
+    var id = c.Spawn();
+    c[id].Calls = 0;
+    u32 r1 = ImpureBitOrSingleEval(ref c, id);
+    if (r1 != 255) { return 10; }
+    if (c[id].Calls != 2) { return 11; }
+
+    c[id].Calls = 0;
+    u32 r2 = ImpureAvgSingleEval(ref c, id);
+    if (r2 != 4294967294) { return 12; }
+    if (c[id].Calls != 2) { return 13; }
+    return 0;
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let mut proven = ProvenOps::default();
+
+    let first_ret_expr = |fname: &str| -> ExprId {
+        let f = module.functions.iter().find(|f| f.name == fname).unwrap();
+        let FnBody::Block(stmts) = &f.body else {
+            panic!("expected block");
+        };
+        let Stmt::Return(Some(eid)) = module.arena.stmt(stmts[0]) else {
+            panic!("expected return");
+        };
+        *eid
+    };
+
+    // Helper: extract (a, b) from `(a & b) + ...` or `((a ^ b) >> 1) + ...`
+    let unwrap_grouped = |mut id: ExprId| -> ExprId {
+        while let Expr::Grouped(inner) = module.arena.expr(id) {
+            id = *inner;
+        }
+        id
+    };
+
+    // SuperBitOr: (a & b) + (a ^ b)
+    let e_or = first_ret_expr("SuperBitOr");
+    let Expr::Binary { lhs, .. } = module.arena.expr(e_or) else {
+        panic!("expected binary");
+    };
+    let Expr::Binary { lhs: a, rhs: b, .. } = module.arena.expr(unwrap_grouped(*lhs)) else {
+        panic!("expected bitand");
+    };
+    proven.superopt_rewrites.insert(
+        e_or,
+        SuperoptRewrite::BitOrFromAndPlusXor { lhs: *a, rhs: *b },
+    );
+
+    // SuperWrapAdd: (a & b) +% (a | b)
+    let e_wadd = first_ret_expr("SuperWrapAdd");
+    let Expr::Binary { lhs, .. } = module.arena.expr(e_wadd) else {
+        panic!("expected binary");
+    };
+    let Expr::Binary { lhs: a, rhs: b, .. } = module.arena.expr(unwrap_grouped(*lhs)) else {
+        panic!("expected bitand");
+    };
+    proven.superopt_rewrites.insert(
+        e_wadd,
+        SuperoptRewrite::WrapAddFromAndPlusOr { lhs: *a, rhs: *b },
+    );
+
+    // SuperFloorAvgU & SuperFloorAvgI: ((a ^ b) >> 1) + (a & b)
+    for fname in ["SuperFloorAvgU", "SuperFloorAvgI"] {
+        let e_avg = first_ret_expr(fname);
+        let Expr::Binary { rhs, .. } = module.arena.expr(e_avg) else {
+            panic!("expected binary");
+        };
+        let Expr::Binary { lhs: a, rhs: b, .. } = module.arena.expr(unwrap_grouped(*rhs)) else {
+            panic!("expected bitand");
+        };
+        proven.superopt_rewrites.insert(
+            e_avg,
+            SuperoptRewrite::OverflowFreeFloorAvg { lhs: *a, rhs: *b },
+        );
+    }
+
+    // ImpureBitOrSingleEval
+    let e_imp_or = first_ret_expr("ImpureBitOrSingleEval");
+    let Expr::Binary { lhs, .. } = module.arena.expr(e_imp_or) else {
+        panic!("expected binary");
+    };
+    let Expr::Binary { lhs: a, rhs: b, .. } = module.arena.expr(unwrap_grouped(*lhs)) else {
+        panic!("expected bitand");
+    };
+    proven.superopt_rewrites.insert(
+        e_imp_or,
+        SuperoptRewrite::BitOrFromAndPlusXor { lhs: *a, rhs: *b },
+    );
+
+    // ImpureAvgSingleEval
+    let e_imp_avg = first_ret_expr("ImpureAvgSingleEval");
+    let Expr::Binary { rhs, .. } = module.arena.expr(e_imp_avg) else {
+        panic!("expected binary");
+    };
+    let Expr::Binary { lhs: a, rhs: b, .. } = module.arena.expr(unwrap_grouped(*rhs)) else {
+        panic!("expected bitand");
+    };
+    proven.superopt_rewrites.insert(
+        e_imp_avg,
+        SuperoptRewrite::OverflowFreeFloorAvg { lhs: *a, rhs: *b },
+    );
+
+    let c23 = emit_c23_with_options(
+        &module,
+        &dir,
+        &C23EmitOptions {
+            proven_ops: Some(proven),
+            ..C23EmitOptions::default()
+        },
+    );
+
+    let bitor_body = extract_c_fn_body(&c23, "dk_SuperBitOr");
+    assert!(bitor_body.contains("dk_superopt_bitor_u"), "{bitor_body}");
+    assert!(!bitor_body.contains("_trap_"), "{bitor_body}");
+
+    let wadd_body = extract_c_fn_body(&c23, "dk_SuperWrapAdd");
+    assert!(wadd_body.contains("dk_superopt_wrap_add_u"), "{wadd_body}");
+    assert!(!wadd_body.contains("_trap_"), "{wadd_body}");
+
+    let avgu_body = extract_c_fn_body(&c23, "dk_SuperFloorAvgU");
+    assert!(avgu_body.contains("dk_superopt_floor_avg_u"), "{avgu_body}");
+    assert!(!avgu_body.contains("_trap_"), "{avgu_body}");
+
+    let avgi_body = extract_c_fn_body(&c23, "dk_SuperFloorAvgI");
+    assert!(avgi_body.contains("dk_superopt_floor_avg_i"), "{avgi_body}");
+    assert!(!avgi_body.contains("_trap_"), "{avgi_body}");
+
+    let imp_or_body = extract_c_fn_body(&c23, "dk_ImpureBitOrSingleEval");
+    assert_eq!(
+        imp_or_body.matches("dk_NextVal(").count(),
+        2,
+        "{imp_or_body}"
+    );
+
+    let imp_avg_body = extract_c_fn_body(&c23, "dk_ImpureAvgSingleEval");
+    assert_eq!(
+        imp_avg_body.matches("dk_NextVal(").count(),
+        2,
+        "{imp_avg_body}"
+    );
+
+    compile_and_run_strict_c11(&c23, "dk_superopt_single_eval");
+}
+
+#[test]
+fn bck_proven_arith_div_superopt_and_slice_wire_loads_compile_and_run() {
+    let src = r#"
+@profile(systems)
+module p35.bck_elision exports [proven_arith, proven_wire_parse, unproven_wire_parse]
+
+fn proven_arith(a : u32, b : u32, x : i32) -> u32 {
+    let sum : u32 := a + b
+    let diff : u32 := sum - b
+    let q_shift : u32 := diff / 8
+    let q_magic : u32 := diff / 7
+    let avg : u32 := a + b
+    let neg_x : i32 := -x
+    let sdiv : i32 := neg_x / 4
+    var acc : u32 := q_shift + q_magic + avg
+    acc += 1
+    if sdiv < 0 {
+        return acc
+    }
+    return 0
+}
+
+fn partial_signed_div(x : i32, d : i32) -> i32 {
+    return x / d
+}
+
+fn proven_wire_parse(buf : Slice[u8], vals : Slice[u32]) -> u64 {
+    let b0 : u64 := buf.u8(0)
+    let b1 : u64 := buf[1]
+    let w16 : u64 := buf.u16_le(2)
+    let w32 : u64 := buf.u32_le(4)
+    let w64 : u64 := buf.u64_le(8)
+    let tail : Slice[u8] := buf.slice(2, 6)
+    let mid : Slice[u8] := buf.subslice(4, 8)
+    let v0 : u64 := vals[0]
+    let v1 : u64 := vals[1]
+    let vsub : Slice[u32] := vals.slice(0, 2)
+    let vmid : Slice[u32] := vals.subslice(0, 2)
+    let t0 : u64 := tail[0]
+    let m0 : u64 := mid[0]
+    let vs0 : u64 := vsub[0]
+    let vm1 : u64 := vmid[1]
+    if tail.len == 6 and mid.len == 4 and vsub.len == 2 and vmid.len == 2 {
+        return b0 + b1 + w16 + w32 + w64 + t0 + m0 + v0 + v1 + vs0 + vm1
+    }
+    return 0
+}
