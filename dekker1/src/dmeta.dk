@@ -3391,6 +3391,386 @@ pub bool DmtaEncodeBinary(
                 DmtaSortPush(ifaceTbl, i, d.Name);
             }
         }
+        i = AddU32(i, 1);
+    }
+    DmtaSortByName(ifaceTbl, text);
+    if (!DmtaWriteU32Le(sec2, ifaceTbl.LiveCount)) {
+        return false;
+    }
+    i = 0;
+    while (i < ifaceTbl.LiveCount) {
+        if (ifaceTbl.TryGetAt(i, out var si)) {
+            if (decls.TryGetAt(si.DeclSlot, out var idc)) {
+                str iName = text.Get(idc.Name);
+                bool isPub = DmtaEffectivePub(
+                    explicitExports,
+                    scratchText,
+                    scratchText.Intern(iName),
+                    idc.DeclFlags,
+                );
+
+                if (!DmtaWriteStrLe(sec2, iName) || !DmtaWriteBool(sec2, isPub)) {
+                    return false;
+                }
+                u32 mCount = 0;
+                u32 curM = idc.MemberFirst;
+                u32 guard = 0;
+                while (curM != u32.MaxValue && guard < 1024) {
+                    if (!members.TryGetAt(curM, out var mm)) {
+                        break;
+                    }
+                    mCount = AddU32(mCount, 1);
+                    curM = mm.NextMember;
+                    guard = AddU32(guard, 1);
+                }
+                if (!DmtaWriteU32Le(sec2, mCount)) {
+                    return false;
+                }
+                curM = idc.MemberFirst;
+                guard = 0;
+                while (curM != u32.MaxValue && guard < 1024) {
+                    if (!members.TryGetAt(curM, out var mm)) {
+                        break;
+                    }
+                    if (!DmtaWriteStrLe(sec2, text.Get(mm.Name))) {
+                        return false;
+                    }
+                    if (!DmtaWriteTypeRefFromAst(
+                        sec2,
+                        typeNodes,
+                        text,
+                        mm.TypeName,
+                        mm.TypeSlot,
+                        0,
+                        "void",
+                    )) {
+                        return false;
+                    }
+
+                    // Params, effects, contracts counts = 0 on Member-only interface method sig
+                    if (
+                        !DmtaWriteU32Le(sec2, 0)
+                        || !DmtaWriteU32Le(sec2, 0)
+                        || !DmtaWriteU32Le(sec2, 0)
+                    ) {
+                        return false;
+                    }
+                    curM = mm.NextMember;
+                    guard = AddU32(guard, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 4. Encode 0x03 SEC_REGIONS (sorted by name)
+    using var sec3 = Arena.Scratch(128.KB);
+    using var regTbl = DmtaSortTable.Init();
+    i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.RegionDecl
+                && DmtaShouldIncludeDecl(explicitExports, hasExplicitClause, hasAnyPub, scratchText, scratchText.Intern(text.Get(d.Name)), d.DeclFlags)
+            ) {
+                DmtaSortPush(regTbl, i, d.Name);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    DmtaSortByName(regTbl, text);
+    if (!DmtaWriteU32Le(sec3, regTbl.LiveCount)) {
+        return false;
+    }
+    i = 0;
+    while (i < regTbl.LiveCount) {
+        if (regTbl.TryGetAt(i, out var si)) {
+            if (decls.TryGetAt(si.DeclSlot, out var rd)) {
+                str rName = text.Get(rd.Name);
+                bool isPub = DmtaEffectivePub(
+                    explicitExports,
+                    scratchText,
+                    scratchText.Intern(rName),
+                    rd.DeclFlags,
+                );
+
+                u32 cap = AstParseU64Lit(text.Get(rd.CapacityLit)).ClampTo<u32>();
+                if (cap == 0) {
+                    cap = 1;
+                }
+                u32 resAttr = AstFindDeclAttr(attrs, text, si.DeclSlot, "Resizable");
+                bool isRes = resAttr != u32.MaxValue;
+                bool hasResMax = false;
+                u32 resMax = 0;
+                if (isRes) {
+                    str rRaw = AstAttrRaw(attrs, text, resAttr);
+                    if (DmtaExtractPolicyValue(rRaw, "Max", tmpVal)) {
+                        resMax = AstParseU64Lit(tmpVal.AsStr()).ClampTo<u32>();
+                        hasResMax = resMax > 0;
+                    } else if (StrLen(rRaw) > 0) {
+                        u32 directMax = AstParseU64Lit(rRaw).ClampTo<u32>();
+                        if (directMax > 0) {
+                            resMax = directMax;
+                            hasResMax = true;
+                        }
+                    }
+                }
+                bool isMono = AstFindDeclAttr(attrs, text, si.DeclSlot, "Monotonic") != u32.MaxValue;
+                bool isFrame = AstFindDeclAttr(attrs, text, si.DeclSlot, "Frame") != u32.MaxValue;
+                u64 sHash = DmtaComputeRegionSchemaHash(decls, members, text, si.DeclSlot);
+                if (
+                    !DmtaWriteStrLe(sec3, rName)
+                    || !DmtaWriteBool(sec3, isPub)
+                    || !DmtaWriteU32Le(sec3, cap)
+                    || !DmtaWriteBool(sec3, isRes)
+                    || !DmtaWriteOptU32Le(sec3, hasResMax, resMax)
+                    || !DmtaWriteBool(sec3, isMono)
+                    || !DmtaWriteBool(sec3, isFrame)
+                    || !DmtaWriteU64Le(sec3, sHash)
+                ) {
+                    return false;
+                }
+                u32 colCount = 0;
+                u32 curM = rd.MemberFirst;
+                u32 guard = 0;
+                while (curM != u32.MaxValue && guard < 1024) {
+                    if (!members.TryGetAt(curM, out var cm)) {
+                        break;
+                    }
+                    if (cm.IsInclude == 0 && cm.IsCase == 0) {
+                        colCount = AddU32(colCount, 1);
+                    }
+                    curM = cm.NextMember;
+                    guard = AddU32(guard, 1);
+                }
+                if (!DmtaWriteU32Le(sec3, colCount)) {
+                    return false;
+                }
+                curM = rd.MemberFirst;
+                guard = 0;
+                while (curM != u32.MaxValue && guard < 1024) {
+                    if (!members.TryGetAt(curM, out var cm)) {
+                        break;
+                    }
+                    if (cm.IsInclude == 0 && cm.IsCase == 0) {
+                        bool isGhost = (cm.MemberFlags & 2) != 0;
+                        if (!DmtaWriteStrLe(sec3, text.Get(cm.Name))) {
+                            return false;
+                        }
+                        if (!DmtaWriteTypeRefFromAst(
+                            sec3,
+                            typeNodes,
+                            text,
+                            cm.TypeName,
+                            cm.TypeSlot,
+                            0,
+                            "u64",
+                        )) {
+                            return false;
+                        }
+                        if (!DmtaWriteBool(sec3, isGhost) || !DmtaWriteU8(sec3, 0)) {
+                            return false;
+                        }
+                    }
+                    curM = cm.NextMember;
+                    guard = AddU32(guard, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 5. Encode 0x04 SEC_FUNCTIONS (sorted by name)
+    using var sec4 = Arena.Scratch(128.KB);
+    using var regIdx = DmtaRegIndex.Init();
+    DmtaBuildRegIndex(decls, regIdx);
+    using var fnTbl = DmtaSortTable.Init();
+    i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.FnDecl
+                && d.ImplTarget == 0
+                && DmtaShouldIncludeDecl(explicitExports, hasExplicitClause, hasAnyPub, scratchText, scratchText.Intern(text.Get(d.Name)), d.DeclFlags)
+            ) {
+                DmtaSortPush(fnTbl, i, d.Name);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    DmtaSortByName(fnTbl, text);
+    if (!DmtaWriteU32Le(sec4, fnTbl.LiveCount)) {
+        return false;
+    }
+    i = 0;
+    while (i < fnTbl.LiveCount) {
+        if (fnTbl.TryGetAt(i, out var si)) {
+            if (decls.TryGetAt(si.DeclSlot, out var fd)) {
+                str fName = text.Get(fd.Name);
+                bool isPub = DmtaEffectivePub(
+                    explicitExports,
+                    scratchText,
+                    scratchText.Intern(fName),
+                    fd.DeclFlags,
+                );
+
+                bool isGhost = (fd.DeclFlags & 2) != 0;
+                if (
+                    !DmtaWriteStrLe(sec4, fName)
+                    || !DmtaWriteBool(sec4, isPub)
+                    || !DmtaWriteBool(sec4, isGhost)
+                ) {
+                    return false;
+                }
+
+                // Count & write params
+                u32 pCount = 0;
+                u32 curP = fd.ParamFirst;
+                u32 guard = 0;
+                while (curP != u32.MaxValue && guard < 256) {
+                    if (!params.TryGetAt(curP, out var pm)) {
+                        break;
+                    }
+                    pCount = AddU32(pCount, 1);
+                    curP = pm.NextParam;
+                    guard = AddU32(guard, 1);
+                }
+                if (!DmtaWriteU32Le(sec4, pCount)) {
+                    return false;
+                }
+                curP = fd.ParamFirst;
+                guard = 0;
+                while (curP != u32.MaxValue && guard < 256) {
+                    if (!params.TryGetAt(curP, out var pm)) {
+                        break;
+                    }
+                    u8 pMode = pm.ParamMode.ClampTo<u8>();
+                    if (pMode == 0 && pm.IsIn == 1) {
+                        pMode = 1;
+                    }
+                    if (pMode > 4) {
+                        pMode = 0;
+                    }
+                    if (!DmtaWriteStrLe(sec4, text.Get(pm.Name)) || !DmtaWriteU8(sec4, pMode)) {
+                        return false;
+                    }
+                    if (!DmtaWriteTypeRefFromAst(
+                        sec4,
+                        typeNodes,
+                        text,
+                        pm.TypeName,
+                        pm.TypeSlot,
+                        0,
+                        "u64",
+                    )) {
+                        return false;
+                    }
+                    curP = pm.NextParam;
+                    guard = AddU32(guard, 1);
+                }
+
+                // Return TypeRef
+                if (!DmtaWriteTypeRefFromAst(
+                    sec4,
+                    typeNodes,
+                    text,
+                    fd.RetType,
+                    fd.RetTypeSlot,
+                    fd.RetErrType,
+                    "void",
+                )) {
+                    return false;
+                }
+
+                // Effects
+                using var fnEffs = DmtaEffSet.Init();
+                DmtaCollectFnEffects(
+                    decls,
+                    contracts,
+                    fnEffects,
+                    regIdx,
+                    si.DeclSlot,
+                    fnEffs,
+                    text,
+                    scratchText,
+                );
+
+                if (!DmtaWriteU32Le(sec4, fnEffs.LiveCount)) {
+                    return false;
+                }
+                u32 eIdx = 0;
+                while (eIdx < fnEffs.LiveCount) {
+                    if (fnEffs.TryGetAt(eIdx, out var fe)) {
+                        if (
+                            !DmtaWriteStrLe(sec4, scratchText.Get(fe.RegName))
+                            || !DmtaWriteStrLe(sec4, scratchText.Get(fe.ColName))
+                            || !DmtaWriteU8(sec4, fe.Access.ClampTo<u8>())
+                        ) {
+                            return false;
+                        }
+                    }
+                    eIdx = AddU32(eIdx, 1);
+                }
+
+                // Capabilities
+                using var fnCaps = DmtaStrSet.Init();
+                DmtaCollectDeclCaps(decls, attrs, si.DeclSlot, fnCaps, text, scratchText);
+                if (!DmtaWriteU32Le(sec4, fnCaps.LiveCount)) {
+                    return false;
+                }
+                u32 cIdx = 0;
+                while (cIdx < fnCaps.LiveCount) {
+                    if (fnCaps.TryGetAt(cIdx, out var fc)) {
+                        if (!DmtaWriteStrLe(sec4, scratchText.Get(fc.Val))) {
+                            return false;
+                        }
+                    }
+                    cIdx = AddU32(cIdx, 1);
+                }
+
+                // Contracts (Kind 0..3)
+                u32 ctCount = 0;
+                u32 ctIdx = 0;
+                while (ctIdx < contracts.LiveCount) {
+                    if (contracts.TryGetAt(ctIdx, out var ct)) {
+                        if (ct.OwnerKind == 0 && ct.OwnerSlot == si.DeclSlot && ct.Kind <= 3) {
+                            ctCount = AddU32(ctCount, 1);
+                        }
+                    }
+                    ctIdx = AddU32(ctIdx, 1);
+                }
+                if (!DmtaWriteU32Le(sec4, ctCount)) {
+                    return false;
+                }
+                ctIdx = 0;
+                while (ctIdx < contracts.LiveCount) {
+                    if (contracts.TryGetAt(ctIdx, out var ct)) {
+                        if (ct.OwnerKind == 0 && ct.OwnerSlot == si.DeclSlot && ct.Kind <= 3) {
+                            if (
+                                !DmtaWriteU8(sec4, ct.Kind.ClampTo<u8>())
+                                || !DmtaWriteStrLe(sec4, text.Get(ct.RawText))
+                            ) {
+                                return false;
+                            }
+                        }
+                    }
+                    ctIdx = AddU32(ctIdx, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 6. Compute deterministic header hashes + 0x05 SEC_PROOF_CHAIN
+    using var ifaceInput = Arena.Scratch(256.KB);
+    DmtaPushArenaRange(ifaceInput, sec2, 0, sec2.UsedBytes);
+    DmtaPushArenaRange(ifaceInput, sec3, 0, sec3.UsedBytes);
+    DmtaPushArenaRange(ifaceInput, sec4, 0, sec4.UsedBytes);
+    using var ifaceSha32 = Arena.Scratch(4.KB);
+    DmtaSha256Arena(ifaceInput, ifaceInput.UsedBytes, ifaceSha32);
+
+    using var astInput = Arena.Scratch(256.KB);
+    DmtaPushArenaRange(astInput, sec1, 0, sec1.UsedBytes);
 }
 
 pub DmtaSummary DmtaDecodeBinary(in Arena binBuf, Text text, Arena bckiOut) {
