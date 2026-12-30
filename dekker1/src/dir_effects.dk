@@ -9546,6 +9546,17 @@ void DeffComputeFnHashes(
         var hid = fnHashes.Spawn();
         if (fnHashes.TryGet(hid, out var fh)) {
             fh.DeclSlot = fnDecl;
+            fh.FnName = fnName;
+            fh.BodyHash = bodyH;
+            fh.EffectHash = effH;
+        }
+        fIdx = AddU32(fIdx, 1);
+    }
+}
+
+// ============================================================================
+// Public Entrypoint (Locked Contract)
+// ============================================================================
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
@@ -9565,9 +9576,167 @@ pub u32 DeffAnalyzeEffects(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ fnEffects.LiveCount ^ fnHashes.LiveCount ^ reachable.LiveCount ^ waves.LiveCount ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue) {
-        return 0;
+    using var st = DeffState.Init();
+    var sid = st.Spawn();
+    if (st.TryGet(sid, out var s0)) {
+        s0.ErrCount = 0;
+        s0.NextBit = 0;
+        s0.ScopeLen = 0;
+        s0.AccRead = 0;
+        s0.AccWrite = 0;
+        s0.AccLayout = 0;
+        s0.HashNodes = 0;
     }
-    return 0;
+
+    using var buckets = DeffDeclBucket.Init();
+    using var nextLinks = DeffDeclNext.Init();
+    DeffBuildDeclIndex(decls, text, buckets, nextLinks);
+
+    using var regs = DeffRegTable.Init();
+    using var cols = DeffColTable.Init();
+    DeffBuildRegionColTable(decls, members, attrs, buckets, nextLinks, st, regs, cols, text);
+
+    using var fnMeta = DeffFnMeta.Init();
+    using var declToFn = DeffDeclToFn.Init();
+    using var edges = DeffCallEdges.Init();
+    using var scope = DeffBindScope.Init();
+    using var tryGetScratch = DeffBindScope.Init();
+
+    // 1. 64-bit column-effect inference & bounded transitive call-graph propagation
+    DeffInferAndPropagateEffects(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        buckets,
+        nextLinks,
+        regs,
+        cols,
+        fnEffects,
+        fnMeta,
+        declToFn,
+        edges,
+        scope,
+        tryGetScratch,
+        st,
+        text,
+    );
+
+    // 2. Group-C semantic verifiers (DK-E501, DK-E502, DK-E504)
+    DeffCheckAllParallelBlocks(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        buckets,
+        nextLinks,
+        regs,
+        cols,
+        fnEffects,
+        declToFn,
+        edges,
+        scope,
+        tryGetScratch,
+        st,
+        text,
+        diags,
+    );
+
+    DeffCheckAllMutableAliasing(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        buckets,
+        nextLinks,
+        regs,
+        scope,
+        st,
+        text,
+        diags,
+    );
+
+    DeffCheckChannels(decls, exprs, typeNodes, buckets, nextLinks, st, text, diags);
+    DeffCheckReduceNonParallel(stmts, st, text, diags);
+    DeffCheckEffectContracts(
+        decls,
+        params,
+        members,
+        contracts,
+        buckets,
+        nextLinks,
+        regs,
+        cols,
+        fnEffects,
+        fnMeta,
+        scope,
+        st,
+        text,
+        diags,
+    );
+
+    // 3. Kahn topological wave scheduler for PipelineDecl
+    DeffSchedulePipelines(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        buckets,
+        nextLinks,
+        regs,
+        cols,
+        fnEffects,
+        declToFn,
+        edges,
+        scope,
+        tryGetScratch,
+        st,
+        waves,
+        text,
+    );
+
+    // 4. C7 lazy reachability pruning
+    DeffPruneReachable(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        buckets,
+        nextLinks,
+        reachable,
+        text,
+    );
+
+    // 5. C5 deterministic function-hash table
+    DeffComputeFnHashes(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        contracts,
+        fnEffects,
+        fnHashes,
+        st,
+        text,
+    );
+
+    u32 totalErrors = 0;
+    if (st.TryGetAt(0, out var finalSt)) {
+        totalErrors = finalSt.ErrCount;
+    }
+    return totalErrors;
 }
