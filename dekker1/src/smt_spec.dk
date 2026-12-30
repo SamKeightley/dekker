@@ -1898,6 +1898,386 @@ u32 SspcRunCallGraphDfs(SspcFnNode nodes, in SspcCallEdge edges, SspcDfsStack df
                 u64 bestChildChain = 0;
                 u32 bestChildIdx = u32.MaxValue;
                 u64 bestChildSc = 0;
+                u32 eGuard = 0;
+                while (eWalk != u32.MaxValue && eGuard < 1_024) {
+                    if (!edges.TryGetAt(eWalk, out var ed2)) {
+                        break;
+                    }
+                    u32 v2 = ed2.CalleeFnIdx;
+                    if (v2 != uIdx && v2 < nCount) {
+                        if (nodes.TryGetAt(v2, out var vn2)) {
+                            if (vn2.Color == 2 && vn2.InCycle == 0) {
+                                if (vn2.BestChainBytes > bestChildChain) {
+                                    bestChildChain = vn2.BestChainBytes;
+                                    bestChildIdx = v2;
+                                }
+                                if (vn2.BestScratchBytes > bestChildSc) {
+                                    bestChildSc = vn2.BestScratchBytes;
+                                }
+                            }
+                        }
+                    }
+                    eWalk = ed2.NextEdge;
+                    eGuard = AddU32(eGuard, 1);
+                }
+                if (nodes.TryGetAt(uIdx, out var uSet)) {
+                    uSet.BestChainBytes = SspcSatAddU64(ownFrame, bestChildChain);
+                    uSet.BestNextFn = bestChildIdx;
+                    uSet.BestScratchBytes = SspcSatAddU64(ownSc, bestChildSc);
+                }
+                top = SubU32(top, 1);
+            }
+        }
+        startNode = AddU32(startNode, 1);
+    }
+    return hasRecursion;
+}
+
+pub SmtcBudgetRes SspcVerifyBudgets(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    TextId nsSym,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var nodes = SspcFnNode.Init();
+    using var edges = SspcCallEdge.Init();
+    using var declToFn = SspcDeclToFn.Init();
+    using var buckets = SspcFnBucket.Init();
+    using var nextHash = SspcFnNextHash.Init();
+    using var dfs = SspcDfsStack.Init();
+    using var ws = SspcWalkStack.Init();
+
+    u32 bInit = 0;
+    while (bInit < 4_096) {
+        if (buckets.LiveCount < 4_096) {
+            var bid = buckets.Spawn();
+            if (buckets.TryGet(bid, out var bk)) {
+                bk.HeadFn = u32.MaxValue;
+            }
+        }
+        bInit = AddU32(bInit, 1);
+    }
+
+    // 1. Register all non-ghost FnDecls into hash-indexed call graph table
+    u32 dCount = decls.LiveCount;
+    u32 di = 0;
+    while (di < dCount) {
+        u32 mappedFn = u32.MaxValue;
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && (d.DeclFlags & 2) == 0 && nodes.LiveCount < 8_192) {
+                var nid = nodes.Spawn();
+                mappedFn = nid.Slot;
+                if (nodes.TryGet(nid, out var nd)) {
+                    nd.DeclSlot = di;
+                    nd.Name = d.Name;
+                    nd.ImplTarget = d.ImplTarget;
+                    nd.FrameBytes = 64;
+                    nd.EdgeFirst = u32.MaxValue;
+                    nd.Color = 0;
+                    nd.InCycle = 0;
+                    nd.BestChainBytes = 64;
+                    nd.BestNextFn = u32.MaxValue;
+                    nd.OwnScratchBytes = 0;
+                    nd.BestScratchBytes = 0;
+                    nd.HasDynamicScratch = 0;
+                }
+                if (nextHash.LiveCount < 8_192) {
+                    var nhId = nextHash.Spawn();
+                    if (nextHash.TryGet(nhId, out var nh)) {
+                        nh.NextFn = u32.MaxValue;
+                    }
+                }
+                if (d.Name != 0) {
+                    u32 bkIdx = SspcStrBucket(text.Get(d.Name));
+                    if (buckets.TryGetAt(bkIdx, out var bkt)) {
+                        u32 oldHead = bkt.HeadFn;
+                        if (nextHash.TryGetAt(mappedFn, out var curNh)) {
+                            curNh.NextFn = oldHead;
+                        }
+                        bkt.HeadFn = mappedFn;
+                    }
+                }
+            }
+        }
+        if (declToFn.LiveCount < 16_384) {
+            var dtfId = declToFn.Spawn();
+            if (declToFn.TryGet(dtfId, out var dtf)) {
+                dtf.FnIdx = mappedFn;
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // 2. Analyze every FnDecl frame, call edges, and scratch allocations
+    u32 fnIdx = 0;
+    bool hasDynamicScratch = false;
+    while (fnIdx < nodes.LiveCount) {
+        u32 dIdx = u32.MaxValue;
+        if (nodes.TryGetAt(fnIdx, out var ndRead)) {
+            dIdx = ndRead.DeclSlot;
+        }
+        if (dIdx != u32.MaxValue) {
+            if (decls.TryGetAt(dIdx, out var fd)) {
+                u64 paramBytes = 0;
+                u32 pCur = fd.ParamFirst;
+                u32 pGuard = 0;
+                while (pCur != u32.MaxValue && pGuard < 64) {
+                    if (!params.TryGetAt(pCur, out var pr)) {
+                        break;
+                    }
+                    u64 pSz = SspcTypeSizeInner(
+                        decls,
+                        members,
+                        typeNodes,
+                        text,
+                        pr.TypeName,
+                        pr.TypeSlot,
+                        0,
+                    );
+
+                    paramBytes = SspcSatAddU64(paramBytes, pSz);
+                    pCur = pr.NextParam;
+                    pGuard = AddU32(pGuard, 1);
+                }
+                u32 bFirst = u32.MaxValue;
+                if (fd.IsTodo == 0) {
+                    bFirst = fd.BodyFirst;
+                }
+                SspcAnalyzeFnBodyForBudget(
+                    decls,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    nodes,
+                    edges,
+                    buckets,
+                    nextHash,
+                    ws,
+                    fnIdx,
+                    bFirst,
+                    paramBytes,
+                );
+
+                if (nodes.TryGetAt(fnIdx, out var ndPost)) {
+                    if (ndPost.HasDynamicScratch == 1) {
+                        hasDynamicScratch = true;
+                    }
+                }
+            }
+        }
+        fnIdx = AddU32(fnIdx, 1);
+    }
+
+    // 3. Cycle detection & longest call-chain / scratch DP
+    u32 hasRecursion = SspcRunCallGraphDfs(nodes, edges, dfs);
+
+    u64 peakStack = 0;
+    u32 peakFnIdx = u32.MaxValue;
+    u32 peakDeclIdx = u32.MaxValue;
+    TextId peakFnName = 0;
+    u64 peakScratch = 0;
+
+    fnIdx = 0;
+    while (fnIdx < nodes.LiveCount) {
+        if (nodes.TryGetAt(fnIdx, out var ndFin)) {
+            u64 candStack = ndFin.BestChainBytes;
+            if (hasRecursion == 1) {
+                candStack = ndFin.FrameBytes;
+            }
+            if (candStack > peakStack) {
+                peakStack = candStack;
+                peakFnIdx = fnIdx;
+                peakDeclIdx = ndFin.DeclSlot;
+                peakFnName = SspcFnSubject(decls, ndFin.DeclSlot, text);
+            }
+            if (ndFin.BestScratchBytes > peakScratch) {
+                peakScratch = ndFin.BestScratchBytes;
+            }
+        }
+        fnIdx = AddU32(fnIdx, 1);
+    }
+
+    // Also scan PipelineDecl bodies for Arena.Scratch calls
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var pd)) {
+            if (pd.Tag == DeclsTag.PipelineDecl && pd.BodyFirst != u32.MaxValue) {
+                u32 sCur = pd.BodyFirst;
+                u32 sGuard = 0;
+                while (sCur != u32.MaxValue && sGuard < 256) {
+                    if (!stmts.TryGetAt(sCur, out var ps)) {
+                        break;
+                    }
+                    if (ps.Tag == StmtsTag.VarDecl && ps.InitExpr != u32.MaxValue) {
+                        if (exprs.TryGetAt(ps.InitExpr, out var pe)) {
+                            if (
+                                pe.Tag == ExprsTag.Call
+                                && SspcIsArenaScratchCallee(exprs, text, pe.CalleeExpr)
+                            ) {
+                                if (pe.ArgFirst != u32.MaxValue) {
+                                    if (args.TryGetAt(pe.ArgFirst, out var pa0)) {
+                                        SspcU64Opt sc = SspcEvalConstU64(
+                                            decls,
+                                            stmts,
+                                            exprs,
+                                            text,
+                                            pa0.ExprSlot,
+                                            0,
+                                        );
+
+                                        if (sc.Valid == 1) {
+                                            if (sc.Val > peakScratch) {
+                                                peakScratch = sc.Val;
+                                            }
+                                        } else {
+                                            hasDynamicScratch = true;
+                                        }
+                                    }
+                                } else {
+                                    hasDynamicScratch = true;
+                                }
+                            }
+                        }
+                    }
+                    sCur = ps.NextStmt;
+                    sGuard = AddU32(sGuard, 1);
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // 4. RegionBytes & [Resizable] check (derived & ghost columns = 0B)
+    u64 regionBytes = 0;
+    bool hasResizable = false;
+    using var capBuf = Arena.Scratch(256);
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var rd)) {
+            if (rd.Tag == DeclsTag.RegionDecl && (rd.DeclFlags & 2) == 0) {
+                u64 cap = AstParseU64Lit(text.Get(rd.CapacityLit));
+                if (cap == 0 && rd.CapacityLit != 0) {
+                    u32 cDecl = SspcFindDeclByTagAndName(decls, DeclsTag.ConstDecl, rd.CapacityLit);
+                    if (cDecl != u32.MaxValue) {
+                        if (decls.TryGetAt(cDecl, out var cd)) {
+                            if (cd.BodyFirst != u32.MaxValue) {
+                                if (stmts.TryGetAt(cd.BodyFirst, out var cs)) {
+                                    if (cs.Tag == StmtsTag.VarDecl) {
+                                        SspcU64Opt cv = SspcEvalConstU64(
+                                            decls,
+                                            stmts,
+                                            exprs,
+                                            text,
+                                            cs.InitExpr,
+                                            0,
+                                        );
+
+                                        if (cv.Valid == 1) {
+                                            cap = cv.Val;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                u32 resAttr = AstFindDeclAttr(attrs, text, di, "Resizable");
+                if (resAttr != u32.MaxValue) {
+                    str resRaw = AstAttrRaw(attrs, text, resAttr);
+                    if (SspcExtractAttrKey(resRaw, "MaxCapacity", capBuf)) {
+                        u64 maxCap = AstParseU64Lit(capBuf.AsStr());
+                        if (maxCap > 0) {
+                            if (maxCap > cap) {
+                                cap = maxCap;
+                            }
+                        } else {
+                            hasResizable = true;
+                        }
+                    } else {
+                        hasResizable = true;
+                    }
+                }
+                u64 colBytes = SspcRegionMembersBytes(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    text,
+                    rd.MemberFirst,
+                    cap,
+                    rd.IsTmr,
+                    0,
+                );
+
+                u64 metaBytes = SspcSatAddU64(
+                    SspcSatMulU64(cap, 2),
+                    SspcSatMulU64(SspcDivCeilU64(cap, 64), 16),
+                );
+
+                regionBytes = SspcSatAddU64(regionBytes, SspcSatAddU64(colBytes, metaBytes));
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    u64 totalMemBytes = SspcSatAddU64(SspcSatAddU64(peakStack, regionBytes), peakScratch);
+    u32 stackOk = 1;
+    u32 memOk = 1;
+    TextId failReason = 0;
+
+    // 5. Emit QF_LIA `stack_budget` obligation if MaxStackBytes is set
+    if (opts.HasMaxStack == 1) {
+        using var smtBuf = Arena.Scratch(8.KB);
+        using var descBuf = Arena.Scratch(1.KB);
+        using var cexBuf = Arena.Scratch(1.KB);
+        SmtcPushStr(
+            smtBuf,
+            "; Dekker VC: Static worst-case stack budget proof (`MaxStackBytes`)\n(set-logic QF_LIA)\n",
+        );
+
+        SmtcPushStr(smtBuf, "(declare-const max_stack Int)\n(assert (= max_stack ");
+        SmtcPushU64(smtBuf, opts.MaxStackBytes.ClampTo<u64>());
+        SmtcPushStr(smtBuf, "))\n");
+
+        u32 chainCount = 0;
+        if (hasRecursion == 1) {
+            SmtcPushStr(descBuf, "largest individual frame: ");
+            SmtcPushU64(descBuf, peakStack);
+            SmtcPushStr(descBuf, " bytes (MaxStackBytes = ");
+            SmtcPushU64(descBuf, opts.MaxStackBytes.ClampTo<u64>());
+            SmtcPushByte(descBuf, 41);
+            if (peakFnName != 0) {
+                SmtcPushStr(descBuf, ": ");
+                SmtcPushStr(descBuf, text.Get(peakFnName));
+            }
+            SmtcPushStr(smtBuf, "(declare-const frame_0 Int)\n(assert (= frame_0 ");
+            SmtcPushU64(smtBuf, peakStack);
+            SmtcPushStr(smtBuf, "))\n(assert (> frame_0 max_stack))\n(check-sat)\n");
+        } else if (peakFnIdx == u32.MaxValue) {
+            SmtcPushStr(descBuf, "call chain: 0 bytes (MaxStackBytes = ");
+            SmtcPushU64(descBuf, opts.MaxStackBytes.ClampTo<u64>());
+            SmtcPushByte(descBuf, 41);
+            SmtcPushStr(
+                smtBuf,
+                "(declare-const frame_0 Int)\n(assert (= frame_0 0))\n(assert (> frame_0 max_stack))\n(check-sat)\n",
+            );
+        } else {
+            SmtcPushStr(descBuf, "call chain: ");
+            SmtcPushU64(descBuf, peakStack);
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
