@@ -13677,3 +13677,383 @@ void C23fEmitSingleRegionQueryStep(
             consts,
             aliases,
             reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            whereBody,
+            text,
+            outBuf,
+        );
+
+        C23hEmitLn(outBuf, ") {");
+        C23fDeactivateVarsFrom(vars, AddU32(depth, 1));
+        bInd = AddU32(indent, 1);
+    }
+    str opStr = text.Get(aggOp);
+    if (StrEq(opStr, "count")) {
+        C23hEmitIndent(outBuf, bInd);
+        C23hPushStr(outBuf, text.Get(accSym));
+        C23hEmitLn(outBuf, " += 1u;");
+    } else if (aggBody != u32.MaxValue) {
+        C23fPushVarFull(
+            vars,
+            aggParam,
+            8,
+            0,
+            u32.MaxValue,
+            regName,
+            regVar,
+            rIsPtr,
+            1,
+            0,
+            idxSym,
+            u32.MaxValue,
+            u32.MaxValue,
+            AddU32(depth, 1),
+        );
+
+        C23hEmitIndent(outBuf, bInd);
+        C23fEmitCTypeSpec(
+            decls,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            tenv,
+            u32.MaxValue,
+            valDkTy,
+            text,
+            outBuf,
+        );
+
+        C23hPushStr(outBuf, " dk_qv = ");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            aggBody,
+            text,
+            outBuf,
+        );
+
+        C23hEmitLn(outBuf, ";");
+        C23fDeactivateVarsFrom(vars, AddU32(depth, 1));
+        C23hEmitIndent(outBuf, bInd);
+        if (StrEq(opStr, "max")) {
+            C23hPushStr(outBuf, "if (!");
+            C23hPushStr(outBuf, text.Get(foundSym));
+            C23hPushStr(outBuf, " || dk_qv > ");
+            C23hPushStr(outBuf, text.Get(accSym));
+            C23hPushStr(outBuf, ") { ");
+            C23hPushStr(outBuf, text.Get(accSym));
+            C23hPushStr(outBuf, " = dk_qv; ");
+            C23hPushStr(outBuf, text.Get(foundSym));
+            C23hEmitLn(outBuf, " = true; }");
+        } else if (StrEq(opStr, "min")) {
+            C23hPushStr(outBuf, "if (!");
+            C23hPushStr(outBuf, text.Get(foundSym));
+            C23hPushStr(outBuf, " || dk_qv < ");
+            C23hPushStr(outBuf, text.Get(accSym));
+            C23hPushStr(outBuf, ") { ");
+            C23hPushStr(outBuf, text.Get(accSym));
+            C23hPushStr(outBuf, " = dk_qv; ");
+            C23hPushStr(outBuf, text.Get(foundSym));
+            C23hEmitLn(outBuf, " = true; }");
+        } else {
+            C23hPushStr(outBuf, text.Get(accSym));
+            C23hPushStr(outBuf, " += dk_qv; ");
+            C23hPushStr(outBuf, text.Get(foundSym));
+            C23hEmitLn(outBuf, " = true;");
+        }
+    }
+    if (whereBody != u32.MaxValue) {
+        C23hEmitIndent(outBuf, indent);
+        C23hEmitLn(outBuf, "}");
+    }
+}
+
+void C23fHoistQueryExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 qExprSlot,
+    TextId expectedDkTy,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena outBuf,
+) {
+    if (!exprs.TryGetAt(qExprSlot, out var qe)) {
+        return;
+    }
+    str opStr = text.Get(qe.AggOp);
+    bool isCount = StrEq(opStr, "count");
+    TextId valDkTy = text.Intern("u64");
+    if (isCount) {
+        valDkTy = text.Intern("u32");
+    } else if (expectedDkTy != 0) {
+        valDkTy = C23fUnwrapOptTypeSym(aliases, text, expectedDkTy);
+    }
+
+    TextId dstSym = C23fMakeTmpSym(st, text, "dk_q_");
+    if (qe.JoinTarget != u32.MaxValue) {
+        // Delegate join queries to W2 C23pEmitQueryExpr
+        C23hEmitIndent(outBuf, indent);
+        if (isCount) {
+            C23hPushStr(outBuf, "uint32_t ");
+            C23hPushStr(outBuf, text.Get(dstSym));
+            C23hEmitLn(outBuf, " = 0u;");
+        } else {
+            C23hPushStr(outBuf, "DkOpt_");
+            C23hMangleTypeAtom(aliases, text, text.Get(valDkTy), outBuf);
+            C23hPushByte(outBuf, 32);
+            C23hPushStr(outBuf, text.Get(dstSym));
+            C23hEmitLn(outBuf, " = { .is_some = false };");
+        }
+        C23pEmitQueryExpr(
+            decls,
+            members,
+            args,
+            exprs,
+            attrs,
+            typeNodes,
+            aliases,
+            qExprSlot,
+            indent,
+            dstSym,
+            text,
+            outBuf,
+        );
+
+        TextId resTy = valDkTy;
+        if (!isCount) {
+            resTy = C23fMakeOptTypeSym(text, valDkTy);
+        }
+        C23fPushHoisted(hoisted, qExprSlot, dstSym, resTy, u32.MaxValue, 0, 0);
+        return;
+    }
+
+    // Single-region query: handles monotonic, frame, epoch, derived cols, sum/min/max/count
+    if (!exprs.TryGetAt(qe.SourceExpr, out var se)) {
+        return;
+    }
+    if (se.Tag != ExprsTag.Ident) {
+        return;
+    }
+    u32 rvSlot = C23fFindActiveVar(vars, se.Sym);
+    if (rvSlot == u32.MaxValue) {
+        return;
+    }
+    if (!vars.TryGetAt(rvSlot, out var rv)) {
+        return;
+    }
+    u32 rIsPtr = 0;
+    if (rv.Kind == 3) {
+        rIsPtr = 1;
+    }
+    TextId accSym = C23fMakeTmpSym(st, text, "dk_qacc_");
+    TextId foundSym = C23fMakeTmpSym(st, text, "dk_qfnd_");
+    TextId idxSym = C23fMakeTmpSym(st, text, "dk_qidx_");
+    C23hEmitIndent(outBuf, indent);
+    if (isCount) {
+        C23hPushStr(outBuf, "uint32_t ");
+        C23hPushStr(outBuf, text.Get(dstSym));
+        C23hEmitLn(outBuf, " = 0u;");
+    } else {
+        C23hPushStr(outBuf, "DkOpt_");
+        C23hMangleTypeAtom(aliases, text, text.Get(valDkTy), outBuf);
+        C23hPushByte(outBuf, 32);
+        C23hPushStr(outBuf, text.Get(dstSym));
+        C23hEmitLn(outBuf, " = { .is_some = false };");
+    }
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "{");
+    u32 inInd = AddU32(indent, 1);
+    C23hEmitIndent(outBuf, inInd);
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        u32.MaxValue,
+        valDkTy,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, text.Get(accSym));
+    C23hEmitLn(outBuf, " = 0;");
+    C23hEmitIndent(outBuf, inInd);
+    C23hPushStr(outBuf, "bool ");
+    C23hPushStr(outBuf, text.Get(foundSym));
+    C23hEmitLn(outBuf, " = false;");
+    C23hEmitIndent(outBuf, inInd);
+    C23hPushStr(outBuf, "if ((");
+    C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+    C23hPushStr(outBuf, ")->is_monotonic || (");
+    C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+    C23hPushStr(outBuf, ")->is_frame || !(");
+    C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+    C23hEmitLn(outBuf, ")->liveness) {");
+    C23hEmitIndent(outBuf, AddU32(inInd, 1));
+    C23hPushStr(outBuf, "DK_REGION_FOREACH_LINEAR(");
+    C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+    C23hPushStr(outBuf, ", ");
+    C23hPushStr(outBuf, text.Get(idxSym));
+    C23hEmitLn(outBuf, ", {");
+    C23fEmitSingleRegionQueryStep(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        rv.RegionName,
+        se.Sym,
+        rIsPtr,
+        idxSym,
+        qe.WhereParam,
+        qe.WhereBody,
+        qe.AggOp,
+        qe.AggParam,
+        qe.AggBody,
+        accSym,
+        foundSym,
+        valDkTy,
+        depth,
+        AddU32(inInd, 2),
+        text,
+        outBuf,
+    );
+
+    C23hEmitIndent(outBuf, AddU32(inInd, 1));
+    C23hEmitLn(outBuf, "});");
+    C23hEmitIndent(outBuf, inInd);
+    C23hEmitLn(outBuf, "} else {");
+    C23hEmitIndent(outBuf, AddU32(inInd, 1));
+    C23hPushStr(outBuf, "DK_REGION_FOREACH_BLOCK(");
+    C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+    C23hEmitLn(outBuf, ", dk_qw, dk_qbase, dk_qword, {");
+    C23hEmitIndent(outBuf, AddU32(inInd, 2));
+    C23hEmitLn(outBuf, "for (uint32_t dk_qi = 0u; dk_qi < 64u; dk_qi++) {");
+    C23hEmitIndent(outBuf, AddU32(inInd, 3));
+    C23hPushStr(outBuf, "const uint32_t ");
+    C23hPushStr(outBuf, text.Get(idxSym));
+    C23hEmitLn(outBuf, " = dk_qbase + dk_qi;");
+    C23fEmitSingleRegionQueryStep(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        rv.RegionName,
+        se.Sym,
+        rIsPtr,
+        idxSym,
+        qe.WhereParam,
+        qe.WhereBody,
+        qe.AggOp,
+        qe.AggParam,
+        qe.AggBody,
+        accSym,
+        foundSym,
+        valDkTy,
+        depth,
+        AddU32(inInd, 3),
+        text,
+        outBuf,
+    );
+
+    C23hEmitIndent(outBuf, AddU32(inInd, 2));
+    C23hEmitLn(outBuf, "}");
+    C23hEmitIndent(outBuf, AddU32(inInd, 1));
+    C23hEmitLn(outBuf, "}, {");
+    C23hEmitIndent(outBuf, AddU32(inInd, 2));
+    C23hPushStr(outBuf, "const uint32_t ");
+    C23hPushStr(outBuf, text.Get(idxSym));
+    C23hEmitLn(outBuf, " = dk_qbase + bit;");
+    C23fEmitSingleRegionQueryStep(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        rv.RegionName,
+        se.Sym,
+        rIsPtr,
+        idxSym,
+        qe.WhereParam,
+        qe.WhereBody,
+        qe.AggOp,
+        qe.AggParam,
+        qe.AggBody,
+        accSym,
