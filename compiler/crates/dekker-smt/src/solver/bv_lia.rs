@@ -3400,6 +3400,386 @@ fn lia_cmp(op: &str, a: Lin, b: Lin) -> Option<LiaForm> {
     }
 }
 
+fn solve_qf_lia_with_model(
+    script: &ParsedScript,
+    max_decisions: usize,
+    deadline: Option<Instant>,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    solve_lia_cdclt(script, max_decisions, deadline)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LiaAtomKey {
+    BoolVar(String),
+    Le {
+        constant: (i128, i128),
+        coeffs: BTreeMap<String, (i128, i128)>,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum LiaAtom {
+    BoolVar(String),
+    Le(Lin),
+}
+
+fn atom_key(form: &LiaForm) -> Option<(LiaAtomKey, LiaAtom)> {
+    match form {
+        LiaForm::BoolVar(name) => Some((
+            LiaAtomKey::BoolVar(name.clone()),
+            LiaAtom::BoolVar(name.clone()),
+        )),
+        LiaForm::AtomLe(lin) => {
+            let coeffs = lin
+                .coeffs
+                .iter()
+                .filter(|(_, r)| !r.is_zero())
+                .map(|(k, r)| (k.clone(), (r.n, r.d)))
+                .collect();
+            Some((
+                LiaAtomKey::Le {
+                    constant: (lin.constant.n, lin.constant.d),
+                    coeffs,
+                },
+                LiaAtom::Le(lin.clone()),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn solve_lia_cdclt(
+    script: &ParsedScript,
+    max_decisions: usize,
+    deadline: Option<Instant>,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
+    if max_decisions == 0 || deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return (SmtAnswer::Unknown, None);
+    }
+    for sort in script
+        .decls
+        .values()
+        .chain(script.defs.values().map(|d| &d.sort))
+    {
+        if !matches!(sort, Sort::Bool | Sort::Int) {
+            return (SmtAnswer::Unknown, None);
+        }
+    }
+
+    let mut env = LiaEnv::new(&script.decls, &script.defs);
+    let mut parts = Vec::with_capacity(script.asserts.len());
+    for a in &script.asserts {
+        if deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return (SmtAnswer::Unknown, None);
+        }
+        let Some(f) = env.elab_form(a) else {
+            return (SmtAnswer::Unknown, None);
+        };
+        parts.push(f);
+    }
+    parts.extend(env.side_constraints);
+    let raw_formula = LiaForm::And(parts);
+
+    let simplified = simplify_lia(raw_formula.clone());
+    let Some(expanded) = expand_lia_equalities(simplified) else {
+        return (SmtAnswer::Unknown, None);
+    };
+    let formula = simplify_lia(expanded);
+
+    let mut atom_map: BTreeMap<LiaAtomKey, usize> = BTreeMap::new();
+    let mut atoms: Vec<LiaAtom> = Vec::new();
+    collect_lia_atoms(&formula, &mut atom_map, &mut atoms);
+
+    let mut solver = super::cdcl::CnfSolver::new(atoms.len());
+    if encode_lia_formula(&formula, &atom_map, &mut solver).is_none() {
+        return (SmtAnswer::Unknown, None);
+    }
+
+    let mut vars: Vec<String> = script
+        .decls
+        .iter()
+        .filter(|(_, sort)| **sort == Sort::Int)
+        .map(|(name, _)| name.clone())
+        .collect();
+    vars.extend(env.aux_int_vars);
+    vars.sort();
+    vars.dedup();
+
+    let mut fuel = max_decisions;
+    loop {
+        if deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return (SmtAnswer::Unknown, None);
+        }
+        if fuel == 0 {
+            return (SmtAnswer::Unknown, None);
+        }
+        let before = fuel;
+        match solver.solve_with_deadline(&mut fuel, deadline) {
+            super::cdcl::Result::Unsat => return (SmtAnswer::Unsat, None),
+            super::cdcl::Result::Unknown => return (SmtAnswer::Unknown, None),
+            super::cdcl::Result::Sat(assign) => {
+                if fuel == before {
+                    fuel = fuel.saturating_sub(1);
+                }
+                let mut constraints = Vec::new();
+                let mut lit_for_id: Vec<i32> = Vec::new();
+                for (i, atom) in atoms.iter().enumerate() {
+                    let truth = assign.get(i).copied().unwrap_or(false);
+                    let sat_lit = if truth {
+                        (i as i32) + 1
+                    } else {
+                        -((i as i32) + 1)
+                    };
+                    if let LiaAtom::Le(lin) = atom {
+                        let cid = constraints.len();
+                        let Some(named) = le_atom_constraint(lin, truth, cid) else {
+                            return (SmtAnswer::Unknown, None);
+                        };
+                        constraints.push(named);
+                        lit_for_id.push(sat_lit);
+                    }
+                }
+
+                let theory_result = if constraints.is_empty() {
+                    let mut zeros = BTreeMap::new();
+                    for v in &vars {
+                        zeros.insert(v.clone(), 0);
+                    }
+                    LiaSolveResult::Sat(zeros)
+                } else {
+                    if fuel == 0 {
+                        return (SmtAnswer::Unknown, None);
+                    }
+                    let res = super::simplex::solve_lia_conjunction_with_deadline(
+                        &vars,
+                        &constraints,
+                        fuel,
+                        deadline,
+                    );
+                    fuel = fuel.saturating_sub(1);
+                    res
+                };
+
+                match theory_result {
+                    LiaSolveResult::Sat(ints) => {
+                        let mut integers = BTreeMap::new();
+                        for (name, value) in &ints {
+                            integers.insert(name.clone(), Rat::int(*value));
+                        }
+                        let mut booleans = BTreeMap::new();
+                        for (i, atom) in atoms.iter().enumerate() {
+                            if let LiaAtom::BoolVar(name) = atom {
+                                booleans
+                                    .insert(name.clone(), assign.get(i).copied().unwrap_or(false));
+                            }
+                        }
+                        if !eval_lia_form(&raw_formula, &integers, &booleans) {
+                            return (SmtAnswer::Unknown, None);
+                        }
+                        if !script.decls.is_empty() && fuel == 0 {
+                            return (SmtAnswer::Sat, None);
+                        }
+                        let mut model = BTreeMap::new();
+                        for (name, sort) in &script.decls {
+                            match sort {
+                                Sort::Int => {
+                                    let v = ints.get(name).copied().unwrap_or(0);
+                                    model.insert(name.clone(), format_smt_int(v));
+                                }
+                                Sort::Bool => {
+                                    let bit = booleans.get(name).copied().unwrap_or(false);
+                                    model.insert(
+                                        name.clone(),
+                                        if bit { "true" } else { "false" }.into(),
+                                    );
+                                }
+                                Sort::BitVec(_) => return (SmtAnswer::Unknown, None),
+                            }
+                        }
+                        return (SmtAnswer::Sat, Some(model));
+                    }
+                    LiaSolveResult::Unsat(core) => {
+                        let conflict_clause: Vec<i32> =
+                            if !core.is_empty() && core.iter().all(|&cid| cid < lit_for_id.len()) {
+                                core.iter().map(|&cid| -lit_for_id[cid]).collect()
+                            } else if !lit_for_id.is_empty() {
+                                lit_for_id.iter().map(|&lit| -lit).collect()
+                            } else {
+                                let mut block = Vec::with_capacity(atoms.len());
+                                for i in 0..atoms.len() {
+                                    let lit = (i as i32) + 1;
+                                    if assign.get(i).copied().unwrap_or(false) {
+                                        block.push(-lit);
+                                    } else {
+                                        block.push(lit);
+                                    }
+                                }
+                                block
+                            };
+                        if !solver.add_clause(conflict_clause) {
+                            return (SmtAnswer::Unknown, None);
+                        }
+                    }
+                    LiaSolveResult::Unknown => return (SmtAnswer::Unknown, None),
+                }
+            }
+        }
+    }
+}
+
+fn expand_lia_equalities(form: LiaForm) -> Option<LiaForm> {
+    Some(match form {
+        LiaForm::AtomEq(lin) => {
+            let neg = lin.checked_scale(Rat::int(-1))?;
+            LiaForm::And(vec![LiaForm::AtomLe(lin), LiaForm::AtomLe(neg)])
+        }
+        LiaForm::Not(x) => LiaForm::Not(Box::new(expand_lia_equalities(*x)?)),
+        LiaForm::And(xs) => LiaForm::And(
+            xs.into_iter()
+                .map(expand_lia_equalities)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        LiaForm::Or(xs) => LiaForm::Or(
+            xs.into_iter()
+                .map(expand_lia_equalities)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        other => other,
+    })
+}
+
+fn collect_lia_atoms(
+    form: &LiaForm,
+    atom_map: &mut BTreeMap<LiaAtomKey, usize>,
+    atoms: &mut Vec<LiaAtom>,
+) {
+    match form {
+        LiaForm::AtomLe(_) | LiaForm::BoolVar(_) => {
+            if let Some((key, atom)) = atom_key(form) {
+                atom_map.entry(key).or_insert_with(|| {
+                    let idx = atoms.len();
+                    atoms.push(atom);
+                    idx
+                });
+            }
+        }
+        LiaForm::AtomEq(_) => {}
+        LiaForm::Not(x) => collect_lia_atoms(x, atom_map, atoms),
+        LiaForm::And(xs) | LiaForm::Or(xs) => {
+            for x in xs {
+                collect_lia_atoms(x, atom_map, atoms);
+            }
+        }
+        LiaForm::True | LiaForm::False => {}
+    }
+}
+
+fn encode_lia_formula(
+    form: &LiaForm,
+    atom_map: &BTreeMap<LiaAtomKey, usize>,
+    solver: &mut super::cdcl::CnfSolver,
+) -> Option<()> {
+    let lit = lia_form_lit(form, atom_map, solver)?;
+    match lit {
+        BlastLit::Const(true) => Some(()),
+        BlastLit::Const(false) => {
+            if !solver.add_clause(Vec::new()) {
+                return None;
+            }
+            Some(())
+        }
+        BlastLit::Lit(l) => {
+            if !solver.add_clause(vec![l]) {
+                return None;
+            }
+            Some(())
+        }
+    }
+}
+
+fn lia_form_lit(
+    form: &LiaForm,
+    atom_map: &BTreeMap<LiaAtomKey, usize>,
+    solver: &mut super::cdcl::CnfSolver,
+) -> Option<BlastLit> {
+    match form {
+        LiaForm::True => Some(BlastLit::Const(true)),
+        LiaForm::False => Some(BlastLit::Const(false)),
+        LiaForm::AtomLe(_) | LiaForm::BoolVar(_) => {
+            let (key, _) = atom_key(form)?;
+            let &idx = atom_map.get(&key)?;
+            Some(BlastLit::Lit(i32::try_from(idx + 1).ok()?))
+        }
+        LiaForm::AtomEq(_) => None,
+        LiaForm::Not(x) => Some(lia_form_lit(x, atom_map, solver)?.negate()),
+        LiaForm::And(xs) => {
+            let mut acc = BlastLit::Const(true);
+            for x in xs {
+                let rhs = lia_form_lit(x, atom_map, solver)?;
+                acc = tseitin_and(solver, acc, rhs)?;
+            }
+            Some(acc)
+        }
+        LiaForm::Or(xs) => {
+            let mut acc = BlastLit::Const(false);
+            for x in xs {
+                let rhs = lia_form_lit(x, atom_map, solver)?;
+                acc = tseitin_or(solver, acc, rhs)?;
+            }
+            Some(acc)
+        }
+    }
+}
+
+fn tseitin_and(solver: &mut super::cdcl::CnfSolver, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
+    match (a, b) {
+        (BlastLit::Const(false), _) | (_, BlastLit::Const(false)) => Some(BlastLit::Const(false)),
+        (BlastLit::Const(true), x) | (x, BlastLit::Const(true)) => Some(x),
+        (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(a),
+        (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(false)),
+        (BlastLit::Lit(x), BlastLit::Lit(y)) => {
+            let out = solver.fresh_var()?;
+            if !solver.add_clause(vec![-out, x])
+                || !solver.add_clause(vec![-out, y])
+                || !solver.add_clause(vec![out, -x, -y])
+            {
+                return None;
+            }
+            Some(BlastLit::Lit(out))
+        }
+    }
+}
+
+fn tseitin_or(solver: &mut super::cdcl::CnfSolver, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
+    match (a, b) {
+        (BlastLit::Const(true), _) | (_, BlastLit::Const(true)) => Some(BlastLit::Const(true)),
+        (BlastLit::Const(false), x) | (x, BlastLit::Const(false)) => Some(x),
+        (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(a),
+        (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(true)),
+        (BlastLit::Lit(x), BlastLit::Lit(y)) => {
+            let out = solver.fresh_var()?;
+            if !solver.add_clause(vec![out, -x])
+                || !solver.add_clause(vec![out, -y])
+                || !solver.add_clause(vec![-out, x, y])
+            {
+                return None;
+            }
+            Some(BlastLit::Lit(out))
+        }
+    }
+}
+
+fn le_atom_constraint(lin: &Lin, truth: bool, id: usize) -> Option<NamedLinConstraint> {
+    if truth {
+        lin_to_named(lin, id, LinConstraintKind::LeZero)
+    } else {
+        // !(lin <= 0) <=> -lin + 1 <= 0 (valid because all QF_LIA Lin terms are integer-valued).
+        let flipped = lin
+            .checked_scale(Rat::int(-1))?
+            .checked_add(&Lin::constant(1))?;
+        lin_to_named(&flipped, id, LinConstraintKind::LeZero)
+    }
+}
 fn simplify_lia(form: LiaForm) -> LiaForm {
     match form {
         LiaForm::Not(x) => {
