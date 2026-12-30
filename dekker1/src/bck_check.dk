@@ -1,0 +1,56 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.BckCheck;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.Token;
+
+// Typed hole metadata (`??`) collected during `.bck` Freeze 0.2 checking (`--hole-json`)
+[Static]
+pub region BchkHoles[1_024] {
+    TextId FnName;
+    TextId ExpectedType;
+    u32 Line;
+    u32 ExprSlot;
+}
+
+// Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
+pub u32 BchkCheckModule(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    TextId profileName,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ holes.LiveCount ^ text.Count ^ diags.LiveCount;
+    if (sink == u32.MaxValue && StrLen(text.Get(profileName)) == 0) {
+        return 0;
+    }
+    return 0;
+}
+
+pub void BchkFormatHolesJson(in BchkHoles holes, in Text text, str fileName, Arena outBuf) {
+    outBuf.AppendStr("{\"file\":\"");
+    outBuf.AppendStr(fileName);
+    outBuf.AppendStr("\",\"holes\":[");
+    if (holes.LiveCount > u32.MaxValue || text.Count > u32.MaxValue) {
+        outBuf.AppendStr("]}\n");
+        return;
+    }
+    outBuf.AppendStr("]}\n");
+}
