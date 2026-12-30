@@ -806,6 +806,386 @@ u64 DeffRemapMask(
     while (cIdx < cEnd && cIdx < cols.LiveCount) {
         if (cols.TryGetAt(cIdx, out var c)) {
             if ((srcMask & c.BitMask) != 0) {
+                u64 mapped = DeffLookupColBit(regs, cols, toReg, c.ColName);
+                if (mapped != 0) {
+                    outMask = outMask | mapped;
+                } else {
+                    outMask = outMask | DeffRegBaseBit(regs, toReg);
+                }
+            }
+        }
+        cIdx = AddU32(cIdx, 1);
+    }
+    return outMask;
+}
+
+// ============================================================================
+// Section 3: Scoped Bindings & Direct + Transitive Column-Effect Inference
+// ============================================================================
+u32 DeffScopeMark(in DeffState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.ScopeLen;
+    }
+    return 0;
+}
+
+void DeffScopeRestore(DeffState st, u32 savedLen) {
+    if (st.TryGetAt(0, out var s)) {
+        s.ScopeLen = savedLen;
+    }
+}
+
+void DeffScopePush(
+    DeffBindScope scope,
+    DeffState st,
+    TextId varName,
+    TextId regionName,
+    u32 kind,
+    u32 isIn,
+) {
+    if (varName == 0) {
+        return;
+    }
+    u32 curLen = DeffScopeMark(st);
+    if (curLen >= 4_096) {
+        return;
+    }
+    if (curLen < scope.LiveCount) {
+        if (scope.TryGetAt(curLen, out var b)) {
+            b.VarName = varName;
+            b.RegionName = regionName;
+            b.Kind = kind;
+            b.IsIn = isIn;
+        }
+    } else {
+        var bid = scope.Spawn();
+        if (scope.TryGet(bid, out var b)) {
+            b.VarName = varName;
+            b.RegionName = regionName;
+            b.Kind = kind;
+            b.IsIn = isIn;
+        }
+    }
+    DeffScopeRestore(st, AddU32(curLen, 1));
+}
+
+u32 DeffScopeFind(in DeffBindScope scope, in DeffState st, TextId varName) {
+    if (varName == 0) {
+        return u32.MaxValue;
+    }
+    u32 curLen = DeffScopeMark(st);
+    if (curLen == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = curLen;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (scope.TryGetAt(idx, out var b)) {
+            if (b.VarName == varName) {
+                return idx;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+bool DeffIsContainerTypeStr(str s) {
+    if (StrEq(s, "Text") || StrEq(s, "Arena") || StrEq(s, "Channel")) {
+        return true;
+    }
+    if (StrEq(s, "ChunkPool") || StrEq(s, "SliceBuilder")) {
+        return true;
+    }
+    return false;
+}
+
+bool DeffIsLayoutMethodName(str m) {
+    if (
+        StrEq(m, "Spawn")
+        || StrEq(m, "SpawnDefault")
+        || StrEq(m, "TrySpawn")
+        || StrEq(m, "TrySpawnDefault")
+        || StrEq(m, "AcquireOwned")
+        || StrEq(m, "TryAcquireOwned")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(m, "Destroy")
+        || StrEq(m, "Release")
+        || StrEq(m, "Compact")
+        || StrEq(m, "Reset")
+        || StrEq(m, "Flip")
+        || StrEq(m, "FlipFrame")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(m, "Clear")
+        || StrEq(m, "PageFlip")
+        || StrEq(m, "PageFlipSwap")
+        || StrEq(m, "Rollback")
+        || StrEq(m, "Reclaim")
+        || StrEq(m, "Intern")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(m, "TryIntern")
+        || StrEq(m, "FlushDeltas")
+        || StrEq(m, "DiscardDeltas")
+        || StrEq(m, "SweepOrphans")
+        || StrEq(m, "Reserve")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool DeffIsReadMetaMethodName(str m) {
+    if (StrEq(m, "TryGet") || StrEq(m, "TryGetAt") || StrEq(m, "Get") || StrEq(m, "Find")) {
+        return true;
+    }
+    return false;
+}
+
+bool DeffIsRegionInitMethod(str m) {
+    if (
+        StrEq(m, "Init")
+        || StrEq(m, "OpenPersistent")
+        || StrEq(m, "OpenShared")
+        || StrEq(m, "Create")
+        || StrEq(m, "Scratch")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+u32 DeffUnwrapMove(in Exprs exprs, u32 exprIdx) {
+    u32 cur = exprIdx;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            break;
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            break;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return cur;
+}
+
+TextId DeffResolveExprRegionVar(
+    in Exprs exprs,
+    in DeffBindScope scope,
+    in DeffState st,
+    u32 exprIdx,
+) {
+    u32 u = DeffUnwrapMove(exprs, exprIdx);
+    if (u == u32.MaxValue) {
+        return 0;
+    }
+    if (exprs.TryGetAt(u, out var e)) {
+        if (e.Tag == ExprsTag.Ident) {
+            u32 bIdx = DeffScopeFind(scope, st, e.Sym);
+            if (bIdx != u32.MaxValue) {
+                if (scope.TryGetAt(bIdx, out var b)) {
+                    if (b.Kind == 1) {
+                        return b.RegionName;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+TextId DeffResolveExprCursorReg(
+    in Exprs exprs,
+    in DeffBindScope scope,
+    in DeffState st,
+    u32 exprIdx,
+) {
+    u32 u = DeffUnwrapMove(exprs, exprIdx);
+    if (u == u32.MaxValue) {
+        return 0;
+    }
+    if (exprs.TryGetAt(u, out var e)) {
+        if (e.Tag == ExprsTag.Ident) {
+            u32 bIdx = DeffScopeFind(scope, st, e.Sym);
+            if (bIdx != u32.MaxValue) {
+                if (scope.TryGetAt(bIdx, out var b)) {
+                    if (b.Kind == 2) {
+                        return b.RegionName;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+void DeffAccAddRead(DeffState st, u64 mask) {
+    if (mask == 0) {
+        return;
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.AccRead = s.AccRead | mask;
+    }
+}
+
+void DeffAccAddWrite(DeffState st, u64 mask) {
+    if (mask == 0) {
+        return;
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.AccWrite = s.AccWrite | mask;
+    }
+}
+
+void DeffAccAddLayout(DeffState st, u64 mask) {
+    if (mask == 0) {
+        return;
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.AccLayout = s.AccLayout | mask;
+    }
+}
+
+void DeffAccReset(DeffState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.AccRead = 0;
+        s.AccWrite = 0;
+        s.AccLayout = 0;
+    }
+}
+
+void DeffRecordCallEdge(
+    DeffCallEdges edges,
+    u32 callerFnIdx,
+    u32 calleeFnIdx,
+    TextId remapFrom,
+    TextId remapTo,
+) {
+    if (callerFnIdx == u32.MaxValue || calleeFnIdx == u32.MaxValue) {
+        return;
+    }
+    if (edges.LiveCount >= 16_384) {
+        return;
+    }
+    var eid = edges.Spawn();
+    if (edges.TryGet(eid, out var ed)) {
+        ed.CallerFnIdx = callerFnIdx;
+        ed.CalleeFnIdx = calleeFnIdx;
+        ed.RemapFromReg = remapFrom;
+        ed.RemapToReg = remapTo;
+    }
+}
+
+TextId DeffInferSchemaRemapTarget(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in Exprs exprs,
+    in DeffBindScope scope,
+    in DeffState st,
+    u32 calleeDeclSlot,
+    u32 argFirst,
+) {
+    if (!decls.TryGetAt(calleeDeclSlot, out var cd)) {
+        return 0;
+    }
+    if (cd.Tag != DeclsTag.FnDecl || cd.HasSchema == 0 || cd.TypeParam == 0) {
+        return 0;
+    }
+    u32 curP = cd.ParamFirst;
+    u32 curA = argFirst;
+    u32 guard = 0;
+    while (curP != u32.MaxValue && curA != u32.MaxValue && guard < 64) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+        if (p.TypeName == cd.TypeParam) {
+            return DeffResolveExprRegionVar(exprs, scope, st, al.ExprSlot);
+        }
+        curP = p.NextParam;
+        curA = al.NextArg;
+        guard = AddU32(guard, 1);
+    }
+    return 0;
+}
+
+void DeffApplyCalleeEffectOrEdge(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in Exprs exprs,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges edges,
+    in DeffBindScope scope,
+    DeffState st,
+    u32 callerFnIdx,
+    u32 calleeDeclSlot,
+    u32 argFirst,
+    u32 walkMode,
+) {
+    if (calleeDeclSlot == u32.MaxValue || calleeDeclSlot >= declToFn.LiveCount) {
+        return;
+    }
+    u32 calleeFnIdx = u32.MaxValue;
+    if (declToFn.TryGetAt(calleeDeclSlot, out var m)) {
+        calleeFnIdx = m.FnIdx;
+    }
+    if (calleeFnIdx == u32.MaxValue) {
+        return;
+    }
+    TextId remapFrom = 0;
+    TextId remapTo = 0;
+    if (decls.TryGetAt(calleeDeclSlot, out var cd)) {
+        if (cd.Tag == DeclsTag.FnDecl && cd.HasSchema != 0) {
+            remapFrom = cd.HasSchema;
+            remapTo = DeffInferSchemaRemapTarget(
+                decls,
+                params,
+                args,
+                exprs,
+                scope,
+                st,
+                calleeDeclSlot,
+                argFirst,
+            );
+        }
+    }
+
+    if (walkMode == 0) {
+        DeffRecordCallEdge(edges, callerFnIdx, calleeFnIdx, remapFrom, remapTo);
+    } else if (fnEffects.TryGetAt(calleeFnIdx, out var fe)) {
+        u64 rM = DeffRemapMask(regs, cols, fe.ReadMask, remapFrom, remapTo);
+        u64 wM = DeffRemapMask(regs, cols, fe.WriteMask, remapFrom, remapTo);
+        u64 lM = DeffRemapMask(regs, cols, fe.LayoutMask, remapFrom, remapTo);
+        DeffAccAddRead(st, rM);
+        DeffAccAddWrite(st, wM);
+        DeffAccAddLayout(st, lM);
+    }
+}
+
+void DeffApplyPipelineCallee(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
