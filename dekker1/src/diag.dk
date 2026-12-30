@@ -82,6 +82,386 @@ void DiagAppendJsonEscaped(Arena outBuf, str value) {
     }
 }
 
+void DiagAppendJsonOptStr(Arena outBuf, str value) {
+    if (StrLen(value) > 0) {
+        outBuf.AppendByte(34);
+        DiagAppendJsonEscaped(outBuf, value);
+        outBuf.AppendByte(34);
+    } else {
+        outBuf.AppendStr("null");
+    }
+}
+
+bool DiagHasLowerAscii(str value) {
+    u32 len = StrLen(value);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(value, i);
+        if (b >= 97 && b <= 122) {
+            return true;
+        }
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+    return false;
+}
+
+// Complete 40-entry Binchkn Freeze 0.1 alias -> canonical DK-* lookup.
+str DiagDkCodeForBckAlias(str alias) {
+    if (StrEq(alias, "E_PARSE")) {
+        return "DK-E100";
+    }
+    if (StrEq(alias, "E_MIXED_BOOL")) {
+        return "DK-E145";
+    }
+    if (StrEq(alias, "E_BARE_EQ")) {
+        return "DK-E150";
+    }
+    if (StrEq(alias, "E_SEMICOLON")) {
+        return "DK-E151";
+    }
+    if (StrEq(alias, "E_ANGLE_GENERIC")) {
+        return "DK-E152";
+    }
+    if (StrEq(alias, "E_CHAINED_CMP")) {
+        return "DK-E153";
+    }
+    if (StrEq(alias, "E_PREFIX_TYPE")) {
+        return "DK-E154";
+    }
+    if (StrEq(alias, "E_MUST_ELSE")) {
+        return "DK-E155";
+    }
+    if (StrEq(alias, "E_UNKNOWN_ATTR")) {
+        return "DK-E156";
+    }
+    if (StrEq(alias, "E_SHADOW")) {
+        return "DK-E157";
+    }
+    if (StrEq(alias, "E_IMPORT_CYCLE")) {
+        return "DK-E231";
+    }
+    if (StrEq(alias, "E_NAME")) {
+        return "DK-E302";
+    }
+    if (StrEq(alias, "E_TYPE")) {
+        return "DK-E303";
+    }
+    if (StrEq(alias, "E_IMMUTABLE")) {
+        return "DK-E306";
+    }
+    if (StrEq(alias, "E_REF_ESCAPE")) {
+        return "DK-E311";
+    }
+    if (StrEq(alias, "E_UNIT_MISMATCH")) {
+        return "DK-E312";
+    }
+    if (StrEq(alias, "E_PRIVATE")) {
+        return "DK-E313";
+    }
+    if (StrEq(alias, "E_USE_AFTER_MOVE")) {
+        return "DK-E315";
+    }
+    if (StrEq(alias, "E_TYPESTATE")) {
+        return "DK-E317";
+    }
+    if (StrEq(alias, "E_NONEXHAUSTIVE")) {
+        return "DK-E320";
+    }
+    if (StrEq(alias, "E_LINK_FORGE")) {
+        return "DK-E328";
+    }
+    if (StrEq(alias, "E_CYCLE_SCHEMA")) {
+        return "DK-E329";
+    }
+    if (StrEq(alias, "E_BRAND")) {
+        return "DK-E330";
+    }
+    if (StrEq(alias, "E_STALE_LINK")) {
+        return "DK-E331";
+    }
+    if (StrEq(alias, "E_EXPORT_MISSING")) {
+        return "DK-E332";
+    }
+    if (StrEq(alias, "E_OPAQUE_FIELD")) {
+        return "DK-E333";
+    }
+    if (StrEq(alias, "E_HOLE")) {
+        return "DK-E334";
+    }
+    if (StrEq(alias, "E_UNUSED_RESULT")) {
+        return "DK-E335";
+    }
+    if (StrEq(alias, "E_UNUSED_VALUE")) {
+        return "DK-E336";
+    }
+    if (StrEq(alias, "E_ERROR_MISMATCH")) {
+        return "DK-E337";
+    }
+    if (StrEq(alias, "E_PROFILE")) {
+        return "DK-E338";
+    }
+    if (StrEq(alias, "E_ISR_ALLOC")) {
+        return "DK-E339";
+    }
+    if (StrEq(alias, "E_ISR_STACK")) {
+        return "DK-E340";
+    }
+    if (StrEq(alias, "E_SCRATCH_BUDGET")) {
+        return "DK-E341";
+    }
+    if (StrEq(alias, "E_MUT_ALIAS")) {
+        return "DK-E502";
+    }
+    if (StrEq(alias, "E_MISSING_CAP")) {
+        return "DK-E708";
+    }
+    if (StrEq(alias, "E_AMBIENT_IO")) {
+        return "DK-E715";
+    }
+    if (StrEq(alias, "E_SECRET_BRANCH")) {
+        return "DK-E920";
+    }
+    if (StrEq(alias, "E_SECRET_INDEX")) {
+        return "DK-E921";
+    }
+    if (StrEq(alias, "E_SECRET_LEAK")) {
+        return "DK-E922";
+    }
+    return "";
+}
+
+// Complete 40-entry canonical DK-* -> Binchkn Freeze 0.1 E_* alias lookup.
+str DiagBckAliasForDkCode(str dkCode) {
+    if (StrEq(dkCode, "DK-E100")) {
+        return "E_PARSE";
+    }
+    if (StrEq(dkCode, "DK-E145")) {
+        return "E_MIXED_BOOL";
+    }
+    if (StrEq(dkCode, "DK-E150")) {
+        return "E_BARE_EQ";
+    }
+    if (StrEq(dkCode, "DK-E151")) {
+        return "E_SEMICOLON";
+    }
+    if (StrEq(dkCode, "DK-E152")) {
+        return "E_ANGLE_GENERIC";
+    }
+    if (StrEq(dkCode, "DK-E153")) {
+        return "E_CHAINED_CMP";
+    }
+    if (StrEq(dkCode, "DK-E154")) {
+        return "E_PREFIX_TYPE";
+    }
+    if (StrEq(dkCode, "DK-E155")) {
+        return "E_MUST_ELSE";
+    }
+    if (StrEq(dkCode, "DK-E156")) {
+        return "E_UNKNOWN_ATTR";
+    }
+    if (StrEq(dkCode, "DK-E157")) {
+        return "E_SHADOW";
+    }
+    if (StrEq(dkCode, "DK-E231")) {
+        return "E_IMPORT_CYCLE";
+    }
+    if (StrEq(dkCode, "DK-E302")) {
+        return "E_NAME";
+    }
+    if (StrEq(dkCode, "DK-E303")) {
+        return "E_TYPE";
+    }
+    if (StrEq(dkCode, "DK-E306")) {
+        return "E_IMMUTABLE";
+    }
+    if (StrEq(dkCode, "DK-E311")) {
+        return "E_REF_ESCAPE";
+    }
+    if (StrEq(dkCode, "DK-E312")) {
+        return "E_UNIT_MISMATCH";
+    }
+    if (StrEq(dkCode, "DK-E313")) {
+        return "E_PRIVATE";
+    }
+    if (StrEq(dkCode, "DK-E315")) {
+        return "E_USE_AFTER_MOVE";
+    }
+    if (StrEq(dkCode, "DK-E317")) {
+        return "E_TYPESTATE";
+    }
+    if (StrEq(dkCode, "DK-E320")) {
+        return "E_NONEXHAUSTIVE";
+    }
+    if (StrEq(dkCode, "DK-E328")) {
+        return "E_LINK_FORGE";
+    }
+    if (StrEq(dkCode, "DK-E329")) {
+        return "E_CYCLE_SCHEMA";
+    }
+    if (StrEq(dkCode, "DK-E330")) {
+        return "E_BRAND";
+    }
+    if (StrEq(dkCode, "DK-E331")) {
+        return "E_STALE_LINK";
+    }
+    if (StrEq(dkCode, "DK-E332")) {
+        return "E_EXPORT_MISSING";
+    }
+    if (StrEq(dkCode, "DK-E333")) {
+        return "E_OPAQUE_FIELD";
+    }
+    if (StrEq(dkCode, "DK-E334")) {
+        return "E_HOLE";
+    }
+    if (StrEq(dkCode, "DK-E335")) {
+        return "E_UNUSED_RESULT";
+    }
+    if (StrEq(dkCode, "DK-E336")) {
+        return "E_UNUSED_VALUE";
+    }
+    if (StrEq(dkCode, "DK-E337")) {
+        return "E_ERROR_MISMATCH";
+    }
+    if (StrEq(dkCode, "DK-E338")) {
+        return "E_PROFILE";
+    }
+    if (StrEq(dkCode, "DK-E339")) {
+        return "E_ISR_ALLOC";
+    }
+    if (StrEq(dkCode, "DK-E340")) {
+        return "E_ISR_STACK";
+    }
+    if (StrEq(dkCode, "DK-E341")) {
+        return "E_SCRATCH_BUDGET";
+    }
+    if (StrEq(dkCode, "DK-E502")) {
+        return "E_MUT_ALIAS";
+    }
+    if (StrEq(dkCode, "DK-E708")) {
+        return "E_MISSING_CAP";
+    }
+    if (StrEq(dkCode, "DK-E715")) {
+        return "E_AMBIENT_IO";
+    }
+    if (StrEq(dkCode, "DK-E920")) {
+        return "E_SECRET_BRANCH";
+    }
+    if (StrEq(dkCode, "DK-E921")) {
+        return "E_SECRET_INDEX";
+    }
+    if (StrEq(dkCode, "DK-E922")) {
+        return "E_SECRET_LEAK";
+    }
+    return "";
+}
+
+str DiagResolveBckCode(str dkCode, str explicitBck, u32 bckSet) {
+    if (bckSet == 1 && StrLen(explicitBck) > 0) {
+        return explicitBck;
+    }
+    return DiagBckAliasForDkCode(dkCode);
+}
+
+str DiagExplainLexParse(str canonical) {
+    if (StrEq(canonical, "DK-E001")) {
+        return "Lexical: close the unterminated block comment before EOF.";
+    }
+    if (StrEq(canonical, "DK-E002")) {
+        return "Lexical: close the string literal with a double quote before the end of the line or file.";
+    }
+    if (StrEq(canonical, "DK-E003")) {
+        return "Lexical: remove or replace the unexpected character with valid Dekker syntax.";
+    }
+    if (StrEq(canonical, "DK-E010")) {
+        return "Anatomy: order top-level items as `[ModulePolicy]`, `namespace`, `using`, types, functions/pipelines, then `claim`.";
+    }
+    if (StrEq(canonical, "DK-E012")) {
+        return "Naming: parameters, locals, loop variables, `out var` bindings, pattern bindings, and query lambda parameters must use camelCase.";
+    }
+    if (StrEq(canonical, "DK-E100")) {
+        return "Syntax: fix the syntax at the caret so the construct matches the Dekker grammar.";
+    }
+    if (StrEq(canonical, "DK-E101")) {
+        return "Syntax: supply an identifier where expected; fix the syntax at the caret so the construct matches the Dekker grammar.";
+    }
+    if (StrEq(canonical, "DK-E102")) {
+        return "Syntax: only `[ModulePolicy(...)]` may precede `namespace`; move other attributes onto declarations.";
+    }
+    if (StrEq(canonical, "DK-E103")) {
+        return "Syntax: add a `namespace Name;` header at the top of the module.";
+    }
+    if (StrEq(canonical, "DK-E104")) {
+        return "Syntax: remove the unexpected top-level token or replace it with a valid declaration.";
+    }
+    if (StrEq(canonical, "DK-E105")) {
+        return "Syntax: follow `variant` with `region` in a variant region declaration.";
+    }
+    if (StrEq(canonical, "DK-E108")) {
+        return "Syntax: use a valid integer constant for the enum discriminant.";
+    }
+    if (StrEq(canonical, "DK-E110")) {
+        return "Region: use a positive integer capacity that fits in `u32`.";
+    }
+    if (StrEq(canonical, "DK-E112")) {
+        return "Region: use `case` blocks only inside a `variant region`.";
+    }
+    if (StrEq(canonical, "DK-E120")) {
+        return "Claim: follow `claim` with a string description.";
+    }
+    if (StrEq(canonical, "DK-E121")) {
+        return "Claim: use `verify` statements inside a claim block.";
+    }
+    if (StrEq(canonical, "DK-E130")) {
+        return "Parallel: follow `parallel` with `foreach` or a braced block.";
+    }
+    if (StrEq(canonical, "DK-E131")) {
+        return "Control flow: wrap the body in explicit `{ ... }` braces.";
+    }
+    if (StrEq(canonical, "DK-E132")) {
+        return "Switch: use `case` or `default` to introduce each switch arm.";
+    }
+    if (StrEq(canonical, "DK-E140")) {
+        return "Syntax: supply an expression at the caret so the construct matches the Dekker grammar.";
+    }
+    if (StrEq(canonical, "DK-E141")) {
+        return "Query: provide a query stage name after `|>`.";
+    }
+    if (StrEq(canonical, "DK-E142")) {
+        return "Pattern: follow `is` with `ok`, `err`, or `some`.";
+    }
+    if (StrEq(canonical, "DK-E145")) {
+        return "Precedence: add parentheses around mixed operators.";
+    }
+    if (StrEq(canonical, "DK-E150")) {
+        return "Clean syntax: use `:=` to bind, `<-` to assign, and `==` to compare; bare `=` is forbidden in Clean C-Brace (`.bck`) syntax.";
+    }
+    if (StrEq(canonical, "DK-E151")) {
+        return "Clean syntax: omit semicolons `;` in Clean C-Brace (`.bck`) syntax; statements are newline-terminated.";
+    }
+    if (StrEq(canonical, "DK-E152")) {
+        return "Clean syntax: use square brackets `T[Arg]` instead of angle brackets `T<Arg>` in Clean C-Brace (`.bck`) syntax.";
+    }
+    if (StrEq(canonical, "DK-E153")) {
+        return "Clean syntax: split chained comparisons such as `a < b < c` into `(a < b) and (b < c)`.";
+    }
+    if (StrEq(canonical, "DK-E154")) {
+        return "Clean syntax: use postfix type syntax (`let x : T := ...`, `fn f(x : T) -> R`) in Clean C-Brace (`.bck`) syntax.";
+    }
+    if (StrEq(canonical, "DK-E155")) {
+        return "Clean syntax: every `must <cond>` guard requires an `else fail ...`, `else return ...`, or `else { ... }` diverging branch.";
+    }
+    if (StrEq(canonical, "DK-E156")) {
+        return "Clean syntax: use a recognized attribute (`@profile`, `@hot`, `@isr`, `@max_scratch`, `@since`, `@tail`).";
+    }
+    if (StrEq(canonical, "DK-E157")) {
+        return "Clean syntax: rename the local binding to avoid shadowing an outer local or parameter in the same function.";
+    }
+    return "";
+}
+
+str DiagExplainSchemaType(str canonical) {
 pub bool ExplainDiagCode(str code, Arena outBuf) {
     outBuf.Reset();
     if (StrEq(code, "DK-E001")) {
