@@ -348,3 +348,360 @@ pub(crate) fn harvest_proven_ops_and_superopt(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn harvest_function(
+    func: &FnDecl,
+    subject: &str,
+    self_ty: Option<&str>,
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    ob_proven: &BTreeMap<(String, String, String, String), bool>,
+    cert_cache: &mut BTreeMap<String, bool>,
+    proven_ops: &mut ProvenOps,
+) {
+    let FnBody::Block(stmts) = &func.body else {
+        return;
+    };
+    let Some(cfg) = crate::ssa_cfg::lower_fn_to_ssa_cfg(func, subject, self_ty, module, dir) else {
+        return;
+    };
+    let tier0 = crate::tier0_bounds::analyze_tier0_bounds(&cfg);
+    let vcs = crate::wp_vcgen::generate_ssa_wp_vcs(&cfg, &tier0);
+
+    let mut expr_vc_results: BTreeMap<(ExprId, ProvenTrapKind), Vec<bool>> = BTreeMap::new();
+    let mut stmt_vc_results: BTreeMap<(StmtId, ProvenTrapKind), Vec<bool>> = BTreeMap::new();
+    let mut div_by_zero_vcs: BTreeMap<ExprId, (String, u32)> = BTreeMap::new();
+
+    for vc in &vcs {
+        let Some(trap_kind) = vc_kind_to_trap_kind(&vc.kind) else {
+            continue;
+        };
+        let key = (
+            vc.subject.clone(),
+            vc.kind.clone(),
+            format!("SSA WP check `{}`", vc.expr),
+            sha256_hex(vc.smt2.as_bytes()),
+        );
+        let is_proven = ob_proven.get(&key).copied().unwrap_or(false);
+
+        if let Some(eid) = vc.expr_id {
+            expr_vc_results
+                .entry((eid, trap_kind))
+                .or_default()
+                .push(is_proven);
+            if vc.kind == "div_by_zero" && is_proven {
+                let bits = vc.arith_witness_meta.as_ref().map_or(32, |m| m.bits);
+                div_by_zero_vcs.insert(eid, (vc.smt2.clone(), bits));
+            }
+        }
+        if let Some(sid) = vc.stmt_id {
+            stmt_vc_results
+                .entry((sid, trap_kind))
+                .or_default()
+                .push(is_proven);
+        }
+    }
+
+    for ((eid, trap_kind), results) in expr_vc_results {
+        if !results.is_empty() && results.iter().all(|&ok| ok) {
+            let sp = module.arena.expr_span(eid);
+            let sp_opt = (sp.end > sp.start).then_some((sp.start, sp.end));
+            proven_ops.record_expr_trap(eid, Some(subject), sp_opt, trap_kind);
+        }
+    }
+    for ((sid, trap_kind), results) in stmt_vc_results {
+        if !results.is_empty() && results.iter().all(|&ok| ok) {
+            let sp = module.arena.stmt_span(sid);
+            let sp_opt = (sp.end > sp.start).then_some((sp.start, sp.end));
+            proven_ops.record_stmt_trap(sid, Some(subject), sp_opt, trap_kind);
+        }
+    }
+
+    // Seed lexical local integer types so U4/U5 work identically in `.dk` and `.bck`.
+    let mut local_int_types: BTreeMap<String, (bool, u8)> = BTreeMap::new();
+    for p in &func.params {
+        let base = unwrap_alias_type_ref(&p.ty, &dir.type_aliases);
+        if let Some(it) = parse_int_type_name(&base.name) {
+            local_int_types.insert(p.name.clone(), it);
+        }
+    }
+
+    let mut ctx = SuperoptWalkCtx {
+        module,
+        dir,
+        subject,
+        solver,
+        div_by_zero_vcs: &div_by_zero_vcs,
+        cert_cache,
+        proven_ops,
+        local_int_types,
+    };
+    ctx.walk_stmts(stmts);
+}
+
+// ============================================================================
+// Part 3: Self-Certifying Division Strength Reduction (`U5`) & Peephole (`U4`)
+// ============================================================================
+
+/// Computes Hacker's Delight (Ch. 10, `magicu`) unsigned 32-bit division magic parameters
+/// `(magic, add_indicator, post_shift)` for non-power-of-two `divisor > 1`.
+///
+/// - When `add_indicator == false`: `q = floor((x * magic) / 2^(32 + post_shift))`.
+/// - When `add_indicator == true`: `t = floor((x * magic) / 2^32)`,
+///   `q = floor((t + floor((x - t) / 2)) / 2^(post_shift - 1))`.
+pub fn compute_u32_div_magic(divisor: u32) -> Option<(u64, bool, u8)> {
+    if divisor <= 1 || divisor.is_power_of_two() {
+        return None;
+    }
+    let d = u128::from(divisor);
+    let two32: u128 = 1u128 << 32;
+    let rem32 = two32 % d;
+    let nc = two32 - 1 - rem32;
+
+    for p in 32u32..=64u32 {
+        let two_p = 1u128 << p;
+        let r = two_p % d;
+        // Since `divisor` is not a power of two, `r` is in `1..d`.
+        if r == 0 {
+            continue;
+        }
+        let delta = d - r;
+        if nc.checked_mul(delta).is_some_and(|lhs| lhs < two_p) {
+            let m = (two_p + delta) / d;
+            let post_shift = (p - 32) as u8;
+            if m < two32 {
+                return Some((m as u64, false, post_shift));
+            } else if m < (two32 << 1) && post_shift >= 1 {
+                return Some(((m - two32) as u64, true, post_shift));
+            }
+        }
+    }
+    None
+}
+
+/// Builds a pure `QF_LIA` SMT-LIB2 certificate asserting that there exists some
+/// `x in [0, 2^32 - 1]` for which the Granlund-Montgomery quotient `q` differs from
+/// `floor(x / divisor)` (i.e., `q * divisor > x` or `(q + 1) * divisor <= x`).
+///
+/// The certificate is `UNSAT` if and only if the magic parameters are exact for all
+/// `4,294,967,296` `u32` inputs.
+pub fn build_u32_div_magic_lia_smt2(
+    divisor: u32,
+    magic: u64,
+    add_indicator: bool,
+    post_shift: u8,
+) -> Option<String> {
+    if divisor <= 1 || magic >= (1u64 << 32) {
+        return None;
+    }
+    if add_indicator && (post_shift == 0 || post_shift > 32) {
+        return None;
+    }
+    if !add_indicator && post_shift > 32 {
+        return None;
+    }
+
+    let d = i128::from(divisor);
+    let m = i128::from(magic);
+    let two32: i128 = 1i128 << 32;
+    let max_u32: i128 = two32 - 1;
+
+    let mut smt = String::new();
+    let _ = writeln!(
+        smt,
+        "; Granlund-Montgomery u32 division certificate: d={divisor}, M={magic}, add={add_indicator}, s={post_shift}"
+    );
+    smt.push_str("(set-logic QF_LIA)\n");
+    smt.push_str("(declare-const x Int)\n");
+    smt.push_str("(declare-const t Int)\n");
+    smt.push_str("(declare-const q Int)\n");
+    if add_indicator {
+        smt.push_str("(declare-const h Int)\n");
+    }
+    // Domain: 0 <= x <= 2^32 - 1
+    smt.push_str("(assert (<= 0 x))\n");
+    let _ = writeln!(smt, "(assert (<= x {max_u32}))");
+    // t = floor((x * M) / 2^32)
+    let _ = writeln!(smt, "(assert (<= (* {two32} t) (* {m} x)))");
+    let _ = writeln!(smt, "(assert (<= (* {m} x) (- (* {two32} (+ t 1)) 1)))");
+
+    if add_indicator {
+        // h = floor((x - t) / 2)
+        smt.push_str("(assert (<= (* 2 h) (- x t)))\n");
+        smt.push_str("(assert (<= (- x t) (+ (* 2 h) 1)))\n");
+        // q = floor((t + h) / 2^(post_shift - 1))
+        let shift_pow = 1i128 << u32::from(post_shift - 1);
+        let _ = writeln!(smt, "(assert (<= (* {shift_pow} q) (+ t h)))");
+        let _ = writeln!(smt, "(assert (<= (+ t h) (- (* {shift_pow} (+ q 1)) 1)))");
+    } else {
+        // q = floor(t / 2^post_shift) == floor((x * M) / 2^(32 + post_shift))
+        let shift_pow = 1i128 << u32::from(post_shift);
+        let _ = writeln!(smt, "(assert (<= (* {shift_pow} q) t))");
+        let _ = writeln!(smt, "(assert (<= t (- (* {shift_pow} (+ q 1)) 1)))");
+    }
+
+    // Negated quotient correctness: q * d > x  OR  (q + 1) * d <= x
+    let _ = writeln!(smt, "(assert (or (> (* {d} q) x) (<= (* {d} (+ q 1)) x)))");
+    smt.push_str("(check-sat)\n");
+    Some(smt)
+}
+
+/// Self-certifies unsigned 32-bit Granlund-Montgomery division constants using our
+/// builtin `QF_LIA` solver. Returns `true` ONLY when `UNSAT` is genuinely proved.
+pub fn certify_u32_div_magic_lia(
+    divisor: u32,
+    magic: u64,
+    add_indicator: bool,
+    post_shift: u8,
+    max_solver_ms: Option<u32>,
+) -> bool {
+    let Some(smt) = build_u32_div_magic_lia_smt2(divisor, magic, add_indicator, post_shift) else {
+        return false;
+    };
+    let (ans, _, timed_out) = interpret_smt2_limited(&smt, max_solver_ms);
+    !timed_out && matches!(ans, SmtAnswer::Unsat)
+}
+
+fn certify_cached(
+    smt2: &str,
+    solver: SolverCtx<'_>,
+    cert_cache: &mut BTreeMap<String, bool>,
+) -> bool {
+    if let Some(&cached) = cert_cache.get(smt2) {
+        return cached;
+    }
+    let ok = certify_unsat(smt2, solver);
+    cert_cache.insert(smt2.to_string(), ok);
+    ok
+}
+
+fn build_unsigned_pow2_div_cert(bits: u8, k: u8, is_rem: bool) -> String {
+    let w = u32::from(bits);
+    let ku = u32::from(k);
+    let ext = ku + 1;
+    let w_ext = w + ext;
+    let d = 1i128 << ku;
+    let mask = d - 1;
+    let mut smt = String::new();
+    smt.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(smt, "(declare-const x (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const q (_ BitVec {w}))");
+    let _ = writeln!(
+        smt,
+        "(assert (= q (bvlshr x {})))",
+        bv_const(i128::from(k), w)
+    );
+    let _ = writeln!(smt, "(declare-const xe (_ BitVec {w_ext}))");
+    let _ = writeln!(smt, "(assert (= xe ((_ zero_extend {ext}) x)))");
+    let _ = writeln!(smt, "(declare-const qd (_ BitVec {w_ext}))");
+    let _ = writeln!(
+        smt,
+        "(assert (= qd (bvshl ((_ zero_extend {ext}) q) {})))",
+        bv_const(i128::from(k), w_ext)
+    );
+    if is_rem {
+        let _ = writeln!(smt, "(declare-const rem (_ BitVec {w}))");
+        let _ = writeln!(smt, "(assert (= rem (bvand x {})))", bv_const(mask, w));
+        let _ = writeln!(smt, "(declare-const reme (_ BitVec {w_ext}))");
+        let _ = writeln!(smt, "(assert (= reme ((_ zero_extend {ext}) rem)))");
+        let _ = writeln!(
+            smt,
+            "(assert (not (and (bvult reme {}) (= xe (bvadd qd reme)))))",
+            bv_const(d, w_ext)
+        );
+    } else {
+        let _ = writeln!(
+            smt,
+            "(assert (not (and (bvuge xe qd) (bvult (bvsub xe qd) {}))))",
+            bv_const(d, w_ext)
+        );
+    }
+    smt.push_str("(check-sat)\n");
+    smt
+}
+
+fn build_signed_nonneg_pow2_div_cert(bits: u8, k: u8) -> String {
+    let w = u32::from(bits);
+    let ku = u32::from(k);
+    let ext = ku + 2;
+    let w_ext = w + ext;
+    let d = 1i128 << ku;
+    let mut smt = String::new();
+    smt.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(smt, "(declare-const x (_ BitVec {w}))");
+    let _ = writeln!(smt, "(assert (bvsge x {}))", bv_const(0, w));
+    let _ = writeln!(smt, "(declare-const q (_ BitVec {w}))");
+    let _ = writeln!(
+        smt,
+        "(assert (= q (bvashr x {})))",
+        bv_const(i128::from(k), w)
+    );
+    let _ = writeln!(smt, "(declare-const r (_ BitVec {w_ext}))");
+    let _ = writeln!(
+        smt,
+        "(assert (= r (bvsub ((_ sign_extend {ext}) x) (bvshl ((_ sign_extend {ext}) q) {}))))",
+        bv_const(i128::from(k), w_ext)
+    );
+    let _ = writeln!(
+        smt,
+        "(assert (not (and (bvsge r {}) (bvslt r {}))))",
+        bv_const(0, w_ext),
+        bv_const(d, w_ext)
+    );
+    smt.push_str("(check-sat)\n");
+    smt
+}
+
+fn build_signed_branchless_pow2_div_cert(bits: u8, k: u8) -> String {
+    let w = u32::from(bits);
+    let ku = u32::from(k);
+    let ext = ku + 2;
+    let w_ext = w + ext;
+    let d = 1i128 << ku;
+    let sign_shift = i128::from(bits - 1);
+    let bias_shift = i128::from(bits - k);
+    let mut smt = String::new();
+    smt.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(smt, "(declare-const x (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const q (_ BitVec {w}))");
+    let _ = writeln!(
+        smt,
+        "(assert (= q (bvashr (bvadd x (bvlshr (bvashr x {}) {})) {})))",
+        bv_const(sign_shift, w),
+        bv_const(bias_shift, w),
+        bv_const(i128::from(k), w)
+    );
+    let _ = writeln!(smt, "(declare-const xe (_ BitVec {w_ext}))");
+    let _ = writeln!(smt, "(assert (= xe ((_ sign_extend {ext}) x)))");
+    let _ = writeln!(smt, "(declare-const r (_ BitVec {w_ext}))");
+    let _ = writeln!(
+        smt,
+        "(assert (= r (bvsub xe (bvshl ((_ sign_extend {ext}) q) {}))))",
+        bv_const(i128::from(k), w_ext)
+    );
+    let zero_e = bv_const(0, w_ext);
+    let _ = writeln!(
+        smt,
+        "(assert (not (ite (bvsge xe {zero_e}) (and (bvsge r {zero_e}) (bvslt r {})) (and (bvsgt r {}) (bvsle r {zero_e})))))",
+        bv_const(d, w_ext),
+        bv_const(-d, w_ext)
+    );
+    smt.push_str("(check-sat)\n");
+    smt
+}
+
+fn prove_div_lhs_nonneg(div_vc_smt2: &str, bits: u32, solver: SolverCtx<'_>) -> bool {
+    let zero_idx = format!("(_ bv0 {bits})");
+    let zero_hex = bv_const(0, bits);
+    let prefix = div_vc_smt2
+        .strip_suffix(&format!("(assert (= rhs {zero_idx}))\n(check-sat)\n"))
+        .or_else(|| {
+            div_vc_smt2.strip_suffix(&format!("(assert (= rhs {zero_hex}))\n(check-sat)\n"))
+        });
+    let Some(prefix) = prefix else {
+        return false;
+    };
+    let query = format!("{prefix}(assert (bvslt lhs {zero_idx}))\n(check-sat)\n");
+    certify_unsat(&query, solver)
+}
