@@ -13,7 +13,7 @@ using Dekker1.Token;
 
 // Per-function inferred column-effect bitmasks (64-bit read/write/layout)
 [Static]
-pub region DeffFnEffects[4_096] {
+pub region DeffFnEffects[8_192] {
     u32 DeclSlot;
     TextId FnName;
     u64 ReadMask;
@@ -23,7 +23,7 @@ pub region DeffFnEffects[4_096] {
 
 // Per-function deterministic AST + effect hash table (C5 incremental compilation)
 [Static]
-pub region DeffFnHashes[4_096] {
+pub region DeffFnHashes[8_192] {
     u32 DeclSlot;
     TextId FnName;
     u64 BodyHash;
@@ -91,7 +91,7 @@ region DeffColTable[4_096] {
 }
 
 [Static]
-region DeffFnMeta[4_096] {
+region DeffFnMeta[8_192] {
     u32 DeclSlot;
     TextId FnName;
     TextId ImplTarget;
@@ -3842,7 +3842,7 @@ void DeffInferAndPropagateEffects(
     while (dIdx < declCount) {
         u32 mappedFn = u32.MaxValue;
         if (decls.TryGetAt(dIdx, out var d)) {
-            if (d.Tag == DeclsTag.FnDecl && fnEffects.LiveCount < 4_096) {
+            if (d.Tag == DeclsTag.FnDecl && fnEffects.LiveCount < 8_192) {
                 var feId = fnEffects.Spawn();
                 mappedFn = feId.Slot;
                 if (fnEffects.TryGet(feId, out var fe)) {
@@ -9978,7 +9978,7 @@ void DeffComputeFnHashes(
 ) {
     u32 fnCount = fnEffects.LiveCount;
     u32 fIdx = 0;
-    while (fIdx < fnCount && fnHashes.LiveCount < 4_096) {
+    while (fIdx < fnCount && fnHashes.LiveCount < 8_192) {
         u32 fnDecl = u32.MaxValue;
         TextId fnName = 0;
         u64 rMask = 0;
