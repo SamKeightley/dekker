@@ -1257,3 +1257,314 @@ claim "ref and out scalar parameter equivalence" {
     );
 }
 
+#[test]
+fn equivalence_runtime_trap_soundness_and_regressions() {
+    let src = r#"
+namespace P35TrapSoundness;
+
+u32 AlwaysMax(u32 x) {
+    return 0xFFFFFFFF;
+}
+
+u32 DivZero(u32 x) {
+    return x / 0;
+}
+
+u32 WrapInc(u32 x) {
+    return x +% 1;
+}
+
+u32 TrapInc(u32 x) {
+    return x + 1;
+}
+
+u32 RefMul4LoopWrap(u32 x) {
+    u32 acc = 0;
+    for (var i in 0..4) {
+        acc = acc +% x;
+    }
+    return acc;
+}
+
+u32 OptMul4ShiftUnguarded(u32 x) {
+    return x << 2;
+}
+
+u32 WrapSub1(u32 x) {
+    return x -% 1;
+}
+
+u32 TrapSub1(u32 x) {
+    return x - 1;
+}
+
+u32 CheckedAddCommL(u32 a, u32 b) {
+    return a + b;
+}
+
+u32 CheckedAddCommR(u32 a, u32 b) {
+    return b + a;
+}
+
+i32 CheckedNeg(i32 x) {
+    return -x;
+}
+
+i32 WrapNeg(i32 x) {
+    return 0 -% x;
+}
+
+i32 CheckedNegGuarded(i32 x)
+    requires(x > -2147483648)
+{
+    return -x;
+}
+
+i32 WrapNegGuarded(i32 x)
+    requires(x > -2147483648)
+{
+    return 0 -% x;
+}
+
+u8 ProvenNarrow(u32 x) {
+    return x.ProvenTo<u8>();
+}
+
+u8 ClampNarrow(u32 x) {
+    return x.ClampTo<u8>();
+}
+
+u8 ProvenNarrowGuarded(u32 x)
+    requires(x <= 255)
+{
+    return x.ProvenTo<u8>();
+}
+
+u8 ClampNarrowGuarded(u32 x)
+    requires(x <= 255)
+{
+    return x.ClampTo<u8>();
+}
+
+i32 SignedShl1(i32 x) {
+    return x << 1;
+}
+
+i32 SignedWrapMul2(i32 x) {
+    return x *% 2;
+}
+
+i32 SignedShl1Guarded(i32 x)
+    requires(x >= -1073741824 && x <= 1073741823)
+{
+    return x << 1;
+}
+
+i32 SignedWrapMul2Guarded(i32 x)
+    requires(x >= -1073741824 && x <= 1073741823)
+{
+    return x *% 2;
+}
+
+i32 SignedShrUnguarded(i32 x, i32 s) {
+    return x >> s;
+}
+
+i32 SignedShrGuarded(i32 x, i32 s) {
+    if (s >= 0 && s < 32) {
+        return x >> s;
+    }
+    return 0;
+}
+
+u16 CheckedMulU16(u16 a, u16 b) {
+    return a * b;
+}
+
+u16 WrapMulU16(u16 a, u16 b) {
+    return a *% b;
+}
+
+i16 CheckedMulI16(i16 a, i16 b) {
+    return a * b;
+}
+
+i16 WrapMulI16(i16 a, i16 b) {
+    return a *% b;
+}
+
+i32 CheckedSignedDiv(i32 a, i32 b)
+    requires(b != 0)
+{
+    return a / b;
+}
+
+i32 CheckedSignedDivGuarded(i32 a, i32 b)
+    requires(b != 0)
+{
+    if (a == -2147483648 && b == -1) {
+        return 0;
+    }
+    return a / b;
+}
+
+bool BitIndexUnguarded(u32 x, u32 k) {
+    return x[k];
+}
+
+bool BitIndexGuarded(u32 x, u32 k) {
+    if (k < 32) {
+        return x[k];
+    }
+    return false;
+}
+
+u32 BitSliceUnguarded(u32 x, u32 hi, u32 lo) {
+    return x[hi..lo];
+}
+
+u32 BitSliceGuarded(u32 x, u32 hi, u32 lo) {
+    if (hi < 32 && lo <= hi) {
+        return x[hi..lo];
+    }
+    return 0;
+}
+
+u32 ShortCircuitSafe(u32 a, u32 b) {
+    if (b != 0 && a / b > 2) {
+        return 1;
+    }
+    return 0;
+}
+
+u32 NestedIfSafe(u32 a, u32 b) {
+    if (b != 0) {
+        if (a / b > 2) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+u32 DivZeroHelper(u32 x) {
+    return x / 0;
+}
+
+u32 CallsDivZeroHelper(u32 x) {
+    return DivZeroHelper(x);
+}
+
+u32 AlwaysZero(u32 x) {
+    return 0;
+}
+
+claim "trap soundness regressions" {
+    verify equivalence(AlwaysMax, DivZero);
+    verify equivalence(WrapInc, TrapInc);
+    verify equivalence(RefMul4LoopWrap, OptMul4ShiftUnguarded);
+    verify equivalence(WrapSub1, TrapSub1);
+    verify equivalence(CheckedAddCommL, CheckedAddCommR);
+    verify equivalence(CheckedNeg, WrapNeg);
+    verify equivalence(CheckedNegGuarded, WrapNegGuarded);
+    verify equivalence(ProvenNarrow, ClampNarrow);
+    verify equivalence(ProvenNarrowGuarded, ClampNarrowGuarded);
+    verify equivalence(SignedShl1, SignedWrapMul2);
+    verify equivalence(SignedShl1Guarded, SignedWrapMul2Guarded);
+    verify equivalence(SignedShrUnguarded, SignedShrGuarded);
+    verify equivalence(CheckedMulU16, WrapMulU16);
+    verify equivalence(CheckedMulI16, WrapMulI16);
+    verify equivalence(CheckedSignedDiv, CheckedSignedDivGuarded);
+    verify equivalence(BitIndexUnguarded, BitIndexGuarded);
+    verify equivalence(BitSliceUnguarded, BitSliceGuarded);
+    verify equivalence(ShortCircuitSafe, NestedIfSafe);
+    verify equivalence(CallsDivZeroHelper, AlwaysZero);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    let find_eq = |subj: &str| {
+        report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "equivalence_claim" && o.subject == subj)
+            .unwrap_or_else(|| panic!("missing equivalence obligation `{subj}`"))
+    };
+
+    let div_zero = find_eq("AlwaysMax==DivZero");
+    assert_eq!(div_zero.status, ProofStatus::Failed);
+    assert!(
+        div_zero
+            .counterexample
+            .as_deref()
+            .is_some_and(|c| c.contains("ref_trapped = false, opt_trapped = true")),
+        "expected trap divergence in counterexample, got: {:?}",
+        div_zero.counterexample
+    );
+
+    assert_eq!(find_eq("WrapInc==TrapInc").status, ProofStatus::Failed);
+    assert_eq!(
+        find_eq("RefMul4LoopWrap==OptMul4ShiftUnguarded").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(find_eq("WrapSub1==TrapSub1").status, ProofStatus::Failed);
+    assert_eq!(
+        find_eq("CheckedAddCommL==CheckedAddCommR").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(find_eq("CheckedNeg==WrapNeg").status, ProofStatus::Failed);
+    assert_eq!(
+        find_eq("CheckedNegGuarded==WrapNegGuarded").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(
+        find_eq("ProvenNarrow==ClampNarrow").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("ProvenNarrowGuarded==ClampNarrowGuarded").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(
+        find_eq("SignedShl1==SignedWrapMul2").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("SignedShl1Guarded==SignedWrapMul2Guarded").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(
+        find_eq("SignedShrUnguarded==SignedShrGuarded").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("CheckedMulU16==WrapMulU16").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("CheckedMulI16==WrapMulI16").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("CheckedSignedDiv==CheckedSignedDivGuarded").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("BitIndexUnguarded==BitIndexGuarded").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("BitSliceUnguarded==BitSliceGuarded").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("ShortCircuitSafe==NestedIfSafe").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(
+        find_eq("CallsDivZeroHelper==AlwaysZero").status,
+        ProofStatus::Failed
+    );
+}
+
