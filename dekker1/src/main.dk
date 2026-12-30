@@ -4043,20 +4043,319 @@ u32 AppDocCleanBckModuleStream(
         args,
         arms,
         ast.Namespace,
-        docBuf,
-        asHtml,
+        ast.ProfileName,
+        text,
+        existingItems,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
+}
+
+[Capability(Fs)]
+bool AppWriteDocOutputs(str outPath, bool wantMd, Arena mdBuf, Arena htmlBuf, Arena searchBuf) {
+    if (wantMd) {
+        if (!WriteBinaryFile(outPath, mdBuf)) {
+            PrintStr("[ERROR] Failed to write Markdown documentation file (ensure parent directory exists)");
+            PrintStr(outPath);
+            return false;
+        }
+        return true;
+    }
+    if (DocWantsHtml(outPath)) {
+        if (!WriteBinaryFile(outPath, htmlBuf)) {
+            PrintStr("[ERROR] Failed to write HTML documentation file (ensure parent directory exists)");
+            PrintStr(outPath);
+            return false;
+        }
+        return true;
+    }
+    using var indexPath = Arena.Scratch(4.KB);
+    using var searchPath = Arena.Scratch(4.KB);
+    if (
+        !AppJoinPath(outPath, "index.html", indexPath)
+        || !AppJoinPath(outPath, "search-index.json", searchPath)
+    ) {
+        PrintStr("[ERROR] Documentation output path exceeds 4 KB buffer");
+        return false;
+    }
+    if (!WriteBinaryFile(indexPath.AsStr(), htmlBuf)) {
+        PrintStr("[ERROR] Failed to write index.html (create output directory first — zero-Ffi dekker1 has no FsMkdir)");
+        PrintStr(indexPath.AsStr());
+        return false;
+    }
+    if (!WriteBinaryFile(searchPath.AsStr(), searchBuf)) {
+        PrintStr("[ERROR] Failed to write search-index.json");
+        PrintStr(searchPath.AsStr());
+        return false;
+    }
+    return true;
+}
+
+[Capability(Fs)]
+i32 AppRunDoc(u32 argc) {
+    str target = "";
+    str outArg = "";
+    u32 explicitFmt = 0;
+
+    // 0=auto, 1=html, 2=md
+    using var flagVal = Arena.Scratch(4.KB);
+    using var outEqBuf = Arena.Scratch(4.KB);
+    u32 i = 2;
+    while (i < argc) {
+        var a = CliArgAt(i);
+        if (StrEq(a, "-o") || StrEq(a, "--output")) {
+            if (AddU32(i, 1) >= argc) {
+                PrintStr("error: missing path after `-o` / `--output`");
+                return 2;
+            }
+            outArg = CliArgAt(AddU32(i, 1));
+            i = AddU32(i, 2);
+            continue;
+        } else if (StrEq(a, "--output=")) {
+            PrintStr("error: missing path for `--output=`");
+            return 2;
+        } else if (AppExtractFlagValue(a, "--output=", outEqBuf)) {
+            if (AppBufTruncated(outEqBuf)) {
+                PrintStr("error: output path exceeds 4 KB buffer");
+                return 2;
+            }
+            outArg = outEqBuf.AsStr();
+        } else if (StrEq(a, "--format")) {
+            if (AddU32(i, 1) >= argc) {
+                PrintStr("error: `--format` requires `html` or `md`");
+                return 2;
+            }
+            var fv = CliArgAt(AddU32(i, 1));
+            if (StrEq(fv, "html")) {
+                explicitFmt = 1;
+            } else if (StrEq(fv, "md")) {
+                explicitFmt = 2;
+            } else {
+                PrintStr("error: unsupported `--format` (expected `html` or `md`)");
+                return 2;
+            }
+            i = AddU32(i, 2);
+            continue;
+        } else if (StrEq(a, "--format=")) {
+            PrintStr("error: unsupported `--format` (expected `html` or `md`)");
+            return 2;
+        } else if (AppExtractFlagValue(a, "--format=", flagVal)) {
+            var fv2 = flagVal.AsStr();
+            if (StrEq(fv2, "html")) {
+                explicitFmt = 1;
+            } else if (StrEq(fv2, "md")) {
+                explicitFmt = 2;
+            } else {
+                PrintStr("error: unsupported `--format` (expected `html` or `md`)");
+                return 2;
+            }
+        } else if (StrLen(a) > 0 && StrByteAt(a, 0) == 45) {
+            PrintStr("error: unknown doc flag");
+            return 2;
+        } else {
+            target = a;
+        }
+        i = AddU32(i, 1);
+    }
+    if (StrLen(target) == 0) {
+        PrintStr("error: `dekker1 doc` requires a `<file.dk|file.bck|dekker.toml>` target");
+        return 2;
+    }
+
+    bool wantMd = false;
+    if (explicitFmt == 2) {
+        wantMd = true;
+    } else if (explicitFmt == 0 && StrLen(outArg) > 0 && AppPathEndsWithCi(outArg, ".md")) {
+        wantMd = true;
+    }
+
+    using var mdBuf = Arena.Scratch(8.MB);
+    using var sidebarBuf = Arena.Scratch(2.MB);
+    using var mainHtmlBuf = Arena.Scratch(12.MB);
+    using var searchBuf = Arena.Scratch(4.MB);
+    using var htmlBuf = Arena.Scratch(16.MB);
+    using var pkgTitleBuf = Arena.Scratch(1.KB);
+    using var stemBuf = Arena.Scratch(1.KB);
+    using var defaultOutBuf = Arena.Scratch(4.KB);
+    using var mfstPath = Arena.Scratch(4.KB);
+    using var rawSrc = Arena.Scratch(4.MB);
+    using var cleanSrc = Arena.Scratch(4.MB);
+    using var nsPeekBuf = Arena.Scratch(1.KB);
+
+    u32 modCount = 0;
+    u32 itemCount = 0;
+
+    if (AppResolveManifestArg(target, mfstPath)) {
+        i32 pkgOk = AppProcessPackage(mfstPath.AsStr(), "", 0, 0);
+        if (pkgOk != 0) {
+            return 1;
+        }
+        using var text = Text.Init(262_144);
+        using var modList = AppTargetList.Init();
+        if (!AppExpandManifestTargets(mfstPath.AsStr(), modList, text, pkgTitleBuf, stemBuf)) {
+            return 1;
+        }
+        modCount = modList.LiveCount;
+        DocBeginBundle(pkgTitleBuf.AsStr(), modCount, mdBuf, sidebarBuf, mainHtmlBuf, searchBuf);
+        if (modCount > 1) {
+            u32 ti = 0;
+            while (ti < modCount) {
+                if (modList.TryGetAt(ti, out var tm)) {
+                    var mp = text.Get(tm.Path);
+                    rawSrc.Reset();
+                    if (!ReadSourceFile(mp, rawSrc)) {
+                        PrintStr("[ERROR] Failed to read module source");
+                        PrintStr(mp);
+                        return 1;
+                    }
+                    bool mIsBck = PathEndsWithBck(mp);
+                    if (mIsBck) {
+                        AppNormalizeCrlf(rawSrc, cleanSrc);
+                    } else {
+                        AppCopyWithoutBom(rawSrc, cleanSrc);
+                    }
+                    AppPeekModuleNs(cleanSrc, mIsBck, nsPeekBuf);
+                    DocAppendMdTocEntry(nsPeekBuf.AsStr(), mp, mdBuf);
+                }
+                ti = AddU32(ti, 1);
+            }
+            DocEndMdToc(mdBuf);
+        }
+        u32 mi = 0;
+        while (mi < modCount) {
+            if (modList.TryGetAt(mi, out var mm)) {
+                var mPath = text.Get(mm.Path);
+                rawSrc.Reset();
+                if (!ReadSourceFile(mPath, rawSrc)) {
+                    PrintStr("[ERROR] Failed to read module source");
+                    PrintStr(mPath);
+                    return 1;
+                }
+                if (AppBufTruncated(rawSrc)) {
+                    PrintStr("[ERROR] Module source exceeds 4 MB buffer");
+                    return 1;
+                }
+                if (PathEndsWithBck(mPath)) {
+                    AppNormalizeCrlf(rawSrc, cleanSrc);
+                    itemCount = AppDocCleanBckModuleStream(
+                        cleanSrc,
+                        mPath,
+                        false,
+                        itemCount,
+                        mdBuf,
+                        sidebarBuf,
+                        mainHtmlBuf,
+                        searchBuf,
+                    );
+                } else {
+                    AppCopyWithoutBom(rawSrc, cleanSrc);
+                    itemCount = AppDocClassicModuleStream(
+                        cleanSrc,
+                        mPath,
+                        itemCount,
+                        mdBuf,
+                        sidebarBuf,
+                        mainHtmlBuf,
+                        searchBuf,
+                    );
+                }
+
+                if (itemCount == u32.MaxValue) {
+                    PrintStr("[ERROR] Documentation generation failed for module");
+                    PrintStr(mPath);
+                    return 1;
+                }
+            }
+            mi = AddU32(mi, 1);
+        }
+    } else {
+        if (!ReadSourceFile(target, rawSrc)) {
+            PrintStr("[ERROR] Failed to read source file");
+            PrintStr(target);
+            return 1;
+        }
+        if (AppBufTruncated(rawSrc)) {
+            PrintStr("[ERROR] Source file exceeds 4 MB buffer");
+            return 1;
+        }
+        bool isBck = PathEndsWithBck(target);
+        if (isBck) {
+            AppNormalizeCrlf(rawSrc, cleanSrc);
+        } else {
+            AppCopyWithoutBom(rawSrc, cleanSrc);
+            if (!AppValidateClassicSource(cleanSrc, target, true)) {
+                return 1;
+            }
+        }
+        AppPeekModuleNs(cleanSrc, isBck, pkgTitleBuf);
+        AppAppendSanitizedStem(target, stemBuf);
+        modCount = 1;
+        DocBeginBundle(pkgTitleBuf.AsStr(), 1, mdBuf, sidebarBuf, mainHtmlBuf, searchBuf);
+        if (isBck) {
+            itemCount = AppDocCleanBckModuleStream(
+                cleanSrc,
+                target,
+                true,
+                0,
+                mdBuf,
+                sidebarBuf,
+                mainHtmlBuf,
+                searchBuf,
+            );
+        } else {
+            itemCount = AppDocClassicModuleStream(
+                cleanSrc,
+                target,
+                0,
+                mdBuf,
+                sidebarBuf,
+                mainHtmlBuf,
+                searchBuf,
+            );
+        }
+
+        if (itemCount == u32.MaxValue) {
+            PrintStr("[ERROR] Documentation generation failed");
+            return 1;
+        }
+    }
+
+    if (!DocFinishBundle(
+        pkgTitleBuf.AsStr(),
+        modCount,
+        itemCount,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+        htmlBuf,
     )) {
-        PrintStr("[ERROR] Documentation generator failed");
+        PrintStr("[ERROR] Failed to finalize HTML documentation bundle");
         return 1;
     }
-    if (!WriteDocFile(outPath, docBuf.AsStr())) {
-        PrintStr("[ERROR] Failed to write documentation output");
+    if (AppBufTruncated(mdBuf) || AppBufTruncated(htmlBuf) || AppBufTruncated(searchBuf)) {
+        PrintStr("[ERROR] Documentation output exceeded buffer capacity");
+        return 1;
+    }
+
+    str effOut = outArg;
+    if (StrLen(effOut) == 0) {
+        defaultOutBuf.AppendStr("target/doc/");
+        defaultOutBuf.AppendStr(stemBuf.AsStr());
+        if (wantMd) {
+            defaultOutBuf.AppendStr(".md");
+        }
+        effOut = defaultOutBuf.AsStr();
+    }
+    if (!AppWriteDocOutputs(effOut, wantMd, mdBuf, htmlBuf, searchBuf)) {
         return 1;
     }
     PrintStr("=== dekker1 v0.4.0 Native Documentation ===");
-    PrintStr(filePath);
-    PrintStr(outPath);
-    PrintU64("Documented decls", ast.DeclCount);
+    PrintStr(target);
+    PrintStr(effOut);
+    PrintU64("Modules documented", modCount);
+    PrintU64("Documented items", itemCount);
     PrintStr("[PASS] dekker1 emitted API documentation");
     return 0;
 }
@@ -4386,42 +4685,14 @@ i32 Main() {
         );
     }
 
-    if (StrEq(arg1, "fmt") && argc >= 3) {
-        if (StrEq(CliArgAt(2), "--check") && argc >= 4) {
-            return RunFmt(CliArgAt(3), true);
-        }
-        if (argc >= 4 && StrEq(CliArgAt(3), "--check")) {
-            return RunFmt(CliArgAt(2), true);
-        }
-        return RunFmt(CliArgAt(2), false);
+    if (StrEq(arg1, "fmt")) {
+        return AppRunFmt(argc);
     }
-    if (StrEq(arg1, "doc") && argc >= 3) {
-        str outPath = "";
-        u32 ai = 2;
-        str filePath = "";
-        while (ai < argc) {
-            var a = CliArgAt(ai);
-            if (StrEq(a, "-o") || StrEq(a, "--output")) {
-                if (AddU32(ai, 1) < argc) {
-                    outPath = CliArgAt(AddU32(ai, 1));
-                    if (ai <= u32.MaxValue - 2) {
-                        ai += 2;
-                    }
-                    continue;
-                }
-            }
-            if (StrLen(filePath) == 0 && StrByteAt(a, 0) != 45) {
-                filePath = a;
-            }
-            if (ai < u32.MaxValue) {
-                ai += 1;
-            }
-        }
-        if (StrLen(filePath) == 0 || StrLen(outPath) == 0) {
-            PrintCliUsage();
-            return 1;
-        }
-        return RunDoc(filePath, outPath);
+    if (StrEq(arg1, "view")) {
+        return AppRunView(argc);
+    }
+    if (StrEq(arg1, "doc")) {
+        return AppRunDoc(argc);
     }
     PrintCliUsage();
     return 1;
