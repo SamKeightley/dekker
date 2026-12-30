@@ -43,6 +43,7 @@ region C23fVars[2_048] {
     TextId Name;
     u32 Kind;
     TextId DkType;
+    TextId ErrType;
     u32 TypeSlot;
     TextId RegionName;
     TextId RegionVar;
@@ -83,6 +84,7 @@ region C23fHoisted[4_096] {
     u32 ExprSlot;
     TextId TempName;
     TextId DkType;
+    TextId ErrType;
     u32 TypeSlot;
     u32 TempKind;
     TextId RegionName;
@@ -5836,6 +5838,7 @@ void C23fPushVarFull(
         v.Name = vname;
         v.Kind = kind;
         v.DkType = dkType;
+        v.ErrType = 0;
         v.TypeSlot = typeSlot;
         v.RegionName = regName;
         v.RegionVar = regVar;
@@ -5847,6 +5850,16 @@ void C23fPushVarFull(
         v.MonoIdx = monoIdx;
         v.Depth = depth;
         v.Active = 1;
+    }
+}
+
+void C23fSetLastVarErrType(C23fVars vars, TextId errTy) {
+    if (errTy == 0 || vars.LiveCount == 0) {
+        return;
+    }
+    u32 lastIdx = SubU32(vars.LiveCount, 1);
+    if (vars.TryGetAt(lastIdx, out var v)) {
+        v.ErrType = errTy;
     }
 }
 
@@ -6076,10 +6089,21 @@ void C23fPushHoisted(
         h.ExprSlot = exprSlot;
         h.TempName = tempName;
         h.DkType = dkType;
+        h.ErrType = 0;
         h.TypeSlot = typeSlot;
         h.TempKind = tempKind;
         h.RegionName = regName;
         h.Active = 1;
+    }
+}
+
+void C23fSetLastHoistedErrType(C23fHoisted hoisted, TextId errTy) {
+    if (errTy == 0 || hoisted.LiveCount == 0) {
+        return;
+    }
+    u32 lastIdx = SubU32(hoisted.LiveCount, 1);
+    if (hoisted.TryGetAt(lastIdx, out var h)) {
+        h.ErrType = errTy;
     }
 }
 
@@ -7218,7 +7242,41 @@ C23fExprInfo C23fLookupStructFieldInfo(
                 using var localEnv = C23fTypeEnv.Init();
                 C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, monoIdx, localEnv);
                 inf.DkType = C23fSubstSym(localEnv, f.TypeName);
-                inf.TypeSlot = f.TypeSlot;
+                inf.TypeSlot = u32.MaxValue;
+                if (f.TypeSlot != u32.MaxValue) {
+                    u32 uSlotM = C23fUnwrapRefinedNode(typeNodes, f.TypeSlot);
+                    if (typeNodes.TryGetAt(uSlotM, out var ftnM)) {
+                        if (ftnM.Kind == 4) {
+                            str fBaseM = text.Get(C23fStripName(text, 0, text.Get(ftnM.Name)));
+                            u32 subSM = C23fFindDeclByKindAndName(
+                                decls,
+                                text,
+                                DeclsTag.StructDecl,
+                                fBaseM,
+                            );
+
+                            if (subSM != u32.MaxValue) {
+                                var taM = C23fResolveNodeTypeArgs(
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    localEnv,
+                                    uSlotM,
+                                    text,
+                                );
+
+                                u32 subMM = C23fFindMonoSpec(monoSpecs, text, subSM, 1, taM);
+                                if (subMM != u32.MaxValue) {
+                                    if (monoSpecs.TryGetAt(subMM, out var smsM)) {
+                                        inf.DkType = smsM.SpecName;
+                                        inf.OrigDeclSlot = subSM;
+                                        inf.MonoIdx = subMM;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 inf.DkType = C23fSubstSym(tenv, f.TypeName);
                 inf.TypeSlot = f.TypeSlot;
@@ -7523,6 +7581,7 @@ C23fExprInfo C23fInferExprInfoDepth(
             if (h.DkType != 0) {
                 var hi = C23fEmptyInfo();
                 hi.DkType = h.DkType;
+                hi.ErrType = h.ErrType;
                 hi.TypeSlot = h.TypeSlot;
                 hi.RegionName = h.RegionName;
                 if (h.TempKind == 1) {
@@ -7608,7 +7667,19 @@ C23fExprInfo C23fInferExprInfoDepth(
                 if (vars.TryGetAt(vSlot, out var v)) {
                     var inf = C23fEmptyInfo();
                     inf.DkType = v.DkType;
+                    inf.ErrType = v.ErrType;
                     inf.TypeSlot = v.TypeSlot;
+                    if (inf.ErrType == 0 && v.TypeSlot != u32.MaxValue) {
+                        u32 vuSlot = C23fUnwrapRefinedNode(typeNodes, v.TypeSlot);
+                        if (typeNodes.TryGetAt(vuSlot, out var vtnRes)) {
+                            if (vtnRes.Kind == 2 && vtnRes.ErrSlot != u32.MaxValue) {
+                                u32 vErrSlot = C23fUnwrapRefinedNode(typeNodes, vtnRes.ErrSlot);
+                                if (typeNodes.TryGetAt(vErrSlot, out var vErrTn)) {
+                                    inf.ErrType = C23fSubstSym(tenv, vErrTn.Name);
+                                }
+                            }
+                        }
+                    }
                     inf.RegionName = v.RegionName;
                     inf.RegionVar = v.RegionVar;
                     inf.OrigDeclSlot = v.OrigDeclSlot;
@@ -7858,7 +7929,6 @@ C23fExprInfo C23fInferExprInfoDepth(
             }
             if (exprs.TryGetAt(e.BaseExpr, out var be)) {
                 if (be.Tag == ExprsTag.Ident) {
-                    str bStr = text.Get(be.Sym);
                     if (StrEq(fStr, "MaxValue") || StrEq(fStr, "MinValue")) {
                         var inf = C23fEmptyInfo();
                         inf.DkType = be.Sym;
@@ -8833,6 +8903,8 @@ C23fExprInfo C23fInferDeclaredFnRet(
             }
             k = AddU32(k, 1);
         }
+        inf.TypeSlot = u32.MaxValue;
+        inf.ErrType = C23fSubstSym(callEnv, fd.RetErrType);
         if (rNode != u32.MaxValue) {
             if (typeNodes.TryGetAt(rNode, out var rtn2)) {
                 if (rtn2.Kind == 4) {
@@ -8859,6 +8931,13 @@ C23fExprInfo C23fInferDeclaredFnRet(
                         }
                         inf.DkType = C23fBuildMangledSpecName(aliases, text, rBase, rta);
                         inf.OrigDeclSlot = rsSlot;
+                        return inf;
+                    }
+                } else if (rtn2.Kind == 1 && rtn2.InnerSlot != u32.MaxValue) {
+                    u32 rInSlot = C23fUnwrapRefinedNode(typeNodes, rtn2.InnerSlot);
+                    if (typeNodes.TryGetAt(rInSlot, out var rInTn)) {
+                        TextId subIn = C23fSubstSym(callEnv, rInTn.Name);
+                        inf.DkType = C23fMakeOptTypeSym(text, subIn);
                         return inf;
                     }
                 }
@@ -10419,6 +10498,12 @@ void C23fMaybeEmitOptTypedef(
         return;
     }
     C23fArenaAddLine(seen, mang);
+    C23hPushStr(outBuf, "#ifndef DK_OPT_");
+    C23hPushStr(outBuf, mang);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_OPT_");
+    C23hPushStr(outBuf, mang);
+    C23hEmitLn(outBuf, "_DEFINED");
     C23hPushStr(outBuf, "typedef struct DkOpt_");
     C23hPushStr(outBuf, mang);
     C23hEmitLn(outBuf, " {");
@@ -10429,6 +10514,7 @@ void C23fMaybeEmitOptTypedef(
     C23hPushStr(outBuf, "} DkOpt_");
     C23hPushStr(outBuf, mang);
     C23hEmitLn(outBuf, ";");
+    C23hEmitLn(outBuf, "#endif");
     C23hEmitLn(outBuf, "");
 }
 
@@ -10460,6 +10546,16 @@ void C23fEmitResultAndOptTypedefs(
                 str rKey = keyBuf.AsStr();
                 if (!C23fArenaContainsLine(seenRes, rKey)) {
                     C23fArenaAddLine(seenRes, rKey);
+                    C23hPushStr(outBuf, "#ifndef DK_RES_");
+                    C23hPushStr(outBuf, okM.AsStr());
+                    C23hPushByte(outBuf, 95);
+                    C23hPushStr(outBuf, errM.AsStr());
+                    C23hEmitLn(outBuf, "_DEFINED");
+                    C23hPushStr(outBuf, "#define DK_RES_");
+                    C23hPushStr(outBuf, okM.AsStr());
+                    C23hPushByte(outBuf, 95);
+                    C23hPushStr(outBuf, errM.AsStr());
+                    C23hEmitLn(outBuf, "_DEFINED");
                     C23hPushStr(outBuf, "typedef struct ");
                     C23hPushStr(outBuf, rKey);
                     C23hEmitLn(outBuf, " {");
@@ -10475,6 +10571,7 @@ void C23fEmitResultAndOptTypedefs(
                     C23hPushStr(outBuf, "} ");
                     C23hPushStr(outBuf, rKey);
                     C23hEmitLn(outBuf, ";");
+                    C23hEmitLn(outBuf, "#endif");
                     C23hEmitLn(outBuf, "");
                 }
             }
@@ -12467,7 +12564,7 @@ void C23fEmitInterpIntoArena(
                 aliases,
                 monoSpecs,
                 tenv,
-                pInf.TypeSlot,
+                u32.MaxValue,
                 pDkTy,
                 text,
                 outBuf,
@@ -13267,6 +13364,9 @@ void C23fHoistSwitchExpr(
         C23hEmitLn(outBuf, "}");
     }
     C23fPushHoisted(hoisted, swExprSlot, tmpSwSym, resDkTy, resTySlot, 0, 0);
+    if (resErrTy != 0) {
+        C23fSetLastHoistedErrType(hoisted, resErrTy);
+    }
 }
 
 void C23fHoistOptFieldExpr(
@@ -14955,6 +15055,107 @@ void C23fHoistExpr(
                 outBuf,
             );
 
+            if (e.OpKind == TokenKind.Coalesce) {
+                if (exprs.TryGetAt(e.LhsExpr, out var coalLhs)) {
+                    if (
+                        coalLhs.Tag != ExprsTag.Ident
+                        && C23fFindHoisted(hoisted, e.LhsExpr) == u32.MaxValue
+                    ) {
+                        var coalInf = C23fInferExprInfo(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            e.LhsExpr,
+                            text,
+                        );
+
+                        TextId coalTy = coalInf.DkType;
+                        if (
+                            coalLhs.Tag == ExprsTag.NumericConversion
+                            && coalLhs.ConversionKind == 2
+                        ) {
+                            coalTy = coalLhs.ConversionOptional;
+                        }
+                        if (coalTy != 0) {
+                            TextId tmpCoal = C23fMakeTmpSym(st, text, "dk_coal_");
+                            C23hEmitIndent(outBuf, indent);
+                            if (
+                                coalLhs.Tag == ExprsTag.NumericConversion
+                                && coalLhs.ConversionKind == 2
+                            ) {
+                                EmitOptCTypeName(text.Get(coalTy), outBuf);
+                            } else if (
+                                coalInf.Kind == 7
+                                || C23fStrIsOptId(aliases, text, text.Get(coalTy))
+                            ) {
+                                C23hPushStr(outBuf, "DkId");
+                            } else {
+                                C23fEmitCTypeSpec(
+                                    decls,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    monoSpecs,
+                                    tenv,
+                                    coalInf.TypeSlot,
+                                    coalTy,
+                                    text,
+                                    outBuf,
+                                );
+                            }
+
+                            C23hPushByte(outBuf, 32);
+                            C23hPushStr(outBuf, text.Get(tmpCoal));
+                            C23hPushStr(outBuf, " = ");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                e.LhsExpr,
+                                text,
+                                outBuf,
+                            );
+
+                            C23hEmitLn(outBuf, ";");
+                            C23fPushHoisted(
+                                hoisted,
+                                e.LhsExpr,
+                                tmpCoal,
+                                coalTy,
+                                u32.MaxValue,
+                                0,
+                                0,
+                            );
+                        }
+                    }
+                }
+            }
+
             C23fHoistExpr(
                 decls,
                 params,
@@ -15529,6 +15730,59 @@ void C23fEmitResultValExpr(
     Text text,
     Arena outBuf,
 ) {
+    bool isExplicitOkOrErr = false;
+    if (exprs.TryGetAt(exprSlot, out var ePre)) {
+        if (ePre.Tag == ExprsTag.OkVal || ePre.Tag == ExprsTag.ErrVal) {
+            isExplicitOkOrErr = true;
+        }
+    }
+    if (!isExplicitOkOrErr) {
+        var valInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            exprSlot,
+            text,
+        );
+
+        if (valInf.ErrType != 0) {
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                exprSlot,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+    }
     C23hPushByte(outBuf, 40);
     C23fEmitReturnCTypeSpec(
         decls,
@@ -15791,68 +16045,6 @@ void C23fEmitBinaryExpr(
             text,
         );
 
-        bool convLhs = false;
-        if (exprs.TryGetAt(lhsExpr, out var le0)) {
-            convLhs = (le0.Tag == ExprsTag.NumericConversion && le0.ConversionKind == 2);
-        }
-        if (convLhs) {
-            C23hPushStr(outBuf, "((dk_coalesce_");
-            C23hPushU64(outBuf, exprSlot.ProvenTo<u64>());
-            C23hPushStr(outBuf, " = (");
-            C23fEmitExpr(
-                decls,
-                params,
-                members,
-                args,
-                arms,
-                exprs,
-                attrs,
-                typeNodes,
-                consts,
-                aliases,
-                reachCols,
-                monoSpecs,
-                provenElide,
-                vars,
-                hoisted,
-                tenv,
-                st,
-                lhsExpr,
-                text,
-                outBuf,
-            );
-
-            C23hPushStr(outBuf, ")), (dk_coalesce_");
-            C23hPushU64(outBuf, exprSlot.ProvenTo<u64>());
-            C23hPushStr(outBuf, ".is_some ? dk_coalesce_");
-            C23hPushU64(outBuf, exprSlot.ProvenTo<u64>());
-            C23hPushStr(outBuf, ".val : (");
-            C23fEmitExpr(
-                decls,
-                params,
-                members,
-                args,
-                arms,
-                exprs,
-                attrs,
-                typeNodes,
-                consts,
-                aliases,
-                reachCols,
-                monoSpecs,
-                provenElide,
-                vars,
-                hoisted,
-                tenv,
-                st,
-                rhsExpr,
-                text,
-                outBuf,
-            );
-
-            C23hPushStr(outBuf, ")))");
-            return;
-        }
         bool isOptId = (lInf.Kind == 7 || (lInf.DkType != 0 && C23fStrIsOptId(aliases, text, text.Get(lInf.DkType))));
         if (isOptId) {
             C23hPushStr(outBuf, "(((");
@@ -15930,7 +16122,7 @@ void C23fEmitBinaryExpr(
             C23hPushStr(outBuf, "))");
             return;
         }
-        C23hPushStr(outBuf, "((((");
+        C23hPushStr(outBuf, "((");
         C23fEmitExpr(
             decls,
             params,
@@ -15954,7 +16146,7 @@ void C23fEmitBinaryExpr(
             outBuf,
         );
 
-        C23hPushStr(outBuf, ").is_some) ? ((");
+        C23hPushStr(outBuf, ").is_some ? (");
         C23fEmitExpr(
             decls,
             params,
@@ -15978,7 +16170,7 @@ void C23fEmitBinaryExpr(
             outBuf,
         );
 
-        C23hPushStr(outBuf, ").val) : (");
+        C23hPushStr(outBuf, ").val : (");
         C23fEmitExpr(
             decls,
             params,
@@ -16002,7 +16194,7 @@ void C23fEmitBinaryExpr(
             outBuf,
         );
 
-        C23hPushStr(outBuf, ")))");
+        C23hPushStr(outBuf, "))");
         return;
     }
 
