@@ -1152,6 +1152,386 @@ bool SchkLowerBoolExpr(
             mentioned,
             rBuf,
             AddU32(depth, 1),
+        )) {
+            return false;
+        }
+        SmtcPushStr(outBuf, "(not ");
+        SmtcPushStr(outBuf, rBuf.AsStr());
+        SmtcPushByte(outBuf, 41);
+        return true;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        if (
+            e.OpKind == TokenKind.AndAnd
+            || e.OpKind == TokenKind.OrOr
+            || e.OpKind == TokenKind.DoubleFatArrow
+            || e.OpKind == TokenKind.FatArrow
+        ) {
+            using var lBuf = Arena.Scratch(2.KB);
+            using var rBuf = Arena.Scratch(2.KB);
+            if (!SchkLowerBoolExpr(
+                e.LhsExpr,
+                decls,
+                exprs,
+                vars,
+                subst,
+                text,
+                mentioned,
+                lBuf,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+            if (!SchkLowerBoolExpr(
+                e.RhsExpr,
+                decls,
+                exprs,
+                vars,
+                subst,
+                text,
+                mentioned,
+                rBuf,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+            if (e.OpKind == TokenKind.AndAnd) {
+                SmtcPushStr(outBuf, "(and ");
+            } else if (e.OpKind == TokenKind.OrOr) {
+                SmtcPushStr(outBuf, "(or ");
+            } else {
+                SmtcPushStr(outBuf, "(=> ");
+            }
+            SmtcPushStr(outBuf, lBuf.AsStr());
+            SmtcPushByte(outBuf, 32);
+            SmtcPushStr(outBuf, rBuf.AsStr());
+            SmtcPushByte(outBuf, 41);
+            return true;
+        }
+        if (
+            e.OpKind == TokenKind.LAngle
+            || e.OpKind == TokenKind.Le
+            || e.OpKind == TokenKind.RAngle
+            || e.OpKind == TokenKind.Ge
+        ) {
+            using var lBuf = Arena.Scratch(2.KB);
+            using var rBuf = Arena.Scratch(2.KB);
+            if (!SchkLowerIntExpr(
+                e.LhsExpr,
+                decls,
+                exprs,
+                vars,
+                subst,
+                text,
+                mentioned,
+                lBuf,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+            if (!SchkLowerIntExpr(
+                e.RhsExpr,
+                decls,
+                exprs,
+                vars,
+                subst,
+                text,
+                mentioned,
+                rBuf,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+            if (e.OpKind == TokenKind.LAngle) {
+                SmtcPushStr(outBuf, "(< ");
+            } else if (e.OpKind == TokenKind.Le) {
+                SmtcPushStr(outBuf, "(<= ");
+            } else if (e.OpKind == TokenKind.RAngle) {
+                SmtcPushStr(outBuf, "(> ");
+            } else {
+                SmtcPushStr(outBuf, "(>= ");
+            }
+            SmtcPushStr(outBuf, lBuf.AsStr());
+            SmtcPushByte(outBuf, 32);
+            SmtcPushStr(outBuf, rBuf.AsStr());
+            SmtcPushByte(outBuf, 41);
+            return true;
+        }
+        if (e.OpKind == TokenKind.EqEq || e.OpKind == TokenKind.NotEq) {
+            using var lBuf = Arena.Scratch(2.KB);
+            using var rBuf = Arena.Scratch(2.KB);
+            bool loweredPair = false;
+            if (SchkLowerIntExpr(
+                e.LhsExpr,
+                decls,
+                exprs,
+                vars,
+                subst,
+                text,
+                mentioned,
+                lBuf,
+                AddU32(depth, 1),
+            )) {
+                if (SchkLowerIntExpr(
+                    e.RhsExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    subst,
+                    text,
+                    mentioned,
+                    rBuf,
+                    AddU32(depth, 1),
+                )) {
+                    loweredPair = true;
+                }
+            }
+            if (!loweredPair) {
+                lBuf.Reset();
+                rBuf.Reset();
+                if (SchkLowerBoolExpr(
+                    e.LhsExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    subst,
+                    text,
+                    mentioned,
+                    lBuf,
+                    AddU32(depth, 1),
+                )) {
+                    if (SchkLowerBoolExpr(
+                        e.RhsExpr,
+                        decls,
+                        exprs,
+                        vars,
+                        subst,
+                        text,
+                        mentioned,
+                        rBuf,
+                        AddU32(depth, 1),
+                    )) {
+                        loweredPair = true;
+                    }
+                }
+            }
+            if (!loweredPair) {
+                return false;
+            }
+            if (e.OpKind == TokenKind.NotEq) {
+                SmtcPushStr(outBuf, "(not (= ");
+                SmtcPushStr(outBuf, lBuf.AsStr());
+                SmtcPushByte(outBuf, 32);
+                SmtcPushStr(outBuf, rBuf.AsStr());
+                SmtcPushStr(outBuf, "))");
+            } else {
+                SmtcPushStr(outBuf, "(= ");
+                SmtcPushStr(outBuf, lBuf.AsStr());
+                SmtcPushByte(outBuf, 32);
+                SmtcPushStr(outBuf, rBuf.AsStr());
+                SmtcPushByte(outBuf, 41);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void SchkEmitMentionedDeclsAndDomains(in SchkMentioned mentioned, in Text text, Arena smtBuf) {
+    u32 i = 0;
+    while (i < mentioned.LiveCount) {
+        if (mentioned.TryGetAt(i, out var m)) {
+            SmtcPushStr(smtBuf, "(declare-const ");
+            SchkPushSmtVarName(smtBuf, text.Get(m.VarName));
+            if (m.IsBool == 1) {
+                SmtcPushStr(smtBuf, " Bool)\n");
+            } else {
+                SmtcPushStr(smtBuf, " Int)\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    i = 0;
+    while (i < mentioned.LiveCount) {
+        if (mentioned.TryGetAt(i, out var m2)) {
+            if (m2.IsBool == 0 && m2.IsGhost == 0 && m2.ScalarType != 0) {
+                SmtcIntRange rng = SmtcIntTypeRange(text.Get(m2.ScalarType));
+                if (rng.Valid == 1) {
+                    SmtcPushStr(smtBuf, "(assert (and (>= ");
+                    SchkPushSmtVarName(smtBuf, text.Get(m2.VarName));
+                    SmtcPushByte(smtBuf, 32);
+                    SmtcFmtSmtInt(rng.Min, smtBuf);
+                    SmtcPushStr(smtBuf, ") (<= ");
+                    SchkPushSmtVarName(smtBuf, text.Get(m2.VarName));
+                    SmtcPushByte(smtBuf, 32);
+                    SmtcFmtSmtInt(rng.Max, smtBuf);
+                    SmtcPushStr(smtBuf, ")))\n");
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SchkCollectActivePremiseVars(
+    in SchkPremises prems,
+    in SchkPremVars premVars,
+    in SchkVars vars,
+    SchkMentioned mentioned,
+) {
+    u32 i = 0;
+    while (i < prems.LiveCount) {
+        if (prems.TryGetAt(i, out var p)) {
+            if (p.Active == 1) {
+                u32 k = 0;
+                while (k < p.VarCount) {
+                    u32 pvIdx = AddU32(p.VarStart, k);
+                    if (premVars.TryGetAt(pvIdx, out var pv)) {
+                        SchkAddMentionedFromVars(mentioned, vars, pv.VarName);
+                    }
+                    k = AddU32(k, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SchkEmitActivePremises(in SchkPremises prems, in Text text, Arena smtBuf) {
+    u32 i = 0;
+    while (i < prems.LiveCount) {
+        if (prems.TryGetAt(i, out var p)) {
+            if (p.Active == 1 && p.SmtText != 0) {
+                SmtcPushStr(smtBuf, "(assert ");
+                SmtcPushStr(smtBuf, text.Get(p.SmtText));
+                SmtcPushStr(smtBuf, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+// ============================================================================
+// Section 3: Const Refinements (`SchkVerifyConstRefinements`)
+// ============================================================================
+void SchkCheckSingleConstRef(
+    u32 declIdx,
+    TextId constName,
+    TextId retType,
+    u32 retTypeSlot,
+    u32 initExpr,
+    in Decls decls,
+    in Params emptyParams,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var refPreds = SmtcRefPreds.Init();
+    u32 predCount = SchkCollectEffectiveRefPreds(
+        decls,
+        typeNodes,
+        text,
+        retType,
+        retTypeSlot,
+        refPreds,
+    );
+
+    if (predCount == 0) {
+        return;
+    }
+    SchkTypeWrap tw = SchkInspectTypeWrap(decls, typeNodes, text, retType, retTypeSlot);
+    u32 checkExpr = SchkUnwrapMoveExpr(exprs, initExpr);
+    if (tw.IsRes == 1) {
+        if (exprs.TryGetAt(checkExpr, out var re)) {
+            if (re.Tag == ExprsTag.ErrVal) {
+                return;
+            }
+            if (re.Tag == ExprsTag.OkVal) {
+                checkExpr = re.InnerExpr;
+            } else {
+                checkExpr = u32.MaxValue;
+            }
+        } else {
+            checkExpr = u32.MaxValue;
+        }
+    } else if (tw.IsOpt == 1) {
+        if (exprs.TryGetAt(checkExpr, out var oe)) {
+            if (oe.Tag == ExprsTag.Ident && StrEq(text.Get(oe.Sym), "none")) {
+                return;
+            }
+        }
+    }
+
+    bool targetIsBool = StrEq(text.Get(tw.BaseName), "bool");
+    using var emptyVars = SchkVars.Init();
+    using var emptySubst = SchkSubst.Init();
+    using var valMentioned = SchkMentioned.Init();
+    using var valBuf = Arena.Scratch(2.KB);
+    bool valLowered = false;
+    if (targetIsBool) {
+        valLowered = SchkLowerBoolExpr(
+            checkExpr,
+            decls,
+            exprs,
+            emptyVars,
+            emptySubst,
+            text,
+            valMentioned,
+            valBuf,
+            0,
+        );
+    } else {
+        valLowered = SchkLowerIntExpr(
+            checkExpr,
+            decls,
+            exprs,
+            emptyVars,
+            emptySubst,
+            text,
+            valMentioned,
+            valBuf,
+            0,
+        );
+    }
+
+    TextId selfSym = text.Intern("self");
+    u32 pIdx = 0;
+    while (pIdx < refPreds.LiveCount) {
+        if (refPreds.TryGetAt(pIdx, out var rp)) {
+            using var smtBuf = Arena.Scratch(4.KB);
+            using var descBuf = Arena.Scratch(1.KB);
+            using var cexBuf = Arena.Scratch(1.KB);
+            SmtcPushStr(descBuf, "const `");
+            SmtcPushStr(descBuf, text.Get(constName));
+            SmtcPushStr(descBuf, "` satisfies `where ");
+            SmtcPushStr(descBuf, text.Get(rp.RawPred));
+            SmtcPushByte(descBuf, 96);
+
+            SmtcPushStr(cexBuf, "cannot prove const `");
+            SmtcPushStr(cexBuf, text.Get(constName));
+            SmtcPushStr(cexBuf, "` satisfies refinement `where ");
+            SmtcPushStr(cexBuf, text.Get(rp.RawPred));
+            SmtcPushByte(cexBuf, 96);
+
+            SmtcPushStr(smtBuf, "; Dekker Refinement VC (refinement_const) in `");
+            SchkPushSanitizedComment(smtBuf, text.Get(constName));
+            SmtcPushStr(smtBuf, "`\n(set-logic QF_LIA)\n");
+
+            if (valLowered && rp.PredExprSlot != u32.MaxValue) {
+                using var pSubst = SchkSubst.Init();
+                using var pMentioned = SchkMentioned.Init();
+                using var goalBuf = Arena.Scratch(2.KB);
+                u32 isBoolFlag = 0;
+                if (targetIsBool) {
+                    isBoolFlag = 1;
+                }
+                SchkPushSubst(pSubst, selfSym, text.Intern(valBuf.AsStr()), isBoolFlag);
+                if (SchkLowerBoolExpr(
+                    rp.PredExprSlot,
 pub void SchkVerifyConstRefinements(
     in Decls decls,
     in Members members,
