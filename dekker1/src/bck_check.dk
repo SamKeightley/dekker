@@ -54,6 +54,8 @@ region BchkCtx[4] {
     u32 InHandle;
     u32 LocalStart;
     u32 NextAnonBrand;
+    u32 BorrowLen;
+    u32 BindLen;
 }
 
 // Single-slot cursor for recursive physical unit expression parser
@@ -312,6 +314,39 @@ void BchkEmitDiag(
     );
 }
 
+void BchkSafeAppendByte(Arena outBuf, u8 ch, u32 cap) {
+    if (cap > 1 && outBuf.UsedBytes < SubU32(cap, 1)) {
+        outBuf.AppendByte(ch);
+    }
+}
+
+void BchkSafeAppendStr(Arena outBuf, str s, u32 cap) {
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (outBuf.UsedBytes >= limit) {
+        return;
+    }
+    u32 rem = SubU32(limit, outBuf.UsedBytes);
+    u32 sLen = StrLen(s);
+    if (sLen <= rem) {
+        outBuf.AppendStr(s);
+        return;
+    }
+    u32 i = 0;
+    while (i < rem) {
+        outBuf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+void BchkSafeAppendU64(Arena outBuf, u64 val, u32 cap) {
+    if (cap > 24 && outBuf.UsedBytes < SubU32(cap, 24)) {
+        outBuf.AppendU64(val);
+    }
+}
+
 void BchkEmitDiagSym(
     BchkCtx ctx,
     Diagnostics diags,
@@ -326,34 +361,64 @@ void BchkEmitDiagSym(
     str repair,
 ) {
     using var buf = Arena.Scratch(1.KB);
-    buf.AppendStr(prefix);
+    u32 cap = buf.CapacityBytes;
+    BchkSafeAppendStr(buf, prefix, cap);
     if (nameSym != 0) {
-        buf.AppendStr(text.Get(nameSym));
+        BchkSafeAppendStr(buf, text.Get(nameSym), cap);
     }
-    buf.AppendStr(suffix);
+    BchkSafeAppendStr(buf, suffix, cap);
     BchkEmitDiag(ctx, diags, text, dkCode, bckCode, line, buf.AsStr(), hint, repair);
 }
 
-void BchkAppendJsonEscaped(Arena outBuf, str valStr) {
+void BchkAppendJsonEscaped(Arena outBuf, str valStr, u32 cap) {
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
     u32 len = StrLen(valStr);
     u32 idx = 0;
-    while (idx < len) {
+    while (idx < len && outBuf.UsedBytes < limit) {
+        u32 rem = SubU32(limit, outBuf.UsedBytes);
         u8 ch = StrByteAt(valStr, idx);
         if (ch == 34) {
+            if (rem < 2) {
+                break;
+            }
             outBuf.AppendStr("\\\"");
         } else if (ch == 92) {
+            if (rem < 2) {
+                break;
+            }
             outBuf.AppendStr("\\\\");
         } else if (ch == 8) {
+            if (rem < 2) {
+                break;
+            }
             outBuf.AppendStr("\\b");
         } else if (ch == 12) {
+            if (rem < 2) {
+                break;
+            }
             outBuf.AppendStr("\\f");
         } else if (ch == 10) {
+            if (rem < 2) {
+                break;
+            }
             outBuf.AppendStr("\\n");
         } else if (ch == 13) {
+            if (rem < 2) {
+                break;
+            }
             outBuf.AppendStr("\\r");
         } else if (ch == 9) {
+            if (rem < 2) {
+                break;
+            }
             outBuf.AppendStr("\\t");
         } else if (ch < 32) {
+            if (rem < 6) {
+                break;
+            }
             outBuf.AppendStr("\\u00");
             u8 hi = ch / 16;
             u8 lo = ch % 16;
@@ -1020,9 +1085,10 @@ u32 BchkParseUnitStr(BchkUnitCur cur, BchkUnits units, Text text, str rawStr) {
 }
 
 void BchkFormatUnitDim(in BchkUnits units, in Text text, u32 uIdx, Arena outBuf) {
+    u32 cap = outBuf.CapacityBytes;
     u32 cnt = BchkUnitCount(units, uIdx);
     if (cnt == 0) {
-        outBuf.AppendStr("1");
+        BchkSafeAppendStr(outBuf, "1", cap);
         return;
     }
     bool wroteNum = false;
@@ -1036,9 +1102,9 @@ void BchkFormatUnitDim(in BchkUnits units, in Text text, u32 uIdx, Arena outBuf)
             u32 r = 0;
             while (r < reps && r < 16) {
                 if (wroteNum) {
-                    outBuf.AppendStr(" * ");
+                    BchkSafeAppendStr(outBuf, " * ", cap);
                 }
-                outBuf.AppendStr(text.Get(k));
+                BchkSafeAppendStr(outBuf, text.Get(k), cap);
                 wroteNum = true;
                 r = AddU32(r, 1);
             }
@@ -1048,10 +1114,10 @@ void BchkFormatUnitDim(in BchkUnits units, in Text text, u32 uIdx, Arena outBuf)
         idx = AddU32(idx, 1);
     }
     if (!wroteNum) {
-        outBuf.AppendStr("1");
+        BchkSafeAppendStr(outBuf, "1", cap);
     }
     if (hasDen) {
-        outBuf.AppendStr(" / ");
+        BchkSafeAppendStr(outBuf, " / ", cap);
         bool wroteDen = false;
         idx = 0;
         while (idx < cnt && idx < 8) {
@@ -1062,9 +1128,9 @@ void BchkFormatUnitDim(in BchkUnits units, in Text text, u32 uIdx, Arena outBuf)
                 u32 r = 0;
                 while (r < reps && r < 16) {
                     if (wroteDen) {
-                        outBuf.AppendStr(" * ");
+                        BchkSafeAppendStr(outBuf, " * ", cap);
                     }
-                    outBuf.AppendStr(text.Get(k));
+                    BchkSafeAppendStr(outBuf, text.Get(k), cap);
                     wroteDen = true;
                     r = AddU32(r, 1);
                 }
@@ -1501,109 +1567,110 @@ void BchkFormatTypeStr(
     Arena outBuf,
     u32 depth,
 ) {
+    u32 cap = outBuf.CapacityBytes;
     if (tyIdx == 0 || depth >= 16) {
-        outBuf.AppendStr("unknown");
+        BchkSafeAppendStr(outBuf, "unknown", cap);
         return;
     }
     if (!tyPool.TryGetAt(tyIdx, out var t)) {
-        outBuf.AppendStr("unknown");
+        BchkSafeAppendStr(outBuf, "unknown", cap);
         return;
     }
     if (t.IsSecret == 1) {
-        outBuf.AppendStr("secret ");
+        BchkSafeAppendStr(outBuf, "secret ", cap);
     }
     if (t.CapQual == 1) {
-        outBuf.AppendStr("iso ");
+        BchkSafeAppendStr(outBuf, "iso ", cap);
     } else if (t.CapQual == 2) {
-        outBuf.AppendStr("mut ");
+        BchkSafeAppendStr(outBuf, "mut ", cap);
     }
     if (t.Kind == 1) {
-        outBuf.AppendStr("unit");
+        BchkSafeAppendStr(outBuf, "unit", cap);
     } else if (t.Kind == 2) {
-        outBuf.AppendStr("bool");
+        BchkSafeAppendStr(outBuf, "bool", cap);
     } else if (t.Kind == 3) {
-        outBuf.AppendStr(BchkIntKindName(t.SubKind));
+        BchkSafeAppendStr(outBuf, BchkIntKindName(t.SubKind), cap);
         if (t.UnitId != 0 && BchkUnitCount(units, t.UnitId) > 0) {
-            outBuf.AppendByte(91);
+            BchkSafeAppendByte(outBuf, 91, cap);
             BchkFormatUnitDim(units, text, t.UnitId, outBuf);
-            outBuf.AppendByte(93);
+            BchkSafeAppendByte(outBuf, 93, cap);
         }
     } else if (t.Kind == 4) {
         if (t.SubKind == 64) {
-            outBuf.AppendStr("f64");
+            BchkSafeAppendStr(outBuf, "f64", cap);
         } else {
-            outBuf.AppendStr("f32");
+            BchkSafeAppendStr(outBuf, "f32", cap);
         }
         if (t.UnitId != 0 && BchkUnitCount(units, t.UnitId) > 0) {
-            outBuf.AppendByte(91);
+            BchkSafeAppendByte(outBuf, 91, cap);
             BchkFormatUnitDim(units, text, t.UnitId, outBuf);
-            outBuf.AppendByte(93);
+            BchkSafeAppendByte(outBuf, 93, cap);
         }
     } else if (t.Kind == 5) {
-        outBuf.AppendStr("Text");
+        BchkSafeAppendStr(outBuf, "Text", cap);
     } else if (t.Kind == 6) {
-        outBuf.AppendStr("i64");
+        BchkSafeAppendStr(outBuf, "i64", cap);
     } else if (t.Kind == 7) {
-        outBuf.AppendStr("f32");
+        BchkSafeAppendStr(outBuf, "f32", cap);
     } else if (t.Kind == 8) {
-        outBuf.AppendStr("Slice[");
+        BchkSafeAppendStr(outBuf, "Slice[", cap);
         BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
-        outBuf.AppendByte(93);
+        BchkSafeAppendByte(outBuf, 93, cap);
     } else if (t.Kind == 9) {
-        outBuf.AppendStr("Columnar[");
+        BchkSafeAppendStr(outBuf, "Columnar[", cap);
         BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
-        outBuf.AppendByte(93);
+        BchkSafeAppendByte(outBuf, 93, cap);
     } else if (t.Kind == 10) {
-        outBuf.AppendStr("topology[");
-        outBuf.AppendStr(text.Get(t.Name));
-        outBuf.AppendByte(93);
+        BchkSafeAppendStr(outBuf, "topology[", cap);
+        BchkSafeAppendStr(outBuf, text.Get(t.Name), cap);
+        BchkSafeAppendByte(outBuf, 93, cap);
         if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
-            outBuf.AppendStr(" @");
-            outBuf.AppendStr(text.Get(t.BrandSym));
+            BchkSafeAppendStr(outBuf, " @", cap);
+            BchkSafeAppendStr(outBuf, text.Get(t.BrandSym), cap);
         }
     } else if (t.Kind == 11) {
-        outBuf.AppendStr("Link[");
-        outBuf.AppendStr(text.Get(t.Name));
+        BchkSafeAppendStr(outBuf, "Link[", cap);
+        BchkSafeAppendStr(outBuf, text.Get(t.Name), cap);
         if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
-            outBuf.AppendStr(" @");
-            outBuf.AppendStr(text.Get(t.BrandSym));
+            BchkSafeAppendStr(outBuf, " @", cap);
+            BchkSafeAppendStr(outBuf, text.Get(t.BrandSym), cap);
         }
-        outBuf.AppendByte(93);
+        BchkSafeAppendByte(outBuf, 93, cap);
     } else if (t.Kind == 12) {
-        outBuf.AppendStr("Mmio[");
-        outBuf.AppendStr(text.Get(t.Name));
-        outBuf.AppendByte(93);
+        BchkSafeAppendStr(outBuf, "Mmio[", cap);
+        BchkSafeAppendStr(outBuf, text.Get(t.Name), cap);
+        BchkSafeAppendByte(outBuf, 93, cap);
     } else if (t.Kind == 13) {
-        outBuf.AppendStr("SpscRing[");
+        BchkSafeAppendStr(outBuf, "SpscRing[", cap);
         BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
-        outBuf.AppendByte(93);
+        BchkSafeAppendByte(outBuf, 93, cap);
     } else if (t.Kind == 14) {
-        outBuf.AppendStr("ReadFile");
+        BchkSafeAppendStr(outBuf, "ReadFile", cap);
     } else if (t.Kind == 15) {
-        outBuf.AppendStr("WriteDir");
+        BchkSafeAppendStr(outBuf, "WriteDir", cap);
     } else if (t.Kind == 16) {
-        outBuf.AppendStr("Lines");
+        BchkSafeAppendStr(outBuf, "Lines", cap);
     } else if (t.Kind == 17) {
-        outBuf.AppendStr(text.Get(t.Name));
+        BchkSafeAppendStr(outBuf, text.Get(t.Name), cap);
         if (t.StateSym != 0 && StrLen(text.Get(t.StateSym)) > 0) {
-            outBuf.AppendByte(64);
-            outBuf.AppendStr(text.Get(t.StateSym));
+            BchkSafeAppendByte(outBuf, 64, cap);
+            BchkSafeAppendStr(outBuf, text.Get(t.StateSym), cap);
         } else if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
-            outBuf.AppendStr("[@");
-            outBuf.AppendStr(text.Get(t.BrandSym));
-            outBuf.AppendByte(93);
+            BchkSafeAppendStr(outBuf, "[@", cap);
+            BchkSafeAppendStr(outBuf, text.Get(t.BrandSym), cap);
+            BchkSafeAppendByte(outBuf, 93, cap);
         }
     } else if (t.Kind == 18 || t.Kind == 21 || t.Kind == 22) {
-        outBuf.AppendStr(text.Get(t.Name));
+        BchkSafeAppendStr(outBuf, text.Get(t.Name), cap);
     } else if (t.Kind == 19) {
         BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
-        outBuf.AppendByte(63);
+        BchkSafeAppendByte(outBuf, 63, cap);
     } else if (t.Kind == 20) {
         BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
-        outBuf.AppendStr(" ! ");
+        BchkSafeAppendStr(outBuf, " ! ", cap);
         BchkFormatTypeStr(tyPool, units, text, t.ErrIdx, outBuf, AddU32(depth, 1));
     } else {
-        outBuf.AppendStr("unknown");
+        BchkSafeAppendStr(outBuf, "unknown", cap);
     }
 }
 
@@ -3398,18 +3465,19 @@ void BchkPopLocalsAtDepth(in BchkCtx ctx, BchkLocals locals, u32 targetDepth) {
     }
 }
 
-void BchkExtractAccessPath(
+u32 BchkExtractAccessPath(
     in Exprs exprs,
     u32 exprSlot,
     BchkBorrowBuf borrowBuf,
+    u32 curIdx,
     u32 isExclusive,
     u32 line,
 ) {
-    if (exprSlot == u32.MaxValue || borrowBuf.LiveCount >= 2048) {
-        return;
+    if (exprSlot == u32.MaxValue || curIdx >= 2048) {
+        return curIdx;
     }
     if (!exprs.TryGetAt(exprSlot, out var e)) {
-        return;
+        return curIdx;
     }
     TextId rootSym = 0;
     TextId fldSym = 0;
@@ -3443,15 +3511,25 @@ void BchkExtractAccessPath(
         }
     }
     if (rootSym == 0) {
-        return;
+        return curIdx;
     }
-    var bid = borrowBuf.Spawn();
-    if (borrowBuf.TryGet(bid, out var b)) {
+    while (borrowBuf.LiveCount <= curIdx && borrowBuf.LiveCount < 2048) {
+        var bid = borrowBuf.Spawn();
+        if (borrowBuf.TryGet(bid, out var initB)) {
+            initB.RootSym = 0;
+            initB.FieldSym = 0;
+            initB.IsExclusive = 0;
+            initB.Line = 0;
+        }
+    }
+    if (borrowBuf.TryGetAt(curIdx, out var b)) {
         b.RootSym = rootSym;
         b.FieldSym = fldSym;
         b.IsExclusive = isExclusive;
         b.Line = line;
+        return AddU32(curIdx, 1);
     }
+    return curIdx;
 }
 
 void BchkCheckDisjointBorrows(
@@ -4352,19 +4430,22 @@ BchkVal BchkCheckMethodCall(
             return BchkMakeRval(optT, recvVal.IsSecret);
         }
         if (StrEq(methStr, "push")) {
-            u32 bStart = borrowBuf.LiveCount;
-            BchkExtractAccessPath(exprs, recvSlot, borrowBuf, 1, line);
+            u32 bStart = 0;
+            if (ctx.TryGetAt(0, out var cPushBor0)) {
+                bStart = cPushBor0.BorrowLen;
+            }
+            u32 bCur = BchkExtractAccessPath(exprs, recvSlot, borrowBuf, bStart, 1, line);
             if (argFirst != u32.MaxValue) {
                 if (args.TryGetAt(argFirst, out var al)) {
-                    BchkExtractAccessPath(exprs, al.ExprSlot, borrowBuf, 0, line);
-                    BchkCheckDisjointBorrows(
-                        borrowBuf,
-                        bStart,
-                        borrowBuf.LiveCount,
-                        ctx,
-                        text,
-                        diags,
-                    );
+                    bCur = BchkExtractAccessPath(exprs, al.ExprSlot, borrowBuf, bCur, 0, line);
+                    if (ctx.TryGetAt(0, out var cPushBor1)) {
+                        cPushBor1.BorrowLen = bCur;
+                    }
+                    BchkCheckDisjointBorrows(borrowBuf, bStart, bCur, ctx, text, diags);
+
+                    if (ctx.TryGetAt(0, out var cPushBor2)) {
+                        cPushBor2.BorrowLen = bStart;
+                    }
 
                     BchkVal vv = BchkCheckExpr(
                         args,
@@ -4932,16 +5013,31 @@ BchkVal BchkCheckUserFnCall(
         cIdx = AddU32(cIdx, 1);
     }
 
-    // 2. Bind positional / `@label` arguments into `bindBuf`
-    u32 bindStart = bindBuf.LiveCount;
+    // 2. Bind positional / `@label` arguments into `bindBuf` (stack-reused per call)
+    u32 savedBindLen = 0;
+    if (ctx.TryGetAt(0, out var cBind0)) {
+        savedBindLen = cBind0.BindLen;
+    }
+    u32 bindStart = savedBindLen;
+    u32 bindEnd = bindStart;
     u32 p = 0;
-    while (p < pCount && bindBuf.LiveCount < 2048) {
-        var bId = bindBuf.Spawn();
-        if (bindBuf.TryGet(bId, out var bb)) {
+    while (p < pCount && bindEnd < 2048) {
+        while (bindBuf.LiveCount <= bindEnd && bindBuf.LiveCount < 2048) {
+            var bId = bindBuf.Spawn();
+            if (bindBuf.TryGet(bId, out var initBb)) {
+                initBb.ExprIdx = u32.MaxValue;
+                initBb.IsBound = 0;
+            }
+        }
+        if (bindBuf.TryGetAt(bindEnd, out var bb)) {
             bb.ExprIdx = u32.MaxValue;
             bb.IsBound = 0;
         }
+        bindEnd = AddU32(bindEnd, 1);
         p = AddU32(p, 1);
+    }
+    if (ctx.TryGetAt(0, out var cBind1)) {
+        cBind1.BindLen = bindEnd;
     }
     u32 nextPos = 0;
     u32 curA = argFirst;
@@ -4969,8 +5065,10 @@ BchkVal BchkCheckUserFnCall(
                 while (nextPos < pCount) {
                     u32 bSlot = AddU32(bindStart, nextPos);
                     u32 isB = 0;
-                    if (bindBuf.TryGetAt(bSlot, out var br)) {
-                        isB = br.IsBound;
+                    if (bSlot < bindEnd) {
+                        if (bindBuf.TryGetAt(bSlot, out var br)) {
+                            isB = br.IsBound;
+                        }
                     }
                     if (isB == 0) {
                         targetIdx = nextPos;
@@ -4982,9 +5080,11 @@ BchkVal BchkCheckUserFnCall(
             }
             if (targetIdx != u32.MaxValue && targetIdx < pCount) {
                 u32 bSlot2 = AddU32(bindStart, targetIdx);
-                if (bindBuf.TryGetAt(bSlot2, out var bw)) {
-                    bw.ExprIdx = al.ExprSlot;
-                    bw.IsBound = 1;
+                if (bSlot2 < bindEnd) {
+                    if (bindBuf.TryGetAt(bSlot2, out var bw)) {
+                        bw.ExprIdx = al.ExprSlot;
+                        bw.IsBound = 1;
+                    }
                 }
             }
             curA = al.NextArg;
@@ -4995,7 +5095,11 @@ BchkVal BchkCheckUserFnCall(
     }
 
     // 3. Disjoint access-path borrow check (`DK-E502` / `E_MUT_ALIAS`)
-    u32 borStart = borrowBuf.LiveCount;
+    u32 borStart = 0;
+    if (ctx.TryGetAt(0, out var cBor0)) {
+        borStart = cBor0.BorrowLen;
+    }
+    u32 borCur = borStart;
     u32 pc2 = pFirst;
     u32 k2 = 0;
     while (pc2 != u32.MaxValue && k2 < pCount) {
@@ -5008,21 +5112,29 @@ BchkVal BchkCheckUserFnCall(
         u32 bSlot3 = AddU32(bindStart, k2);
         u32 argExpr = u32.MaxValue;
         u32 isB = 0;
-        if (bindBuf.TryGetAt(bSlot3, out var br3)) {
-            argExpr = br3.ExprIdx;
-            isB = br3.IsBound;
+        if (bSlot3 < bindEnd) {
+            if (bindBuf.TryGetAt(bSlot3, out var br3)) {
+                argExpr = br3.ExprIdx;
+                isB = br3.IsBound;
+            }
         }
         if (isB == 1 && argExpr != u32.MaxValue) {
             u32 isExcl = 0;
             if (pMode == 2 || pMode == 4) {
                 isExcl = 1;
             }
-            BchkExtractAccessPath(exprs, argExpr, borrowBuf, isExcl, line);
+            borCur = BchkExtractAccessPath(exprs, argExpr, borrowBuf, borCur, isExcl, line);
         }
         pc2 = nextP;
         k2 = AddU32(k2, 1);
     }
-    BchkCheckDisjointBorrows(borrowBuf, borStart, borrowBuf.LiveCount, ctx, text, diags);
+    if (ctx.TryGetAt(0, out var cBor1)) {
+        cBor1.BorrowLen = borCur;
+    }
+    BchkCheckDisjointBorrows(borrowBuf, borStart, borCur, ctx, text, diags);
+    if (ctx.TryGetAt(0, out var cBor2)) {
+        cBor2.BorrowLen = borStart;
+    }
 
     // 4. Evaluate and type-check each argument, move `iso` args, combine slice origins
     u32 combOrigKind = 0;
@@ -5041,9 +5153,11 @@ BchkVal BchkCheckUserFnCall(
         u32 bSlot4 = AddU32(bindStart, k3);
         u32 argExpr = u32.MaxValue;
         u32 isB = 0;
-        if (bindBuf.TryGetAt(bSlot4, out var br4)) {
-            argExpr = br4.ExprIdx;
-            isB = br4.IsBound;
+        if (bSlot4 < bindEnd) {
+            if (bindBuf.TryGetAt(bSlot4, out var br4)) {
+                argExpr = br4.ExprIdx;
+                isB = br4.IsBound;
+            }
         }
         if (isB == 1 && argExpr != u32.MaxValue) {
             BchkVal av = BchkCheckExpr(
@@ -5114,6 +5228,9 @@ BchkVal BchkCheckUserFnCall(
         }
         pc3 = nextP;
         k3 = AddU32(k3, 1);
+    }
+    if (ctx.TryGetAt(0, out var cBind2)) {
+        cBind2.BindLen = savedBindLen;
     }
 
     u32 outTy = retOk;
@@ -9677,6 +9794,24 @@ pub u32 BchkCheckModule(
         c0.InHandle = 0;
         c0.LocalStart = 0;
         c0.NextAnonBrand = 1;
+        c0.BorrowLen = 0;
+        c0.BindLen = 0;
+    }
+    u32 preIdx = 0;
+    while (preIdx < 64) {
+        var preBor = borrowBuf.Spawn();
+        if (borrowBuf.TryGet(preBor, out var pb)) {
+            pb.RootSym = 0;
+            pb.FieldSym = 0;
+            pb.IsExclusive = 0;
+            pb.Line = 0;
+        }
+        var preBind = bindBuf.Spawn();
+        if (bindBuf.TryGet(preBind, out var pbi)) {
+            pbi.ExprIdx = u32.MaxValue;
+            pbi.IsBound = 0;
+        }
+        preIdx = AddU32(preIdx, 1);
     }
     var curId = uCur.Spawn();
     if (uCur.TryGet(curId, out var uc0)) {
@@ -9776,24 +9911,34 @@ pub u32 BchkCheckModule(
 }
 
 pub void BchkFormatHolesJson(in BchkHoles holes, in Text text, str fileName, Arena outBuf) {
-    outBuf.AppendStr("{\"file\":\"");
-    BchkAppendJsonEscaped(outBuf, fileName);
-    outBuf.AppendStr("\",\"holes\":[");
+    u32 cap = outBuf.CapacityBytes;
+    if (cap < 32) {
+        return;
+    }
+    u32 contentCap = SubU32(cap, 8);
+    BchkSafeAppendStr(outBuf, "{\"file\":\"", contentCap);
+    BchkAppendJsonEscaped(outBuf, fileName, contentCap);
+    BchkSafeAppendStr(outBuf, "\",\"holes\":[", contentCap);
     u32 idx = 0;
     while (idx < holes.LiveCount) {
+        if (cap <= 512 || outBuf.UsedBytes >= SubU32(cap, 512)) {
+            break;
+        }
         if (holes.TryGetAt(idx, out var h)) {
             if (idx > 0) {
-                outBuf.AppendByte(44);
+                BchkSafeAppendByte(outBuf, 44, contentCap);
             }
-            outBuf.AppendStr("{\"fn\":\"");
-            BchkAppendJsonEscaped(outBuf, text.Get(h.FnName));
-            outBuf.AppendStr("\",\"line\":");
-            outBuf.AppendU64(h.Line);
-            outBuf.AppendStr(",\"col\":1,\"expected_type\":\"");
-            BchkAppendJsonEscaped(outBuf, text.Get(h.ExpectedType));
-            outBuf.AppendStr("\",\"capabilities\":[],\"locals\":[]}");
+            BchkSafeAppendStr(outBuf, "{\"fn\":\"", contentCap);
+            BchkAppendJsonEscaped(outBuf, text.Get(h.FnName), contentCap);
+            BchkSafeAppendStr(outBuf, "\",\"line\":", contentCap);
+            BchkSafeAppendU64(outBuf, h.Line.ProvenTo<u64>(), contentCap);
+            BchkSafeAppendStr(outBuf, ",\"col\":1,\"expected_type\":\"", contentCap);
+            BchkAppendJsonEscaped(outBuf, text.Get(h.ExpectedType), contentCap);
+            BchkSafeAppendStr(outBuf, "\",\"capabilities\":[],\"locals\":[]}", contentCap);
         }
         idx = AddU32(idx, 1);
     }
-    outBuf.AppendStr("]}\n");
+    if (outBuf.UsedBytes <= SubU32(cap, 4)) {
+        outBuf.AppendStr("]}\n");
+    }
 }
