@@ -6858,6 +6858,386 @@ pub void C23mEmitMigrations(
                                 C23hPushStr(outBuf, dstName);
                                 C23hPushStr(outBuf, "_set_");
                                 C23hPushStr(outBuf, addCol);
+                                C23hEmitLn(outBuf, "(dst, dk_d, dk_z); }");
+                            }
+                            C23hEmitLn(outBuf, "#endif");
+                        } else if ((cl.MemberFlags & 128) != 0) {
+                            // transform Old -> New = expr
+                            str srcCol = text.Get(cl.Name);
+                            str dstCol = text.Get(cl.ExtraSym);
+                            if (StrLen(dstCol) == 0) {
+                                dstCol = text.Get(cl.TypeName);
+                            }
+                            C23hPushStr(outBuf, "#ifdef DK_MIG_EXPR_");
+                            C23hPushStr(outBuf, srcName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, dstCol);
+                            C23hEmitLn(outBuf, "_DEFINED");
+                            C23hPushStr(outBuf, "        dk_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_set_");
+                            C23hPushStr(outBuf, dstCol);
+                            C23hPushStr(outBuf, "(dst, dk_d, dk_mig_expr_");
+                            C23hPushStr(outBuf, srcName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, dstCol);
+                            C23hEmitLn(outBuf, "(src, slot));");
+                            C23hEmitLn(outBuf, "#else");
+                            C23hPushStr(outBuf, "        dk_");
+                            C23hPushStr(outBuf, dstName);
+                            C23hPushStr(outBuf, "_set_");
+                            C23hPushStr(outBuf, dstCol);
+                            C23hPushStr(outBuf, "(dst, dk_d, dk_");
+                            C23hPushStr(outBuf, srcName);
+                            C23hPushStr(outBuf, "_get_");
+                            C23hPushStr(outBuf, srcCol);
+                            C23hEmitLn(outBuf, "(src, slot));");
+                            C23hEmitLn(outBuf, "#endif");
+                        }
+                        curC = cl.NextMember;
+                        steps = AddU32(steps, 1);
+                    }
+
+                    C23hEmitLn(outBuf, "    }");
+                    if (dstIsMpk == 1) {
+                        C23hEmitLn(outBuf, "    dk_mpk_scope_exit(&dk_mig_mpk);");
+                    }
+                    C23hEmitLn(outBuf, "    return true;");
+                    C23hEmitLn(outBuf, "}");
+                    C23hEmitLn(outBuf, "");
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+}
+
+// ============================================================================
+// 7. CRDT Lattice Function & [Replicated] Merge Emitter (`C23mEmitCrdtMerges`)
+// ============================================================================
+bool C23mExtractNamedKvArg(str raw, str keyName, Arena outBuf) {
+    u32 rLen = StrLen(raw);
+    u32 kLen = StrLen(keyName);
+    if (rLen == 0 || kLen == 0) {
+        return false;
+    }
+    u32 pos = 0;
+    while (pos < rLen) {
+        while (pos < rLen && (C23mIsSpaceByte(StrByteAt(raw, pos)) || StrByteAt(raw, pos) == 44)) {
+            pos = AddU32(pos, 1);
+        }
+        u32 start = pos;
+        while (pos < rLen && C23mIsIdentByte(StrByteAt(raw, pos))) {
+            pos = AddU32(pos, 1);
+        }
+        u32 endKey = pos;
+        while (pos < rLen && C23mIsSpaceByte(StrByteAt(raw, pos))) {
+            pos = AddU32(pos, 1);
+        }
+        if (pos < rLen && StrByteAt(raw, pos) == 61) {
+            pos = AddU32(pos, 1);
+            while (pos < rLen && C23mIsSpaceByte(StrByteAt(raw, pos))) {
+                pos = AddU32(pos, 1);
+            }
+            u32 valStart = pos;
+            while (pos < rLen && C23mIsIdentByte(StrByteAt(raw, pos))) {
+                pos = AddU32(pos, 1);
+            }
+            if (C23mSliceEq(raw, start, endKey, keyName) && pos > valStart) {
+                C23hPushSlice(outBuf, raw, valStart, pos);
+                return true;
+            }
+        }
+        while (pos < rLen && StrByteAt(raw, pos) != 44) {
+            pos = AddU32(pos, 1);
+        }
+    }
+    return false;
+}
+
+void C23mEmitCrdtSlotCopy(str rName, in C23mRegCols cols, in Text text, str ind, Arena outBuf) {
+    u32 emitted = 0;
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if ((c.ColFlags & 7168) == 0) {
+                str cName = text.Get(c.ColName);
+                C23hPushStr(outBuf, ind);
+                C23hPushStr(outBuf, "dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_set_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, "(dst, dk_slot, dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_get_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, "(src, dk_slot));");
+                emitted = AddU32(emitted, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (emitted == 0) {
+        C23hPushStr(outBuf, ind);
+        C23hEmitLn(outBuf, "(void)dk_slot;");
+    }
+}
+
+void C23mEmitCrdtSlotJoin(
+    str rName,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23mRegCols cols,
+    in Text text,
+    str ind,
+    Arena outBuf,
+) {
+    C23hPushStr(outBuf, ind);
+    C23hEmitLn(outBuf, "{");
+
+    // 1. Snapshot all dst & src columns before writing back
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if ((c.ColFlags & 7168) == 0) {
+                str cName = text.Get(c.ColName);
+                using var ctyBuf = Arena.Scratch(256);
+                C23hEmitCTypeFromNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    c.TypeSlot,
+                    text.Get(c.TypeName),
+                    ctyBuf,
+                );
+
+                str cty = ctyBuf.AsStr();
+                C23hPushStr(outBuf, ind);
+                C23hPushStr(outBuf, "    ");
+                C23hPushStr(outBuf, cty);
+                C23hPushStr(outBuf, " dk_d_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, " = dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_get_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, "(dst, dk_slot);");
+
+                C23hPushStr(outBuf, ind);
+                C23hPushStr(outBuf, "    ");
+                C23hPushStr(outBuf, cty);
+                C23hPushStr(outBuf, " dk_s_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, " = dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_get_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, "(src, dk_slot);");
+
+                C23hPushStr(outBuf, ind);
+                C23hPushStr(outBuf, "    ");
+                C23hPushStr(outBuf, cty);
+                C23hPushStr(outBuf, " dk_n_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, " = dk_d_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, ";");
+
+                C23hPushStr(outBuf, ind);
+                C23hPushStr(outBuf, "    (void)dk_s_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, ";");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 2. Apply lattice join rules
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c2)) {
+            if ((c2.ColFlags & 7168) == 0 && c2.LatticeFlags == 1 && c2.LatticeKind != 0) {
+                str cName = text.Get(c2.ColName);
+                str lKind = text.Get(c2.LatticeKind);
+                using var ctyBuf2 = Arena.Scratch(256);
+                C23hEmitCTypeFromNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    c2.TypeSlot,
+                    text.Get(c2.TypeName),
+                    ctyBuf2,
+                );
+
+                str cty2 = ctyBuf2.AsStr();
+                using var baseTyBuf = Arena.Scratch(256);
+                C23hResolveAliasToArena(aliases, text, text.Get(c2.TypeName), baseTyBuf);
+                bool isBool = StrEq(baseTyBuf.AsStr(), "bool");
+
+                if (StrEq(lKind, "Max") || StrEq(lKind, "max") || StrEq(lKind, "GCounter")) {
+                    C23hPushStr(outBuf, ind);
+                    C23hPushStr(outBuf, "    if (dk_s_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, " > dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, ") { dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, " = dk_s_");
+                    C23hPushStr(outBuf, cName);
+                    C23hEmitLn(outBuf, "; }");
+                } else if (StrEq(lKind, "Min") || StrEq(lKind, "min")) {
+                    C23hPushStr(outBuf, ind);
+                    C23hPushStr(outBuf, "    if (dk_s_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, " < dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, ") { dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, " = dk_s_");
+                    C23hPushStr(outBuf, cName);
+                    C23hEmitLn(outBuf, "; }");
+                } else if (
+                    StrEq(lKind, "BitOr")
+                    || StrEq(lKind, "or")
+                    || StrEq(lKind, "ORSet")
+                    || StrEq(lKind, "OrSet")
+                ) {
+                    C23hPushStr(outBuf, ind);
+                    if (isBool) {
+                        C23hPushStr(outBuf, "    dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " = (bool)(dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " || dk_s_");
+                        C23hPushStr(outBuf, cName);
+                        C23hEmitLn(outBuf, ");");
+                    } else {
+                        C23hPushStr(outBuf, "    dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " = (");
+                        C23hPushStr(outBuf, cty2);
+                        C23hPushStr(outBuf, ")(dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " | dk_s_");
+                        C23hPushStr(outBuf, cName);
+                        C23hEmitLn(outBuf, ");");
+                    }
+                } else if (StrEq(lKind, "BitAnd") || StrEq(lKind, "and")) {
+                    C23hPushStr(outBuf, ind);
+                    if (isBool) {
+                        C23hPushStr(outBuf, "    dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " = (bool)(dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " && dk_s_");
+                        C23hPushStr(outBuf, cName);
+                        C23hEmitLn(outBuf, ");");
+                    } else {
+                        C23hPushStr(outBuf, "    dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " = (");
+                        C23hPushStr(outBuf, cty2);
+                        C23hPushStr(outBuf, ")(dk_n_");
+                        C23hPushStr(outBuf, cName);
+                        C23hPushStr(outBuf, " & dk_s_");
+                        C23hPushStr(outBuf, cName);
+                        C23hEmitLn(outBuf, ");");
+                    }
+                } else if (StrEq(lKind, "Add") || StrEq(lKind, "add")) {
+                    C23hPushStr(outBuf, ind);
+                    C23hPushStr(outBuf, "    dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, " = (");
+                    C23hPushStr(outBuf, cty2);
+                    C23hPushStr(outBuf, ")(dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, " + dk_s_");
+                    C23hPushStr(outBuf, cName);
+                    C23hEmitLn(outBuf, ");");
+                } else if (StrEq(lKind, "LWW") || StrEq(lKind, "Lww")) {
+                    using var clkBuf = Arena.Scratch(128);
+                    using var repBuf = Arena.Scratch(128);
+                    str rawArgs = text.Get(c2.LatticeRaw);
+                    bool hasClk = C23mExtractNamedKvArg(rawArgs, "clock", clkBuf);
+                    bool hasRep = C23mExtractNamedKvArg(rawArgs, "replica", repBuf);
+                    if (!hasClk) {
+                        // Fallback convention: Ts or Clock column in same region
+                        u32 ci = 0;
+                        while (ci < cols.LiveCount) {
+                            if (cols.TryGetAt(ci, out var cc)) {
+                                str cn = text.Get(cc.ColName);
+                                if (StrEq(cn, "Ts") || StrEq(cn, "Clock")) {
+                                    C23hPushStr(clkBuf, cn);
+                                    hasClk = true;
+                                    break;
+                                }
+                            }
+                            ci = AddU32(ci, 1);
+                        }
+                    }
+                    if (!hasRep) {
+                        u32 ci2 = 0;
+                        while (ci2 < cols.LiveCount) {
+                            if (cols.TryGetAt(ci2, out var cc2)) {
+                                str cn2 = text.Get(cc2.ColName);
+                                if (StrEq(cn2, "NodeId") || StrEq(cn2, "Replica")) {
+                                    C23hPushStr(repBuf, cn2);
+                                    hasRep = true;
+                                    break;
+                                }
+                            }
+                            ci2 = AddU32(ci2, 1);
+                        }
+                    }
+                    if (hasClk) {
+                        str clk = clkBuf.AsStr();
+                        if (hasRep) {
+                            str rep = repBuf.AsStr();
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "    if ((dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " > dk_d_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, ") || (dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " == dk_d_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " && dk_s_");
+                            C23hPushStr(outBuf, rep);
+                            C23hPushStr(outBuf, " > dk_d_");
+                            C23hPushStr(outBuf, rep);
+                            C23hEmitLn(outBuf, ")) {");
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "        dk_n_");
+                            C23hPushStr(outBuf, cName);
+                            C23hPushStr(outBuf, " = dk_s_");
+                            C23hPushStr(outBuf, cName);
+                            C23hEmitLn(outBuf, ";");
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "        if ((dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " > dk_n_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, ") || (dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " == dk_n_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " && dk_s_");
+                            C23hPushStr(outBuf, rep);
+                            C23hPushStr(outBuf, " > dk_n_");
+                            C23hPushStr(outBuf, rep);
+                            C23hEmitLn(outBuf, ")) {");
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "            dk_n_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " = dk_s_");
         return;
     }
 }
