@@ -6084,6 +6084,386 @@ TextId C23lScanExprAndInferType(
             workDepth,
             nextD,
         );
+
+        if (e.ConversionKind == 2) {
+            return e.ConversionOptional;
+        }
+        return e.ConversionTarget;
+    } else if (e.Tag == ExprsTag.Unary) {
+        return C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.RhsExpr,
+            workDepth,
+            nextD,
+        );
+    } else if (
+        e.Tag == ExprsTag.Binary
+        || e.Tag == ExprsTag.IndexExpr
+        || e.Tag == ExprsTag.TryFallbackExpr
+    ) {
+        TextId lTy = C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.LhsExpr,
+            workDepth,
+            nextD,
+        );
+
+        C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.RhsExpr,
+            workDepth,
+            nextD,
+        );
+
+        if (e.Tag == ExprsTag.Binary) {
+            return lTy;
+        }
+        return 0;
+    } else if (
+        e.Tag == ExprsTag.OkVal
+        || e.Tag == ExprsTag.ErrVal
+        || e.Tag == ExprsTag.TryOp
+        || e.Tag == ExprsTag.MoveExpr
+    ) {
+        return C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.InnerExpr,
+            workDepth,
+            nextD,
+        );
+    } else if (e.Tag == ExprsTag.AnonStructLit) {
+        u32 curF = e.FieldFirst;
+        u32 guard = 0;
+        while (curF != u32.MaxValue && guard < 128) {
+            if (!args.TryGetAt(curF, out var fl)) {
+                break;
+            }
+            C23lScanExprAndInferType(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                fl.ExprSlot,
+                workDepth,
+                nextD,
+            );
+
+            curF = fl.NextArg;
+            guard = AddU32(guard, 1);
+        }
+        return 0;
+    } else if (e.Tag == ExprsTag.IsPat) {
+        C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.ScrutineeExpr,
+            workDepth,
+            nextD,
+        );
+
+        return text.Intern("bool");
+    } else if (e.Tag == ExprsTag.SwitchExpr || e.Tag == ExprsTag.MatchExpr) {
+        C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.ScrutineeExpr,
+            workDepth,
+            nextD,
+        );
+
+        u32 curArm = e.ArgFirst;
+        u32 guard = 0;
+        while (curArm != u32.MaxValue && guard < 128) {
+            if (!arms.TryGetAt(curArm, out var arm)) {
+                break;
+            }
+            C23lScanExprAndInferType(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                arm.PatExpr,
+                workDepth,
+                nextD,
+            );
+
+            C23lScanExprAndInferType(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                arm.BodyFirst,
+                workDepth,
+                nextD,
+            );
+
+            curArm = arm.NextArm;
+            guard = AddU32(guard, 1);
+        }
+        return 0;
+    } else if (e.Tag == ExprsTag.Query) {
+        C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.SourceExpr,
+            workDepth,
+            nextD,
+        );
+
+        C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.WhereBody,
+            workDepth,
+            nextD,
+        );
+
+        C23lScanExprAndInferType(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            opts,
+            monoSpecs,
+            sizeClasses,
+            work,
+            env,
+            envCur,
+            locals,
+            localCur,
+            sLocals,
+            sCur,
+            text,
+            e.JoinTarget,
+            workDepth,
+            nextD,
+        );
+
     }
 }
 
