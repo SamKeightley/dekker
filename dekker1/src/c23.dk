@@ -13297,3 +13297,383 @@ void C23fHoistOptFieldExpr(
     Text text,
     Arena trampBuf,
     Arena outBuf,
+) {
+    if (!exprs.TryGetAt(ofExprSlot, out var ofe)) {
+        return;
+    }
+    str fStr = text.Get(ofe.FieldName);
+    if (exprs.TryGetAt(ofe.BaseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Call) {
+            if (be.ArgCount == 1) {
+                if (exprs.TryGetAt(be.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Field && StrEq(text.Get(ce.FieldName), "Get")) {
+                        if (exprs.TryGetAt(ce.BaseExpr, out var rbe)) {
+                            if (rbe.Tag == ExprsTag.Ident) {
+                                u32 rvSlot = C23fFindActiveVar(vars, rbe.Sym);
+                                if (rvSlot != u32.MaxValue) {
+                                    if (vars.TryGetAt(rvSlot, out var rv)) {
+                                        if (rv.Kind == 2 || rv.Kind == 3 || rv.Kind == 20) {
+                                            u32 idArg = GetArgExprAt(args, be.ArgFirst, 0);
+                                            C23fHoistExpr(
+                                                decls,
+                                                params,
+                                                members,
+                                                args,
+                                                arms,
+                                                stmts,
+                                                exprs,
+                                                attrs,
+                                                typeNodes,
+                                                consts,
+                                                aliases,
+                                                reachCols,
+                                                monoSpecs,
+                                                provenElide,
+                                                vars,
+                                                defers,
+                                                loops,
+                                                snaps,
+                                                hoisted,
+                                                tenv,
+                                                st,
+                                                idArg,
+                                                0,
+                                                u32.MaxValue,
+                                                depth,
+                                                indent,
+                                                text,
+                                                trampBuf,
+                                                outBuf,
+                                            );
+
+                                            var colInf = C23fLookupColInfo(
+                                                decls,
+                                                members,
+                                                typeNodes,
+                                                monoSpecs,
+                                                text,
+                                                text.Get(rv.RegionName),
+                                                fStr,
+                                            );
+
+                                            TextId colTy = colInf.DkType;
+                                            if (colTy == 0) {
+                                                colTy = text.Intern("u64");
+                                            }
+                                            TextId optSym = C23fMakeOptTypeSym(text, colTy);
+                                            bool isIdOpt = C23fStrIsOptId(
+                                                aliases,
+                                                text,
+                                                text.Get(optSym),
+                                            );
+
+                                            TextId tmpSym = C23fMakeTmpSym(st, text, "dk_of_");
+                                            TextId slotSym = C23fMakeTmpSym(st, text, "dk_osl_");
+                                            C23hEmitIndent(outBuf, indent);
+                                            if (isIdOpt) {
+                                                C23hPushStr(outBuf, "DkId ");
+                                                C23hPushStr(outBuf, text.Get(tmpSym));
+                                                C23hEmitLn(outBuf, " = DK_ID_NONE;");
+                                            } else {
+                                                C23hPushStr(outBuf, "DkOpt_");
+                                                C23hMangleTypeAtom(
+                                                    aliases,
+                                                    text,
+                                                    text.Get(colTy),
+                                                    outBuf,
+                                                );
+
+                                                C23hPushByte(outBuf, 32);
+                                                C23hPushStr(outBuf, text.Get(tmpSym));
+                                                C23hEmitLn(outBuf, " = { .is_some = false };");
+                                            }
+                                            C23hEmitIndent(outBuf, indent);
+                                            C23hEmitLn(outBuf, "{");
+                                            C23hEmitIndent(outBuf, AddU32(indent, 1));
+                                            C23hPushStr(outBuf, "uint32_t ");
+                                            C23hPushStr(outBuf, text.Get(slotSym));
+                                            C23hEmitLn(outBuf, " = 0u;");
+                                            C23hEmitIndent(outBuf, AddU32(indent, 1));
+                                            C23hPushStr(outBuf, "if (dk_region_try_get(");
+                                            C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+                                            C23hPushStr(outBuf, ", ");
+                                            C23fEmitExpr(
+                                                decls,
+                                                params,
+                                                members,
+                                                args,
+                                                arms,
+                                                exprs,
+                                                attrs,
+                                                typeNodes,
+                                                consts,
+                                                aliases,
+                                                reachCols,
+                                                monoSpecs,
+                                                provenElide,
+                                                vars,
+                                                hoisted,
+                                                tenv,
+                                                st,
+                                                idArg,
+                                                text,
+                                                outBuf,
+                                            );
+
+                                            C23hPushStr(outBuf, ", &");
+                                            C23hPushStr(outBuf, text.Get(slotSym));
+                                            C23hEmitLn(outBuf, ")) {");
+                                            if (isIdOpt) {
+                                                C23hEmitIndent(outBuf, AddU32(indent, 2));
+                                                C23hPushStr(outBuf, text.Get(tmpSym));
+                                                C23hPushStr(outBuf, " = dk_");
+                                                C23hPushStr(outBuf, text.Get(rv.RegionName));
+                                                C23hPushStr(outBuf, "_get_");
+                                                C23hPushStr(outBuf, fStr);
+                                                C23hPushStr(outBuf, "(");
+                                                C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+                                                C23hPushStr(outBuf, ", ");
+                                                C23hPushStr(outBuf, text.Get(slotSym));
+                                                C23hEmitLn(outBuf, ");");
+                                            } else {
+                                                C23hEmitIndent(outBuf, AddU32(indent, 2));
+                                                C23hPushStr(outBuf, text.Get(tmpSym));
+                                                C23hEmitLn(outBuf, ".is_some = true;");
+                                                C23hEmitIndent(outBuf, AddU32(indent, 2));
+                                                C23hPushStr(outBuf, text.Get(tmpSym));
+                                                C23hPushStr(outBuf, ".val = dk_");
+                                                C23hPushStr(outBuf, text.Get(rv.RegionName));
+                                                C23hPushStr(outBuf, "_get_");
+                                                C23hPushStr(outBuf, fStr);
+                                                C23hPushStr(outBuf, "(");
+                                                C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+                                                C23hPushStr(outBuf, ", ");
+                                                C23hPushStr(outBuf, text.Get(slotSym));
+                                                C23hEmitLn(outBuf, ");");
+                                            }
+                                            C23hEmitIndent(outBuf, AddU32(indent, 1));
+                                            C23hEmitLn(outBuf, "}");
+                                            C23hEmitIndent(outBuf, indent);
+                                            C23hEmitLn(outBuf, "}");
+                                            u32 tKind = 0;
+                                            if (isIdOpt) {
+                                                tKind = 4;
+                                            }
+                                            C23fPushHoisted(
+                                                hoisted,
+                                                ofExprSlot,
+                                                tmpSym,
+                                                optSym,
+                                                u32.MaxValue,
+                                                tKind,
+                                                0,
+                                            );
+
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // General `optStruct?.Field`
+    C23fHoistExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        defers,
+        loops,
+        snaps,
+        hoisted,
+        tenv,
+        st,
+        ofe.BaseExpr,
+        0,
+        u32.MaxValue,
+        depth,
+        indent,
+        text,
+        trampBuf,
+        outBuf,
+    );
+
+    var bInf = C23fInferExprInfo(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        ofe.BaseExpr,
+        text,
+    );
+
+    TextId innerStruct = C23fUnwrapOptTypeSym(aliases, text, bInf.DkType);
+    var sf = C23fLookupStructFieldInfo(
+        decls,
+        members,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        text,
+        text.Get(innerStruct),
+        fStr,
+    );
+
+    TextId fTy = sf.DkType;
+    if (fTy == 0) {
+        fTy = text.Intern("u64");
+    }
+    TextId optFSym = C23fMakeOptTypeSym(text, fTy);
+    TextId tmpSym2 = C23fMakeTmpSym(st, text, "dk_of_");
+    TextId bTmpSym = C23fMakeTmpSym(st, text, "dk_ob_");
+    C23hEmitIndent(outBuf, indent);
+    C23hPushStr(outBuf, "DkOpt_");
+    C23hMangleTypeAtom(aliases, text, text.Get(fTy), outBuf);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, text.Get(tmpSym2));
+    C23hEmitLn(outBuf, " = { .is_some = false };");
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "{");
+    C23hEmitIndent(outBuf, AddU32(indent, 1));
+    C23hPushStr(outBuf, "DkOpt_");
+    C23hMangleTypeAtom(aliases, text, text.Get(innerStruct), outBuf);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, text.Get(bTmpSym));
+    C23hPushStr(outBuf, " = ");
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        ofe.BaseExpr,
+        text,
+        outBuf,
+    );
+
+    C23hEmitLn(outBuf, ";");
+    C23hEmitIndent(outBuf, AddU32(indent, 1));
+    C23hPushStr(outBuf, "if (");
+    C23hPushStr(outBuf, text.Get(bTmpSym));
+    C23hPushStr(outBuf, ".is_some) { ");
+    C23hPushStr(outBuf, text.Get(tmpSym2));
+    C23hPushStr(outBuf, ".is_some = true; ");
+    C23hPushStr(outBuf, text.Get(tmpSym2));
+    C23hPushStr(outBuf, ".val = ");
+    C23hPushStr(outBuf, text.Get(bTmpSym));
+    C23hPushStr(outBuf, ".val.");
+    C23hPushStr(outBuf, fStr);
+    C23hEmitLn(outBuf, "; }");
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "}");
+    C23fPushHoisted(hoisted, ofExprSlot, tmpSym2, optFSym, u32.MaxValue, 0, 0);
+}
+
+void C23fEmitSingleRegionQueryStep(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    TextId regName,
+    TextId regVar,
+    u32 rIsPtr,
+    TextId idxSym,
+    TextId whereParam,
+    u32 whereBody,
+    TextId aggOp,
+    TextId aggParam,
+    u32 aggBody,
+    TextId accSym,
+    TextId foundSym,
+    TextId valDkTy,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena outBuf,
+) {
+    u32 bInd = indent;
+    if (whereBody != u32.MaxValue) {
+        C23fPushVarFull(
+            vars,
+            whereParam,
+            8,
+            0,
+            u32.MaxValue,
+            regName,
+            regVar,
+            rIsPtr,
+            1,
+            0,
+            idxSym,
+            u32.MaxValue,
+            u32.MaxValue,
+            AddU32(depth, 1),
+        );
+
+        C23hEmitIndent(outBuf, indent);
+        C23hPushStr(outBuf, "if (");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
