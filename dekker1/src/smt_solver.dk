@@ -11031,6 +11031,386 @@ SmtcSolveRes SsolSolveLia(
     using var wh = SsolCnfWatchHead.Init();
     using var wn = SsolCnfWatchNode.Init();
     using var clauses = SsolCnfClauses.Init();
+    using var lits = SsolCnfLits.Init();
+    using var trail = SsolCnfTrail.Init();
+    using var units = SsolCnfUnits.Init();
+    using var buf = SsolCnfLearnBuf.Init();
+    using var locals = SsolScopeLocals.Init();
+    using var expSet = SsolExpandSet.Init();
+    using var liaCtx = SsolLiaCtx.Init();
+    using var liaVars = SsolLiaVars.Init();
+    using var liaBools = SsolLiaBools.Init();
+    using var linExprs = SsolLinExprs.Init();
+    using var linTerms = SsolLinTerms.Init();
+    using var nodes = SsolLiaNodes.Init();
+    using var nArgs = SsolLiaArgs.Init();
+    using var liaAtoms = SsolLiaAtoms.Init();
+    using var cons = SsolLiaCons.Init();
+
+    SsolCdclInitState(st, maxDecisions);
+    if (liaCtx.LiveCount < 4) {
+        var cid = liaCtx.Spawn();
+        if (liaCtx.TryGet(cid, out var c)) {
+            c.VarCount = 0;
+            c.BoolVarCount = 0;
+            c.SideRoot = u32.MaxValue;
+            c.AuxNext = 0;
+            c.Overflowed = 0;
+            c.LocalLen = 0;
+            c.ExpandLen = 0;
+            c.CurDepth = 0;
+        }
+    }
+
+    // Register declared Int and Bool constants
+    u32 dIdx = meta.DeclStart;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var dd)) {
+            if (dd.Kind == 0) {
+                if (dd.RetSortKind == 1) {
+                    if (liaVars.LiveCount >= 512) {
+                        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                    }
+                    var vid = liaVars.Spawn();
+                    if (liaVars.TryGet(vid, out var lv)) {
+                        lv.Name = dd.Name;
+                        lv.DeclIdx = dIdx;
+                        lv.IsAux = 0;
+                        lv.ValNeg = 0;
+                        lv.ValHi = 0;
+                        lv.ValLo = 0;
+                    }
+                } else if (dd.RetSortKind == 0) {
+                    if (liaBools.LiveCount >= 512) {
+                        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                    }
+                    var bid = liaBools.Spawn();
+                    if (liaBools.TryGet(bid, out var lb)) {
+                        lb.Name = dd.Name;
+                        lb.DeclIdx = dIdx;
+                        lb.AtomIdx = u32.MaxValue;
+                        lb.BoolVal = 0;
+                    }
+                } else {
+                    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                }
+            } else if (dd.Kind == 1 || dd.Kind == 3) {
+                return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+    if (liaCtx.TryGetAt(0, out var cInit)) {
+        cInit.VarCount = liaVars.LiveCount;
+        cInit.BoolVarCount = liaBools.LiveCount;
+    }
+
+    // Elaborate all top-level assertions
+    u32 rawRoot = SsolLiaNodeNew(nodes, 0, 0, 0);
+    u32 ai = meta.AssertStart;
+    while (ai < asserts.LiveCount) {
+        u32 aSexp = u32.MaxValue;
+        if (asserts.TryGetAt(ai, out var asr)) {
+            aSexp = asr.SexpIdx;
+        }
+        u32 fNode = SsolLiaElabForm(
+            sexps,
+            decls,
+            funParams,
+            meta.DeclStart,
+            text,
+            liaCtx,
+            liaVars,
+            liaBools,
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            locals,
+            expSet,
+            0,
+            u32.MaxValue,
+            0,
+            0,
+            aSexp,
+            0,
+        );
+
+        if (fNode == u32.MaxValue) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        rawRoot = SsolLiaNodeBin(nodes, nArgs, 6, rawRoot, fNode);
+        if (rawRoot == u32.MaxValue) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        ai = AddU32(ai, 1);
+    }
+    u32 sideRoot = u32.MaxValue;
+    if (liaCtx.TryGetAt(0, out var cSide)) {
+        sideRoot = cSide.SideRoot;
+    }
+    if (sideRoot != u32.MaxValue) {
+        rawRoot = SsolLiaNodeBin(nodes, nArgs, 6, rawRoot, sideRoot);
+        if (rawRoot == u32.MaxValue) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+    }
+
+    u32 normRoot = SsolLiaNormalizeNode(linExprs, linTerms, nodes, nArgs, rawRoot, 0);
+    if (normRoot == u32.MaxValue) {
+        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    }
+    u32 rootLit = SsolLiaEncodeNode(
+        linExprs,
+        linTerms,
+        nodes,
+        nArgs,
+        liaAtoms,
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        normRoot,
+        0,
+    );
+
+    if (rootLit == 4_294_967_293) {
+        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    }
+    if (!SsolCdclAdd1(st, wh, wn, clauses, lits, units, buf, rootLit)) {
+        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+    }
+
+    u32 totalIntVars = 0;
+    if (liaCtx.TryGetAt(0, out var cTot)) {
+        totalIntVars = cTot.VarCount;
+    }
+
+    // DPLL(T) loop
+    u32 relStamp = 1;
+    while (true) {
+        u32 satAns = SsolCdclSolve(st, vars, heap, wh, wn, clauses, lits, trail, units, buf);
+        if (satAns != 1) {
+            return SmtcSolveRes { Answer = satAns, ModelStart = 0, ModelCount = 0 };
+        }
+
+        // Collect relevant linear inequality atoms
+        SsolLiaCollectRelevant(
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            liaAtoms,
+            vars,
+            relStamp,
+            normRoot,
+            true,
+            0,
+        );
+
+        u32 activeCnt = 0;
+        u32 nAtoms = liaAtoms.LiveCount;
+        u32 aIdx = 0;
+        while (aIdx < nAtoms) {
+            u32 ak = 0;
+            u32 ar = 0;
+            u32 al = 0;
+            u32 rs = 0;
+            if (liaAtoms.TryGetAt(aIdx, out var atm)) {
+                ak = atm.Kind;
+                ar = atm.RefId;
+                al = atm.Lit;
+                rs = atm.RelStamp;
+            }
+            if (ak == 1 && rs == relStamp) {
+                u32 tv = SsolCdclLitVal(vars, al);
+                u32 conLin = ar;
+                u32 satLit = al;
+                if (tv != 1) {
+                    satLit = al ^ 1;
+                    u32 negL = SsolLinScale(
+                        linExprs,
+                        linTerms,
+                        ar,
+                        SmtcI128 { Neg = 1, Hi = 0, Lo = 1 },
+                    );
+
+                    if (negL == u32.MaxValue) {
+                        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                    }
+                    conLin = SsolLinAddConst(linExprs, linTerms, negL, SmtcI128FromU64(1));
+                    if (conLin == u32.MaxValue) {
+                        return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                    }
+                }
+                if (activeCnt >= 2_048) {
+                    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+                }
+                if (activeCnt < cons.LiveCount) {
+                    if (cons.TryGetAt(activeCnt, out var ce)) {
+                        ce.LinId = conLin;
+                        ce.SatLit = satLit;
+                        ce.Relevant = 1;
+                    }
+                } else {
+                    var cid = cons.Spawn();
+                    if (cons.TryGet(cid, out var ce2)) {
+                        ce2.LinId = conLin;
+                        ce2.SatLit = satLit;
+                        ce2.Relevant = 1;
+                    }
+                }
+                activeCnt = AddU32(activeCnt, 1);
+            }
+            aIdx = AddU32(aIdx, 1);
+        }
+        relStamp = AddU32(relStamp, 1);
+
+        // Theory check: Octagon fast-path first, then Dual Simplex + B&B
+        u32 thAns = 2;
+        u64 coreM0 = 0;
+        u64 coreM1 = 0;
+        u32 coreMany = 0;
+        if (activeCnt == 0) {
+            u32 zi = 0;
+            while (zi < totalIntVars) {
+                if (liaVars.TryGetAt(zi, out var lv)) {
+                    lv.ValNeg = 0;
+                    lv.ValHi = 0;
+                    lv.ValLo = 0;
+                }
+                zi = AddU32(zi, 1);
+            }
+            thAns = 1;
+        } else {
+            SsolOctRes oct = SsolOctagonSolve(
+                linExprs,
+                linTerms,
+                cons,
+                activeCnt,
+                liaVars,
+                totalIntVars,
+            );
+
+            if (oct.Status == 0) {
+                thAns = 0;
+                coreM0 = oct.Mask0;
+                coreM1 = oct.Mask1;
+                coreMany = oct.Many;
+            } else if (oct.Status == 1) {
+                thAns = 1;
+            } else {
+                SsolSimCoreRes sim = SsolSimplexSolve(
+                    linExprs,
+                    linTerms,
+                    cons,
+                    activeCnt,
+                    liaVars,
+                    totalIntVars,
+                    st,
+                );
+
+                thAns = sim.Answer;
+                coreM0 = sim.Mask0;
+                coreM1 = sim.Mask1;
+                coreMany = sim.Many;
+            }
+        }
+
+        if (thAns == 3) {
+            return SmtcSolveRes { Answer = 3, ModelStart = 0, ModelCount = 0 };
+        }
+        if (thAns == 2) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+        if (thAns == 0) {
+            if (!SsolCdclConsumeFuel(st)) {
+                return SmtcSolveRes { Answer = 3, ModelStart = 0, ModelCount = 0 };
+            }
+            bool useAll = coreMany != 0 || (coreM0 == 0 && coreM1 == 0);
+            u32 bLen = 0;
+            u32 ci = 0;
+            while (ci < activeCnt && bLen < 4_090) {
+                bool inCore = useAll;
+                if (!inCore) {
+                    if (ci < 64) {
+                        u64 one = 1;
+                        if ((coreM0 & (one << (ci.ClampTo<u64>() & 63))) != 0) {
+                            inCore = true;
+                        }
+                    } else if (ci < 128) {
+                        u64 one2 = 1;
+                        u64 sh = (ci -% 64).ClampTo<u64>() & 63;
+                        if ((coreM1 & (one2 << sh)) != 0) {
+                            inCore = true;
+                        }
+                    }
+                }
+                if (inCore) {
+                    u32 sl = 0;
+                    if (cons.TryGetAt(ci, out var ce)) {
+                        sl = ce.SatLit;
+                    }
+                    SsolSetLearnLit(buf, bLen, sl ^ 1);
+                    bLen = AddU32(bLen, 1);
+                }
+                ci = AddU32(ci, 1);
+            }
+            if (!SsolCdclAddClauseFromBuf(st, wh, wn, clauses, lits, units, buf, bLen)) {
+                return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+            }
+            continue;
+        }
+
+        // Theory SAT! Populate Bool values, then run mandatory soundness verification!
+        u32 bi = 0;
+        while (bi < liaBools.LiveCount) {
+            if (liaBools.TryGetAt(bi, out var lb)) {
+                lb.BoolVal = 0;
+            }
+            bi = AddU32(bi, 1);
+        }
+        aIdx = 0;
+        while (aIdx < nAtoms) {
+            u32 ak = 0;
+            u32 ar = 0;
+            u32 al = 0;
+            if (liaAtoms.TryGetAt(aIdx, out var atm)) {
+                ak = atm.Kind;
+                ar = atm.RefId;
+                al = atm.Lit;
+            }
+            if (ak == 0) {
+                u32 bv = 0;
+                if (SsolCdclLitVal(vars, al) == 1) {
+                    bv = 1;
+                }
+                if (liaBools.TryGetAt(ar, out var lb2)) {
+                    lb2.BoolVal = bv;
+                }
+            }
+            aIdx = AddU32(aIdx, 1);
+        }
+
+        // Mandatory Soundness Gate: evaluate EVERY raw assertion against concrete model
+        u32 checkOk = SsolLiaEvalConcrete(
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            liaVars,
+            liaBools,
+            rawRoot,
+            0,
+        );
+
+        if (checkOk != 1) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
