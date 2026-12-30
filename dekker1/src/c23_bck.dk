@@ -6216,7 +6216,7 @@ void C23bEmitModuleConsts(
                 } else {
                     C23hPushStr(outBuf, "false");
                 }
-            } else if (c.EvalKind == 3 && c.IntVal >= 0) {
+            } else if (c.EvalKind == 3 && c.IntVal >= 0 && c.IntVal <= 4_294_967_295) {
                 u32 eSlot = c.IntVal.ProvenTo<u32>();
                 if (exprs.TryGetAt(eSlot, out var se)) {
                     C23hPushStr(outBuf, "{ .data = ");
