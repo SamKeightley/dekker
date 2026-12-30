@@ -770,6 +770,386 @@ str C23bScalarMangle(u32 sk) {
             return "i32";
         }
         case 10: {
+            return "i64";
+        }
+        case 11: {
+            return "isize";
+        }
+        case 12: {
+            return "f32";
+        }
+        case 13: {
+            return "f64";
+        }
+        default: {
+            return "i64";
+        }
+    }
+}
+
+bool C23bScalarIsUnsigned(u32 sk) {
+    return sk >= 2 && sk <= 6;
+}
+
+bool C23bScalarIsSigned(u32 sk) {
+    return sk >= 7 && sk <= 11;
+}
+
+bool C23bScalarIsInt(u32 sk) {
+    return sk >= 2 && sk <= 11;
+}
+
+bool C23bScalarIsFloat(u32 sk) {
+    return sk == 12 || sk == 13;
+}
+
+str C23bScalarBitsExpr(u32 sk) {
+    if (sk == 2 || sk == 7) {
+        return "8u";
+    }
+    if (sk == 3 || sk == 8) {
+        return "16u";
+    }
+    if (sk == 4 || sk == 9) {
+        return "32u";
+    }
+    if (sk == 6) {
+        return "((uint32_t)(sizeof(size_t) * 8u))";
+    }
+    if (sk == 11) {
+        return "((uint32_t)(sizeof(ptrdiff_t) * 8u))";
+    }
+    return "64u";
+}
+
+u32 C23bScalarRankBits(u32 sk) {
+    if (sk == 1) {
+        return 1;
+    }
+    if (sk == 2 || sk == 7) {
+        return 8;
+    }
+    if (sk == 3 || sk == 8) {
+        return 16;
+    }
+    if (sk == 4 || sk == 9 || sk == 12) {
+        return 32;
+    }
+    return 64;
+}
+
+u32 C23bChooseCommonScalar(u32 lhsSk, u32 rhsSk, u32 expSk) {
+    u32 cleanExp = 0;
+    if (expSk != 0 && expSk != 1) {
+        cleanExp = expSk;
+    }
+    if (lhsSk != 0 && rhsSk != 0) {
+        if (C23bScalarIsFloat(lhsSk) || C23bScalarIsFloat(rhsSk)) {
+            if (lhsSk == 13 || rhsSk == 13) {
+                return 13;
+            }
+            return 12;
+        }
+        u32 maxR = C23bScalarRankBits(lhsSk);
+        u32 rB = C23bScalarRankBits(rhsSk);
+        if (rB > maxR) {
+            maxR = rB;
+        }
+        if (cleanExp != 0 && C23bScalarIsInt(cleanExp) && C23bScalarRankBits(cleanExp) >= maxR) {
+            return cleanExp;
+        }
+        if (C23bScalarRankBits(lhsSk) >= C23bScalarRankBits(rhsSk)) {
+            return lhsSk;
+        }
+        return rhsSk;
+    }
+    if (lhsSk != 0) {
+        if (
+            cleanExp != 0
+            && C23bScalarIsInt(cleanExp)
+            && C23bScalarIsInt(lhsSk)
+            && C23bScalarRankBits(cleanExp) > C23bScalarRankBits(lhsSk)
+        ) {
+            return cleanExp;
+        }
+        return lhsSk;
+    }
+    if (rhsSk != 0) {
+        if (
+            cleanExp != 0
+            && C23bScalarIsInt(cleanExp)
+            && C23bScalarIsInt(rhsSk)
+            && C23bScalarRankBits(cleanExp) > C23bScalarRankBits(rhsSk)
+        ) {
+            return cleanExp;
+        }
+        return rhsSk;
+    }
+    return cleanExp;
+}
+
+void C23bEmitIntLitForScalar(i64 val, u32 sk, Arena outBuf) {
+    C23hPushStr(outBuf, "((");
+    C23hPushStr(outBuf, C23bScalarCType(sk));
+    C23hPushByte(outBuf, 41);
+    if (C23bScalarIsUnsigned(sk)) {
+        if (val >= 0) {
+            C23hPushU64(outBuf, val.ProvenTo<u64>());
+        } else {
+            C23hPushByte(outBuf, 48);
+        }
+        C23hPushStr(outBuf, "ULL)");
+        return;
+    }
+    i64 minI64 = -9223372036854775807 - 1;
+    if (val == minI64) {
+        C23hPushStr(outBuf, "(-INT64_MAX - 1))");
+        return;
+    }
+    C23hPushI64(outBuf, val);
+    C23hPushStr(outBuf, "LL)");
+}
+
+void C23bEmitU64LitForScalar(u64 val, u32 sk, Arena outBuf) {
+    C23hPushStr(outBuf, "((");
+    C23hPushStr(outBuf, C23bScalarCType(sk));
+    C23hPushByte(outBuf, 41);
+    if (C23bScalarIsUnsigned(sk)) {
+        C23hPushU64(outBuf, val);
+        C23hPushStr(outBuf, "ULL)");
+        return;
+    }
+    u64 maxI64U = 9223372036854775807;
+    if (val <= maxI64U) {
+        C23hPushU64(outBuf, val);
+        C23hPushStr(outBuf, "LL)");
+        return;
+    }
+    C23hPushU64(outBuf, val);
+    C23hPushStr(outBuf, "ULL)");
+}
+
+u32 C23bInternType(
+    C23bTypes types,
+    u32 kind,
+    u32 subKind,
+    TextId name,
+    TextId brand,
+    u32 innerTy,
+    u32 errTy,
+    u32 cap,
+    u32 declSlot,
+) {
+    if (kind == 0) {
+        return 0;
+    }
+    u32 count = types.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (types.TryGetAt(i, out var t)) {
+            if (
+                t.Kind == kind
+                && t.SubKind == subKind
+                && t.Name == name
+                && t.Brand == brand
+                && t.InnerTy == innerTy
+                && t.ErrTy == errTy
+                && t.Cap == cap
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (types.LiveCount >= 4_096) {
+        return 0;
+    }
+    var id = types.Spawn();
+    if (types.TryGet(id, out var nt)) {
+        nt.Kind = kind;
+        nt.SubKind = subKind;
+        nt.Name = name;
+        nt.Brand = brand;
+        nt.InnerTy = innerTy;
+        nt.ErrTy = errTy;
+        nt.Cap = cap;
+        nt.DeclSlot = declSlot;
+        return id.Slot;
+    }
+    return 0;
+}
+
+u32 C23bMkScalar(C23bTypes types, u32 sk) {
+    return C23bInternType(types, 1, sk, 0, 0, 0, 0, 0, u32.MaxValue);
+}
+
+u32 C23bMkStr(C23bTypes types) {
+    return C23bInternType(types, 2, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+}
+
+u32 C23bMkSlice(C23bTypes types, u32 elemTy) {
+    return C23bInternType(types, 12, 0, 0, 0, elemTy, 0, 0, u32.MaxValue);
+}
+
+u32 C23bMkOption(C23bTypes types, u32 innerTy) {
+    return C23bInternType(types, 13, 0, 0, 0, innerTy, 0, 0, u32.MaxValue);
+}
+
+u32 C23bMkResult(C23bTypes types, u32 okTy, u32 errTy) {
+    return C23bInternType(types, 14, 0, 0, 0, okTy, errTy, 0, u32.MaxValue);
+}
+
+u32 C23bMkColumnar(C23bTypes types, u32 elemTy, u32 cap) {
+    u32 c = cap;
+    if (c == 0) {
+        c = 1;
+    }
+    return C23bInternType(types, 15, 0, 0, 0, elemTy, 0, c, u32.MaxValue);
+}
+
+u32 C23bMkTopology(C23bTypes types, TextId elemName, u32 cap, TextId brand) {
+    u32 c = cap;
+    if (c == 0) {
+        c = 1;
+    }
+    return C23bInternType(types, 16, 0, elemName, brand, 0, 0, c, u32.MaxValue);
+}
+
+u32 C23bMkSpscRing(C23bTypes types, u32 elemTy, u32 cap) {
+    u32 c = cap;
+    if (c == 0) {
+        c = 1;
+    }
+    return C23bInternType(types, 17, 0, 0, 0, elemTy, 0, c, u32.MaxValue);
+}
+
+u32 C23bMkLink(C23bTypes types, TextId targetName, TextId brand) {
+    return C23bInternType(types, 3, 0, targetName, brand, 0, 0, 0, u32.MaxValue);
+}
+
+u32 C23bTypeKind(in C23bTypes types, u32 tyId) {
+    if (types.TryGetAt(tyId, out var t)) {
+        return t.Kind;
+    }
+    return 0;
+}
+
+u32 C23bTypeSubKind(in C23bTypes types, u32 tyId) {
+    if (types.TryGetAt(tyId, out var t)) {
+        return t.SubKind;
+    }
+    return 0;
+}
+
+u32 C23bTypeInner(in C23bTypes types, u32 tyId) {
+    if (types.TryGetAt(tyId, out var t)) {
+        return t.InnerTy;
+    }
+    return 0;
+}
+
+u32 C23bTypeErr(in C23bTypes types, u32 tyId) {
+    if (types.TryGetAt(tyId, out var t)) {
+        return t.ErrTy;
+    }
+    return 0;
+}
+
+u32 C23bTypeCap(in C23bTypes types, u32 tyId) {
+    if (types.TryGetAt(tyId, out var t)) {
+        return t.Cap;
+    }
+    return 256;
+}
+
+TextId C23bTypeName(in C23bTypes types, u32 tyId) {
+    if (types.TryGetAt(tyId, out var t)) {
+        return t.Name;
+    }
+    return 0;
+}
+
+TextId C23bTypeBrand(in C23bTypes types, u32 tyId) {
+    if (types.TryGetAt(tyId, out var t)) {
+        return t.Brand;
+    }
+    return 0;
+}
+
+bool C23bTypesSameCType(in C23bTypes types, u32 a, u32 b) {
+    if (a == b) {
+        return true;
+    }
+    u32 ka = C23bTypeKind(types, a);
+    u32 kb = C23bTypeKind(types, b);
+    if (ka != kb) {
+        return false;
+    }
+    if (ka == 3) {
+        return true;
+    }
+    if (ka == 16) {
+        return C23bTypeName(types, a) == C23bTypeName(types, b) && C23bTypeCap(types, a) == C23bTypeCap(types, b);
+    }
+    if (ka == 13 || ka == 12) {
+        return C23bTypesSameCType(types, C23bTypeInner(types, a), C23bTypeInner(types, b));
+    }
+    if (ka == 14) {
+        return C23bTypesSameCType(types, C23bTypeInner(types, a), C23bTypeInner(types, b)) && C23bTypesSameCType(types, C23bTypeErr(types, a), C23bTypeErr(types, b));
+    }
+    if (ka == 15 || ka == 17) {
+        return C23bTypeCap(types, a) == C23bTypeCap(types, b) && C23bTypesSameCType(types, C23bTypeInner(types, a), C23bTypeInner(types, b));
+    }
+    return false;
+}
+
+bool C23bTypeIsAlwaysByPtr(in C23bTypes types, u32 tyId) {
+    u32 k = C23bTypeKind(types, tyId);
+    return k == 4 || k == 15 || k == 16 || k == 17;
+}
+
+void C23bEmitTypeMangleDepth(in C23bTypes types, in Text text, u32 tyId, u32 depth, Arena outBuf) {
+    if (depth >= 24) {
+        C23hPushStr(outBuf, "unit");
+        return;
+    }
+    if (!types.TryGetAt(tyId, out var t)) {
+        C23hPushStr(outBuf, "unit");
+        return;
+    }
+    switch (t.Kind) {
+        case 0: {
+            C23hPushStr(outBuf, "unit");
+        }
+        case 1: {
+            C23hPushStr(outBuf, C23bScalarMangle(t.SubKind));
+        }
+        case 2: {
+            C23hPushStr(outBuf, "Str");
+        }
+        case 3: {
+            C23hPushStr(outBuf, "DkLink");
+        }
+        case 4: {
+            C23hPushStr(outBuf, "Mmio");
+        }
+        case 5: {
+            C23hPushStr(outBuf, "ReadFile");
+        }
+        case 6: {
+            C23hPushStr(outBuf, "WriteDir");
+        }
+        case 7: {
+            C23hPushStr(outBuf, "Lines");
+        }
+        case 8: {
+            C23hPushStr(outBuf, "IoErr");
+        }
+        case 9: {
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+        }
+        case 10: {
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
