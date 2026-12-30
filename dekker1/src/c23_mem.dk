@@ -7238,6 +7238,386 @@ void C23mEmitCrdtSlotJoin(
                             C23hPushStr(outBuf, "            dk_n_");
                             C23hPushStr(outBuf, clk);
                             C23hPushStr(outBuf, " = dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hEmitLn(outBuf, ";");
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "            dk_n_");
+                            C23hPushStr(outBuf, rep);
+                            C23hPushStr(outBuf, " = dk_s_");
+                            C23hPushStr(outBuf, rep);
+                            C23hEmitLn(outBuf, ";");
+                            C23hPushStr(outBuf, ind);
+                            C23hEmitLn(outBuf, "        }");
+                            C23hPushStr(outBuf, ind);
+                            C23hEmitLn(outBuf, "    }");
+                        } else {
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "    if ((dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " > dk_d_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, ") || (dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " == dk_d_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " && dk_s_");
+                            C23hPushStr(outBuf, cName);
+                            C23hPushStr(outBuf, " > dk_d_");
+                            C23hPushStr(outBuf, cName);
+                            C23hEmitLn(outBuf, ")) {");
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "        dk_n_");
+                            C23hPushStr(outBuf, cName);
+                            C23hPushStr(outBuf, " = dk_s_");
+                            C23hPushStr(outBuf, cName);
+                            C23hEmitLn(outBuf, ";");
+                            C23hPushStr(outBuf, ind);
+                            C23hPushStr(outBuf, "        if (dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " > dk_n_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, ") { dk_n_");
+                            C23hPushStr(outBuf, clk);
+                            C23hPushStr(outBuf, " = dk_s_");
+                            C23hPushStr(outBuf, clk);
+                            C23hEmitLn(outBuf, "; }");
+                            C23hPushStr(outBuf, ind);
+                            C23hEmitLn(outBuf, "    }");
+                        }
+                    }
+                } else {
+                    // Custom user-defined lattice function `dk_<CustomFn>(dk_n_C, dk_s_C)`
+                    C23hPushStr(outBuf, ind);
+                    C23hPushStr(outBuf, "    dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, " = dk_");
+                    C23hPushStr(outBuf, lKind);
+                    C23hPushStr(outBuf, "(dk_n_");
+                    C23hPushStr(outBuf, cName);
+                    C23hPushStr(outBuf, ", dk_s_");
+                    C23hPushStr(outBuf, cName);
+                    C23hEmitLn(outBuf, ");");
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // 3. Write back merged column values
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c3)) {
+            if ((c3.ColFlags & 7168) == 0) {
+                str cName = text.Get(c3.ColName);
+                C23hPushStr(outBuf, ind);
+                C23hPushStr(outBuf, "    dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_set_");
+                C23hPushStr(outBuf, cName);
+                C23hPushStr(outBuf, "(dst, dk_slot, dk_n_");
+                C23hPushStr(outBuf, cName);
+                C23hEmitLn(outBuf, ");");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    C23hPushStr(outBuf, ind);
+    C23hEmitLn(outBuf, "}");
+}
+
+pub void C23mEmitCrdtMerges(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    Text text,
+    Arena outBuf,
+) {
+    bool isLib = C23mIsLibraryMode(opts);
+    using var emptyConsts = C23hConsts.Init();
+    using var emptyCols = C23mRegCols.Init();
+    using var emptyReach = C23hReachCols.Init();
+    var emptySub = C23mEmptySubst();
+
+    // 1. Emit top-level `lattice` join functions (`dk_<Name>(...)`) guarded against duplicates
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var ld)) {
+            if (ld.Tag == DeclsTag.LatticeDecl) {
+                str lName = text.Get(ld.Name);
+                str lLink = "DK_MAYBE_UNUSED static inline ";
+                if (isLib && (ld.DeclFlags & 1) != 0) {
+                    lLink = "";
+                }
+                C23hPushStr(outBuf, "#ifndef DK_LATTICE_");
+                C23hPushStr(outBuf, lName);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "#define DK_LATTICE_");
+                C23hPushStr(outBuf, lName);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, lLink);
+                C23hEmitCTypeFromNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    ld.RetTypeSlot,
+                    text.Get(ld.RetType),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, " dk_");
+                C23hPushStr(outBuf, lName);
+                C23hPushStr(outBuf, "(");
+                u32 curP = ld.ParamFirst;
+                u32 pCount = 0;
+                while (curP != u32.MaxValue && pCount < 16) {
+                    if (!params.TryGetAt(curP, out var pm)) {
+                        break;
+                    }
+                    if (pCount > 0) {
+                        C23hPushStr(outBuf, ", ");
+                    }
+                    C23hEmitCTypeFromNode(
+                        decls,
+                        typeNodes,
+                        aliases,
+                        text,
+                        pm.TypeSlot,
+                        text.Get(pm.TypeName),
+                        outBuf,
+                    );
+
+                    C23hPushStr(outBuf, " ");
+                    C23hPushStr(outBuf, text.Get(pm.Name));
+                    curP = pm.NextParam;
+                    pCount = AddU32(pCount, 1);
+                }
+                if (pCount == 0) {
+                    C23hPushStr(outBuf, "void");
+                }
+                C23hEmitLn(outBuf, ") {");
+                C23mEmitLatticeStmts(
+                    decls,
+                    args,
+                    stmts,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    text,
+                    ld.BodyFirst,
+                    1,
+                    0,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, "}");
+                C23hEmitLn(outBuf, "#endif");
+                C23hEmitLn(outBuf, "");
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // 2. Emit `dk_<R>_merge` and `dk_crdt_merge_<R>` for every `[Replicated]` region
+    str mLink = "DK_MAYBE_UNUSED static inline void";
+    if (isLib) {
+        mLink = "void";
+    }
+
+    dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var rd)) {
+            if (
+                rd.Tag == DeclsTag.RegionDecl
+                && rd.GenericFirst == u32.MaxValue
+                && C23hHasRegionAttr(attrs, text, dIdx, "Replicated")
+            ) {
+                str rName = text.Get(rd.Name);
+                using var cols = C23mRegCols.Init();
+                using var fused = C23mFusedGroups.Init();
+                C23mCollectRegionCols(
+                    decls,
+                    members,
+                    attrs,
+                    emptyConsts,
+                    aliases,
+                    emptyReach,
+                    dIdx,
+                    rd.Name,
+                    emptySub,
+                    rd.IsVariant,
+                    rd.IsTmr,
+                    0,
+                    0,
+                    0,
+                    text,
+                    cols,
+                    fused,
+                );
+
+                C23hPushStr(outBuf, mLink);
+                C23hPushStr(outBuf, " dk_");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(
+                    outBuf,
+                    "_merge(DkRegion * restrict dst, const DkRegion * restrict src) {",
+                );
+
+                C23hEmitLn(
+                    outBuf,
+                    "    if (!dst || !src || dst == src || !dst->vm_base || !src->vm_base) { return; }",
+                );
+
+                // Fast linear path
+                C23hEmitLn(outBuf, "    if (dst->is_monotonic || dst->is_frame) {");
+                C23hEmitLn(outBuf, "        uint32_t dk_src_n = src->live_count;");
+                C23hEmitLn(
+                    outBuf,
+                    "        while (dk_src_n > dst->capacity && dst->is_resizable) {",
+                );
+
+                C23hEmitLn(outBuf, "            if (!dk_region_grow_linear(dst)) { break; }");
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(
+                    outBuf,
+                    "        dk_assert(dk_src_n <= dst->capacity, \"crdt merge exceeds destination capacity\");",
+                );
+
+                C23hEmitLn(outBuf, "        if (dk_src_n > dst->committed_slots) {");
+                C23hEmitLn(
+                    outBuf,
+                    "            dk_assert(dk_region_commit_slots(dst, dk_src_n), \"crdt merge commit failed\");",
+                );
+
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(outBuf, "        uint32_t dk_dst_n = dst->live_count;");
+                C23hEmitLn(
+                    outBuf,
+                    "        uint32_t dk_common = dk_dst_n < dk_src_n ? dk_dst_n : dk_src_n;",
+                );
+
+                C23hEmitLn(
+                    outBuf,
+                    "        for (uint32_t dk_slot = 0u; dk_slot < dk_common; dk_slot++) {",
+                );
+
+                C23mEmitCrdtSlotJoin(
+                    rName,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    cols,
+                    text,
+                    "            ",
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(
+                    outBuf,
+                    "        for (uint32_t dk_slot = dk_common; dk_slot < dk_src_n; dk_slot++) {",
+                );
+
+                C23mEmitCrdtSlotCopy(rName, cols, text, "            ", outBuf);
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(outBuf, "        if (dk_src_n > dst->live_count) {");
+                C23hEmitLn(outBuf, "            dst->live_count = dk_src_n;");
+                C23hEmitLn(outBuf, "            uint32_t dk_hw = (dk_src_n + 63u) >> 6;");
+                C23hEmitLn(
+                    outBuf,
+                    "            if (dk_hw > dst->high_water_word) { dst->high_water_word = dk_hw; }",
+                );
+
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(outBuf, "        dk_region_persist_counts(dst);");
+                C23hEmitLn(outBuf, "        return;");
+                C23hEmitLn(outBuf, "    }");
+
+                // General sparse epoch-tracked path
+                C23hEmitLn(
+                    outBuf,
+                    "    for (uint32_t dk_w = 0u; dk_w < src->high_water_word; dk_w++) {",
+                );
+
+                C23hEmitLn(outBuf, "        uint64_t dk_src_bits = src->liveness[dk_w];");
+                C23hEmitLn(outBuf, "        if (dk_src_bits == 0ULL) { continue; }");
+                C23hEmitLn(
+                    outBuf,
+                    "        while (dk_w >= dst->liveness_words && dst->is_resizable) {",
+                );
+
+                C23hEmitLn(
+                    outBuf,
+                    "            if (!dk_region_grow_epoch_capacity(dst)) { break; }",
+                );
+
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(
+                    outBuf,
+                    "        dk_assert(dk_w < dst->liveness_words, \"crdt merge exceeds destination liveness words\");",
+                );
+
+                C23hEmitLn(outBuf, "        uint64_t dk_dst_bits = dst->liveness[dk_w];");
+                C23hEmitLn(outBuf, "        uint64_t dk_both = dk_src_bits & dk_dst_bits;");
+                C23hEmitLn(outBuf, "        while (dk_both != 0ULL) {");
+                C23hEmitLn(outBuf, "            uint32_t dk_b = dk_ctz64(dk_both);");
+                C23hEmitLn(outBuf, "            dk_both &= (dk_both - 1ULL);");
+                C23hEmitLn(outBuf, "            uint32_t dk_slot = (dk_w << 6) | dk_b;");
+                C23mEmitCrdtSlotJoin(
+                    rName,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    cols,
+                    text,
+                    "            ",
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, "        }");
+                C23hEmitLn(outBuf, "        uint64_t dk_only_src = dk_src_bits & ~dk_dst_bits;");
+                C23hEmitLn(outBuf, "        while (dk_only_src != 0ULL) {");
+                C23hEmitLn(outBuf, "            uint32_t dk_b = dk_ctz64(dk_only_src);");
+                C23hEmitLn(outBuf, "            dk_only_src &= (dk_only_src - 1ULL);");
+                C23hEmitLn(outBuf, "            uint32_t dk_slot = (dk_w << 6) | dk_b;");
+                C23hEmitLn(
+                    outBuf,
+                    "            while (dk_slot >= dst->capacity && dst->is_resizable) {",
+                );
+
+                C23hEmitLn(
+                    outBuf,
+                    "                if (!dk_region_grow_epoch_capacity(dst)) { break; }",
+                );
+
+                C23hEmitLn(outBuf, "            }");
+                C23hEmitLn(
+                    outBuf,
+                    "            dk_assert(dk_slot < dst->capacity, \"crdt merge slot exceeds destination capacity\");",
+                );
+
+                C23hEmitLn(
+                    outBuf,
+                    "            dk_assert(((dst->retired[dk_w] >> dk_b) & 1ULL) == 0ULL, \"crdt merge into retired slot\");",
+                );
+
+                C23hEmitLn(outBuf, "            if (dk_slot >= dst->committed_slots) {");
+                C23hEmitLn(
+                    outBuf,
+                    "                dk_assert(dk_region_commit_slots(dst, dk_slot + 1u), \"crdt merge commit failed\");",
+                );
+
+                C23hEmitLn(outBuf, "            }");
+                C23hEmitLn(outBuf, "            dst->liveness[dk_w] |= (1ULL << dk_b);");
         return;
     }
 }
