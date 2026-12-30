@@ -8380,6 +8380,386 @@ bool BchkCheckStmt(
                 AddU32(depth, 1),
             );
 
+            if (cv.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E920",
+                    "E_SECRET_BRANCH",
+                    line,
+                    "cannot branch in `if` on `secret` condition",
+                    "never branch on `secret` data; use constant-time selection or `secret_eq`",
+                    "replace branch on `secret` data with constant-time selection",
+                );
+            }
+
+            u32 snapStart = BchkSnapMoves(ctx, locals, moveSnap);
+            u32 snapEnd = moveSnap.LiveCount;
+            u32 newDepth = 1;
+            if (ctx.TryGetAt(0, out var cd)) {
+                cd.ScopeDepth = AddU32(cd.ScopeDepth, 1);
+                newDepth = cd.ScopeDepth;
+            }
+            bool thenDiv = BchkCheckStmtList(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.ThenFirst,
+                AddU32(depth, 1),
+            );
+
+            BchkPopLocalsAtDepth(ctx, locals, newDepth);
+            if (!thenDiv) {
+                BchkMergeBranchMoves(moveSnap, snapStart, snapEnd, locals);
+            }
+            BchkRestorePreMoves(moveSnap, snapStart, snapEnd, locals);
+            bool elseDiv = false;
+            if (s.ElseFirst != u32.MaxValue) {
+                elseDiv = BchkCheckStmtList(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    s.ElseFirst,
+                    AddU32(depth, 1),
+                );
+
+                BchkPopLocalsAtDepth(ctx, locals, newDepth);
+                if (!elseDiv) {
+                    BchkMergeBranchMoves(moveSnap, snapStart, snapEnd, locals);
+                }
+            }
+            if (ctx.TryGetAt(0, out var cd2)) {
+                cd2.ScopeDepth = SubU32(cd2.ScopeDepth, 1);
+            }
+            BchkApplyMergedMoves(moveSnap, snapStart, snapEnd, locals);
+            return thenDiv && elseDiv;
+        }
+        case StmtsTag.MustElseStmt: {
+            u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, 0);
+            BchkVal cv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.InitExpr,
+                boolTy,
+                AddU32(depth, 1),
+            );
+
+            if (cv.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E920",
+                    "E_SECRET_BRANCH",
+                    line,
+                    "cannot branch in `must` guard on `secret` condition",
+                    "never branch on `secret` data",
+                    "eliminate secret condition in `must`",
+                );
+            }
+
+            if (s.ElseFirst != u32.MaxValue) {
+                u32 snapStart = BchkSnapMoves(ctx, locals, moveSnap);
+                u32 snapEnd = moveSnap.LiveCount;
+                u32 newDepth = 1;
+                if (ctx.TryGetAt(0, out var cd)) {
+                    cd.ScopeDepth = AddU32(cd.ScopeDepth, 1);
+                    newDepth = cd.ScopeDepth;
+                }
+                BchkCheckStmtList(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    s.ElseFirst,
+                    AddU32(depth, 1),
+                );
+
+                BchkPopLocalsAtDepth(ctx, locals, newDepth);
+                if (ctx.TryGetAt(0, out var cd2)) {
+                    cd2.ScopeDepth = SubU32(cd2.ScopeDepth, 1);
+                }
+                BchkRestorePreMoves(moveSnap, snapStart, snapEnd, locals);
+            }
+            return false;
+        }
+        case StmtsTag.WhileStmt: {
+            u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, 0);
+            BchkVal cv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.CondExpr,
+                boolTy,
+                AddU32(depth, 1),
+            );
+
+            if (cv.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E920",
+                    "E_SECRET_BRANCH",
+                    line,
+                    "cannot branch in `while` loop on `secret` condition",
+                    "never loop on `secret` data; use fixed-bound loops",
+                    "replace secret loop condition with fixed bound",
+                );
+            }
+
+            u32 newDepth = 1;
+            if (ctx.TryGetAt(0, out var cd)) {
+                cd.ScopeDepth = AddU32(cd.ScopeDepth, 1);
+                cd.LoopDepth = AddU32(cd.LoopDepth, 1);
+                newDepth = cd.ScopeDepth;
+            }
+            BchkCheckStmtList(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.BodyFirst,
+                AddU32(depth, 1),
+            );
+
+            BchkPopLocalsAtDepth(ctx, locals, newDepth);
+            if (ctx.TryGetAt(0, out var cd2)) {
+                cd2.ScopeDepth = SubU32(cd2.ScopeDepth, 1);
+                cd2.LoopDepth = SubU32(cd2.LoopDepth, 1);
+            }
+            return false;
+        }
+        case StmtsTag.ForeachStmt: {
+            BchkVal rv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.RegionExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            u32 elemTy = 0;
+            u32 rk = BchkTyKind(tyPool, rv.TyIdx);
+            if (rk == 8 || rk == 9 || rk == 13) {
+                elemTy = BchkTyInner(tyPool, rv.TyIdx);
+            }
+            u32 newDepth = 1;
+            if (ctx.TryGetAt(0, out var cd)) {
+                cd.ScopeDepth = AddU32(cd.ScopeDepth, 1);
+                cd.LoopDepth = AddU32(cd.LoopDepth, 1);
+                newDepth = cd.ScopeDepth;
+            }
+            BchkAddLocal(
+                locals,
+                s.LoopVar,
+                elemTy,
+                BchkTyCap(tyPool, elemTy),
+                rv.IsSecret | BchkTySecret(tyPool, elemTy),
+                rv.OriginKind,
+                rv.OriginDepth,
+                0,
+                0,
+                rv.IsMutPlace,
+                0,
+                0,
+                newDepth,
+                0,
+            );
+
+            BchkCheckStmtList(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
