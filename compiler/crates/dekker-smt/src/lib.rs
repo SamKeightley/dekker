@@ -1148,11 +1148,340 @@ fn count_call_sites_in_stmts(
                     has_escaped_fn_ref,
                 );
             }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                count_call_sites_in_expr(
+                    *start,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_expr(
+                    *end,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                count_call_sites_in_expr(
+                    *init,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    else_body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                count_call_sites_in_expr(
+                    *scrutinee,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                for arm in arms {
+                    count_call_sites_in_stmts(
+                        &arm.body,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+            }
+            Stmt::Foreach { body, .. }
+            | Stmt::Parallel(body)
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Defer { body } => count_call_sites_in_stmts(
+                body,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn count_all_ast_call_sites(module: &Module, dir: &DirModule, subject: &str) -> (usize, bool) {
+    let mut count = 0usize;
+    let mut escaped = false;
+    for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
+        let FnBody::Block(stmts) = &func.body else {
+            continue;
+        };
+        let mut ptypes = param_type_map(&func.params, dir);
+        collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+        count_call_sites_in_stmts(
+            stmts,
+            subject,
+            None,
+            &ptypes,
+            &module.arena,
+            dir,
+            &mut count,
+            &mut escaped,
+        );
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
+            let FnBody::Block(stmts) = &method.body else {
+                continue;
+            };
+            let mut ptypes = param_type_map(&method.params, dir);
+            collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+            count_call_sites_in_stmts(
+                stmts,
+                subject,
+                Some(imp.target_ty.as_str()),
+                &ptypes,
+                &module.arena,
+                dir,
+                &mut count,
+                &mut escaped,
+            );
+        }
+    }
+    for pipe in &module.pipelines {
+        let mut ptypes = param_type_map(&pipe.params, dir);
+        collect_local_var_types(&pipe.steps, &module.arena, dir, &mut ptypes);
+        count_call_sites_in_stmts(
+            &pipe.steps,
+            subject,
+            None,
+            &ptypes,
+            &module.arena,
+            dir,
+            &mut count,
+            &mut escaped,
+        );
+    }
+    let empty_ptypes = BTreeMap::new();
+    for ver in &module.verifies {
+        count_call_sites_in_stmts(
+            &ver.body,
+            subject,
+            None,
+            &empty_ptypes,
+            &module.arena,
+            dir,
+            &mut count,
+            &mut escaped,
+        );
+    }
+    count_call_sites_in_stmts(
+        &module.top_stmts,
+        subject,
+        None,
+        &empty_ptypes,
+        &module.arena,
+        dir,
+        &mut count,
+        &mut escaped,
+    );
+    (count, escaped)
+}
+
+fn reconcile_compositional_call_requires(
+    module: &Module,
+    dir: &DirModule,
+    obligations: &mut [ProofObligation],
+    fn_proven: &mut BTreeMap<String, bool>,
+) {
+    let mut call_sites_by_key: BTreeMap<String, Vec<(String, ProofStatus)>> = BTreeMap::new();
+    for ob in obligations.iter() {
+        if ob.kind == "call_requires" {
+            if let Some(inner) = ob
+                .description
+                .strip_prefix("SSA WP check `")
+                .and_then(|s| s.strip_suffix('`'))
+            {
+                call_sites_by_key
+                    .entry(inner.to_string())
+                    .or_default()
+                    .push((ob.subject.clone(), ob.status));
+            }
+        }
+    }
+    if call_sites_by_key.is_empty() {
+        return;
+    }
+
+    let mut ast_counts: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    let mut upgraded_subjects: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let unproven_requires: BTreeSet<String> = obligations
+            .iter()
+            .filter(|o| o.kind == "requires" && o.status != ProofStatus::Proven)
+            .map(|o| o.subject.clone())
+            .collect();
+        let mut changed = false;
+        for ob in obligations.iter_mut() {
+            if ob.kind != "requires" || ob.status != ProofStatus::Failed {
+                continue;
+            }
+            let key = format!("{} {}", ob.subject, ob.description);
+            let Some(sites) = call_sites_by_key.get(&key) else {
+                continue;
+            };
+            let (total_ast_sites, escaped_fn_ref) = *ast_counts
+                .entry(ob.subject.clone())
+                .or_insert_with(|| count_all_ast_call_sites(module, dir, &ob.subject));
+            let all_sites_covered_and_proven = !escaped_fn_ref
+                && total_ast_sites > 0
+                && sites.len() == total_ast_sites
+                && sites.iter().all(|(_, st)| *st == ProofStatus::Proven);
+            let has_well_founded_caller = sites
+                .iter()
+                .any(|(caller, _)| !unproven_requires.contains(caller));
+            if all_sites_covered_and_proven && has_well_founded_caller {
+                ob.status = ProofStatus::Proven;
+                ob.counterexample = None;
+                upgraded_subjects.insert(ob.subject.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for subj in upgraded_subjects {
+        let all_ok = obligations
+            .iter()
+            .filter(|o| o.subject == subj && !o.kind.ends_with("_claim"))
+            .all(|o| o.status == ProofStatus::Proven);
+        fn_proven.insert(subj, all_ok);
+    }
+}
+
+fn replay_or_run_module_pass(
+    use_cache: bool,
+    key: String,
+    obligations: &mut Vec<ProofObligation>,
+    module_cache_hits: &mut usize,
+    run: impl FnOnce(&mut Vec<ProofObligation>),
+) -> bool {
+    if use_cache {
+        if let Some(cached) = proof_cache::lookup(&key) {
+            proof_cache::replay(obligations, cached);
+            *module_cache_hits += 1;
+            return true;
+        }
+    }
+    let start = obligations.len();
+    run(obligations);
+    if use_cache {
+        proof_cache::store(key, &obligations[start..]);
+    }
+    false
+}
+
+fn restore_crdt_fn_proven(
+    module: &Module,
+    dir: &DirModule,
+    replayed: &[ProofObligation],
+    fn_proven: &mut BTreeMap<String, bool>,
+) {
+    for lat in &module.lattices {
+        if matches!(lat.body, FnBody::Todo) {
+            fn_proven.insert(lat.name.clone(), false);
+            continue;
+        }
+        let any_bad = replayed
+            .iter()
+            .filter(|o| o.subject == lat.name)
+            .any(|o| !matches!(o.status, ProofStatus::Proven));
+        fn_proven.insert(lat.name.clone(), !any_bad);
+    }
+    for region in &dir.regions {
+        if !region.is_replicated {
+            continue;
+        }
+        let prefix = format!("{}.", region.name);
+        let region_ok = !replayed
+            .iter()
+            .any(|o| o.subject.starts_with(&prefix) && !matches!(o.status, ProofStatus::Proven));
+        fn_proven.entry(region.name.clone()).or_insert(region_ok);
+    }
+}
+
+fn verify_claim_blocks(
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    fn_proven: &BTreeMap<String, bool>,
+    obligations: &mut Vec<ProofObligation>,
+) {
     for cl in &module.claims {
         for v in &cl.verifies {
             match v.kind.as_str() {
                 "policy" => {
-                    verify_policy_claim(&cl.description, &v.args, dir, solver, &mut obligations);
+                    verify_policy_claim(&cl.description, &v.args, dir, solver, obligations);
                 }
                 "static_proof" => {
                     let target = v.args.trim();
@@ -1176,13 +1505,13 @@ fn count_call_sites_in_stmts(
                         None
                     } else {
                         Some(format!(
-                            "function `{}` has one or more unverified SMT obligations",
+                            "function {} has one or more unverified SMT obligations",
                             target
                         ))
                     };
                     if is_todo {
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             target.to_string(),
                             "static_proof_claim".to_string(),
                             cl.description.clone(),
@@ -1196,13 +1525,13 @@ fn count_call_sites_in_stmts(
                             solve_or_builtin(&smt2, ok, solver, || {
                                 cex.clone().unwrap_or_else(|| {
                                     format!(
-                                        "function `{}` has one or more unverified SMT obligations",
+                                        "function {} has one or more unverified SMT obligations",
                                         target
                                     )
                                 })
                             });
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             target.to_string(),
                             "static_proof_claim".to_string(),
                             cl.description.clone(),
@@ -1214,7 +1543,7 @@ fn count_call_sites_in_stmts(
                     }
                 }
                 other => {
-                    // Unknown verify kinds fail closed. A referenced `todo` function
+                    // Unknown verify kinds fail closed. A referenced 	odo function
                     // is Unimplemented; otherwise the claim is Failed, never Proven.
                     let target = v.args.split(',').next().unwrap_or("").trim();
                     let is_todo = dir
@@ -1234,7 +1563,7 @@ fn count_call_sites_in_stmts(
                     );
                     if is_todo {
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             dir.namespace.clone(),
                             format!("{}_claim", other),
                             cl.description.clone(),
@@ -1252,7 +1581,7 @@ fn count_call_sites_in_stmts(
                                 )
                             });
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             dir.namespace.clone(),
                             format!("{}_claim", other),
                             cl.description.clone(),
@@ -1265,13 +1594,6 @@ fn count_call_sites_in_stmts(
                 }
             }
         }
-    }
-
-    VerificationReport {
-        namespace: dir.namespace.clone(),
-        ast_sha256: dir.ast_sha256.clone(),
-        mode,
-        obligations,
     }
 }
 
@@ -1500,7 +1822,10 @@ fn verify_function_with_call_graph(
         parallel_depth: 0,
         solver,
         mode,
+        p31_loop_invariant_spans: RefCell::new(BTreeSet::new()),
+        p31_arith_guard_spans: RefCell::new(BTreeMap::new()),
     };
+    let fn_ob_start = obligations.len();
     // Snapshot entry state BEFORE walking body so post-body dominating guards
     // (e.g. `if (x < 0) return 0;`) can never falsely discharge entry `decreases(...)`.
     let entry_walk_snap = if !walk.fn_decreases.is_empty() {
