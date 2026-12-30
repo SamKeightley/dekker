@@ -1577,6 +1577,386 @@ u32 FmtStmtEndOffset(
         }
         case 5: {
             best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            u32 curArm = s.AuxFirst;
+            while (curArm != u32.MaxValue) {
+                if (!eaux.TryGetAt(curArm, out var arm)) {
+                    break;
+                }
+                best = FmtMaxU32(best, arm.EndOff);
+                u32 curAb = arm.BodyFirst;
+                while (curAb != u32.MaxValue) {
+                    if (!stmts.TryGetAt(curAb, out var abs)) {
+                        break;
+                    }
+                    best = FmtMaxU32(
+                        best,
+                        FmtStmtEndOffset(curAb, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                    );
+
+                    curAb = abs.NextStmt;
+                }
+                best = FmtConsumeClosingBrace(srcBuf, best);
+                curArm = arm.NextAux;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 6: {
+            best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            u32 curWh = s.BodyFirst;
+            while (curWh != u32.MaxValue) {
+                if (!stmts.TryGetAt(curWh, out var whs)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curWh, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curWh = whs.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 7: {
+            if (s.A != u32.MaxValue) {
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(s.A, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+            }
+
+            if (s.B != u32.MaxValue) {
+                best = FmtMaxU32(best, FmtExprEndOffset(s.B, exprs, eaux, stmts, 0));
+            }
+            if (s.C != u32.MaxValue) {
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(s.C, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+            }
+
+            u32 curF = s.BodyFirst;
+            while (curF != u32.MaxValue) {
+                if (!stmts.TryGetAt(curF, out var fs)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curF, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curF = fs.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 8: {
+            best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            best = FmtMaxU32(best, FmtExprEndOffset(s.B, exprs, eaux, stmts, 0));
+            u32 curFr = s.BodyFirst;
+            while (curFr != u32.MaxValue) {
+                if (!stmts.TryGetAt(curFr, out var frs)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curFr, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curFr = frs.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 9: {
+            u32 curD = s.BodyFirst;
+            while (curD != u32.MaxValue) {
+                if (!stmts.TryGetAt(curD, out var ds)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curD, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curD = ds.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 12: {
+            u32 curP = s.BodyFirst;
+            while (curP != u32.MaxValue) {
+                if (!stmts.TryGetAt(curP, out var ps)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curP, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curP = ps.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 15: {
+            u32 curG = s.BodyFirst;
+            while (curG != u32.MaxValue) {
+                if (!stmts.TryGetAt(curG, out var gs)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curG, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curG = gs.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 13: {
+            best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            u32 curR = s.AuxFirst;
+            while (curR != u32.MaxValue) {
+                if (!meta.TryGetAt(curR, out var r)) {
+                    break;
+                }
+                best = FmtMaxU32(best, r.EndOff);
+                curR = r.NextNode;
+            }
+            u32 curFe = s.BodyFirst;
+            while (curFe != u32.MaxValue) {
+                if (!stmts.TryGetAt(curFe, out var fes)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curFe, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curFe = fes.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        case 14: {
+            best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            u32 curSn = s.BodyFirst;
+            while (curSn != u32.MaxValue) {
+                if (!stmts.TryGetAt(curSn, out var sns)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curSn, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curSn = sns.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+        }
+        default: {
+            return best;
+        }
+    }
+    return best;
+}
+
+bool FmtCollectLogicalParts(
+    u32 exprSlot,
+    u32 targetOp,
+    in CastExprs exprs,
+    FmtCursor cur,
+    FmtLogicalParts parts,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 128) {
+        return false;
+    }
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Kind == 16 && e.Op == targetOp) {
+            if (!FmtCollectLogicalParts(e.A, targetOp, exprs, cur, parts, AddU32(depth, 1))) {
+                return false;
+            }
+            return FmtCollectLogicalParts(e.B, targetOp, exprs, cur, parts, AddU32(depth, 1));
+        }
+    }
+    u32 idx = 0;
+    if (cur.TryGetAt(0, out var c)) {
+        idx = c.LogCount;
+    }
+    if (idx >= 256) {
+        return false;
+    }
+    if (idx < parts.LiveCount) {
+        if (parts.TryGetAt(idx, out var existing)) {
+            existing.ExprSlot = exprSlot;
+        }
+    } else {
+        if (parts.LiveCount >= 256) {
+            return false;
+        }
+        var pid = parts.Spawn();
+        if (parts.TryGet(pid, out var p)) {
+            p.ExprSlot = exprSlot;
+        } else {
+            return false;
+        }
+    }
+    if (cur.TryGetAt(0, out var c2)) {
+        c2.LogCount = AddU32(idx, 1);
+    }
+    return true;
+}
+
+// Returns 17 (`&&`) or 18 (`||`) if flattened into >= 2 parts in `parts[0..cur.LogCount]`, else 0
+u32 FmtFlattenLogicalChain(u32 exprSlot, in CastExprs exprs, FmtCursor cur, FmtLogicalParts parts) {
+    if (exprSlot == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return 0;
+    }
+    if (e.Kind != 16 || (e.Op != 17 && e.Op != 18)) {
+        return 0;
+    }
+    u32 targetOp = e.Op;
+    if (cur.TryGetAt(0, out var c0)) {
+        c0.LogCount = 0;
+    }
+    if (!FmtCollectLogicalParts(exprSlot, targetOp, exprs, cur, parts, 0)) {
+        return 0;
+    }
+    u32 count = 0;
+    if (cur.TryGetAt(0, out var c1)) {
+        count = c1.LogCount;
+    }
+    if (count >= 2) {
+        return targetOp;
+    }
+    return 0;
+}
+
+bool FmtIsQueryOrCoalescedQuery(u32 exprSlot, in CastExprs exprs) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (e.Kind == 25) {
+        return true;
+    }
+    if (e.Kind == 16 && e.Op == 24) {
+        if (e.A == u32.MaxValue) {
+            return false;
+        }
+        if (exprs.TryGetAt(e.A, out var lhs)) {
+            return lhs.Kind == 25;
+        }
+    }
+    return false;
+}
+
+void FmtFormatQueryMultiline(
+    u32 exprSlot,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in Text text,
+    u32 indentSpaces,
+    Arena rawBuf,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    u32 stageIndent = AddU32(indentSpaces, 4);
+    if (e.Kind == 16 && e.Op == 24) {
+        bool lhsIsQuery = false;
+        if (e.A != u32.MaxValue) {
+            if (exprs.TryGetAt(e.A, out var lhs)) {
+                lhsIsQuery = lhs.Kind == 25;
+            }
+        }
+        if (lhsIsQuery) {
+            FmtFormatQueryMultiline(
+                e.A,
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                indentSpaces,
+                rawBuf,
+            );
+
+            rawBuf.AppendByte(10);
+            FmtPushSpaces(rawBuf, stageIndent);
+            rawBuf.AppendStr("?? ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, e.B, rawBuf);
+            return;
+        }
+    }
+    if (e.Kind == 25) {
+        rawBuf.AppendStr("query(");
+        CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, e.A, rawBuf);
+        rawBuf.AppendByte(41);
+        u32 curQ = e.B;
+        while (curQ != u32.MaxValue) {
+            if (!eaux.TryGetAt(curQ, out var q)) {
+                break;
+            }
+            rawBuf.AppendByte(10);
+            FmtPushSpaces(rawBuf, stageIndent);
+            rawBuf.AppendStr("|> ");
+            rawBuf.AppendStr(text.Get(q.Sym1));
+            rawBuf.AppendByte(40);
+            if ((q.Flags & 1) == 0) {
+                if ((q.Flags & 4) != 0) {
+                    CastFormatExpr(
+                        exprs,
+                        eaux,
+                        stmts,
+                        types,
+                        meta,
+                        contracts,
+                        text,
+                        q.Expr1,
+                        rawBuf,
+                    );
+
+                    rawBuf.AppendStr(", ");
+                }
+                if ((q.Flags & 2) != 0) {
+                    rawBuf.AppendByte(40);
+                    rawBuf.AppendStr(text.Get(q.Sym2));
+                    rawBuf.AppendStr(", ");
+                    rawBuf.AppendStr(text.Get(q.Sym3));
+                    rawBuf.AppendStr(") => ");
+                } else {
+                    rawBuf.AppendStr(text.Get(q.Sym2));
+                    rawBuf.AppendStr(" => ");
+                }
+                CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, q.Expr2, rawBuf);
+            }
+            rawBuf.AppendByte(41);
+            curQ = q.NextAux;
+        }
+        return;
+    }
+    CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, exprSlot, rawBuf);
+}
+
+u32 FmtCountAuxList(in CastExprAux eaux, u32 head) {
+    u32 count = 0;
+    u32 cur = head;
+    while (cur != u32.MaxValue) {
+        if (!eaux.TryGetAt(cur, out var ax)) {
+            break;
+        }
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
