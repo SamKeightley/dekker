@@ -8234,6 +8234,386 @@ void DocLowerPipelines(
     in DocConsts consts,
     in DocRegions regs,
     in DocCols cols,
+    in DocColAux colAux,
+    in DocColDeps colDeps,
+    in DocFns fns,
+    in DocEffects fnEffs,
+    Text text,
+    DocPipes pipes,
+    DocPipeSteps pipeSteps,
+    DocPipeWaves pipeWaves,
+    DocPipeOverlays overlays,
+    DocPipeOvMembers ovMembers,
+    DocEffects stepEffs,
+) {
+    TextId starSym = text.Intern("*");
+    u32 dCount = decls.LiveCount;
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var pd)) {
+            if (pd.Kind == 14 && pipes.LiveCount < 256) {
+                u32 pipeIdx = pipes.LiveCount;
+                using var pVm = DocVarMap.Init();
+                u32 pc = pd.ParamFirst;
+                while (pc != u32.MaxValue) {
+                    if (meta.TryGetAt(pc, out var pm)) {
+                        if (pm.Mode == 1) {
+                            DocVarSet(pVm, 2, pm.Name, pm.Name);
+                        }
+                        if (pm.TySlot != u32.MaxValue) {
+                            if (types.TryGetAt(pm.TySlot, out var pt)) {
+                                TextId resR = DocResolveRegionAliasSym(decls, types, pt.Name);
+                                if (DocFindRegionIdx(regs, resR) != u32.MaxValue) {
+                                    DocVarSet(pVm, 0, pm.Name, resR);
+                                }
+                            }
+                        }
+                        pc = pm.NextNode;
+                    } else {
+                        break;
+                    }
+                }
+
+                // Collect step labels & full effects
+                u32 sStart = pipeSteps.LiveCount;
+                u32 sLocal = 0;
+                u32 sc = pd.BodyFirst;
+                while (sc != u32.MaxValue && pipeSteps.LiveCount < 2_048 && sLocal < 512) {
+                    TextId labelSym = DocDescribeStep(stmts, exprs, text, sc);
+                    u32 effStart = stepEffs.LiveCount;
+                    u32 ownerKey = pipeSteps.LiveCount;
+                    using var stepVm = DocVarMap.Init();
+                    u32 vi = 0;
+                    while (vi < pVm.LiveCount) {
+                        if (pVm.TryGetAt(vi, out var vr)) {
+                            DocVarSet(stepVm, vr.Kind, vr.VarSym, vr.RegSym);
+                        }
+                        vi = AddU32(vi, 1);
+                    }
+                    using var tmpEdges = DocCallEdges.Init();
+                    using var tmpRemaps = DocCallRemaps.Init();
+                    DocCollectOneStmtEffects(
+                        decls,
+                        attrs,
+                        types,
+                        meta,
+                        stmts,
+                        exprs,
+                        eaux,
+                        consts,
+                        regs,
+                        cols,
+                        colAux,
+                        colDeps,
+                        fns,
+                        text,
+                        stepVm,
+                        stepEffs,
+                        tmpEdges,
+                        tmpRemaps,
+                        ownerKey,
+                        0,
+                        sc,
+                        0,
+                    );
+
+                    u32 tei = 0;
+                    while (tei < tmpEdges.LiveCount) {
+                        u32 calleeIdx = 0;
+                        u32 rmStart = 0;
+                        u32 rmCount = 0;
+                        if (tmpEdges.TryGetAt(tei, out var te)) {
+                            calleeIdx = te.CalleeFnIdx;
+                            rmStart = te.RemapStart;
+                            rmCount = te.RemapCount;
+                        }
+                        u32 fei = 0;
+                        while (fei < fnEffs.LiveCount) {
+                            if (fnEffs.TryGetAt(fei, out var fe)) {
+                                if (fe.OwnerIdx == calleeIdx) {
+                                    TextId mReg = fe.RegSym;
+                                    u32 rmi = 0;
+                                    while (rmi < rmCount) {
+                                        if (tmpRemaps.TryGetAt(AddU32(rmStart, rmi), out var rm)) {
+                                            if (rm.FromReg == fe.RegSym) {
+                                                mReg = rm.ToReg;
+                                                break;
+                                            }
+                                        }
+                                        rmi = AddU32(rmi, 1);
+                                    }
+                                    DocExpandMappedEffect(
+                                        regs,
+                                        cols,
+                                        text,
+                                        stepEffs,
+                                        ownerKey,
+                                        mReg,
+                                        fe.ColSym,
+                                        fe.Access,
+                                    );
+                                }
+                            }
+
+                            fei = AddU32(fei, 1);
+                        }
+                        tei = AddU32(tei, 1);
+                    }
+                    u32 effCount = SubU32(stepEffs.LiveCount, effStart);
+                    var psid = pipeSteps.Spawn();
+                    if (pipeSteps.TryGet(psid, out var ps)) {
+                        ps.PipeIdx = pipeIdx;
+                        ps.StepLocalIdx = sLocal;
+                        ps.StmtSlot = sc;
+                        ps.LabelSym = labelSym;
+                        ps.EffStart = effStart;
+                        ps.EffCount = effCount;
+                    }
+                    sLocal = AddU32(sLocal, 1);
+                    if (stmts.TryGetAt(sc, out var sr)) {
+                        sc = sr.NextStmt;
+                    } else {
+                        break;
+                    }
+                }
+
+                // Build dependency DAG & run Kahn level-synchronous wave scheduler
+                using var dag = DocPipeDag.Init();
+                using var adj = DocPipeAdj.Init();
+                u32 k = 0;
+                while (k < sLocal) {
+                    if (dag.LiveCount < 512) {
+                        var did = dag.Spawn();
+                        if (dag.TryGet(did, out var dr)) {
+                            dr.InDeg = 0;
+                            dr.Done = 0;
+                            dr.WaveNum = u32.MaxValue;
+                            dr.AdjHead = u32.MaxValue;
+                        }
+                    }
+                    k = AddU32(k, 1);
+                }
+
+                // Precompute cascade pairs (unique parent param -> mutable child param)
+                using var cascPairs = DocCallRemaps.Init();
+                u32 cpc = pd.ParamFirst;
+                while (cpc != u32.MaxValue) {
+                    if (meta.TryGetAt(cpc, out var cpm)) {
+                        if (cpm.Mode != 1) {
+                            TextId cReg = DocVarGet(pVm, 0, cpm.Name);
+                            u32 crIdx = DocFindRegionIdx(regs, cReg);
+                            if (crIdx != u32.MaxValue) {
+                                if (regs.TryGetAt(crIdx, out var creg)) {
+                                    u32 ci = 0;
+                                    while (ci < creg.ColCount) {
+                                        if (cols.TryGetAt(AddU32(creg.ColStart, ci), out var cc)) {
+                                            if (
+                                                (cc.ColFlags & 16384) != 0
+                                                && cc.PhysIdx != u32.MaxValue
+                                            ) {
+                                                // Count params of type cc.CascadeFrom
+                                                u32 pHits = 0;
+                                                u32 ppc = pd.ParamFirst;
+                                                while (ppc != u32.MaxValue) {
+                                                    if (meta.TryGetAt(ppc, out var ppm)) {
+                                                        if (DocVarGet(pVm, 0, ppm.Name) == cc.CascadeFrom) {
+                                                            pHits = AddU32(pHits, 1);
+                                                        }
+                                                        ppc = ppm.NextNode;
+                                                    } else {
+                                                        break;
+                                                    }
+                                                }
+                                                if (pHits == 1 && cascPairs.LiveCount < 4_096) {
+                                                    var cid = cascPairs.Spawn();
+                                                    if (cascPairs.TryGet(cid, out var cp)) {
+                                                        cp.FromReg = cc.CascadeFrom;
+                                                        cp.ToReg = cReg;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ci = AddU32(ci, 1);
+                                    }
+                                }
+                            }
+                        }
+                        cpc = cpm.NextNode;
+                    } else {
+                        break;
+                    }
+                }
+
+                // Add edges i -> j for i < j on direct or cascade conflict
+                u32 si = 0;
+                while (si < sLocal) {
+                    u32 esA = 0;
+                    u32 ecA = 0;
+                    if (pipeSteps.TryGetAt(AddU32(sStart, si), out var psA)) {
+                        esA = psA.EffStart;
+                        ecA = psA.EffCount;
+                    }
+                    using var destParents = DocStrTmp.Init();
+                    u32 ei = 0;
+                    while (ei < ecA) {
+                        if (stepEffs.TryGetAt(AddU32(esA, ei), out var ef)) {
+                            if (ef.Access == 3 && destParents.LiveCount < 512) {
+                                var dpid = destParents.Spawn();
+                                if (destParents.TryGet(dpid, out var dpr)) {
+                                    dpr.Val = ef.RegSym;
+                                }
+                            }
+                        }
+                        ei = AddU32(ei, 1);
+                    }
+
+                    // Transitively expand destroyed parents along cascPairs
+                    if (destParents.LiveCount > 0 && cascPairs.LiveCount > 0) {
+                        bool exp = true;
+                        u32 guard = 0;
+                        while (exp && guard < 32) {
+                            exp = false;
+                            u32 cpi = 0;
+                            while (cpi < cascPairs.LiveCount) {
+                                if (cascPairs.TryGetAt(cpi, out var cp)) {
+                                    bool hasParent = false;
+                                    bool hasChild = false;
+                                    u32 dpi = 0;
+                                    while (dpi < destParents.LiveCount) {
+                                        if (destParents.TryGetAt(dpi, out var dpr)) {
+                                            if (dpr.Val == cp.FromReg) {
+                                                hasParent = true;
+                                            }
+                                            if (dpr.Val == cp.ToReg) {
+                                                hasChild = true;
+                                            }
+                                        }
+                                        dpi = AddU32(dpi, 1);
+                                    }
+                                    if (hasParent && !hasChild && destParents.LiveCount < 512) {
+                                        var nid = destParents.Spawn();
+                                        if (destParents.TryGet(nid, out var nr)) {
+                                            nr.Val = cp.ToReg;
+                                            exp = true;
+                                        }
+                                    }
+                                }
+                                cpi = AddU32(cpi, 1);
+                            }
+                            guard = AddU32(guard, 1);
+                        }
+                    }
+
+                    u32 sj = AddU32(si, 1);
+                    while (sj < sLocal) {
+                        u32 esB = 0;
+                        u32 ecB = 0;
+                        if (pipeSteps.TryGetAt(AddU32(sStart, sj), out var psB)) {
+                            esB = psB.EffStart;
+                            ecB = psB.EffCount;
+                        }
+                        bool conflict = DocStepPairConflicts(stepEffs, esA, ecA, esB, ecB, starSym);
+                        if (!conflict && destParents.LiveCount > 0 && cascPairs.LiveCount > 0) {
+                            u32 cpi2 = 0;
+                            while (cpi2 < cascPairs.LiveCount && !conflict) {
+                                if (cascPairs.TryGetAt(cpi2, out var cp2)) {
+                                    bool parDest = false;
+                                    u32 dpi2 = 0;
+                                    while (dpi2 < destParents.LiveCount) {
+                                        if (destParents.TryGetAt(dpi2, out var dpr2)) {
+                                            if (dpr2.Val == cp2.FromReg) {
+                                                parDest = true;
+                                                break;
+                                            }
+                                        }
+                                        dpi2 = AddU32(dpi2, 1);
+                                    }
+                                    if (parDest) {
+                                        u32 eb2 = 0;
+                                        while (eb2 < ecB) {
+                                            if (stepEffs.TryGetAt(AddU32(esB, eb2), out var efb)) {
+                                                if (efb.RegSym == cp2.ToReg) {
+                                                    conflict = true;
+                                                    break;
+                                                }
+                                            }
+                                            eb2 = AddU32(eb2, 1);
+                                        }
+                                    }
+                                }
+                                cpi2 = AddU32(cpi2, 1);
+                            }
+                        }
+                        if (conflict && adj.LiveCount < 4_096) {
+                            u32 oldHead = u32.MaxValue;
+                            if (dag.TryGetAt(si, out var dsi)) {
+                                oldHead = dsi.AdjHead;
+                            }
+                            var aid = adj.Spawn();
+                            if (adj.TryGet(aid, out var ae)) {
+                                ae.ToStep = sj;
+                                ae.NextEdge = oldHead;
+                            }
+                            if (dag.TryGetAt(si, out var dsi2)) {
+                                dsi2.AdjHead = aid.Slot;
+                            }
+                            if (dag.TryGetAt(sj, out var dsj)) {
+                                dsj.InDeg = AddU32(dsj.InDeg, 1);
+                            }
+                        }
+                        sj = AddU32(sj, 1);
+                    }
+                    si = AddU32(si, 1);
+                }
+
+                // Kahn level-synchronous wave grouping
+                u32 wStart = pipeWaves.LiveCount;
+                u32 waveIdx = 0;
+                u32 placed = 0;
+                while (placed < sLocal && waveIdx < sLocal) {
+                    u32 waveAdded = 0;
+                    u32 u = 0;
+                    while (u < sLocal) {
+                        bool isReady = false;
+                        if (dag.TryGetAt(u, out var du)) {
+                            if (du.Done == 0 && du.InDeg == 0) {
+                                isReady = true;
+                                du.Done = 1;
+                                du.WaveNum = waveIdx;
+                            }
+                        }
+                        if (isReady && pipeWaves.LiveCount < 2_048) {
+                            var wid = pipeWaves.Spawn();
+                            if (pipeWaves.TryGet(wid, out var pw)) {
+                                pw.PipeIdx = pipeIdx;
+                                pw.WaveIdx = waveIdx;
+                                pw.StepLocalIdx = u;
+                            }
+                            waveAdded = AddU32(waveAdded, 1);
+                            placed = AddU32(placed, 1);
+                        }
+                        u = AddU32(u, 1);
+                    }
+                    if (waveAdded == 0) {
+                        break;
+                    }
+                    u32 u2 = 0;
+                    while (u2 < sLocal) {
+                        u32 adjCur = u32.MaxValue;
+                        if (dag.TryGetAt(u2, out var du2)) {
+                            if (du2.WaveNum == waveIdx) {
+                                adjCur = du2.AdjHead;
+                            }
+                        }
+                        while (adjCur != u32.MaxValue) {
+                            if (adj.TryGetAt(adjCur, out var ae)) {
+                                if (dag.TryGetAt(ae.ToStep, out var dv)) {
+                                    dv.InDeg = SubU32(dv.InDeg, 1);
+                                }
+                                adjCur = ae.NextEdge;
+                            } else {
+                                break;
+                            }
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
