@@ -2398,6 +2398,198 @@ NonZeroU64 ! MathErr TryNz(u64 x) {
     }
 
     #[test]
+    fn propagates_dependent_refinement_through_returned_parameter() {
+        let src = r#"
+namespace Smt.F6Propagate;
+u32 IdIdx(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Need(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Drive(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = IdIdx(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+u32 DriveAssign(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = 0;
+        j = IdIdx(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            !report.has_failures() && !report.has_unimplemented(),
+            "dependent refinement should propagate through a returned parameter:\n{}",
+            report.to_human("f6.dk")
+        );
+    }
+
+    #[test]
+    fn synthesizes_return_refinement_from_guarded_arithmetic_free_body() {
+        let src = r#"
+namespace Smt.F6Synth;
+type NonZeroU64 = u64 where self != 0;
+u64 Positive(u64 x) {
+    if (x == 0) { return 1; }
+    return x;
+}
+u32 Clamp(u32 x) {
+    if (x > 100) { return 100; }
+    return x;
+}
+NonZeroU64 NeedNz(NonZeroU64 x) { return x; }
+u32 NeedClamp(u32 where self <= 100 v) { return v; }
+u64 DriveNz(u64 y) {
+    u64 z = Positive(y);
+    return NeedNz(z);
+}
+u32 DriveClamp(u32 x) {
+    u32 y = Clamp(x);
+    return NeedClamp(y);
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            !report.has_failures() && !report.has_unimplemented(),
+            "liquid inference should synthesize return refinements:\n{}",
+            report.to_human("f6-synth.dk")
+        );
+    }
+
+    #[test]
+    fn synthesizes_nonzero_for_bounded_increment() {
+        let src = r#"
+namespace Smt.F6Inc;
+type NonZeroU64 = u64 where self != 0;
+u64 Inc(u64 x)
+    requires(x < 1000)
+{
+    return x + 1;
+}
+NonZeroU64 Need(NonZeroU64 x) { return x; }
+u64 Drive() {
+    u64 z = Inc(3);
+    return Need(z);
+}
+u64 ConstSum() {
+    return 2 + 3;
+}
+NonZeroU64 UseConst() {
+    return ConstSum();
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Drive"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Proven
+            }),
+            "bounded increment should synthesize a nonzero return:\n{}",
+            report.to_human("f6-inc.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "UseConst"
+                    && o.kind == "refinement_return"
+                    && o.status == ProofStatus::Proven
+            }),
+            "constant arithmetic should synthesize a nonzero return:\n{}",
+            report.to_human("f6-inc.dk")
+        );
+    }
+
+    #[test]
+    fn synthesizes_dependent_return_refinement_from_requires() {
+        let src = r#"
+namespace Smt.F6Dep;
+u32 Keep(u32 cap, u32 idx)
+    requires(idx < cap)
+{
+    return idx;
+}
+u32 Need(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Drive(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = Keep(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Drive"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Proven
+            }),
+            "requires should synthesize a dependent return refinement:\n{}",
+            report.to_human("f6-dep.dk")
+        );
+    }
+
+    #[test]
+    fn does_not_synthesize_nonzero_for_wrapping_increment() {
+        let src = r#"
+namespace Smt.F6NoWrap;
+type NonZeroU64 = u64 where self != 0;
+u64 Inc(u64 x) {
+    return x + 1;
+}
+NonZeroU64 Need(NonZeroU64 x) { return x; }
+u64 Drive(u64 y) {
+    u64 z = Inc(y);
+    return Need(z);
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Drive"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "x + 1 must not be inferred nonzero across unsigned wrap"
+        );
+    }
+
+    #[test]
+    fn does_not_propagate_refinement_after_parameter_write() {
+        let src = r#"
+namespace Smt.F6StaleParam;
+u32 IdIdx(u32 cap, u32 where self < cap idx) {
+    idx = 0;
+    return idx;
+}
+u32 Need(u32 cap, u32 where self < cap idx) {
+    return idx;
+}
+u32 Drive(u32 n, u32 i) {
+    if (i < n) {
+        u32 j = IdIdx(n, i);
+        return Need(n, j);
+    }
+    return 0;
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.has_failures(),
+            "a written parameter must not keep its entry refinement"
+        );
+    }
+
+    #[test]
     fn fails_closed_on_unguarded_stale_or_violated_refinements() {
         let cases = [
             (
@@ -2637,6 +2829,174 @@ void CallUnguarded(u32 x) {
             bad_report.has_failures(),
             "unguarded Bump(ref x) must fail closed:\n{}",
             bad_report.to_human("ref_arg_refined_fail.dk")
+        );
+    }
+
+    #[test]
+    fn f6_signed_ne_zero_does_not_synthesize_positive() {
+        let src = r#"
+namespace Smt.F6SignedNeZero;
+type PosI32 = i32 where self > 0;
+i32 NonZeroSigned(i32 x) {
+    if (x == 0) {
+        return 1;
+    }
+    return x;
+}
+PosI32 NeedPos(PosI32 v) { return v; }
+i32 Bad(i32 a) {
+    i32 y = NonZeroSigned(a);
+    return NeedPos(y);
+}
+"#;
+        let report = prove_release(src);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Bad" && o.kind == "refinement_arg" && o.status == ProofStatus::Failed
+            }),
+            "signed `i32` `x != 0` can be negative (-1) and must NOT synthesize `self > 0`:\n{}",
+            report.to_human("f6_signed_ne_zero.dk")
+        );
+    }
+
+    #[test]
+    fn f6_nested_loop_and_switch_returns_abort_guarded_synthesis() {
+        let loop_ret = r#"
+namespace Smt.F6LoopReturn;
+type NonZeroU64 = u64 where self != 0;
+u64 LoopZero(u64 n) {
+    while (n > 0) {
+        return 0;
+    }
+    return 1;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveLoop(u64 n) {
+    u64 z = LoopZero(n);
+    return NeedNz(z);
+}
+"#;
+        let loop_rep = prove_release(loop_ret);
+        assert!(
+            loop_rep.obligations.iter().any(|o| {
+                o.subject == "DriveLoop"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "loop `return 0;` must prevent synthesizing `self != 0`:\n{}",
+            loop_rep.to_human("f6_loop_ret.dk")
+        );
+
+        let switch_ret = r#"
+namespace Smt.F6SwitchReturn;
+type NonZeroU64 = u64 where self != 0;
+u64 SwitchZero(u64 n) {
+    switch (n) {
+        case 0: { return 0; }
+        default: {}
+    }
+    return 1;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveSwitch(u64 n) {
+    u64 z = SwitchZero(n);
+    return NeedNz(z);
+}
+"#;
+        let switch_rep = prove_release(switch_ret);
+        assert!(
+            switch_rep.obligations.iter().any(|o| {
+                o.subject == "DriveSwitch"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "switch `return 0;` must prevent synthesizing `self != 0`:\n{}",
+            switch_rep.to_human("f6_switch_ret.dk")
+        );
+    }
+
+    #[test]
+    fn f6_rejects_ref_out_and_mutated_rhs_parameter_synthesis() {
+        let ref_mut = r#"
+namespace Smt.F6RefParamMut;
+type NonZeroU64 = u64 where self != 0;
+void ClobberRef(ref u64 v) { v = 0; }
+u64 BadRef(u64 x) {
+    if (x == 0) {
+        return 1;
+    }
+    ClobberRef(ref x);
+    return x;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveRef(u64 y) {
+    u64 z = BadRef(y);
+    return NeedNz(z);
+}
+"#;
+        let ref_rep = prove_release(ref_mut);
+        assert!(
+            ref_rep.obligations.iter().any(|o| {
+                o.subject == "DriveRef"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "`ref` mutation of parameter must reject F6 synthesis:\n{}",
+            ref_rep.to_human("f6_ref_mut.dk")
+        );
+
+        let out_mut = r#"
+namespace Smt.F6OutParamMut;
+type NonZeroU64 = u64 where self != 0;
+void WriteZero(out u64 v) { v = 0; }
+u64 BadOut(u64 x) {
+    if (x == 0) {
+        return 1;
+    }
+    WriteZero(out var x);
+    return x;
+}
+NonZeroU64 NeedNz(NonZeroU64 v) { return v; }
+u64 DriveOut(u64 y) {
+    u64 z = BadOut(y);
+    return NeedNz(z);
+}
+"#;
+        let out_rep = prove_release(out_mut);
+        assert!(
+            out_rep.obligations.iter().any(|o| {
+                o.subject == "DriveOut"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "`out` mutation of parameter must reject F6 synthesis:\n{}",
+            out_rep.to_human("f6_out_mut.dk")
+        );
+
+        let rhs_mut = r#"
+namespace Smt.F6RhsParamMut;
+u32 FakeBound(u32 a, u32 b) {
+    b = 100;
+    if (a < b) {
+        return a;
+    }
+    return 0;
+}
+u32 NeedLt(u32 cap, u32 where self < cap idx) { return idx; }
+u32 DriveRhs() {
+    u32 idx = FakeBound(50, 10);
+    return NeedLt(10, idx);
+}
+"#;
+        let rhs_rep = prove_release(rhs_mut);
+        assert!(
+            rhs_rep.obligations.iter().any(|o| {
+                o.subject == "DriveRhs"
+                    && o.kind == "refinement_arg"
+                    && o.status == ProofStatus::Failed
+            }),
+            "mutated RHS parameter `b` must NOT synthesize `self < b`:\n{}",
+            rhs_rep.to_human("f6_rhs_mut.dk")
         );
     }
 }
