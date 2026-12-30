@@ -3038,6 +3038,386 @@ SspcErrInterval SspcParseFloatLitInterval(str raw, u32 ambientPrec) {
                 } else {
                     if (d != 0) {
                         truncated = true;
+                    }
+                    if (!inFrac && extraScale < 500) {
+                        extraScale = SspcAddI32(extraScale, 1);
+                    }
+                }
+            } else if (inFrac && fracDigits < 500) {
+                fracDigits = SspcAddI32(fracDigits, 1);
+            }
+            pos = AddU32(pos, 1);
+        }
+    }
+    if (!sawDigit) {
+        return SspcErrInterval {
+            Valid = 0,
+            Prec = ambientPrec,
+            Lo = SspcDyInvalid(),
+            Hi = SspcDyInvalid(),
+            AbsErr = SspcDyInvalid(),
+        };
+    }
+    i32 exp10 = 0;
+    if (pos < len && (StrByteAt(raw, pos) == 101 || StrByteAt(raw, pos) == 69)) {
+        pos = AddU32(pos, 1);
+        bool eNeg = false;
+        if (pos < len && StrByteAt(raw, pos) == 45) {
+            eNeg = true;
+            pos = AddU32(pos, 1);
+        } else if (pos < len && StrByteAt(raw, pos) == 43) {
+            pos = AddU32(pos, 1);
+        }
+        bool sawExpDigit = false;
+        u32 eVal = 0;
+        while (pos < len) {
+            u8 ec = StrByteAt(raw, pos);
+            if (ec == 102 || ec == 70) {
+                hasF32Suffix = true;
+                break;
+            }
+            if (ec == 60 || !SspcIsDigit(ec)) {
+                break;
+            }
+            sawExpDigit = true;
+            if (eVal < 1_000) {
+                u32 eMul = SspcSatMulU64(eVal.ClampTo<u64>(), 10).ClampTo<u32>();
+                eVal = AddU32(eMul, SubU32(ec.ClampTo<u32>(), 48));
+            }
+            pos = AddU32(pos, 1);
+        }
+        if (!sawExpDigit) {
+            return SspcErrInterval {
+                Valid = 0,
+                Prec = ambientPrec,
+                Lo = SspcDyInvalid(),
+                Hi = SspcDyInvalid(),
+                AbsErr = SspcDyInvalid(),
+            };
+        }
+        i32 eSigned = eVal.ClampTo<i32>();
+        if (eNeg) {
+            exp10 = SspcNegI32(eSigned);
+        } else {
+            exp10 = eSigned;
+        }
+    }
+
+    u32 outPrec = ambientPrec;
+    if (hasF32Suffix) {
+        outPrec = 0;
+    }
+    if (sig == 0) {
+        return SspcErrInterval {
+            Valid = 1,
+            Prec = outPrec,
+            Lo = SspcDyZero(),
+            Hi = SspcDyZero(),
+            AbsErr = SspcDyZero(),
+        };
+    }
+
+    i32 totalExp = SspcSubI32(SspcAddI32(exp10, extraScale), fracDigits);
+    if (totalExp > 308 || totalExp < -324) {
+        return SspcErrInterval {
+            Valid = 0,
+            Prec = outPrec,
+            Lo = SspcDyInvalid(),
+            Hi = SspcDyInvalid(),
+            AbsErr = SspcDyInvalid(),
+        };
+    }
+
+    u64 hiSig = sig;
+    if (truncated) {
+        hiSig = SspcSatAddU64(hiSig, 1);
+    }
+    SspcDyadic lo = SspcDyFromU64(sig, 0);
+    SspcDyadic hi = SspcDyFromU64(hiSig, 1);
+    if (totalExp > 0) {
+        u32 remPos = totalExp.ClampTo<u32>();
+        while (remPos > 0) {
+            u32 chunk = remPos;
+            if (chunk > 18) {
+                chunk = 18;
+            }
+            SspcDyadic factor = SspcDyFromU64(SspcPow10U64(chunk), 0);
+            lo = SspcDyMul(lo, factor, 0);
+            hi = SspcDyMul(hi, factor, 1);
+            remPos = SubU32(remPos, chunk);
+        }
+    } else if (totalExp < 0) {
+        u32 remNeg = SspcNegI32(totalExp).ClampTo<u32>();
+        while (remNeg > 0) {
+            u32 chunk = remNeg;
+            if (chunk > 18) {
+                chunk = 18;
+            }
+            SspcDyadic factor = SspcDyFromU64(SspcPow10U64(chunk), 0);
+            lo = SspcDyDiv(lo, factor, 0);
+            hi = SspcDyDiv(hi, factor, 1);
+            remNeg = SubU32(remNeg, chunk);
+        }
+    }
+    if (lo.Valid == 0 || hi.Valid == 0) {
+        return SspcErrInterval {
+            Valid = 0,
+            Prec = outPrec,
+            Lo = SspcDyInvalid(),
+            Hi = SspcDyInvalid(),
+            AbsErr = SspcDyInvalid(),
+        };
+    }
+    if (neg != 0) {
+        SspcDyadic nLo = SspcDyNeg(hi);
+        SspcDyadic nHi = SspcDyNeg(lo);
+        lo = nLo;
+        hi = nHi;
+    }
+
+    SspcDyadic absErr = SspcDyZero();
+    if (outPrec == 0) {
+        // f32 literal rounding error unless exact dyadic within 24-bit significand
+        if (!SspcDecimalIsExactDyadic(raw)) {
+            SspcDyadic maxMag = SspcDyMax(SspcDyAbs(lo), SspcDyAbs(hi));
+            SspcDyadic ulpF32 = SspcUlpUpper(maxMag, 1);
+            absErr = SspcDyMul(SspcDyPow2(-1), ulpF32, 1);
+        }
+    }
+    return SspcErrInterval { Valid = 1, Prec = outPrec, Lo = lo, Hi = hi, AbsErr = absErr };
+}
+
+SspcDyadic SspcUlpUpper(SspcDyadic magIn, u32 isF32) {
+    SspcDyadic mag = SspcDyAbs(magIn);
+    if (mag.Valid == 0) {
+        return SspcDyInvalid();
+    }
+    if (mag.Sig == 0) {
+        if (isF32 == 1) {
+            return SspcDyPow2(-149);
+        }
+        return SspcDyPow2(-1_074);
+    }
+    i32 floorLog2 = SspcAddI32(mag.Exp, 52);
+    if (isF32 == 1) {
+        // Conservative upper ULP for f32 rounding
+        i32 eF32 = SspcSubI32(floorLog2, 23);
+        if (mag.Sig >= 9_007_199_000_000_000) {
+            eF32 = SspcAddI32(eF32, 1);
+        }
+        if (eF32 < -149) {
+            eF32 = -149;
+        }
+        return SspcDyPow2(eF32);
+    }
+    i32 eF64 = mag.Exp;
+    if (eF64 < -1_074) {
+        eF64 = -1_074;
+    }
+    return SspcDyPow2(eF64);
+}
+
+SspcDyadic SspcUlpLower(SspcDyadic magIn, u32 isF32) {
+    SspcDyadic mag = SspcDyAbs(magIn);
+    if (mag.Valid == 0) {
+        return SspcDyInvalid();
+    }
+    if (mag.Sig == 0) {
+        if (isF32 == 1) {
+            return SspcDyPow2(-149);
+        }
+        return SspcDyPow2(-1_074);
+    }
+    i32 floorLog2 = SspcAddI32(mag.Exp, 52);
+    if (isF32 == 1) {
+        i32 eF32 = SspcSubI32(floorLog2, 23);
+        if (eF32 < -149) {
+            eF32 = -149;
+        }
+        return SspcDyPow2(eF32);
+    }
+    i32 eF64 = mag.Exp;
+    if (eF64 < -1_074) {
+        eF64 = -1_074;
+    }
+    return SspcDyPow2(eF64);
+}
+
+SspcDyadic SspcReturnUlpUnit(SspcDyadic lo, SspcDyadic hi, u32 isF32) {
+    SspcDyadic z = SspcDyZero();
+    if (SspcDyCmp(lo, z) <= 0 && SspcDyCmp(hi, z) >= 0) {
+        return SspcUlpLower(z, isF32);
+    }
+    SspcDyadic minMag = SspcDyMin(SspcDyAbs(lo), SspcDyAbs(hi));
+    return SspcUlpLower(minMag, isF32);
+}
+
+SspcErrInterval SspcCollapsePrec(SspcErrInterval bnd, u32 targetPrec) {
+    if (bnd.Valid == 0 || bnd.Lo.Valid == 0 || bnd.Hi.Valid == 0 || bnd.AbsErr.Valid == 0) {
+        return SspcErrInterval {
+            Valid = 0,
+            Prec = targetPrec,
+            Lo = SspcDyInvalid(),
+            Hi = SspcDyInvalid(),
+            AbsErr = SspcDyInvalid(),
+        };
+    }
+    u32 needRound = 0;
+    u32 roundF32 = 0;
+    if (bnd.Prec == 2 && targetPrec == 1) {
+        needRound = 1;
+        roundF32 = 0;
+    } else if ((bnd.Prec == 2 || bnd.Prec == 1) && targetPrec == 0) {
+        needRound = 1;
+        roundF32 = 1;
+    }
+    if (needRound == 0) {
+        return SspcErrInterval {
+            Valid = 1,
+            Prec = targetPrec,
+            Lo = bnd.Lo,
+            Hi = bnd.Hi,
+            AbsErr = bnd.AbsErr,
+        };
+    }
+    SspcDyadic maxMag = SspcDyMax(SspcDyAbs(bnd.Lo), SspcDyAbs(bnd.Hi));
+    SspcDyadic perturbed = SspcDyAdd(maxMag, bnd.AbsErr, 1);
+    SspcDyadic rErr = SspcDyMul(SspcDyPow2(-1), SspcUlpUpper(perturbed, roundF32), 1);
+    SspcDyadic totErr = SspcDyAdd(bnd.AbsErr, rErr, 1);
+    if (totErr.Valid == 0) {
+        return SspcErrInterval {
+            Valid = 0,
+            Prec = targetPrec,
+            Lo = SspcDyInvalid(),
+            Hi = SspcDyInvalid(),
+            AbsErr = SspcDyInvalid(),
+        };
+    }
+    return SspcErrInterval {
+        Valid = 1,
+        Prec = targetPrec,
+        Lo = bnd.Lo,
+        Hi = bnd.Hi,
+        AbsErr = totErr,
+    };
+}
+
+u32 SspcJoinOpPrec(u32 a, u32 b, u32 ambient) {
+    if (a == 2 || b == 2 || ambient == 2) {
+        if (a == 0 && b == 0) {
+            return 0;
+        }
+        return 2;
+    }
+    if (a == 1 || b == 1) {
+        return 1;
+    }
+    return 0;
+}
+
+SspcErrInterval SspcCombineUlpBin(TokenKind op, SspcErrInterval l, SspcErrInterval r, u32 prec) {
+    SspcErrInterval failRes = SspcErrInterval {
+        Valid = 0,
+        Prec = prec,
+        Lo = SspcDyInvalid(),
+        Hi = SspcDyInvalid(),
+        AbsErr = SspcDyInvalid(),
+    };
+
+    if (l.Valid == 0 || r.Valid == 0) {
+        return failRes;
+    }
+    SspcDyadic lo = SspcDyZero();
+    SspcDyadic hi = SspcDyZero();
+    SspcDyadic prop = SspcDyZero();
+    SspcDyadic magL = SspcDyMax(SspcDyAbs(l.Lo), SspcDyAbs(l.Hi));
+    SspcDyadic magR = SspcDyMax(SspcDyAbs(r.Lo), SspcDyAbs(r.Hi));
+
+    if (op == TokenKind.Plus) {
+        lo = SspcDyAdd(l.Lo, r.Lo, 0);
+        hi = SspcDyAdd(l.Hi, r.Hi, 1);
+        prop = SspcDyAdd(l.AbsErr, r.AbsErr, 1);
+    } else if (op == TokenKind.Minus) {
+        lo = SspcDySub(l.Lo, r.Hi, 0);
+        hi = SspcDySub(l.Hi, r.Lo, 1);
+        prop = SspcDyAdd(l.AbsErr, r.AbsErr, 1);
+    } else if (op == TokenKind.Star) {
+        SspcDyadic c0Lo = SspcDyMul(l.Lo, r.Lo, 0);
+        SspcDyadic c0Hi = SspcDyMul(l.Lo, r.Lo, 1);
+        SspcDyadic c1Lo = SspcDyMul(l.Lo, r.Hi, 0);
+        SspcDyadic c1Hi = SspcDyMul(l.Lo, r.Hi, 1);
+        SspcDyadic c2Lo = SspcDyMul(l.Hi, r.Lo, 0);
+        SspcDyadic c2Hi = SspcDyMul(l.Hi, r.Lo, 1);
+        SspcDyadic c3Lo = SspcDyMul(l.Hi, r.Hi, 0);
+        SspcDyadic c3Hi = SspcDyMul(l.Hi, r.Hi, 1);
+        lo = SspcDyMin(SspcDyMin(c0Lo, c1Lo), SspcDyMin(c2Lo, c3Lo));
+        hi = SspcDyMax(SspcDyMax(c0Hi, c1Hi), SspcDyMax(c2Hi, c3Hi));
+        SspcDyadic t1 = SspcDyMul(magL, r.AbsErr, 1);
+        SspcDyadic t2 = SspcDyMul(magR, l.AbsErr, 1);
+        SspcDyadic t3 = SspcDyMul(l.AbsErr, r.AbsErr, 1);
+        prop = SspcDyAdd(SspcDyAdd(t1, t2, 1), t3, 1);
+    } else if (op == TokenKind.Slash) {
+        SspcDyadic z = SspcDyZero();
+        if (SspcDyCmp(r.Lo, z) <= 0 && SspcDyCmp(r.Hi, z) >= 0) {
+            return failRes;
+        }
+        SspcDyadic minDen = SspcDyMin(SspcDyAbs(r.Lo), SspcDyAbs(r.Hi));
+        SspcDyadic minDenPert = SspcDySub(minDen, r.AbsErr, 0);
+        if (minDenPert.Valid == 0 || SspcDyCmp(minDenPert, z) <= 0) {
+            return failRes;
+        }
+        SspcDyadic d0Lo = SspcDyDiv(l.Lo, r.Lo, 0);
+        SspcDyadic d0Hi = SspcDyDiv(l.Lo, r.Lo, 1);
+        SspcDyadic d1Lo = SspcDyDiv(l.Lo, r.Hi, 0);
+        SspcDyadic d1Hi = SspcDyDiv(l.Lo, r.Hi, 1);
+        SspcDyadic d2Lo = SspcDyDiv(l.Hi, r.Lo, 0);
+        SspcDyadic d2Hi = SspcDyDiv(l.Hi, r.Lo, 1);
+        SspcDyadic d3Lo = SspcDyDiv(l.Hi, r.Hi, 0);
+        SspcDyadic d3Hi = SspcDyDiv(l.Hi, r.Hi, 1);
+        lo = SspcDyMin(SspcDyMin(d0Lo, d1Lo), SspcDyMin(d2Lo, d3Lo));
+        hi = SspcDyMax(SspcDyMax(d0Hi, d1Hi), SspcDyMax(d2Hi, d3Hi));
+        SspcDyadic num = SspcDyAdd(SspcDyMul(l.AbsErr, minDen, 1), SspcDyMul(magL, r.AbsErr, 1), 1);
+
+        SspcDyadic den = SspcDyMul(minDen, minDenPert, 0);
+        if (den.Valid == 0 || SspcDyCmp(den, z) <= 0) {
+            return failRes;
+        }
+        prop = SspcDyDiv(num, den, 1);
+    } else {
+        return failRes;
+    }
+
+    if (lo.Valid == 0 || hi.Valid == 0 || prop.Valid == 0) {
+        return failRes;
+    }
+    SspcDyadic maxMag = SspcDyMax(SspcDyAbs(lo), SspcDyAbs(hi));
+    SspcDyadic pertMag = SspcDyAdd(maxMag, prop, 1);
+    SspcDyadic roundErr = SspcDyZero();
+    if (prec == 0) {
+        roundErr = SspcDyMul(SspcDyPow2(-1), SspcUlpUpper(pertMag, 1), 1);
+    } else if (prec == 1) {
+        roundErr = SspcDyMul(SspcDyPow2(-1), SspcUlpUpper(pertMag, 0), 1);
+    } else {
+        // AutoF64x2 Theodorus Dekker double-double (Joldes-Muller-Popescu bounds):
+        // 3*2^-106 add/sub, 7*2^-106 mul, 16*2^-106 div
+        if (op == TokenKind.Star || op == TokenKind.Slash) {
+            SspcDyadic minSplit = SspcDyPow2(-969);
+            if (pertMag.Sig != 0 && SspcDyCmp(pertMag, minSplit) < 0) {
+                return failRes;
+            }
+        }
+        u64 coeff = 3;
+        if (op == TokenKind.Star) {
+            coeff = 7;
+        } else if (op == TokenKind.Slash) {
+            coeff = 16;
+        }
+        SspcDyadic uDd = SspcDyMul(SspcDyFromU64(coeff, 1), SspcDyPow2(-106), 1);
+        roundErr = SspcDyAdd(SspcDyMul(pertMag, uDd, 1), SspcDyPow2(-1_022), 1);
+    }
+    SspcDyadic absErr = SspcDyAdd(prop, roundErr, 1);
+    if (absErr.Valid == 0) {
+        return failRes;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
