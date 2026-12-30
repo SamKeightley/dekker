@@ -27,10 +27,13 @@
 //!
 //! Unsupported constructs return `Unknown`, which is never treated as proven.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::io::Write as IoWrite;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use dekker_dir::comptime::ConstValue;
 use dekker_dir::refinement::{
@@ -46,16 +49,24 @@ use dekker_front::diag::json_escape;
 
 pub mod budget;
 pub mod crdt_vc;
+mod max_ulp;
+mod proof_cache;
 mod proofs;
 mod refinement;
 mod silicon_vc;
 pub mod solver;
+pub mod ssa_cfg;
+pub mod tier0_bounds;
+pub mod vc_kinds;
+pub mod wp_vcgen;
 
+pub use proof_cache::{clear_memory_cache, enable_default_disk_cache};
 pub use proofs::{emit_verified_proofs_json, emit_verified_proofs_json_with_deps};
+pub use tier0_bounds::check_module_tier0_wire_bounds;
 
 #[cfg(test)]
 use solver::bv_lia::interpret_smt2;
-use solver::bv_lia::{interpret_smt2_with_model, SmtAnswer};
+use solver::bv_lia::{interpret_smt2_with_model_deadline, SmtAnswer};
 
 /// Injectable external SMT-LIB2 solver callback (e.g., host `z3` process or test double).
 /// Returns `Some((true, None))` for `unsat`, `Some((false, model))` for `sat`,
@@ -84,6 +95,52 @@ enum SolverMode {
 struct SolverCtx<'a> {
     mode: SolverMode,
     z3_runner: Option<&'a ExternalZ3Fn>,
+    max_solver_ms: Option<u32>,
+}
+
+thread_local! {
+    static Z3_SOLVER_MS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub(crate) fn fuel_exhausted_message(max_solver_ms: u32) -> String {
+    format!("solver fuel exhausted (MaxSolverMs = {max_solver_ms})")
+}
+
+pub(crate) fn interpret_smt2_limited(
+    script: &str,
+    max_solver_ms: Option<u32>,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>, bool) {
+    let Some(limit) = max_solver_ms else {
+        let (answer, model) = interpret_smt2_with_model_deadline(script, None);
+        return (answer, model, false);
+    };
+    if limit == 0 {
+        return (SmtAnswer::Unknown, None, true);
+    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(limit));
+    let (answer, model) = interpret_smt2_with_model_deadline(script, Some(deadline));
+    let timed_out = matches!(answer, SmtAnswer::Unknown) && Instant::now() >= deadline;
+    (answer, model, timed_out)
+}
+
+pub(crate) fn call_z3_limited(solver: SolverCtx<'_>, smt2: &str) -> Option<(bool, Option<String>)> {
+    let run = solver.z3_runner?;
+    if solver.max_solver_ms == Some(0) {
+        return None;
+    }
+    Z3_SOLVER_MS.with(|cell| cell.set(solver.max_solver_ms));
+    let result = run(smt2);
+    Z3_SOLVER_MS.with(|cell| cell.set(None));
+    result
+}
+
+fn solver_mode_tag(mode: SolverMode) -> &'static str {
+    match mode {
+        SolverMode::Builtin => "builtin",
+        SolverMode::Z3 => "z3",
+        SolverMode::Z3Missing => "z3-missing",
+        SolverMode::AutoZ3 => "auto-z3",
+    }
 }
 
 impl<'a> SolverCtx<'a> {
@@ -92,6 +149,7 @@ impl<'a> SolverCtx<'a> {
         Self {
             mode: SolverMode::Builtin,
             z3_runner: None,
+            max_solver_ms: None,
         }
     }
 
@@ -100,6 +158,7 @@ impl<'a> SolverCtx<'a> {
         Self {
             mode: SolverMode::Z3Missing,
             z3_runner: None,
+            max_solver_ms: None,
         }
     }
 }
@@ -161,6 +220,10 @@ pub struct VerificationReport {
     pub ast_sha256: String,
     pub mode: VerifyMode,
     pub obligations: Vec<ProofObligation>,
+    /// Number of function proofs reused from the AST-hash proof cache.
+    pub cache_hits: usize,
+    /// Number of module-level passes reused from the AST-hash proof cache.
+    pub module_cache_hits: usize,
 }
 
 impl VerificationReport {
@@ -236,6 +299,20 @@ impl VerificationReport {
             .iter()
             .filter(|o| o.status == ProofStatus::Unimplemented)
             .count();
+        if self.cache_hits > 0 {
+            let _ = writeln!(
+                out,
+                "Proof cache: {} function proof(s) reused",
+                self.cache_hits
+            );
+        }
+        if self.module_cache_hits > 0 {
+            let _ = writeln!(
+                out,
+                "Proof cache: {} module-level pass(es) reused",
+                self.module_cache_hits
+            );
+        }
         let _ = writeln!(
             out,
             "Status: {} [mode={}] ({} proven, {} trapped, {} failed, {} unimplemented) | ast_sha256={}",
@@ -264,6 +341,8 @@ impl VerificationReport {
         let _ = writeln!(out, "  \"canonical_ast_sha256\": \"{}\",", self.ast_sha256);
         let _ = writeln!(out, "  \"mode\": \"{}\",", self.mode.as_str());
         let _ = writeln!(out, "  \"status\": \"{}\",", self.overall_status());
+        let _ = writeln!(out, "  \"cache_hits\": {},", self.cache_hits);
+        let _ = writeln!(out, "  \"module_cache_hits\": {},", self.module_cache_hits);
         out.push_str("  \"obligations\": [");
         if !self.obligations.is_empty() {
             out.push('\n');
@@ -339,7 +418,7 @@ pub fn verify_module_with_mode(
             }
         }
     };
-    verify_module_with_external_solver(module, dir, backend, mode, runner)
+    verify_module_internal(module, dir, backend, mode, runner, true)
 }
 
 /// Runs formal SMT VCGen and verification using an optional injected external solver
@@ -350,6 +429,17 @@ pub fn verify_module_with_external_solver(
     backend: SolverBackend,
     mode: VerifyMode,
     z3_runner: Option<&ExternalZ3Fn>,
+) -> VerificationReport {
+    verify_module_internal(module, dir, backend, mode, z3_runner, false)
+}
+
+fn verify_module_internal(
+    module: &Module,
+    dir: &DirModule,
+    backend: SolverBackend,
+    mode: VerifyMode,
+    z3_runner: Option<&ExternalZ3Fn>,
+    use_cache: bool,
 ) -> VerificationReport {
     let module = dir.mono_module.as_ref().unwrap_or(module);
     let solver_mode = match backend {
@@ -373,10 +463,13 @@ pub fn verify_module_with_external_solver(
     let solver = SolverCtx {
         mode: solver_mode,
         z3_runner,
+        max_solver_ms: dir.policy.max_solver_ms,
     };
 
     let mut obligations: Vec<ProofObligation> = Vec::new();
     let mut fn_proven: BTreeMap<String, bool> = BTreeMap::new();
+    let mut cache_hits = 0usize;
+    let mut module_cache_hits = 0usize;
 
     if let Some(limit) = dir.policy.max_stack_bytes {
         let analysis = budget::analyze(module, dir);
@@ -427,22 +520,39 @@ pub fn verify_module_with_external_solver(
     }
 
     // 0. Verify module constants with refinement types (`const NonZeroU64 X = ...;`)
-    let empty_ref_env = refinement::RefinementEnv::default();
-    for c in &module.consts {
-        refinement::check_typed_value_refinements(
-            &c.name,
-            "refinement_const",
-            &format!("constant `{}`", c.name),
-            &c.ty,
-            c.init,
-            &module.arena,
-            &empty_ref_env,
+    replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
             dir,
-            solver,
+            "refinement_const",
+            backend,
             mode,
-            &mut obligations,
-        );
-    }
+            solver_mode_tag(solver.mode),
+            None,
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            let empty_ref_env = refinement::RefinementEnv::default();
+            for c in &module.consts {
+                refinement::check_typed_value_refinements(
+                    &c.name,
+                    "refinement_const",
+                    &format!("constant `{}`", c.name),
+                    &c.ty,
+                    c.init,
+                    &module.arena,
+                    module,
+                    &empty_ref_env,
+                    dir,
+                    solver,
+                    mode,
+                    obligations,
+                );
+            }
+        },
+    );
 
     // Precompute module call graph & SCCs once for mutual-recursion `decreases(...)` checks.
     let call_graph = build_module_call_graph(module, dir);
@@ -450,17 +560,46 @@ pub fn verify_module_with_external_solver(
     // 1. Verify every function's arithmetic guards & contracts
     for func in &module.functions {
         let start_len = obligations.len();
-        verify_function_with_call_graph(
-            func,
-            &func.name,
-            None,
-            Some(&call_graph),
+        let cache_key = proof_cache::function_cache_key(
             module,
             dir,
-            solver,
+            func,
+            &func.name,
+            backend,
             mode,
-            &mut obligations,
+            solver_mode_tag(solver.mode),
         );
+        if use_cache {
+            if let Some(cached) = proof_cache::lookup(&cache_key) {
+                proof_cache::replay(&mut obligations, cached);
+                cache_hits += 1;
+            } else {
+                verify_function_with_call_graph(
+                    func,
+                    &func.name,
+                    None,
+                    Some(&call_graph),
+                    module,
+                    dir,
+                    solver,
+                    mode,
+                    &mut obligations,
+                );
+                proof_cache::store(cache_key, &obligations[start_len..]);
+            }
+        } else {
+            verify_function_with_call_graph(
+                func,
+                &func.name,
+                None,
+                Some(&call_graph),
+                module,
+                dir,
+                solver,
+                mode,
+                &mut obligations,
+            );
+        }
         let any_bad = obligations[start_len..]
             .iter()
             .any(|o| !matches!(o.status, ProofStatus::Proven));
@@ -476,17 +615,46 @@ pub fn verify_module_with_external_solver(
         for method in &imp.methods {
             let subject = format!("{}.{}", imp.target_ty, method.name);
             let start_len = obligations.len();
-            verify_function_with_call_graph(
-                method,
-                &subject,
-                Some(imp.target_ty.as_str()),
-                Some(&call_graph),
+            let cache_key = proof_cache::function_cache_key(
                 module,
                 dir,
-                solver,
+                method,
+                &subject,
+                backend,
                 mode,
-                &mut obligations,
+                solver_mode_tag(solver.mode),
             );
+            if use_cache {
+                if let Some(cached) = proof_cache::lookup(&cache_key) {
+                    proof_cache::replay(&mut obligations, cached);
+                    cache_hits += 1;
+                } else {
+                    verify_function_with_call_graph(
+                        method,
+                        &subject,
+                        Some(imp.target_ty.as_str()),
+                        Some(&call_graph),
+                        module,
+                        dir,
+                        solver,
+                        mode,
+                        &mut obligations,
+                    );
+                    proof_cache::store(cache_key, &obligations[start_len..]);
+                }
+            } else {
+                verify_function_with_call_graph(
+                    method,
+                    &subject,
+                    Some(imp.target_ty.as_str()),
+                    Some(&call_graph),
+                    module,
+                    dir,
+                    solver,
+                    mode,
+                    &mut obligations,
+                );
+            }
             let any_bad = obligations[start_len..]
                 .iter()
                 .any(|o| !matches!(o.status, ProofStatus::Proven));
@@ -552,11 +720,52 @@ pub fn verify_module_with_external_solver(
     }
 
     // 2b. Verify P2.7 M8 pipeline physical page overlays & F17 schema migrations
-    silicon_vc::verify_pipeline_overlays(dir, solver, &mut obligations);
-    silicon_vc::verify_migrations(module, dir, solver, &mut obligations);
+    replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
+            dir,
+            "silicon",
+            backend,
+            mode,
+            solver_mode_tag(solver.mode),
+            None,
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            silicon_vc::verify_pipeline_overlays(dir, solver, obligations);
+            silicon_vc::verify_migrations(module, dir, solver, obligations);
+        },
+    );
 
     // 2c. Verify P2.9 F22 CRDT join-semilattice laws (`lattice` join functions & `[Replicated]` columns)
-    crdt_vc::verify_crdt_lattices(module, dir, solver, mode, &mut fn_proven, &mut obligations);
+    let crdt_start = obligations.len();
+    let crdt_replayed = replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
+            dir,
+            "crdt",
+            backend,
+            mode,
+            solver_mode_tag(solver.mode),
+            None,
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            crdt_vc::verify_crdt_lattices(module, dir, solver, mode, &mut fn_proven, obligations);
+        },
+    );
+    if crdt_replayed {
+        restore_crdt_fn_proven(module, dir, &obligations[crdt_start..], &mut fn_proven);
+    }
+
+    // 2d. Discharge compositional `requires(...)` obligations when every in-module call site
+    //     has a proven SSA WP `call_requires` VC reachable from at least one caller whose own
+    //     preconditions are already proven (well-founded fixed point; uncalled cycles stay failed).
+    reconcile_compositional_call_requires(module, dir, &mut obligations, &mut fn_proven);
 
     // 3. Verify `claim` blocks (`verify policy(...)` and `verify static_proof(...)`)
     for cl in &module.claims {
