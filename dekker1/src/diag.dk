@@ -462,15 +462,343 @@ str DiagExplainLexParse(str canonical) {
 }
 
 str DiagExplainSchemaType(str canonical) {
+    if (StrEq(canonical, "DK-E211")) {
+        return "Schema: rename or remove the duplicate declaration.";
+    }
+    if (StrEq(canonical, "DK-E212")) {
+        return "Schema: use a unique name for each `columns` schema.";
+    }
+    if (StrEq(canonical, "DK-E213")) {
+        return "Schema: declare the `columns` schema or import the module that defines it.";
+    }
+    if (StrEq(canonical, "DK-E214")) {
+        return "Schema: rename the duplicate column or remove the conflicting `include`.";
+    }
+    if (StrEq(canonical, "DK-E215")) {
+        return "Schema: use identical types for a shared column name across `variant region` cases.";
+    }
+    if (StrEq(canonical, "DK-E216")) {
+        return "Variant region: declare at least one `case` block in a `variant region`.";
+    }
+    if (StrEq(canonical, "DK-E217")) {
+        return "Variant region: use a unique name for each `case` in a `variant region`.";
+    }
+    if (StrEq(canonical, "DK-E220")) {
+        return "Interface: declare or import the interface referenced by `implement`.";
+    }
+    if (StrEq(canonical, "DK-E230")) {
+        return "Package: resolve the `using` target before checking the module.";
+    }
+    if (StrEq(canonical, "DK-E231")) {
+        return "Package: break the circular `using` or `import` dependency so modules form an acyclic graph.";
+    }
+    if (StrEq(canonical, "DK-E301")) {
+        return "Type: use a declared type or import the module that defines it.";
+    }
+    if (StrEq(canonical, "DK-E302")) {
+        return "Name: declare the name before use or check its spelling.";
+    }
+    if (StrEq(canonical, "DK-E303")) {
+        return "Type mismatch: make the value type match the declared type, and unwrap `T?` or `T ! E` first.";
+    }
+    if (StrEq(canonical, "DK-E304")) {
+        return "Arity: pass every declared argument in the declared order.";
+    }
+    if (StrEq(canonical, "DK-E305")) {
+        return "Return: return the function's declared type on every path.";
+    }
+    if (StrEq(canonical, "DK-E306")) {
+        return "Effects: remove the write through an `in` or non-`mut` binding, or take the region mutably.";
+    }
+    if (StrEq(canonical, "DK-E307")) {
+        return "Interface: implement every method with the signature declared by the interface.";
+    }
+    if (StrEq(canonical, "DK-E308")) {
+        return "Member: use a field, column, or method that exists on the receiver.";
+    }
+    if (StrEq(canonical, "DK-E309")) {
+        return "Control flow: move `break` or `continue` inside `while`, `for`, or `foreach`.";
+    }
+    if (StrEq(canonical, "DK-E311")) {
+        return "Ownership: keep `Span<T>`, `ReadOnlySpan<T>`, `Slice[T]`, and borrows strictly within the lexical scope of their backing owner.";
+    }
+    if (StrEq(canonical, "DK-E312")) {
+        return "Units: match physical unit dimensions or declare the unit.";
+    }
+    if (StrEq(canonical, "DK-E313")) {
+        return "Visibility: mark the declaration `pub` (or export it) to access it across modules, or qualify ambiguous imports as `Mod.Symbol`.";
+    }
+    if (StrEq(canonical, "DK-E314")) {
+        return "Wire layout: annotate `wire struct` with `[Endian(Big|Little)]`, eliminate implicit padding (or add `[Packed]`), and use only pointer-free fixed-width fields.";
+    }
+    if (StrEq(canonical, "DK-E315")) {
+        return "Affine ownership: do not use an affine `OwnedId<R>`, `OwnedRegion`, `[PageFlip]` slab, or `iso` binding after it has been moved or released.";
+    }
+    if (StrEq(canonical, "DK-E316")) {
+        return "Affine ownership: consume every affine `OwnedId<R>` via `r.Release(move id)` / `move` and every `OwnedRegion` via `Drop()` / `move` / `using var` before scope exit.";
+    }
+    if (StrEq(canonical, "DK-E317")) {
+        return "Typestate: follow the declared `protocol` or `state` transitions, avoid using moved handles, and transition every handle to a terminal state before scope exit.";
+    }
+    if (StrEq(canonical, "DK-E318")) {
+        return "Handle safety: validate the handle with `TryGet(id, out var e)` or `with (var e = r.Get(id))` in a destroy-free scope, or mark the region `[Monotonic]`, before indexing `r[id].Col`.";
+    }
+    if (StrEq(canonical, "DK-E319")) {
+        return "Frame lifetime: do not let `[Frame]` handles escape across `FlipFrame()`, store them in structs or non-frame columns, or combine `[Frame]` with `Destroy` / `[Monotonic]`.";
+    }
+    if (StrEq(canonical, "DK-E320")) {
+        return "Exhaustiveness: add every missing `case` or `match` arm, or an explicit `default: { }` / `_ => ...`.";
+    }
+    if (StrEq(canonical, "DK-E321")) {
+        return "Phase: respect declared `phase` ordering, do not write after `Freeze`/`AdvancePhase`, and do not access a region after `Reclaim`.";
+    }
+    if (StrEq(canonical, "DK-E322")) {
+        return "Layout: use valid `[PackedBits(1..64)]`, `[Compressed]` integer columns, `[FuseBits]` groups summing to <= 64 bits, and compatible layout attributes.";
+    }
+    if (StrEq(canonical, "DK-E323")) {
+        return "Migration: migrate only `[Persistent]` regions and cover every source and target physical column exactly once with type-compatible clauses.";
+    }
+    if (StrEq(canonical, "DK-E324")) {
+        return "Isolation: resolve conflicting silicon/storage/isolation attributes (`[HardenedGuard]` vs `Deterministic`, pointer-free `[Persistent]`/`[SharedMem]`/`[SharedCap]`, `[Capability(Fs)]`, or `[Tcm]` on `[Static]`).";
+    }
+    if (StrEq(canonical, "DK-E325")) {
+        return "Domain: use valid `[Diff]` float columns/functions, shape-consistent `einsum(...)` contractions, `[Replicated]` `lattice(...)` columns, and valid multi-region `query |>` stages.";
+    }
+    if (StrEq(canonical, "DK-E326")) {
+        return "Contracts: keep `requires`/`ensures`/`invariant` boolean and pure, `decreases` integer-valued, restrict `result`/`old(...)`/`ok` to `ensures`, and obey `ghost` non-interference.";
+    }
+    if (StrEq(canonical, "DK-E328")) {
+        return "Handle integrity: handles (`Id<R>`, `ProvenId<R>`, `OwnedId<R>`, `Link[T @G]`) are unforgeable and cannot be forged from or coerced to integers or used in arithmetic.";
+    }
+    if (StrEq(canonical, "DK-E329")) {
+        return "Schema: break recursive direct value cycles in `schema` declarations using a `topology` pool and `Link[T @G]?`.";
+    }
+    if (StrEq(canonical, "DK-E330")) {
+        return "Brand: match generational `Link[T @G]` and `topology[T] @G` brand parameters `@G` on the same pool instance.";
+    }
+    if (StrEq(canonical, "DK-E331")) {
+        return "Liveness: check liveness with `pool.get(link)` or guard before `link ~> field` dereference.";
+    }
+    if (StrEq(canonical, "DK-E332")) {
+        return "Exports: declare every symbol listed in `module ... exports [...]` inside the module.";
+    }
+    if (StrEq(canonical, "DK-E333")) {
+        return "Encapsulation: project cross-module schema fields through an exported `schema View := Base pick [...]` lens.";
+    }
+    if (StrEq(canonical, "DK-E334")) {
+        return "Synthesis hole: replace the typed synthesis hole `??` with a concrete expression of the expected type.";
+    }
+    if (StrEq(canonical, "DK-E335")) {
+        return "Fallible result: handle or propagate (`?`, `?>`, `match`) every `T ! E` fallible result.";
+    }
+    if (StrEq(canonical, "DK-E336")) {
+        return "Unused value: bind or explicitly discard non-unit expression values.";
+    }
+    if (StrEq(canonical, "DK-E337")) {
+        return "Error channel: ensure `fail`, `?`, and `?>` error types match the enclosing function's `! E` error type.";
+    }
+    if (StrEq(canonical, "DK-E338")) {
+        return "Profile: use only features permitted by the active `@profile(...)` execution profile.";
+    }
+    if (StrEq(canonical, "DK-E339")) {
+        return "Interrupt safety: forbid growable allocation inside `@isr(...)` interrupt handlers; use fixed caller-provided slabs.";
+    }
+    if (StrEq(canonical, "DK-E340")) {
+        return "Interrupt stack: keep `@isr` call-tree stack usage within the declared `@max_stack` byte budget.";
+    }
+    if (StrEq(canonical, "DK-E341")) {
+        return "Bounds/scratch: keep scoped scratch usage within the declared `@max_scratch` byte budget and establish dominating slice/wire bounds.";
+    }
+    return "";
+}
+
+str DiagExplainConcPolicy(str canonical) {
+    if (StrEq(canonical, "DK-E501")) {
+        return "Concurrency: split conflicting writes onto disjoint columns or run dependent steps sequentially.";
+    }
+    if (StrEq(canonical, "DK-E502")) {
+        return "Aliasing: pass distinct region variables when any parameter is mutable, or mark all aliased parameters `in`.";
+    }
+    if (StrEq(canonical, "DK-E503")) {
+        return "Compaction: ensure no handles or cursors survive `Compact()`, avoid calling `Compact()` inside `foreach`/`parallel`, and pass every dependent region holding `Id<R>` columns uniquely by `ref`.";
+    }
+    if (StrEq(canonical, "DK-E504")) {
+        return "Effects: keep inferred column effects within declared `reads`/`writes`/`mutates_layout` and `interface` contracts, use `reduce(...)` only on `parallel foreach`, and size `Channel<OwnedId<R>, Cap>` to a power of two >= 2.";
+    }
+    if (StrEq(canonical, "DK-E701")) {
+        return "Policy: remove the forbidden capability or relax `[ModulePolicy]`.";
+    }
+    if (StrEq(canonical, "DK-E702")) {
+        return "Dependency: the dependency requests a capability outside the root `allow` capability ceiling.";
+    }
+    if (StrEq(canonical, "DK-E703")) {
+        return "Dependency: the module or dependency does not satisfy a required package policy.";
+    }
+    if (StrEq(canonical, "DK-E704")) {
+        return "Dependency: the dependency weakens a root deterministic, no-growth, or constant-time policy.";
+    }
+    if (StrEq(canonical, "DK-E705")) {
+        return "Dependency: the dependency exceeds the root `max_stack_bytes` ceiling or fails pinned `sha256` verification.";
+    }
+    if (StrEq(canonical, "DK-E706")) {
+        return "Capability: add `[Capability(Fs)]` to the function and allow `Fs` in `[ModulePolicy]`.";
+    }
+    if (StrEq(canonical, "DK-E707")) {
+        return "Policy: remove `[Resizable]` or set `NoDynamicGrowth = false` in `[ModulePolicy]` / `dekker.toml` (and do not combine `[Resizable]` with `[Static]`).";
+    }
+    if (StrEq(canonical, "DK-E708")) {
+        return "Capability: declare every required capability in the enclosing function's `using [...]` clause.";
+    }
+    if (StrEq(canonical, "DK-E709")) {
+        return "Manifest/package: fix the unreadable or unresolved manifest, dependency manifest, or module path.";
+    }
+    if (StrEq(canonical, "DK-E710")) {
+        return "Manifest: declare `[package] name = \"...\"`.";
+    }
+    if (StrEq(canonical, "DK-E711")) {
+        return "Manifest: use a known `dekker.toml` section and `key = value` entry.";
+    }
+    if (StrEq(canonical, "DK-E712")) {
+        return "Manifest: remove `[build-dependencies]` and build scripts.";
+    }
+    if (StrEq(canonical, "DK-E713")) {
+        return "Dependency: remove `Main` from the dependency package.";
+    }
+    if (StrEq(canonical, "DK-E714")) {
+        return "Manifest: add at least one module to the package manifest.";
+    }
+    if (StrEq(canonical, "DK-E715")) {
+        return "Capability: pass attenuated capability handles (such as `ReadFile` or `WriteDir`) instead of ambient `Fs`/`Net`/`Clock`.";
+    }
+    if (StrEq(canonical, "DK-E910")) {
+        return "Anti-abuse: remove `[SealLogic]` from a function that holds I/O capabilities.";
+    }
+    if (StrEq(canonical, "DK-E911")) {
+        return "IP protection: do not combine `[SealLogic]` with `[Hot]` or `[Vectorize]`.";
+    }
+    if (StrEq(canonical, "DK-E920")) {
+        return "Constant-time: never branch on `secret` data; use constant-time selection or `secret_eq`.";
+    }
+    if (StrEq(canonical, "DK-E921")) {
+        return "Constant-time: never index memory or arrays with `secret` data; scan linearly in constant time.";
+    }
+    if (StrEq(canonical, "DK-E922")) {
+        return "Constant-time: never implicitly convert or leak `secret` data to a public sink without explicit declassification.";
+    }
+    return "";
+}
+
+str DiagExplainOther(str canonical) {
+    if (StrEq(canonical, "DK-T001")) {
+        return "Foreign idiom: allocate in a typed `region` or with `Arena.Scratch`, never on a global heap.";
+    }
+    if (StrEq(canonical, "DK-T002")) {
+        return "Foreign idiom: reclaim with `region.Destroy(id)` or lexical `Arena` / `using var` scope exit.";
+    }
+    if (StrEq(canonical, "DK-T003")) {
+        return "Foreign idiom: replace `class` with `region`, `struct`, `columns`/`include`, or `interface`/`implement`.";
+    }
+    if (StrEq(canonical, "DK-T004")) {
+        return "Foreign idiom: replace null with `none` and use `T?`.";
+    }
+    if (StrEq(canonical, "DK-T005")) {
+        return "Foreign idiom: return `T ! E`, propagate with `?`, and match with `is ok` / `is err`.";
+    }
+    if (StrEq(canonical, "DK-T006")) {
+        return "Foreign idiom: replace `unsafe` with an explicit capability such as `[Capability(Ffi)]`, gated by `[ModulePolicy]`.";
+    }
+    if (StrEq(canonical, "DK-T007")) {
+        return "Foreign idiom: replace `dyn` with a static `where T : Interface` bound or a `variant region`.";
+    }
+    if (StrEq(canonical, "DK-T008")) {
+        return "Foreign idiom: replace preprocessor directives with `using`, `const`, or `comptime if`.";
+    }
+    if (StrEq(canonical, "DK-T009")) {
+        return "Foreign idiom: replace `trait` with `interface Name { ... }`.";
+    }
+    if (StrEq(canonical, "DK-T010")) {
+        return "Foreign idiom: replace `impl` with `implement Name for Target { ... }`.";
+    }
+    if (StrEq(canonical, "DK-T011")) {
+        return "Foreign idiom: replace wildcard `using *` with an explicit namespace or symbol import.";
+    }
+    if (StrEq(canonical, "DK-P001")) {
+        return "Proof: discharge the obligation with valid bounds or a sound dominating guard.";
+    }
+    if (StrEq(canonical, "DK-W801")) {
+        return "Perf lint: hoist scalar branches out of hot `foreach` loops or use branchless/predicated arithmetic for SIMD vectorization.";
+    }
+    if (StrEq(canonical, "DK-W802")) {
+        return "Perf lint: remove cross-slot lookups or split phases so consecutive pipeline waves can fuse via `F2`.";
+    }
+    if (StrEq(canonical, "DK-W803")) {
+        return "Perf lint: keep `[PackedBits]` / `[Compressed]` / `[Tmr]` columns out of inner SIMD loops or avoid redundant epoch checks.";
+    }
+    if (StrEq(canonical, "DK-W804")) {
+        return "Perf lint: prefer `DirectForeignKey` or indexed lookups over `NestedLiveScan` joins and annotate large cold string columns `[Cold]`.";
+    }
+    return "";
+}
+
+str DiagExplainBody(str canonical) {
+    str body = DiagExplainLexParse(canonical);
+    if (StrLen(body) > 0) {
+        return body;
+    }
+    body = DiagExplainSchemaType(canonical);
+    if (StrLen(body) > 0) {
+        return body;
+    }
+    body = DiagExplainConcPolicy(canonical);
+    if (StrLen(body) > 0) {
+        return body;
+    }
+    return DiagExplainOther(canonical);
+}
+
+bool DiagExplainNormalized(str code, Arena outBuf) {
+    str canonical = code;
+    str mapped = DiagDkCodeForBckAlias(code);
+    if (StrLen(mapped) > 0) {
+        canonical = mapped;
+    }
+    str body = DiagExplainBody(canonical);
+    if (StrLen(body) == 0) {
+        return false;
+    }
+    outBuf.AppendStr(canonical);
+    str bckAlias = DiagBckAliasForDkCode(canonical);
+    if (StrLen(bckAlias) > 0) {
+        outBuf.AppendStr(" (");
+        outBuf.AppendStr(bckAlias);
+        outBuf.AppendStr(")");
+    }
+    outBuf.AppendStr(" — ");
+    outBuf.AppendStr(body);
+    return true;
+}
+
 pub bool ExplainDiagCode(str code, Arena outBuf) {
     outBuf.Reset();
-    if (StrEq(code, "DK-E001")) {
-        outBuf.AppendStr("DK-E001 — Lexical: close the unterminated block comment before EOF.");
-        return true;
+    u32 len = StrLen(code);
+    if (len == 0) {
+        return false;
     }
-    if (StrEq(code, "DK-E002")) {
-        outBuf.AppendStr("DK-E002 — Lexical: close the string literal with a double quote before the end of the line or file.");
-        return true;
+    if (DiagHasLowerAscii(code) && len < 256) {
+        using var upperBuf = Arena.Scratch(4.KB);
+        u32 i = 0;
+        while (i < len) {
+            u8 b = StrByteAt(code, i);
+            if (b >= 97 && b <= 122) {
+                upperBuf.AppendByte(b - 32);
+            } else {
+                upperBuf.AppendByte(b);
+            }
+            if (i < u32.MaxValue) {
+                i += 1;
+            }
+        }
+        return DiagExplainNormalized(upperBuf.AsStr(), outBuf);
     }
     if (StrEq(code, "DK-E003")) {
         outBuf.AppendStr("DK-E003 — Lexical: remove or replace the unexpected character with valid Dekker syntax.");
