@@ -6090,6 +6090,386 @@ DtypTy DtypCheckFieldAccess(
     }
 
     // SliceRange / ChunkRange / SliceBuilder / Span `.Offset` / `.Len`
+    if (baseTy.Kind == 11 || baseTy.Kind == 24) {
+        if (StrEq(fStr, "Offset") || StrEq(fStr, "Len") || StrEq(fStr, "Capacity")) {
+            return DtypIntTy(0, 32);
+        }
+        return DtypUnknownTy();
+    }
+
+    // Region properties
+    if (baseTy.Kind == 14) {
+        if (
+            StrEq(fStr, "LiveCount")
+            || StrEq(fStr, "Capacity")
+            || StrEq(fStr, "DeltaCount")
+            || StrEq(fStr, "RetiredCount")
+        ) {
+            return DtypIntTy(0, 32);
+        }
+        return DtypUnknownTy();
+    }
+
+    // Struct field lookup
+    if (baseTy.Kind == 13 && baseTy.Name != 0) {
+        if (StrEq(fStr, "WireSize")) {
+            return DtypIntTy(0, 32);
+        }
+        u32 sDecl = DtypFindStructDecl(decls, text, baseTy.Name);
+        if (sDecl != u32.MaxValue) {
+            if (decls.TryGetAt(sDecl, out var sd)) {
+                u32 mSlot = DtypFindMemberInChain(
+                    decls,
+                    members,
+                    text,
+                    sd.MemberFirst,
+                    fieldSym,
+                    0,
+                );
+
+                if (mSlot != u32.MaxValue) {
+                    if (members.TryGetAt(mSlot, out var fm)) {
+                        if (
+                            sd.GenericFirst != u32.MaxValue
+                            && DtypDeclHasGenericParamName(typeNodes, sd.GenericFirst, fm.TypeName)
+                        ) {
+                            return DtypMakeTy(23, 0, 0, fm.TypeName);
+                        }
+                        return DtypResolveTypeNode(
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            fm.TypeSlot,
+                            fm.TypeName,
+                            line,
+                            0,
+                        );
+                    }
+                }
+            }
+        }
+
+        return DtypUnknownTy();
+    }
+
+    // Cursor column lookup (including `.Tag`, `.Id`, and `ghost` column non-interference!)
+    if (baseTy.Kind == 15 && baseTy.Name != 0) {
+        u32 rDecl = DtypFindRegionDecl(decls, text, baseTy.Name);
+        if (rDecl != u32.MaxValue) {
+            if (decls.TryGetAt(rDecl, out var rd)) {
+                if (StrEq(fStr, "Tag") && rd.IsVariant == 1) {
+                    return DtypMakeTy(12, 0, 0, DtypMakeTagSym(text, rd.Name));
+                }
+                if (StrEq(fStr, "Id")) {
+                    return DtypMakeTy(10, 0, 0, rd.Name);
+                }
+                u32 mSlot = DtypFindMemberInChain(
+                    decls,
+                    members,
+                    text,
+                    rd.MemberFirst,
+                    fieldSym,
+                    0,
+                );
+
+                if (mSlot != u32.MaxValue) {
+                    if (members.TryGetAt(mSlot, out var cm)) {
+                        u32 gDepth = 0;
+                        if (st.TryGetAt(0, out var curSt)) {
+                            gDepth = curSt.GhostDepth;
+                        }
+                        if (gDepth == 0 && (cm.MemberFlags & 2) != 0) {
+                            DtypEmitErrSym(
+                                st,
+                                diags,
+                                text,
+                                "DK-E326",
+                                "contract",
+                                line,
+                                "cannot read `ghost` column `",
+                                fieldSym,
+                                "` in runtime code",
+                                "access `ghost` columns only inside `ghost { ... }` blocks or contracts",
+                                "move the ghost column read into a `ghost` block",
+                            );
+                        }
+
+                        if (
+                            rd.GenericFirst != u32.MaxValue
+                            && DtypDeclHasGenericParamName(typeNodes, rd.GenericFirst, cm.TypeName)
+                        ) {
+                            return DtypMakeTy(23, 0, 0, cm.TypeName);
+                        }
+                        return DtypResolveTypeNode(
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            cm.TypeSlot,
+                            cm.TypeName,
+                            line,
+                            0,
+                        );
+                    }
+                }
+            }
+        }
+
+        return DtypUnknownTy();
+    }
+    return DtypUnknownTy();
+}
+
+DtypTy DtypCheckMethodCall(
+    u32 baseExprSlot,
+    TextId methodSym,
+    u32 argFirst,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    DtypTy recvTy = DtypCheckExpr(
+        baseExprSlot,
+        DtypUnknownTy(),
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        consts,
+        aliases,
+        locals,
+        lvals,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        AddU32(depth, 1),
+    );
+
+    str mStr = text.Get(methodSym);
+
+    // Detect static type receiver (`Arena.Scratch`, `Text.Init`, `Region.Init`, `Wire.TryDecode`, `SliceRange.New`, `Channel<...>.Init`, `ChunkPool<...>.Init`)
+    TextId baseIdentSym = 0;
+    u32 baseTypeSlot = u32.MaxValue;
+    if (baseExprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(baseExprSlot, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                baseIdentSym = be.Sym;
+                baseTypeSlot = be.TypeSlot;
+            } else if (be.Tag == ExprsTag.Field) {
+                baseIdentSym = be.FieldName;
+            }
+        }
+    }
+    if (baseIdentSym != 0) {
+        str biStr = text.Get(baseIdentSym);
+        if (StrEq(biStr, "Arena") && StrEq(mStr, "Scratch")) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypMakeTy(8, 0, 0, baseIdentSym);
+        }
+        if (StrEq(biStr, "Text") && StrEq(mStr, "Init")) {
+            return DtypMakeTy(7, 0, 0, baseIdentSym);
+        }
+        if (StrEq(biStr, "SliceRange") && StrEq(mStr, "New")) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypMakeTy(11, 0, 0, 0);
+        }
+        if (
+            (StrEq(biStr, "Channel") || StrEq(biStr, "ChunkPool") || StrEq(biStr, "ChunkRange") || StrEq(biStr, "SliceBuilder"))
+            && (StrEq(mStr, "Init") || StrEq(mStr, "Empty"))
+        ) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypTy {
+                Kind = 24,
+                Bits = 0,
+                Signed = 0,
+                Name = baseIdentSym,
+                ErrName = 0,
+                TypeSlot = baseTypeSlot,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 0,
+                Flags = 0,
+            };
+        }
+
+        // Static Region.Init()
+        u32 rDecl = DtypFindRegionDecl(decls, text, baseIdentSym);
+        if (rDecl != u32.MaxValue && StrEq(mStr, "Init")) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            TextId rName = DtypStripQualSym(text, baseIdentSym);
+            return DtypTy {
+                Kind = 14,
+                Bits = 0,
+                Signed = 0,
+                Name = rName,
+                ErrName = 0,
+                TypeSlot = baseTypeSlot,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 0,
+                Flags = 0,
+            };
+        }
+
+        // Static WireStruct.Encode / WireStruct.TryDecode
+        u32 sDecl = DtypFindStructDecl(decls, text, baseIdentSym);
+        if (sDecl != u32.MaxValue) {
+            if (StrEq(mStr, "Encode")) {
+                DtypCheckArgsList(
+                    argFirst,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
