@@ -2079,3 +2079,342 @@ fn exact_add_interval(a: f64, b: f64) -> (f64, f64) {
 fn exact_sub_interval(a: f64, b: f64) -> (f64, f64) {
     exact_add_interval(a, -b)
 }
+
+fn exact_mul_interval(a: f64, b: f64) -> (f64, f64) {
+    if let Some((p, e)) = two_prod_f64(a, b) {
+        if e == 0.0 {
+            (p, p)
+        } else if e > 0.0 {
+            (p, next_up_f64(p))
+        } else {
+            (next_down_f64(p), p)
+        }
+    } else {
+        let p = a * b;
+        if p == 0.0 && a != 0.0 && b != 0.0 {
+            if (a > 0.0) == (b > 0.0) {
+                (0.0, f64::from_bits(1))
+            } else {
+                (-f64::from_bits(1), 0.0)
+            }
+        } else {
+            (next_down_f64(p), next_up_f64(p))
+        }
+    }
+}
+
+fn exact_div_interval(a: f64, b: f64) -> (f64, f64) {
+    let q = a / b;
+    if !q.is_finite() {
+        return (q, q);
+    }
+    if a == 0.0 {
+        return (0.0, 0.0);
+    }
+    if let Some((p, ep)) = two_prod_f64(q, b) {
+        let (r, er) = two_sum_f64(a, -p);
+        if r.is_finite() && er == 0.0 {
+            if r == ep {
+                return (q, q);
+            }
+            if (r > ep) == (b > 0.0) {
+                return (q, next_up_f64(q));
+            }
+            return (next_down_f64(q), q);
+        }
+    }
+    if q == 0.0 {
+        if (a > 0.0) == (b > 0.0) {
+            (0.0, f64::from_bits(1))
+        } else {
+            (-f64::from_bits(1), 0.0)
+        }
+    } else {
+        (next_down_f64(q), next_up_f64(q))
+    }
+}
+
+fn add_up(a: f64, b: f64) -> f64 {
+    exact_add_interval(a, b).1
+}
+
+fn sub_down(a: f64, b: f64) -> f64 {
+    exact_sub_interval(a, b).0
+}
+
+fn mul_up(a: f64, b: f64) -> f64 {
+    exact_mul_interval(a, b).1
+}
+
+fn mul_down(a: f64, b: f64) -> f64 {
+    exact_mul_interval(a, b).0
+}
+
+fn div_up(a: f64, b: f64) -> f64 {
+    exact_div_interval(a, b).1
+}
+
+fn combine(
+    op: BinaryOp,
+    left: ErrInterval,
+    right: ErrInterval,
+    precision: FpPrecision,
+) -> Result<ErrInterval, String> {
+    let (lo, hi) = match op {
+        BinaryOp::Add => (
+            exact_add_interval(left.lo, right.lo).0,
+            exact_add_interval(left.hi, right.hi).1,
+        ),
+        BinaryOp::Sub => (
+            exact_sub_interval(left.lo, right.hi).0,
+            exact_sub_interval(left.hi, right.lo).1,
+        ),
+        BinaryOp::Mul => {
+            let corners = [
+                exact_mul_interval(left.lo, right.lo),
+                exact_mul_interval(left.lo, right.hi),
+                exact_mul_interval(left.hi, right.lo),
+                exact_mul_interval(left.hi, right.hi),
+            ];
+            (
+                corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min),
+                corners
+                    .iter()
+                    .map(|c| c.1)
+                    .fold(f64::NEG_INFINITY, f64::max),
+            )
+        }
+        BinaryOp::Div => {
+            if right.lo <= 0.0 && right.hi >= 0.0 {
+                return Err("cannot certify `[MaxUlp]` across a possible division by zero".into());
+            }
+            let min_den = right.lo.abs().min(right.hi.abs());
+            let min_den_perturbed = sub_down(min_den, right.abs_err);
+            if !min_den_perturbed.is_finite() || min_den_perturbed <= 0.0 {
+                return Err("cannot certify `[MaxUlp]` across a possible division by zero".into());
+            }
+            let corners = [
+                exact_div_interval(left.lo, right.lo),
+                exact_div_interval(left.lo, right.hi),
+                exact_div_interval(left.hi, right.lo),
+                exact_div_interval(left.hi, right.hi),
+            ];
+            (
+                corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min),
+                corners
+                    .iter()
+                    .map(|c| c.1)
+                    .fold(f64::NEG_INFINITY, f64::max),
+            )
+        }
+        _ => return Err("cannot certify `[MaxUlp]` for this operator".into()),
+    };
+    if !lo.is_finite() || !hi.is_finite() {
+        return Err("cannot certify `[MaxUlp]` because the result interval is not finite".into());
+    }
+
+    let mag_l = left.lo.abs().max(left.hi.abs());
+    let mag_r = right.lo.abs().max(right.hi.abs());
+    let propagated = match op {
+        BinaryOp::Add | BinaryOp::Sub => add_up(left.abs_err, right.abs_err),
+        BinaryOp::Mul => {
+            let t1 = mul_up(mag_l, right.abs_err);
+            let t2 = mul_up(mag_r, left.abs_err);
+            let t3 = mul_up(left.abs_err, right.abs_err);
+            add_up(add_up(t1, t2), t3)
+        }
+        BinaryOp::Div => {
+            let min_den = right.lo.abs().min(right.hi.abs());
+            let min_den_perturbed = sub_down(min_den, right.abs_err);
+            if !min_den_perturbed.is_finite() || min_den_perturbed <= 0.0 {
+                return Err("cannot certify `[MaxUlp]` across a possible division by zero".into());
+            }
+            let num = add_up(mul_up(left.abs_err, min_den), mul_up(mag_l, right.abs_err));
+            let den = mul_down(min_den, min_den_perturbed);
+            if !den.is_finite() || den <= 0.0 {
+                return Err("cannot certify `[MaxUlp]` across a possible division by zero".into());
+            }
+            div_up(num, den)
+        }
+        _ => 0.0,
+    };
+    if !propagated.is_finite() {
+        return Err("cannot certify `[MaxUlp]` because propagated error is not finite".into());
+    }
+
+    let max_mag = lo.abs().max(hi.abs());
+    let perturbed_mag = add_up(max_mag, propagated);
+    let round = match precision {
+        FpPrecision::F32 => 0.5 * ulp_upper(perturbed_mag, true),
+        FpPrecision::F64 => 0.5 * ulp_upper(perturbed_mag, false),
+        FpPrecision::F64x2 => {
+            if matches!(op, BinaryOp::Mul | BinaryOp::Div)
+                && perturbed_mag > 0.0
+                && perturbed_mag < 2.0_f64.powi(-969)
+            {
+                return Err(
+                    "cannot certify `[MaxUlp]` on `AutoF64x2` `Mul`/`Div` in subnormal-loss range (< 2^-969)"
+                        .into(),
+                );
+            }
+            // Rigorous Joldes-Muller-Popescu (ACM TOMS 2017) double-double error bounds
+            // for Hida-Li-Bailey `dk_f64x2` arithmetic (`3u^2` add/sub, `7u^2` mul, `16u^2` div).
+            let u_dd = match op {
+                BinaryOp::Add | BinaryOp::Sub => 3.0 * 2.0_f64.powi(-106),
+                BinaryOp::Mul => 7.0 * 2.0_f64.powi(-106),
+                BinaryOp::Div => 16.0 * 2.0_f64.powi(-106),
+                _ => 3.0 * 2.0_f64.powi(-106),
+            };
+            add_up(mul_up(perturbed_mag, u_dd), f64::MIN_POSITIVE)
+        }
+    };
+    let abs_err = add_up(propagated, round);
+    if !abs_err.is_finite() {
+        return Err("cannot certify `[MaxUlp]` because rounding error is not finite".into());
+    }
+    Ok(ErrInterval { lo, hi, abs_err })
+}
+
+fn return_ulp_unit(bound: ErrInterval, is_f32: bool) -> f64 {
+    if bound.lo <= 0.0 && bound.hi >= 0.0 {
+        ulp_lower(0.0, is_f32)
+    } else {
+        ulp_lower(bound.lo.abs().min(bound.hi.abs()), is_f32)
+    }
+}
+
+fn ulp_upper(mag: f64, is_f32: bool) -> f64 {
+    let a = mag.abs();
+    if !a.is_finite() {
+        return f64::INFINITY;
+    }
+    if is_f32 {
+        let mut v = a as f32;
+        if !v.is_finite() {
+            return f64::INFINITY;
+        }
+        if f64::from(v) < a {
+            v = f32::from_bits(v.to_bits().saturating_add(1));
+        }
+        if !v.is_finite() {
+            return f64::INFINITY;
+        }
+        let bits = v.to_bits();
+        let next = f32::from_bits(bits.saturating_add(1));
+        if !next.is_finite() {
+            let prev = f32::from_bits(bits.saturating_sub(1));
+            return f64::from(v - prev);
+        }
+        return f64::from(next - v);
+    }
+    let bits = a.to_bits();
+    let next = f64::from_bits(bits.saturating_add(1));
+    if !next.is_finite() {
+        let prev = f64::from_bits(bits.saturating_sub(1));
+        a - prev
+    } else {
+        next - a
+    }
+}
+
+fn ulp_lower(mag: f64, is_f32: bool) -> f64 {
+    let a = mag.abs();
+    if !a.is_finite() {
+        return f64::INFINITY;
+    }
+    if is_f32 {
+        let mut v = a as f32;
+        if !v.is_finite() {
+            v = f32::MAX;
+        } else if v > 0.0 && f64::from(v) > a {
+            v = f32::from_bits(v.to_bits().saturating_sub(1));
+        }
+        let bits = v.to_bits();
+        let next = f32::from_bits(bits.saturating_add(1));
+        if !next.is_finite() {
+            let prev = f32::from_bits(bits.saturating_sub(1));
+            return f64::from(v - prev);
+        }
+        return f64::from(next - v);
+    }
+    ulp_upper(a, false)
+}
+
+// ---------------------------------------------------------------------------
+// Exact scaled integer rational encoding & witness-carrying QF_LIA emission
+// ---------------------------------------------------------------------------
+
+fn decompose_nonneg_f64(x: f64) -> (u64, i32) {
+    let bits = x.abs().to_bits();
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if raw_exp == 0 {
+        if frac == 0 {
+            return (0, 0);
+        }
+        let tz = frac.trailing_zeros();
+        (frac >> tz, -1074 + tz as i32)
+    } else {
+        let sig = (1u64 << 52) | frac;
+        let tz = sig.trailing_zeros();
+        (sig >> tz, raw_exp - 1023 - 52 + tz as i32)
+    }
+}
+
+fn compare_err_over_unit(err_a: f64, unit_a: f64, err_b: f64, unit_b: f64) -> bool {
+    let (ma, ea) = decompose_nonneg_f64(err_a);
+    let (_, eua) = decompose_nonneg_f64(unit_a);
+    let (mb, eb) = decompose_nonneg_f64(err_b);
+    let (_, eub) = decompose_nonneg_f64(unit_b);
+    if mb == 0 {
+        return ma > 0;
+    }
+    if ma == 0 {
+        return false;
+    }
+    let da = ea - eua;
+    let db = eb - eub;
+    let diff = da - db;
+    if diff > 60 {
+        true
+    } else if diff < -60 {
+        false
+    } else if diff >= 0 {
+        ((ma as u128) << (diff as u32)) > (mb as u128)
+    } else {
+        (ma as u128) > ((mb as u128) << ((-diff) as u32))
+    }
+}
+
+/// Converts `(abs_err, unit)` (where `unit = 2^k` is a positive IEEE-754 ULP)
+/// into scaled non-negative integers `(computed_ulp_num, ulp_den)` such that
+/// `computed_ulp_num <= limit * ulp_den` iff `abs_err <= limit * unit` (with
+/// sound upper-bounding on extreme exponents outside `[-90, 60]`), without
+/// `i128` overflow for any `limit: u32`.
+fn scale_ulp_ratio(abs_err: f64, unit: f64) -> (i128, i128) {
+    if !abs_err.is_finite() || !unit.is_finite() || unit <= 0.0 {
+        return (1_i128 << 62, 1);
+    }
+    if abs_err <= 0.0 {
+        return (0, 1);
+    }
+    let (m_err, e_err) = decompose_nonneg_f64(abs_err);
+    let (m_unit, e_unit) = decompose_nonneg_f64(unit);
+    if m_err == 0 {
+        return (0, 1);
+    }
+    let de = e_err - e_unit;
+    if de > 60 {
+        (1_i128 << 62, 1)
+    } else if de >= 0 {
+        ((m_err as i128) << (de as u32), m_unit as i128)
+    } else if de >= -90 && m_unit == 1 {
+        (m_err as i128, 1_i128 << ((-de) as u32))
+    } else if de >= -38 {
+        (m_err as i128, (m_unit as i128) << ((-de) as u32))
+    } else {
+        // `abs_err / unit < 2^53 * 2^-39 <= 2^-38 < 1`: strictly > 0 (fails limit == 0)
+        // and strictly < 1 (proves limit >= 1).
+        (1, 1_i128 << 38)
+    }
+}
