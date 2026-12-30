@@ -2499,6 +2499,293 @@ pub bool C23pEmitChannelExpr(
     if (exprSlot == u32.MaxValue) {
         return false;
     }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (e.Tag == ExprsTag.Call) {
+        if (e.CalleeExpr == u32.MaxValue) {
+            return false;
+        }
+        if (!exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            return false;
+        }
+        if (ce.Tag != ExprsTag.Field) {
+            return false;
+        }
+        str method = text.Get(ce.FieldName);
+        if (e.ArgCount == 0 && (StrEq(method, "Init") || StrEq(method, "Create"))) {
+            u32 cap = C23pMatchChannelInitCap(decls, exprs, typeNodes, ce.BaseExpr, text);
+            if (cap >= 2) {
+                C23hPushStr(outBuf, "dk_chan_init_val(");
+                C23hPushU64(outBuf, cap.ProvenTo<u64>());
+                C23hPushStr(outBuf, "u)");
+                return true;
+            }
+            return false;
+        }
+        if (!C23pModuleUsesChannel(exprs, typeNodes, text)) {
+            return false;
+        }
+        if (C23pHasAnyImplMethod(decls, ce.FieldName)) {
+            if (!C23pIsChannelReceiverExpr(decls, exprs, typeNodes, ce.BaseExpr, true, text)) {
+                return false;
+            }
+        }
+        bool isChanOnly = C23pIsChannelOnlyMethod(method);
+        bool isSharedChan = StrEq(method, "Close") || StrEq(method, "Free") || StrEq(method, "Drop") || StrEq(method, "Count") || StrEq(method, "Len") || StrEq(method, "Capacity");
+        if (!isChanOnly && !isSharedChan) {
+            return false;
+        }
+        bool needExplicit = StrEq(method, "Count") || StrEq(method, "Len") || StrEq(method, "Capacity") || StrEq(method, "Drop");
+        if (!C23pIsChannelReceiverExpr(decls, exprs, typeNodes, ce.BaseExpr, needExplicit, text)) {
+            return false;
+        }
+
+        using var noCursors = C23pCursors.Init();
+        if (StrEq(method, "Send") && e.ArgCount == 1) {
+            C23hPushStr(outBuf, "dk_chan_send(DK_CHAN_PTR(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, ce.BaseExpr, text, outBuf, 0);
+            C23hPushStr(outBuf, "), ");
+            C23pEmitExpr(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                noCursors,
+                C23pGetArgExprAt(args, e.ArgFirst, 0),
+                text,
+                outBuf,
+                0,
+            );
+
+            C23hPushStr(outBuf, ")");
+            return true;
+        }
+        if (StrEq(method, "TrySend") && e.ArgCount == 1) {
+            C23hPushStr(outBuf, "dk_chan_try_send_opt(DK_CHAN_PTR(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, ce.BaseExpr, text, outBuf, 0);
+            C23hPushStr(outBuf, "), ");
+            C23pEmitExpr(
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                noCursors,
+                C23pGetArgExprAt(args, e.ArgFirst, 0),
+                text,
+                outBuf,
+                0,
+            );
+
+            C23hPushStr(outBuf, ")");
+            return true;
+        }
+        if (StrEq(method, "TryRecv") && e.ArgCount == 0) {
+            C23hPushStr(outBuf, "dk_chan_try_recv_opt(DK_CHAN_PTR(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, ce.BaseExpr, text, outBuf, 0);
+            C23hPushStr(outBuf, "))");
+            return true;
+        }
+        if (StrEq(method, "TryRecv") && e.ArgCount == 1) {
+            u32 a0 = C23pGetArgExprAt(args, e.ArgFirst, 0);
+            if (a0 != u32.MaxValue) {
+                if (exprs.TryGetAt(a0, out var ae0)) {
+                    if (ae0.Tag == ExprsTag.OutVar) {
+                        C23hPushStr(outBuf, "dk_chan_try_recv_out(DK_CHAN_PTR(");
+                        C23pEmitExpr(
+                            decls,
+                            args,
+                            exprs,
+                            typeNodes,
+                            noCursors,
+                            ce.BaseExpr,
+                            text,
+                            outBuf,
+                            0,
+                        );
+
+                        C23hPushStr(outBuf, "), &");
+                        C23hPushStr(outBuf, text.Get(ae0.Sym));
+                        C23hPushStr(outBuf, ")");
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if (e.ArgCount == 0) {
+            if (StrEq(method, "Free") || StrEq(method, "Drop")) {
+                C23hPushStr(outBuf, "dk_chan_free(DK_CHAN_PTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+            if (StrEq(method, "Close")) {
+                C23hPushStr(outBuf, "dk_chan_close(DK_CHAN_PTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+            if (StrEq(method, "Count")) {
+                C23hPushStr(outBuf, "dk_chan_count(DK_CHAN_CPTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+            if (StrEq(method, "Len")) {
+                C23hPushStr(outBuf, "dk_chan_len(DK_CHAN_CPTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+            if (StrEq(method, "Capacity")) {
+                C23hPushStr(outBuf, "dk_chan_capacity(DK_CHAN_CPTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+            if (StrEq(method, "IsEmpty")) {
+                C23hPushStr(outBuf, "dk_chan_is_empty(DK_CHAN_CPTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+            if (StrEq(method, "IsFull")) {
+                C23hPushStr(outBuf, "dk_chan_is_full(DK_CHAN_CPTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+            if (StrEq(method, "IsClosed")) {
+                C23hPushStr(outBuf, "dk_chan_is_closed(DK_CHAN_CPTR(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    noCursors,
+                    ce.BaseExpr,
+                    text,
+                    outBuf,
+                    0,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (e.Tag == ExprsTag.Field) {
+        if (!C23pModuleUsesChannel(exprs, typeNodes, text)) {
+            return false;
+        }
+        str prop = text.Get(e.FieldName);
+        bool isPropOnly = StrEq(prop, "IsEmpty") || StrEq(prop, "IsFull") || StrEq(prop, "IsClosed");
+        bool isPropShared = StrEq(prop, "Count") || StrEq(prop, "Len") || StrEq(prop, "Capacity");
+        if (!isPropOnly && !isPropShared) {
+            return false;
+        }
+        if (!C23pIsChannelReceiverExpr(decls, exprs, typeNodes, e.BaseExpr, isPropShared, text)) {
+            return false;
+        }
+        using var noCursors2 = C23pCursors.Init();
+        if (StrEq(prop, "Count")) {
+            C23hPushStr(outBuf, "dk_chan_count(DK_CHAN_CPTR(");
+        } else if (StrEq(prop, "Len")) {
+            C23hPushStr(outBuf, "dk_chan_len(DK_CHAN_CPTR(");
+        } else if (StrEq(prop, "Capacity")) {
+            C23hPushStr(outBuf, "dk_chan_capacity(DK_CHAN_CPTR(");
+        } else if (StrEq(prop, "IsEmpty")) {
+            C23hPushStr(outBuf, "dk_chan_is_empty(DK_CHAN_CPTR(");
+        } else if (StrEq(prop, "IsFull")) {
+            C23hPushStr(outBuf, "dk_chan_is_full(DK_CHAN_CPTR(");
+        } else {
+            C23hPushStr(outBuf, "dk_chan_is_closed(DK_CHAN_CPTR(");
+        }
+        C23pEmitExpr(decls, args, exprs, typeNodes, noCursors2, e.BaseExpr, text, outBuf, 0);
+        C23hPushStr(outBuf, "))");
+        return true;
+    }
+
     return false;
 }
 
