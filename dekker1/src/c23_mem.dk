@@ -2260,6 +2260,386 @@ void C23mEmitRowExpr(
                 exprs,
                 consts,
                 aliases,
+                srcCols,
+                srcRegName,
+                text,
+                e.BaseExpr,
+                AddU32(depth, 1),
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ".");
+            C23hPushStr(outBuf, text.Get(e.FieldName));
+        }
+        case ExprsTag.NumericConversion: {
+            C23hPushStr(outBuf, "((");
+            C23hEmitCType(decls, aliases, text, text.Get(e.ConversionTarget), outBuf);
+            C23hPushStr(outBuf, ")(");
+            C23mEmitRowExpr(
+                decls,
+                args,
+                exprs,
+                consts,
+                aliases,
+                srcCols,
+                srcRegName,
+                text,
+                e.ConversionSource,
+                AddU32(depth, 1),
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+        }
+        case ExprsTag.Call: {
+            if (e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Ident) {
+                        C23hPushStr(outBuf, "dk_");
+                        C23hPushStr(outBuf, text.Get(ce.Sym));
+                        C23hPushStr(outBuf, "(");
+                        u32 curA = e.ArgFirst;
+                        u32 aIdx = 0;
+                        while (curA != u32.MaxValue && aIdx < 32) {
+                            if (!args.TryGetAt(curA, out var al)) {
+                                break;
+                            }
+                            if (aIdx > 0) {
+                                C23hPushStr(outBuf, ", ");
+                            }
+                            C23mEmitRowExpr(
+                                decls,
+                                args,
+                                exprs,
+                                consts,
+                                aliases,
+                                srcCols,
+                                srcRegName,
+                                text,
+                                al.ExprSlot,
+                                AddU32(depth, 1),
+                                outBuf,
+                            );
+
+                            curA = al.NextArg;
+                            aIdx = AddU32(aIdx, 1);
+                        }
+                        C23hPushStr(outBuf, ")");
+                        return;
+                    }
+                }
+            }
+            C23hPushStr(outBuf, "0");
+        }
+        default: {
+            C23hPushStr(outBuf, "0");
+        }
+    }
+}
+
+void C23mEmitLatticeStmts(
+    in Decls decls,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in C23hConsts emptyConsts,
+    in C23hAliases aliases,
+    in C23mRegCols emptyCols,
+    in Text text,
+    u32 firstStmt,
+    u32 indent,
+    u32 depth,
+    Arena outBuf,
+) {
+    if (firstStmt == u32.MaxValue || depth >= 16) {
+        return;
+    }
+    u32 cur = firstStmt;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        switch (s.Tag) {
+            case StmtsTag.ReturnStmt: {
+                C23hEmitIndent(outBuf, indent);
+                if (s.ValueExpr == u32.MaxValue) {
+                    C23hEmitLn(outBuf, "return;");
+                } else {
+                    C23hPushStr(outBuf, "return ");
+                    C23mEmitRowExpr(
+                        decls,
+                        args,
+                        exprs,
+                        emptyConsts,
+                        aliases,
+                        emptyCols,
+                        "",
+                        text,
+                        s.ValueExpr,
+                        0,
+                        outBuf,
+                    );
+
+                    C23hEmitLn(outBuf, ";");
+                }
+            }
+            case StmtsTag.IfStmt: {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "if (");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    "",
+                    text,
+                    s.CondExpr,
+                    0,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ") {");
+                C23mEmitLatticeStmts(
+                    decls,
+                    args,
+                    stmts,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    text,
+                    s.ThenFirst,
+                    AddU32(indent, 1),
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                if (s.ElseFirst != u32.MaxValue) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hEmitLn(outBuf, "} else {");
+                    C23mEmitLatticeStmts(
+                        decls,
+                        args,
+                        stmts,
+                        exprs,
+                        emptyConsts,
+                        aliases,
+                        emptyCols,
+                        text,
+                        s.ElseFirst,
+                        AddU32(indent, 1),
+                        AddU32(depth, 1),
+                        outBuf,
+                    );
+                }
+
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            }
+            case StmtsTag.VarDecl: {
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitCType(decls, aliases, text, text.Get(s.VarType), outBuf);
+                C23hPushStr(outBuf, " ");
+                C23hPushStr(outBuf, text.Get(s.VarName));
+                if (s.InitExpr != u32.MaxValue) {
+                    C23hPushStr(outBuf, " = ");
+                    C23mEmitRowExpr(
+                        decls,
+                        args,
+                        exprs,
+                        emptyConsts,
+                        aliases,
+                        emptyCols,
+                        "",
+                        text,
+                        s.InitExpr,
+                        0,
+                        outBuf,
+                    );
+                }
+
+                C23hEmitLn(outBuf, ";");
+            }
+            case StmtsTag.Assign: {
+                C23hEmitIndent(outBuf, indent);
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    "",
+                    text,
+                    s.TargetExpr,
+                    0,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, " = ");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    "",
+                    text,
+                    s.ValueExpr,
+                    0,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ";");
+            }
+            case StmtsTag.WhileStmt: {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "while (");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    "",
+                    text,
+                    s.CondExpr,
+                    0,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ") {");
+                C23mEmitLatticeStmts(
+                    decls,
+                    args,
+                    stmts,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    text,
+                    s.BodyFirst,
+                    AddU32(indent, 1),
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            }
+            case StmtsTag.ExprStmt: {
+                C23hEmitIndent(outBuf, indent);
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    emptyConsts,
+                    aliases,
+                    emptyCols,
+                    "",
+                    text,
+                    s.ExprSlot,
+                    0,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ";");
+            }
+            default: {
+            }
+        }
+
+        cur = s.NextStmt;
+        steps = AddU32(steps, 1);
+    }
+}
+
+// ============================================================================
+// 5. Region Schema Resolution & M1–M24 Emitter (`C23mEmitAllRegions`)
+// ============================================================================
+bool C23mRegColsHasName(in C23mRegCols cols, TextId colName) {
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if (c.ColName == colName) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+u32 C23mFindReachEntry(in C23hReachCols reachCols, u32 declSlot) {
+    if (declSlot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < reachCols.LiveCount) {
+        if (reachCols.TryGetAt(i, out var r)) {
+            if (r.RegionDeclSlot == declSlot) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23mIsColStrippedByReach(in C23hReachCols reachCols, u32 reachIdx, u32 declOrder) {
+    if (reachIdx == u32.MaxValue || declOrder >= 64) {
+        return false;
+    }
+    if (reachCols.TryGetAt(reachIdx, out var r)) {
+        if (r.StripEligible != 0) {
+            u64 one = 1;
+            u64 bit = one << declOrder.ProvenTo<u64>();
+            return (r.UsedColMask & bit) == 0;
+        }
+    }
+    return false;
+}
+
+u32 C23mFindOrCreateFusedGroup(C23mFusedGroups groups, TextId grpSym, u32 nextPhysIdx) {
+    u32 i = 0;
+    while (i < groups.LiveCount) {
+        if (groups.TryGetAt(i, out var g)) {
+            if (g.GroupName == grpSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (groups.LiveCount >= 128) {
+        return u32.MaxValue;
+    }
+    var id = groups.Spawn();
+    if (groups.TryGet(id, out var ng)) {
+        ng.GroupName = grpSym;
+        ng.PhysIdx = nextPhysIdx;
+        ng.NextBitOffset = 0;
+        ng.GroupFlags = 0;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+void C23mAddMemberCol(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    u32 reachIdx,
+    C23mSubst subst,
+    u32 regIsTmr,
+    u32 regIsPinL2,
     }
 }
 
