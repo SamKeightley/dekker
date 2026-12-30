@@ -13554,6 +13554,386 @@ u32 DocRenderClassicColumns(
                             DocBufPushStr(mdBuf, "derived ");
                             DocBufPushRange(mdBuf, fTy, 0, fTy.UsedBytes);
                             DocBufPushStr(mdBuf, " = ");
+                            DocBufPushRange(mdBuf, exBuf, 0, exBuf.UsedBytes);
+                            DocBufPushStr(mdBuf, "` *(0-byte virtual)*");
+                        } else if ((cm.Flags & 1) != 0) {
+                            DocBufPushStr(mdBuf, "ghost ");
+                            DocBufPushRange(mdBuf, fTy, 0, fTy.UsedBytes);
+                            DocBufPushStr(mdBuf, "` *(0-byte verification-only)*");
+                        } else {
+                            DocBufPushRange(mdBuf, fTy, 0, fTy.UsedBytes);
+                            DocBufPushByte(mdBuf, 96);
+                        }
+                        if (cascSym != 0) {
+                            DocBufPushStr(mdBuf, " `[CascadeFrom(");
+                            DocBufPushStr(mdBuf, text.Get(cascSym));
+                            DocBufPushStr(mdBuf, ")]`");
+                        }
+                        if ((cm.Flags & 4) != 0) {
+                            DocBufPushStr(mdBuf, " `");
+                            CastFormatLatticeSpec(
+                                aargs,
+                                text,
+                                cm.AuxSym,
+                                cm.SubFirst,
+                                false,
+                                false,
+                                mdBuf,
+                            );
+
+                            DocBufPushByte(mdBuf, 96);
+                        }
+                        DocBufPushByte(mdBuf, 10);
+                        cCur = cm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushByte(mdBuf, 10);
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\"><div class=\"card-head\"><span class=\"kw\">columns</span> <code class=\"sym\">",
+                );
+
+                DocAppendHtmlEscStr(mainHtmlBuf, nm);
+                DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+                DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
+                cCur = d.MemberFirst;
+                while (cCur != u32.MaxValue) {
+                    if (members.TryGetAt(cCur, out var cm2)) {
+                        fTy.Reset();
+                        CastFormatTypeRef(types, text, cm2.TySlot, fTy);
+                        TextId cascSym2 = DocAttrFirstVal(
+                            attrs,
+                            aargs,
+                            text,
+                            cm2.AttrFirst,
+                            "CascadeFrom",
+                        );
+
+                        if ((cm2.Flags & 2) != 0 && cm2.ExprSlot != u32.MaxValue) {
+                            exBuf.Reset();
+                            CastFormatExprCanonical(exprs, eaux, meta, text, cm2.ExprSlot, exBuf);
+                            DocBufPushStr(
+                                mainHtmlBuf,
+                                "<li><span class=\"badge badge-mem\">derived</span> <code>derived ",
+                            );
+
+                            DocAppendHtmlEscRange(mainHtmlBuf, fTy, 0, fTy.UsedBytes);
+                            DocBufPushByte(mainHtmlBuf, 32);
+                            DocAppendHtmlEscStr(mainHtmlBuf, text.Get(cm2.Name));
+                            DocBufPushStr(mainHtmlBuf, " = ");
+                            DocAppendHtmlEscRange(mainHtmlBuf, exBuf, 0, exBuf.UsedBytes);
+                            DocBufPushStr(
+                                mainHtmlBuf,
+                                "</code>; <span class=\"meta\">(0-byte virtual)</span>",
+                            );
+                        } else if ((cm2.Flags & 1) != 0) {
+                            DocBufPushStr(
+                                mainHtmlBuf,
+                                "<li><span class=\"badge badge-sec\">ghost</span> <code>ghost ",
+                            );
+
+                            DocAppendHtmlEscRange(mainHtmlBuf, fTy, 0, fTy.UsedBytes);
+                            DocBufPushByte(mainHtmlBuf, 32);
+                            DocAppendHtmlEscStr(mainHtmlBuf, text.Get(cm2.Name));
+                            DocBufPushStr(
+                                mainHtmlBuf,
+                                "</code>; <span class=\"meta\">(0-byte verification-only)</span>",
+                            );
+                        } else {
+                            DocBufPushStr(mainHtmlBuf, "<li><code>");
+                            DocAppendHtmlEscRange(mainHtmlBuf, fTy, 0, fTy.UsedBytes);
+                            DocBufPushByte(mainHtmlBuf, 32);
+                            DocAppendHtmlEscStr(mainHtmlBuf, text.Get(cm2.Name));
+                            DocBufPushStr(mainHtmlBuf, "</code>;");
+                        }
+                        if (cascSym2 != 0) {
+                            DocBufPushStr(
+                                mainHtmlBuf,
+                                " <span class=\"badge badge-sec\">CascadeFrom(",
+                            );
+
+                            DocAppendHtmlEscStr(mainHtmlBuf, text.Get(cascSym2));
+                            DocBufPushStr(mainHtmlBuf, ")</span>");
+                        }
+                        if ((cm2.Flags & 4) != 0) {
+                            latBuf.Reset();
+                            CastFormatLatticeSpec(
+                                aargs,
+                                text,
+                                cm2.AuxSym,
+                                cm2.SubFirst,
+                                false,
+                                false,
+                                latBuf,
+                            );
+
+                            DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">");
+                            DocAppendHtmlEscRange(mainHtmlBuf, latBuf, 0, latBuf.UsedBytes);
+                            DocBufPushStr(mainHtmlBuf, "</span>");
+                        }
+                        DocBufPushStr(mainHtmlBuf, "</li>");
+                        cCur = cm2.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(mainHtmlBuf, "</ul></article>\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    return itemCount;
+}
+
+void DocFormatClassicParams(
+    in CastTypes types,
+    in CastMeta meta,
+    in Text text,
+    u32 paramFirst,
+    Arena outBuf,
+) {
+    u32 pCur = paramFirst;
+    u32 pIdx = 0;
+    while (pCur != u32.MaxValue) {
+        if (meta.TryGetAt(pCur, out var p)) {
+            if (pIdx > 0) {
+                DocBufPushStr(outBuf, ", ");
+            }
+            DocBufPushStr(outBuf, DocParamModePrefix(p.Mode));
+            CastFormatTypeRef(types, text, p.TySlot, outBuf);
+            DocBufPushByte(outBuf, 32);
+            DocBufPushStr(outBuf, text.Get(p.Name));
+            pIdx = AddU32(pIdx, 1);
+            pCur = p.NextNode;
+        } else {
+            break;
+        }
+    }
+}
+
+u32 DocRenderClassicInterfaces(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var anc = Arena.Scratch(1.KB);
+    using var sig = Arena.Scratch(4.KB);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 7) {
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "interface", nm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, nm);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    nm,
+                    "interface",
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                DocBufPushStr(mdBuf, "#### `interface ");
+                DocBufPushStr(mdBuf, nm);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\"><div class=\"card-head\"><span class=\"kw\">interface</span> <code class=\"sym\">",
+                );
+
+                DocAppendHtmlEscStr(mainHtmlBuf, nm);
+                DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+                DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
+
+                u32 mCur = d.MemberFirst;
+                while (mCur != u32.MaxValue) {
+                    if (members.TryGetAt(mCur, out var m)) {
+                        sig.Reset();
+                        CastFormatTypeRef(types, text, m.TySlot, sig);
+                        DocBufPushByte(sig, 32);
+                        DocBufPushStr(sig, text.Get(m.Name));
+                        DocBufPushByte(sig, 40);
+                        DocFormatClassicParams(types, meta, text, m.SubFirst, sig);
+                        DocBufPushByte(sig, 41);
+
+                        u32 eCur = m.ExprSlot;
+                        while (eCur != u32.MaxValue) {
+                            if (meta.TryGetAt(eCur, out var ef)) {
+                                if (ef.Mode == 0) {
+                                    DocBufPushStr(sig, " reads(");
+                                } else if (ef.Mode == 1) {
+                                    DocBufPushStr(sig, " writes(");
+                                } else {
+                                    DocBufPushStr(sig, " mutates_layout(");
+                                }
+                                u32 tCur = ef.TySlot;
+                                u32 tIdx = 0;
+                                while (tCur != u32.MaxValue) {
+                                    if (meta.TryGetAt(tCur, out var tgt)) {
+                                        if (tIdx > 0) {
+                                            DocBufPushStr(sig, ", ");
+                                        }
+                                        DocBufPushStr(sig, text.Get(tgt.Name));
+                                        tIdx = AddU32(tIdx, 1);
+                                        tCur = tgt.NextNode;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                DocBufPushByte(sig, 41);
+                                eCur = ef.NextNode;
+                            } else {
+                                break;
+                            }
+                        }
+
+                        u32 cCur = m.ContractFirst;
+                        while (cCur != u32.MaxValue) {
+                            if (contracts.TryGetAt(cCur, out var cc)) {
+                                DocBufPushByte(sig, 32);
+                                DocBufPushStr(sig, DocContractKindStr(cc.Kind));
+                                DocBufPushByte(sig, 40);
+                                DocBufPushStr(sig, text.Get(cc.RawText));
+                                DocBufPushByte(sig, 41);
+                                cCur = cc.NextContract;
+                            } else {
+                                break;
+                            }
+                        }
+
+                        DocBufPushStr(mdBuf, "- `");
+                        DocBufPushRange(mdBuf, sig, 0, sig.UsedBytes);
+                        DocBufPushStr(mdBuf, "`\n");
+
+                        DocBufPushStr(mainHtmlBuf, "<li><code>");
+                        DocAppendHtmlEscRange(mainHtmlBuf, sig, 0, sig.UsedBytes);
+                        DocBufPushStr(mainHtmlBuf, "</code>;</li>");
+                        mCur = m.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(mainHtmlBuf, "</ul></article>\n");
+                DocBufPushByte(mdBuf, 10);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    return itemCount;
+}
+
+u32 DocRenderClassicProtocols(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var anc = Arena.Scratch(1.KB);
+    using var tBuf = Arena.Scratch(2.KB);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 8) {
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "protocol", nm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, nm);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    nm,
+                    "protocol",
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                DocBufPushStr(mdBuf, "#### `protocol ");
+                DocBufPushStr(mdBuf, nm);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
