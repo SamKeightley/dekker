@@ -17176,6 +17176,110 @@ void C23fEmitBinaryExpr(
         return;
     }
 
+    if (C23fStDynTabCount(st) > 0 && (opKind == TokenKind.EqEq || opKind == TokenKind.NotEq)) {
+        var dlInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            lhsExpr,
+            text,
+        );
+
+        var drInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            rhsExpr,
+            text,
+        );
+
+        if (
+            C23fIsDynTypeNode(typeNodes, dlInf.TypeSlot)
+            || C23fIsDynTypeNode(typeNodes, drInf.TypeSlot)
+        ) {
+            if (opKind == TokenKind.NotEq) {
+                C23hPushStr(outBuf, "(!dk_dyn_handle_eq(");
+            } else {
+                C23hPushStr(outBuf, "dk_dyn_handle_eq(");
+            }
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                lhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ", ");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            if (opKind == TokenKind.NotEq) {
+                C23hPushStr(outBuf, "))");
+            } else {
+                C23hPushByte(outBuf, 41);
+            }
+            return;
+        }
+    }
+
     bool isArith = (opKind == TokenKind.Plus || opKind == TokenKind.Minus || opKind == TokenKind.Star || opKind == TokenKind.Slash || opKind == TokenKind.Percent || opKind == TokenKind.Shl || opKind == TokenKind.Shr);
 
     bool isWrapSat = (opKind == TokenKind.WrapAdd || opKind == TokenKind.WrapSub || opKind == TokenKind.WrapMul || opKind == TokenKind.SatAdd || opKind == TokenKind.SatSub || opKind == TokenKind.SatMul);
@@ -19101,6 +19205,115 @@ void C23fEmitRegionMethodCall(
     C23hPushStr(outBuf, "0");
 }
 
+void C23fEmitDynPackExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 dynTypeSlot,
+    u32 argFirst,
+    Text text,
+    Arena outBuf,
+) {
+    u32 regArg = GetArgExprAt(args, argFirst, 0);
+    u32 idArg = GetArgExprAt(args, argFirst, 1);
+    var regInf = C23fInferExprInfo(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        regArg,
+        text,
+    );
+
+    str regName = text.Get(regInf.RegionName);
+    if (StrLen(regName) == 0 && regInf.DkType != 0) {
+        regName = text.Get(regInf.DkType);
+    }
+    TextId nsSym = C23fStNsSym(st);
+    u32 tId = u32.MaxValue;
+    if (C23fIsDynTypeNode(typeNodes, dynTypeSlot)) {
+        str pStr = text.Get(C23fDynProtoSym(typeNodes, dynTypeSlot));
+        str bStr = text.Get(C23fDynBrandSym(typeNodes, dynTypeSlot));
+        tId = C23fFindDynTableId(st, text, pStr, bStr);
+    }
+    u16 implTag = 0;
+    u16 brandId = 0;
+    u32 iCnt = C23fStDynImplCount(st);
+    u32 ii = 0;
+    while (ii < iCnt) {
+        if (st.TryGetAt(ii, out var row)) {
+            bool tabOk = (tId == u32.MaxValue || row.DynImplTableId == tId);
+            if (
+                tabOk
+                && C23fNamesMatchStripped(text, nsSym, text.Get(row.DynImplRegName), regName)
+            ) {
+                implTag = row.DynImplTag;
+                tId = row.DynImplTableId;
+                break;
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+    if (tId != u32.MaxValue && tId < C23fStDynTabCount(st)) {
+        if (st.TryGetAt(tId, out var trow)) {
+            brandId = trow.DynBrandId;
+        }
+    }
+    C23hPushStr(outBuf, "(DkDynHandle){ .slot_id = (uint32_t)(");
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        idArg,
+        text,
+        outBuf,
+    );
+
+    C23hPushStr(outBuf, "), .tag = ");
+    C23hPushU64(outBuf, implTag.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u, .brand_id = ");
+    C23hPushU64(outBuf, brandId.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u }");
+}
+
 void C23fEmitCallExpr(
     in Decls decls,
     in Params params,
@@ -19132,6 +19345,135 @@ void C23fEmitCallExpr(
     }
     if (ce.Tag == ExprsTag.Field) {
         str method = text.Get(ce.FieldName);
+
+        // Bounded slab-backed `Dyn<Proto, @G>` static-`switch` method dispatch
+        if (C23fStDynTabCount(st) > 0) {
+            var dynBaseInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                text,
+            );
+
+            if (C23fIsDynTypeNode(typeNodes, dynBaseInf.TypeSlot)) {
+                str pStr = text.Get(C23fDynProtoSym(typeNodes, dynBaseInf.TypeSlot));
+                str bStr = text.Get(C23fDynBrandSym(typeNodes, dynBaseInf.TypeSlot));
+                u32 tId = C23fFindDynTableId(st, text, pStr, bStr);
+                if (tId != u32.MaxValue) {
+                    C23hPushStr(outBuf, "dk_dyn_dispatch_");
+                    C23hPushU64(outBuf, tId.ProvenTo<u64>());
+                    C23hPushByte(outBuf, 95);
+                    C23hPushStr(outBuf, method);
+                    C23hPushStr(outBuf, "((");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        ce.BaseExpr,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 41);
+
+                    // Wire live backing region variables from caller scope (zero global state)
+                    u32 iCnt = C23fStDynImplCount(st);
+                    u32 ii = 0;
+                    while (ii < iCnt) {
+                        if (st.TryGetAt(ii, out var irow)) {
+                            if (
+                                irow.DynImplTableId == tId
+                                && StrEq(text.Get(irow.DynImplMethodName), method)
+                            ) {
+                                C23hPushStr(outBuf, ", ");
+                                u32 rvSlot = C23fFindActiveRegionVarByName(
+                                    vars,
+                                    st,
+                                    text,
+                                    text.Get(irow.DynImplRegName),
+                                );
+
+                                if (rvSlot != u32.MaxValue) {
+                                    bool rvConst = false;
+                                    if (vars.TryGetAt(rvSlot, out var rvInfo)) {
+                                        rvConst = rvInfo.IsConst == 1;
+                                    }
+                                    if (rvConst) {
+                                        C23hPushStr(outBuf, "(DkRegion *)(uintptr_t)");
+                                    }
+                                    C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+                                } else {
+                                    C23hPushStr(outBuf, "NULL");
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+
+                    // Forward user call arguments
+                    u32 curDa = argFirst;
+                    while (curDa != u32.MaxValue) {
+                        if (args.TryGetAt(curDa, out var dal)) {
+                            C23hPushStr(outBuf, ", ");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                dal.ExprSlot,
+                                text,
+                                outBuf,
+                            );
+
+                            curDa = dal.NextArg;
+                        } else {
+                            break;
+                        }
+                    }
+                    C23hPushByte(outBuf, 41);
+                    return;
+                }
+            }
+        }
 
         // String literal `.AsBytes()`
         if (StrEq(method, "AsBytes") && argCount == 0) {
@@ -20526,6 +20868,40 @@ void C23fEmitCallExpr(
 
     if (ce.Tag == ExprsTag.Ident) {
         str fnStr = text.Get(ce.Sym);
+        if (StrEq(fnStr, "DynPack") && argCount == 2) {
+            u32 dynTySlot = u32.MaxValue;
+            if (exprs.TryGetAt(callExprSlot, out var cNode)) {
+                dynTySlot = cNode.TypeSlot;
+            }
+            if (dynTySlot == u32.MaxValue) {
+                dynTySlot = ce.TypeSlot;
+            }
+            C23fEmitDynPackExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                dynTySlot,
+                argFirst,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
         if ((StrEq(fnStr, "Print") || StrEq(fnStr, "PrintLn")) && argCount == 1) {
             C23fEmitPrintArg(
                 decls,
