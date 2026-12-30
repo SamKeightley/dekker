@@ -667,14 +667,43 @@ u32 AppLoadAndVerifyDep(
     }
 
     using var depDirBuf = Arena.Scratch(4.KB);
-    ExtractDirPrefix(depTomlPath.AsStr(), depDirBuf);
+    if (!ExtractDirPrefix(depTomlPath.AsStr(), depDirBuf)) {
+        AppEmitPkgErr(
+            pkgDiags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "dependency directory path exceeds 4 KB path buffer",
+            "shorten the dependency path in `dekker.toml`",
+            "use a shorter relative path for the dependency",
+        );
+
+        return AddU32(errCount, 1);
+    }
 
     // Compute domain-separated SHA-256 matching Stage 0 `manifest.rs`
+    u32 digestCap = 2_097_151;
     using var digestInput = Arena.Scratch(2.MB);
     digestInput.AppendStr("dekker:dmeta:v1");
     digestInput.AppendByte(0);
-    AppPushLenPrefixedStr(digestInput, "dekker.toml");
-    AppPushLenPrefixedArena(digestInput, depTomlBuf);
+    if (
+        !AppPushLenPrefixedStr(digestInput, "dekker.toml", digestCap)
+        || !AppPushLenPrefixedArena(digestInput, depTomlBuf, digestCap)
+    ) {
+        AppEmitPkgErr(
+            pkgDiags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "dependency source exceeds 2 MB SHA-256 digest buffer",
+            "reduce dependency source size to fit within the 2 MB digest buffer",
+            "split the dependency into smaller packages",
+        );
+
+        return AddU32(errCount, 1);
+    }
 
     // Parse dependency modules into isolated check AST AND into merged caller AST
     using var depParams = Params.Init();
@@ -690,43 +719,69 @@ u32 AppLoadAndVerifyDep(
     using var depModPath = Arena.Scratch(4.KB);
     using var depSrcBuf = Arena.Scratch(1.MB);
 
-    u32 errCount = 0;
     TextId depLastNs = text.Intern(depName);
-    u32 depDet = 0;
-    u32 depCt = 0;
-    u32 depNoDyn = 0;
+    u32 depManifestDet = 0;
+    u32 depManifestCt = 0;
+    u32 depManifestNoDyn = 0;
     if (depPkg.TryGetAt(0, out var dp0)) {
-        depDet = dp0.Deterministic;
-        depCt = dp0.ConstantTime;
-        depNoDyn = dp0.NoDynamicGrowth;
+        depManifestDet = dp0.Deterministic;
+        depManifestCt = dp0.ConstantTime;
+        depManifestNoDyn = dp0.NoDynamicGrowth;
     }
+    bool allDepModDet = true;
+    bool allDepModCt = true;
+    bool allDepModNoDyn = true;
+    u32 depModSeen = 0;
 
     u32 mi = 0;
     while (mi < depMods.LiveCount) {
         if (depMods.TryGetAt(mi, out var dm)) {
             str modRel = text.Get(dm.Path);
-            AppJoinPath(depDirBuf.AsStr(), modRel, depModPath);
-            if (!ReadSourceFile(depModPath.AsStr(), depSrcBuf)) {
-                if (pkgDiags.LiveCount < 256) {
-                    EmitDiag(
-                        pkgDiags,
-                        text,
-                        "DK-E709",
-                        "dependency",
-                        depLine,
-                        1,
-                        0,
-                        1,
-                        "failed to read dependency module source file",
-                        "verify all `modules` listed in dependency `dekker.toml` exist",
-                        "fix the missing module path",
-                    );
-                }
+            if (!AppJoinPath(depDirBuf.AsStr(), modRel, depModPath)) {
+                AppEmitPkgErr(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "dependency",
+                    depLine,
+                    "dependency module path exceeds 4 KB path buffer",
+                    "shorten the module path in dependency `dekker.toml`",
+                    "use a shorter relative module path",
+                );
 
                 return AddU32(errCount, 1);
             }
-            AppPushLenPrefixedStr(digestInput, modRel);
-            AppPushLenPrefixedArena(digestInput, depSrcBuf);
+            if (!ReadSourceFile(depModPath.AsStr(), depSrcBuf)) {
+                AppEmitPkgErr(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "dependency",
+                    depLine,
+                    "failed to read dependency module source file",
+                    "verify all `modules` listed in dependency `dekker.toml` exist",
+                    "fix the missing module path",
+                );
+
+                return AddU32(errCount, 1);
+            }
+            if (
+                !AppPushLenPrefixedStr(digestInput, modRel, digestCap)
+                || !AppPushLenPrefixedArena(digestInput, depSrcBuf, digestCap)
+            ) {
+                AppEmitPkgErr(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "dependency",
+                    depLine,
+                    "dependency source exceeds 2 MB SHA-256 digest buffer",
+                    "reduce dependency source size to fit within the 2 MB digest buffer",
+                    "split the dependency into smaller packages",
+                );
+
+                return AddU32(errCount, 1);
+            }
 
             using var depToks = Tokens.Init();
             var dLex = LexArena(depSrcBuf, text, depToks, pkgDiags);
@@ -753,14 +808,15 @@ u32 AppLoadAndVerifyDep(
             if (dAst.Namespace != 0) {
                 depLastNs = dAst.Namespace;
             }
-            if (dAst.PolicyDeterministic != 0) {
-                depDet = 1;
+            depModSeen = AddU32(depModSeen, 1);
+            if (dAst.PolicyDeterministic == 0) {
+                allDepModDet = false;
             }
-            if (dAst.PolicyConstantTime != 0) {
-                depCt = 1;
+            if (dAst.PolicyConstantTime == 0) {
+                allDepModCt = false;
             }
-            if (dAst.PolicyNoDynGrowth != 0) {
-                depNoDyn = 1;
+            if (dAst.PolicyNoDynGrowth == 0) {
+                allDepModNoDyn = false;
             }
 
             // Also parse into caller's merged AST so downstream caller code resolves symbols
@@ -783,9 +839,35 @@ u32 AppLoadAndVerifyDep(
             );
 
             u32 modIdxVal = modNs.LiveCount;
-            AppRegisterModUsings(decls, prevDecl, modIdxVal, mergedAst.Namespace, modNs, edges);
+            errCount = AddU32(
+                errCount,
+                AppRegisterModUsings(
+                    decls,
+                    prevDecl,
+                    modIdxVal,
+                    mergedAst.Namespace,
+                    modNs,
+                    edges,
+                    text,
+                    pkgDiags,
+                ),
+            );
         }
+
         mi = AddU32(mi, 1);
+    }
+
+    u32 depDet = 0;
+    if (depManifestDet == 1 || (depModSeen > 0 && allDepModDet)) {
+        depDet = 1;
+    }
+    u32 depCt = 0;
+    if (depManifestCt == 1 || (depModSeen > 0 && allDepModCt)) {
+        depCt = 1;
+    }
+    u32 depNoDyn = 0;
+    if (depManifestNoDyn == 1 || (depModSeen > 0 && allDepModNoDyn)) {
+        depNoDyn = 1;
     }
 
     errCount = AddU32(errCount, MfstCheckDepNoMain(depDecls, depName, depLine, text, pkgDiags));
@@ -841,7 +923,7 @@ u32 AppLoadAndVerifyDep(
             depPkgVer = text.Get(dp1.Version);
         }
     }
-    u32 depFlags = AppComputeDmetaFlags(depDet, depCt, depNoDyn, text, 0);
+    u32 depFlags = AppComputeDmetaFlags(depDet, depCt, depNoDyn, text, 0) | 256;
     using var depBin = Arena.Scratch(256.KB);
     using var depBcki = Arena.Scratch(64.KB);
     if (DmtaEncodeBinary(
@@ -860,18 +942,46 @@ u32 AppLoadAndVerifyDep(
         depBin,
     )) {
         var depSummary = DmtaDecodeBinary(depBin, text, depBcki);
-        errCount = AddU32(
-            errCount,
-            MfstVerifyDepAgainstPkg(
-                callerPkg,
-                callerDeps,
-                depSlot,
-                depSummary,
-                hexSrc.AsStr(),
-                text,
+        if (depSummary.Ok == 0) {
+            AppEmitPkgErr(
                 pkgDiags,
-            ),
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "failed to decode encoded dependency metadata for policy verification",
+                "check dependency metadata encoding bounds",
+                "reduce dependency public API size or split the dependency package",
+            );
+
+            errCount = AddU32(errCount, 1);
+        } else {
+            errCount = AddU32(
+                errCount,
+                MfstVerifyDepAgainstPkg(
+                    callerPkg,
+                    callerDeps,
+                    depSlot,
+                    depSummary,
+                    hexSrc.AsStr(),
+                    text,
+                    pkgDiags,
+                ),
+            );
+        }
+    } else {
+        AppEmitPkgErr(
+            pkgDiags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "failed to encode dependency metadata for policy verification",
+            "dependency metadata exceeded the verification buffer",
+            "reduce dependency public API size or split the dependency package",
         );
+
+        errCount = AddU32(errCount, 1);
     }
 
     return errCount;
@@ -893,6 +1003,18 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
     using var pkgDiags = Diagnostics.Init();
 
     u32 mfstErrs = MfstParseManifest(manifestBuf, pkg, mods, deps, text, pkgDiags);
+    if (mfstErrs == 0 && mods.LiveCount == 0) {
+        if (pkg.TryGetAt(0, out var entryPkg)) {
+            if (entryPkg.Entry != 0 && StrLen(text.Get(entryPkg.Entry)) > 0) {
+                var emId = mods.Spawn();
+                if (mods.TryGet(emId, out var em)) {
+                    em.Path = entryPkg.Entry;
+                    em.BatchId = 0;
+                    em.Line = 1;
+                }
+            }
+        }
+    }
     if (mfstErrs > 0 || mods.LiveCount == 0) {
         EmitRenderedDiags(pkgDiags, text, manifestPath, manifestBuf.AsStr(), diagFormat);
         if (diagFormat == 0) {
@@ -907,7 +1029,24 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
     using var dirPrefix = Arena.Scratch(4.KB);
     using var modPathBuf = Arena.Scratch(4.KB);
     using var srcBuf = Arena.Scratch(1.MB);
-    ExtractDirPrefix(manifestPath, dirPrefix);
+    if (!ExtractDirPrefix(manifestPath, dirPrefix)) {
+        AppEmitPkgErr(
+            pkgDiags,
+            text,
+            "DK-E709",
+            "manifest",
+            1,
+            "manifest directory path exceeds 4 KB path buffer",
+            "use a shorter path to `dekker.toml`",
+            "invoke the manifest from a shorter directory path",
+        );
+
+        EmitRenderedDiags(pkgDiags, text, manifestPath, manifestBuf.AsStr(), diagFormat);
+        if (diagFormat == 0) {
+            PrintStr("[ERROR] Manifest directory path exceeds 4 KB buffer");
+        }
+        return 1;
+    }
 
     using var params = Params.Init();
     using var members = Members.Init();
@@ -955,20 +1094,42 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
     u32 totalLines = 0;
     u32 totalTokens = 0;
     u32 totalParseErrs = 0;
+    u32 regUsingErrs = 0;
     var lastNs = text.Intern("Dekker1.App");
-    u32 pkgNoDyn = 0;
-    u32 pkgDet = 0;
-    u32 pkgCt = 0;
+    u32 pkgManifestNoDyn = 0;
+    u32 pkgManifestDet = 0;
+    u32 pkgManifestCt = 0;
     if (pkg.TryGetAt(0, out var pol0)) {
-        pkgDet = pol0.Deterministic;
-        pkgNoDyn = pol0.NoDynamicGrowth;
-        pkgCt = pol0.ConstantTime;
+        pkgManifestDet = pol0.Deterministic;
+        pkgManifestNoDyn = pol0.NoDynamicGrowth;
+        pkgManifestCt = pol0.ConstantTime;
     }
+    bool allPkgModDet = true;
+    bool allPkgModNoDyn = true;
+    bool allPkgModCt = true;
+    u32 pkgModSeen = 0;
 
     u32 mi = 0;
     while (mi < mods.LiveCount) {
         if (mods.TryGetAt(mi, out var m)) {
-            AppJoinPath(dirPrefix.AsStr(), text.Get(m.Path), modPathBuf);
+            if (!AppJoinPath(dirPrefix.AsStr(), text.Get(m.Path), modPathBuf)) {
+                AppEmitPkgErr(
+                    pkgDiags,
+                    text,
+                    "DK-E709",
+                    "manifest",
+                    m.Line,
+                    "module path exceeds 4 KB path buffer",
+                    "shorten the module path in `dekker.toml`",
+                    "use a shorter relative module path",
+                );
+
+                EmitRenderedDiags(pkgDiags, text, manifestPath, manifestBuf.AsStr(), diagFormat);
+                if (diagFormat == 0) {
+                    PrintStr("[ERROR] Module path exceeds 4 KB buffer");
+                }
+                return 1;
+            }
             var fullPath = modPathBuf.AsStr();
             if (!ReadSourceFile(fullPath, srcBuf)) {
                 PrintStr("[ERROR] Failed to read module source file");
@@ -1065,7 +1226,19 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
                 return 1;
             }
             u32 modIdxVal = modNs.LiveCount;
-            AppRegisterModUsings(decls, prevDeclCount, modIdxVal, ast.Namespace, modNs, usingEdges);
+            regUsingErrs = AddU32(
+                regUsingErrs,
+                AppRegisterModUsings(
+                    decls,
+                    prevDeclCount,
+                    modIdxVal,
+                    ast.Namespace,
+                    modNs,
+                    usingEdges,
+                    text,
+                    pkgDiags,
+                ),
+            );
 
             modCount = AddU32(modCount, 1);
             totalLines = AddU32(totalLines, lexStats.LineCount);
@@ -1074,17 +1247,31 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
             if (ast.Namespace != 0) {
                 lastNs = ast.Namespace;
             }
-            if (ast.PolicyNoDynGrowth != 0) {
-                pkgNoDyn = 1;
+            pkgModSeen = AddU32(pkgModSeen, 1);
+            if (ast.PolicyNoDynGrowth == 0) {
+                allPkgModNoDyn = false;
             }
-            if (ast.PolicyDeterministic != 0) {
-                pkgDet = 1;
+            if (ast.PolicyDeterministic == 0) {
+                allPkgModDet = false;
             }
-            if (ast.PolicyConstantTime != 0) {
-                pkgCt = 1;
+            if (ast.PolicyConstantTime == 0) {
+                allPkgModCt = false;
             }
         }
         mi = AddU32(mi, 1);
+    }
+
+    u32 pkgDet = 0;
+    if (pkgManifestDet == 1 || (pkgModSeen > 0 && allPkgModDet)) {
+        pkgDet = 1;
+    }
+    u32 pkgNoDyn = 0;
+    if (pkgManifestNoDyn == 1 || (pkgModSeen > 0 && allPkgModNoDyn)) {
+        pkgNoDyn = 1;
+    }
+    u32 pkgCt = 0;
+    if (pkgManifestCt == 1 || (pkgModSeen > 0 && allPkgModCt)) {
+        pkgCt = 1;
     }
 
     u32 usingErrs = MfstVerifyUsingGraph(modNs, usingEdges, true, text, pkgDiags);
@@ -1122,7 +1309,7 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
 
     u32 totalErrs = AddU32(
         AddU32(totalParseErrs, dir.ErrorCount),
-        AddU32(depErrs, AddU32(usingErrs, polErrs)),
+        AddU32(AddU32(depErrs, regUsingErrs), AddU32(usingErrs, polErrs)),
     );
 
     if (totalErrs > 0 || DiagErrorCount(pkgDiags) > 0) {
@@ -1160,7 +1347,7 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
                 pkgVerStr = text.Get(pm.Version);
             }
         }
-        u32 dFlags = AppComputeDmetaFlags(pkgDet, pkgCt, pkgNoDyn, text, 0);
+        u32 dFlags = AppComputeDmetaFlags(pkgDet, pkgCt, pkgNoDyn, text, 0) | 256;
         using var dmetaBin = Arena.Scratch(1.MB);
         if (!DmtaEncodeBinary(
             decls,
@@ -1749,7 +1936,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
     if (isBck) {
         if (StrEq(cmd, "check")) {
             if (diagFormat == 3) {
-                using var holeBuf = Arena.Scratch(128.KB);
+                using var holeBuf = Arena.Scratch(256.KB);
                 BchkFormatHolesJson(holes, text, filePath, holeBuf);
                 PrintStr(holeBuf.AsStr());
                 if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
@@ -1922,7 +2109,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         return 0;
     }
     if (diagFormat == 3) {
-        using var holeBufDk = Arena.Scratch(64.KB);
+        using var holeBufDk = Arena.Scratch(256.KB);
         BchkFormatHolesJson(holes, text, filePath, holeBufDk);
         PrintStr(holeBufDk.AsStr());
         if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
@@ -1950,7 +2137,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
         EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), 0);
     }
     PrintU64("DIR errors", dir.ErrorCount);
-    if (dir.ErrorCount > 0) {
+    if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
         PrintStr("[ERROR] DIR verification failed");
         PrintU64("Naming errors", dir.NamingErrors);
         PrintU64("Capability errors", dir.CapErrors);
@@ -2034,9 +2221,12 @@ bool WriteDocFile(str outPath, str content) {
     if (WriteOutputFile(outPath, content)) {
         return true;
     }
+    u32 n = StrLen(outPath);
+    if (n >= 4084) {
+        return false;
+    }
     using var alt = Arena.Scratch(4.KB);
     alt.AppendStr(outPath);
-    u32 n = StrLen(outPath);
     if (n > 0) {
         u8 last = StrByteAt(outPath, SubU32(n, 1));
         if (last != 47 && last != 92) {
