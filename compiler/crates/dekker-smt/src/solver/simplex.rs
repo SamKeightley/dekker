@@ -1100,3 +1100,292 @@ fn add_gomory_cut(tab: &mut Tableau, vars: &[String]) -> CutResult {
         CutResult::None
     }
 }
+
+fn try_add_gomory_cut_for_row(tab: &mut Tableau, row: usize) -> bool {
+    let Some(f0) = fractional_part(tab.beta[row]) else {
+        return false;
+    };
+    if f0.is_zero() {
+        return false;
+    }
+
+    // Exact tableau equation: x_row = sum_j a_j * x_j.
+    // Every non-basic variable j with non-zero coefficient must be integer-valued.
+    // For integer a_j with integer beta[j], a_j * (x_j - beta[j]) is already an
+    // integer without requiring any bound on x_j.
+    // For fractional a_j, x_j must sit at an integer active bound (t_j = x_j - lo >= 0
+    // or t_j = hi - x_j >= 0), giving x_row = beta[row] + integers - sum_j bar_a_j * t_j
+    // where bar_a_j = -a_j (at lower) or +a_j (at upper).
+    // Then sum_j frac(bar_a_j) * t_j - f0 is an integer > -1, hence >= 0:
+    //   sum_j frac(bar_a_j) * t_j >= f0.
+    let mut terms: Vec<(usize, Rat, bool, Rat)> = Vec::new();
+    let mut raw_bound_ids: Vec<usize> = Vec::new();
+
+    for (&j, coeff) in &tab.rows[row] {
+        if coeff.is_zero() || tab.basic[j] {
+            continue;
+        }
+        if !tab.is_int_var[j] {
+            return false;
+        }
+        if coeff.is_integer() {
+            if !tab.beta[j].is_integer() {
+                return false;
+            }
+            continue;
+        }
+        let lower_match = tab.lower[j]
+            .as_ref()
+            .filter(|lo| tab.beta[j].cmp_rat(lo.value) == Some(Ordering::Equal));
+        let upper_match = tab.upper[j]
+            .as_ref()
+            .filter(|hi| tab.beta[j].cmp_rat(hi.value) == Some(Ordering::Equal));
+
+        let (use_lower, bound_val, bound_id, bar_a) = if let Some(lo) = lower_match {
+            if !lo.value.is_integer() {
+                return false;
+            }
+            let Some(bid) = lo.id else {
+                return false;
+            };
+            let Some(neg_c) = coeff.checked_neg() else {
+                return false;
+            };
+            (true, lo.value, bid, neg_c)
+        } else if let Some(hi) = upper_match {
+            if !hi.value.is_integer() {
+                return false;
+            }
+            let Some(bid) = hi.id else {
+                return false;
+            };
+            (false, hi.value, bid, *coeff)
+        } else {
+            return false;
+        };
+
+        let Some(g) = fractional_part(bar_a) else {
+            return false;
+        };
+        raw_bound_ids.push(bound_id);
+        if !g.is_zero() {
+            terms.push((j, g, use_lower, bound_val));
+        }
+    }
+    if terms.is_empty() {
+        return false;
+    }
+
+    let mut row_coeffs = BTreeMap::new();
+    let mut rhs = f0;
+    for (j, g, use_lower, bound_val) in terms {
+        let Some(term) = g.checked_mul(bound_val) else {
+            return false;
+        };
+        if use_lower {
+            // g * (x_j - lo) >= ...  =>  +g * x_j >= ... + g * lo
+            let Some(next) = rhs.checked_add(term) else {
+                return false;
+            };
+            rhs = next;
+            row_coeffs.insert(j, g);
+        } else {
+            // g * (hi - x_j) >= ...  =>  -g * x_j >= ... - g * hi
+            let Some(next) = rhs.checked_sub(term) else {
+                return false;
+            };
+            rhs = next;
+            let Some(neg_g) = g.checked_neg() else {
+                return false;
+            };
+            row_coeffs.insert(j, neg_g);
+        }
+    }
+
+    let prov = expand_cut_provenance(&raw_bound_ids, &tab.cut_provenance);
+    let cut_seq = tab.next_cut_seq;
+    let cut_id = CUT_ID_BASE + cut_seq;
+
+    let mut next = tab.clone();
+    next.next_cut_seq = cut_seq + 1;
+    next.cut_provenance.insert(cut_id, prov);
+    next.names.push(format!("__cut_{cut_seq}"));
+    next.is_int_var.push(false);
+    next.basic.push(true);
+    next.rows.push(row_coeffs);
+    next.beta.push(Rat::zero());
+    next.lower.push(Some(Bound {
+        value: rhs,
+        id: Some(cut_id),
+    }));
+    next.upper.push(None);
+    if recompute_basic(&mut next).is_none() {
+        return false;
+    }
+    *tab = next;
+    true
+}
+
+fn fractional_part(value: Rat) -> Option<Rat> {
+    let fl = value.floor()?;
+    value.checked_sub(Rat::int(fl))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::rat::{LinConstraintKind, NamedLinConstraint, Rat};
+
+    fn le(id: usize, constant: i128, terms: &[(&str, i128)]) -> NamedLinConstraint {
+        let mut coeffs = BTreeMap::new();
+        for &(v, c) in terms {
+            coeffs.insert(v.to_string(), Rat::int(c));
+        }
+        NamedLinConstraint {
+            id,
+            constant: Rat::int(constant),
+            coeffs,
+            kind: LinConstraintKind::LeZero,
+        }
+    }
+
+    fn eq(id: usize, constant: i128, terms: &[(&str, i128)]) -> NamedLinConstraint {
+        let mut c = le(id, constant, terms);
+        c.kind = LinConstraintKind::EqZero;
+        c
+    }
+
+    #[test]
+    fn finds_integer_model_for_small_system() {
+        let vars = vec!["x".into(), "y".into(), "z".into()];
+        let constraints = vec![
+            eq(1, -7, &[("x", 3), ("y", 4), ("z", -2)]),
+            le(2, 0, &[("x", -1)]),
+            le(3, 0, &[("y", -1)]),
+            le(4, 0, &[("z", -1)]),
+            le(5, -5, &[("x", 1), ("y", 1), ("z", 1)]),
+        ];
+        match solve_lia_conjunction(&vars, &constraints, 1_000) {
+            LiaSolveResult::Sat(model) => {
+                assert!(verify_int_assignment(&constraints, &model));
+            }
+            other => panic!("expected sat, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn solves_scaled_two_variable_equality() {
+        let vars = vec!["x".into(), "y".into()];
+        let constraints = vec![
+            eq(1, -12, &[("x", 2), ("y", 3)]),
+            le(2, 0, &[("x", -1)]),
+            le(3, 0, &[("y", -1)]),
+        ];
+        match solve_lia_conjunction(&vars, &constraints, 1_000) {
+            LiaSolveResult::Sat(model) => {
+                assert!(verify_int_assignment(&constraints, &model));
+            }
+            other => panic!("expected sat, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_gcd_equality() {
+        let vars = vec!["x".into(), "y".into(), "z".into()];
+        let constraints = vec![eq(9, -4, &[("x", 6), ("y", -9), ("z", 15)])];
+        assert_eq!(
+            solve_lia_conjunction(&vars, &constraints, 100),
+            LiaSolveResult::Unsat(vec![9])
+        );
+    }
+
+    #[test]
+    fn dual_simplex_solves_three_variable_row() {
+        let vars = vec!["x".into(), "y".into(), "z".into()];
+        let constraints = vec![
+            eq(1, -10, &[("x", 1), ("y", 1), ("z", 1)]),
+            le(2, 0, &[("x", -1)]),
+            le(3, 0, &[("y", -1)]),
+            le(4, 0, &[("z", -1)]),
+            le(5, -1000, &[("x", 1)]),
+            le(6, -1000, &[("y", 1)]),
+            le(7, -1000, &[("z", 1)]),
+        ];
+        match solve_lia_conjunction(&vars, &constraints, 2_000) {
+            LiaSolveResult::Sat(model) => {
+                assert!(verify_int_assignment(&constraints, &model));
+            }
+            other => panic!("expected sat, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dual_simplex_detects_bound_conflict() {
+        let vars = vec!["x".into()];
+        let constraints = vec![le(1, 2, &[("x", -1)]), le(2, -1, &[("x", 1)])];
+        match solve_lia_conjunction(&vars, &constraints, 100) {
+            LiaSolveResult::Unsat(core) => {
+                assert!(core.contains(&1) && core.contains(&2));
+            }
+            other => panic!("expected unsat, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dual_simplex_branches_on_fractional_relaxation() {
+        let vars = vec!["x".into()];
+        let constraints = vec![le(1, -1, &[("x", 2)]), le(2, 1, &[("x", -2)])];
+        assert!(matches!(
+            solve_lia_conjunction(&vars, &constraints, 200),
+            LiaSolveResult::Unsat(_)
+        ));
+    }
+
+    #[test]
+    fn gomory_cut_rejects_fractional_even_sum() {
+        let vars = vec!["x".into(), "y".into()];
+        let constraints = vec![
+            le(1, 0, &[("x", -1)]),
+            le(2, 0, &[("y", -1)]),
+            le(3, 1, &[("x", 2), ("y", 2)]),
+            le(4, -1, &[("x", -2), ("y", -2)]),
+        ];
+        assert!(matches!(
+            solve_lia_conjunction(&vars, &constraints, 400),
+            LiaSolveResult::Unsat(_)
+        ));
+    }
+
+    #[test]
+    fn incremental_branch_finds_integer_point() {
+        let vars = vec!["x".into(), "y".into()];
+        let constraints = vec![
+            le(1, 0, &[("x", -1)]),
+            le(2, 0, &[("y", -1)]),
+            le(3, 1, &[("x", -2), ("y", -2)]),
+            le(4, -3, &[("x", 2), ("y", 2)]),
+        ];
+        match solve_lia_conjunction(&vars, &constraints, 400) {
+            LiaSolveResult::Sat(model) => {
+                assert!(verify_int_assignment(&constraints, &model));
+            }
+            other => panic!("expected sat integer point, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dual_simplex_solves_unbounded_nonnegative_sum() {
+        let vars = vec!["x".into(), "y".into()];
+        let constraints = vec![
+            le(1, 0, &[("x", -1)]),
+            le(2, 0, &[("y", -1)]),
+            le(3, -4, &[("x", 1), ("y", 1)]),
+        ];
+        match solve_lia_conjunction(&vars, &constraints, 500) {
+            LiaSolveResult::Sat(model) => {
+                assert!(verify_int_assignment(&constraints, &model));
+            }
+            other => panic!("expected sat, got {other:?}"),
+        }
+    }
+}
