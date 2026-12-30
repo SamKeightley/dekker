@@ -72,8 +72,38 @@ u32 QuietFn(u32 x) {
     return x + 1;
 }
 
+u32 SubAB(u32 a, u32 b) {
+    return a - b;
+}
+
+u32 SubBA(u32 a, u32 b) {
+    return b - a;
+}
+
+u32 RetOne() {
+    return 1;
+}
+
+u32 RetTwo() {
+    return 2;
+}
+
+u32 LoopCallTest(u32 n, f64 scale, u32 base) {
+    u32 acc = base;
+    u32 i = 0;
+    while (i < n) {
+        u32 t = RetOne();
+        acc = acc + t;
+        i = i + 1;
+    }
+    if (scale > 0.0) {
+        return acc;
+    }
+    return acc + 1;
+}
+
 pub i32 Main() {
-    u32 r = HelperA(7, 11) + HelperB(7, 11) + QuietFn(3);
+    u32 r = HelperA(7, 11) + HelperB(7, 11) + QuietFn(3) + SubAB(9, 4) + SubBA(4, 9) + RetTwo() + LoopCallTest(3, 1.5, 2);
     if (r > 0) {
         return 0;
     }
@@ -102,13 +132,13 @@ def main():
         assert d1["opt"]["cse_elims"] >= 1, f"Expected cse_elims >= 1: {d1}"
         print("[PASS] 1. --opt=speed (const-fold, strength-reduce, U4 superopt, CSE, post-opt LirVerify)")
 
-        # 2. --opt=size SHA-256 ICF folding of identical HelperA & HelperB
+        # 2. --opt=size SHA-256 ICF folding (HelperA==HelperB folds, SubAB!=SubBA & RetOne!=RetTwo MUST NOT fold)
         out2, _, _ = run_cli(exe, ["inspect", "--opt=size", "--json", dk_path])
         d2 = parse_json_out(out2)
         assert d2["opt"]["ok"] is True
         assert d2["opt"]["mode"] == "size"
-        assert d2["opt"]["icf_folded"] >= 1, f"Expected ICF folded >= 1: {d2}"
-        print("[PASS] 2. --opt=size SHA-256 ICF folding")
+        assert d2["opt"]["icf_folded"] == 1, f"Expected exact ICF folded == 1 (only HelperA/HelperB): {d2}"
+        print("[PASS] 2. --opt=size SHA-256 ICF folding (exact=1; no false collisions)")
 
         # 3. --opt=lowpower mode & determinism
         out3a, _, _ = run_cli(exe, ["inspect", "--opt=lowpower", "--json", dk_path])
@@ -138,8 +168,8 @@ def main():
             ra = d5["regalloc"]
             assert ra["ok"] is True and ra["verify_errors"] == 0, f"RegAlloc failed for {abi}: {ra}"
             assert ra["target"] == abi
-            assert ra["fns"] == 4
-            assert ra["regcall_fns"] >= 3, f"Expected internal RegCall fns >= 3 on {abi}: {ra}"
+            assert ra["fns"] == 9
+            assert ra["regcall_fns"] >= 8, f"Expected internal RegCall fns >= 8 on {abi}: {ra}"
             assert ra["c_abi_fns"] >= 1, f"Expected Main pinned to C ABI on {abi}: {ra}"
         out_lib, _, _ = run_cli(exe, ["inspect", "--regalloc", "--target=win64", "--emit=c-lib", "--json", dk_path])
         d_lib = parse_json_out(out_lib)
@@ -151,7 +181,7 @@ def main():
         out6b, _, _ = run_cli(exe, ["inspect", "perf", "--json", dk_path])
         assert out6a == out6b, "Non-deterministic inspect perf JSON"
         d6 = parse_json_out(out6a)
-        assert d6["perf"]["ok"] is True and d6["perf"]["fns"] == 4
+        assert d6["perf"]["ok"] is True and d6["perf"]["fns"] == 9
         assert d6["perf"]["lowpower_fns"] >= 1
         out6t, _, _ = run_cli(exe, ["inspect", "perf", dk_path])
         assert "Roofline Performance Estimate" in out6t

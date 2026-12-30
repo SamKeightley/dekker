@@ -24,6 +24,139 @@ region RegActive[64] {
     u8 Used;
 }
 
+[Static]
+region RegSortIdx[65_536] {
+    u32 Idx;
+}
+
+[Static]
+region RegSortTmp[65_536] {
+    u32 Idx;
+}
+
+bool RegIvLess(in RegIntervals ivs, u32 a, u32 b) {
+    u32 sA = u32.MaxValue;
+    u32 eA = 0;
+    u32 vA = 0;
+    if (a < ivs.LiveCount) {
+        if (ivs.TryGetAt(a, out var ia)) {
+            sA = ia.LiveStart;
+            eA = ia.LiveEnd;
+            vA = ia.VRegId;
+        }
+    }
+    u32 sB = u32.MaxValue;
+    u32 eB = 0;
+    u32 vB = 0;
+    if (b < ivs.LiveCount) {
+        if (ivs.TryGetAt(b, out var ib)) {
+            sB = ib.LiveStart;
+            eB = ib.LiveEnd;
+            vB = ib.VRegId;
+        }
+    }
+    if (sA != sB) {
+        return sA < sB;
+    }
+    if (eA != eB) {
+        return eA < eB;
+    }
+    return vA < vB;
+}
+
+void RegSortFnIntervals(in RegIntervals ivs, RegSortIdx arr, RegSortTmp tmp, u32 ivBase, u32 n) {
+    while (arr.LiveCount < n && arr.LiveCount < 65_536) {
+        var sid = arr.Spawn();
+        if (arr.TryGet(sid, out var s)) {
+            s.Idx = 0;
+        }
+    }
+    while (tmp.LiveCount < n && tmp.LiveCount < 65_536) {
+        var tid = tmp.Spawn();
+        if (tmp.TryGet(tid, out var t)) {
+            t.Idx = 0;
+        }
+    }
+    u32 i = 0;
+    while (i < n && i < 65_536) {
+        if (arr.TryGetAt(i, out var s)) {
+            s.Idx = AddU32(ivBase, i);
+        }
+        i = AddU32(i, 1);
+    }
+    u32 width = 1;
+    while (width < n) {
+        u32 left = 0;
+        while (left < n) {
+            u32 mid = AddU32(left, width);
+            if (mid > n) {
+                mid = n;
+            }
+            u32 right = AddU32(mid, width);
+            if (right > n) {
+                right = n;
+            }
+            u32 p = left;
+            u32 q = mid;
+            u32 k = left;
+            while (k < right) {
+                u32 vP = 0;
+                u32 vQ = 0;
+                if (p < mid) {
+                    if (arr.TryGetAt(p, out var ap)) {
+                        vP = ap.Idx;
+                    }
+                }
+                if (q < right) {
+                    if (arr.TryGetAt(q, out var aq)) {
+                        vQ = aq.Idx;
+                    }
+                }
+                bool takeP = p < mid && (q >= right || RegIvLess(ivs, vP, vQ));
+                if (tmp.TryGetAt(k, out var tk)) {
+                    if (takeP) {
+                        tk.Idx = vP;
+                        p = AddU32(p, 1);
+                    } else {
+                        tk.Idx = vQ;
+                        q = AddU32(q, 1);
+                    }
+                }
+                k = AddU32(k, 1);
+            }
+            k = left;
+            while (k < right) {
+                u32 tv = 0;
+                if (tmp.TryGetAt(k, out var tk)) {
+                    tv = tk.Idx;
+                }
+                if (arr.TryGetAt(k, out var ak)) {
+                    ak.Idx = tv;
+                }
+                k = AddU32(k, 1);
+            }
+            left = right;
+        }
+        if (width > 32_768) {
+            break;
+        }
+        width = width * 2;
+    }
+}
+
+u8 RegPhysBitIdx(u8 regClass, u8 physReg) {
+    if (regClass == RegClassFpr) {
+        if (physReg >= 32 && physReg < 64) {
+            return SubU32(physReg.ProvenTo<u32>(), 32).ClampTo<u8>();
+        }
+        return RegPhysNone;
+    }
+    if (physReg < 32) {
+        return physReg;
+    }
+    return RegPhysNone;
+}
+
 u8 RegPickBit(u64 mask) {
     u32 i = 0;
     while (i < 64) {
@@ -147,6 +280,16 @@ pub RegAllocReport RegAllocModule(
     u64 csGpr = RegCalleeSaveGprMask(cfg.TargetAbi);
     u64 csFpr = RegCalleeSaveFprMask(cfg.TargetAbi);
     using var active = RegActive.Init();
+    using var sortIdx = RegSortIdx.Init();
+    using var sortTmp = RegSortTmp.Init();
+    u32 errs = 0;
+    u32 firstKind = 0;
+    u32 firstFn = u32.MaxValue;
+    u32 firstVr = u32.MaxValue;
+    if (fns.LiveCount > 8_192 || abiSigs.LiveCount < fns.LiveCount) {
+        errs = AddU32(errs, 1);
+        firstKind = 7;
+    }
 
     u32 fi = 0;
     while (fi < fns.LiveCount) {
@@ -156,6 +299,16 @@ pub RegAllocReport RegAllocModule(
         if (fns.TryGetAt(fi, out var fn)) {
             vCount = fn.VRegCount;
         }
+        if (vCount > 65_536 || ivs.LiveCount < AddU32(ivBase, vCount)) {
+            errs = AddU32(errs, 1);
+            if (firstKind == 0) {
+                firstKind = 7;
+                firstFn = fi;
+            }
+            fi = AddU32(fi, 1);
+            continue;
+        }
+        RegSortFnIntervals(ivs, sortIdx, sortTmp, ivBase, vCount);
         u64 freeG = allGpr;
         u64 freeF = allFpr;
         u64 clobG = 0;
@@ -164,17 +317,22 @@ pub RegAllocReport RegAllocModule(
         u32 vi = 0;
         while (vi < vCount) {
             u32 idx = AddU32(ivBase, vi);
+            if (sortIdx.TryGetAt(vi, out var siEntry)) {
+                idx = siEntry.Idx;
+            }
             if (idx >= ivs.LiveCount) {
                 break;
             }
             u32 lStart = u32.MaxValue;
             u32 lEnd = 0;
             u8 rClass = RegClassGpr;
+            u8 crosses = 0;
             u32 vid = u32.MaxValue;
             if (ivs.TryGetAt(idx, out var cur)) {
                 lStart = cur.LiveStart;
                 lEnd = cur.LiveEnd;
                 rClass = cur.RegClass;
+                crosses = cur.CrossesCall;
                 vid = cur.VRegId;
             }
             if (lStart != u32.MaxValue) {
@@ -183,7 +341,7 @@ pub RegAllocReport RegAllocModule(
                 while (ai < 64) {
                     if (active.TryGetAt(ai, out var a)) {
                         if (a.Used != 0 && a.LiveEnd < lStart) {
-                            u64 b = RegBitFor(a.PhysReg);
+                            u64 b = RegBitFor(RegPhysBitIdx(a.RegClass, a.PhysReg));
                             if (a.RegClass == RegClassFpr) {
                                 freeF = freeF | b;
                             } else {
@@ -194,23 +352,30 @@ pub RegAllocReport RegAllocModule(
                     }
                     ai = AddU32(ai, 1);
                 }
-                u8 chosen = RegPhysNone;
+                u64 cand = freeG;
                 if (rClass == RegClassFpr) {
-                    chosen = RegPickBit(freeF);
-                } else {
-                    chosen = RegPickBit(freeG);
+                    cand = freeF;
+                    if (crosses != 0) {
+                        cand = cand & csFpr;
+                    }
+                } else if (crosses != 0) {
+                    cand = cand & csGpr;
                 }
+                u8 bitIdx = RegPickBit(cand);
+                u8 chosen = RegPhysNone;
                 u8 spilled = 0;
                 i32 sOff = 0;
-                if (chosen != RegPhysNone) {
-                    u64 cb = RegBitFor(chosen);
+                if (bitIdx != RegPhysNone) {
+                    u64 cb = RegBitFor(bitIdx);
                     if (rClass == RegClassFpr) {
                         freeF = freeF & (u64.MaxValue ^ cb);
                         clobF = clobF | cb;
+                        chosen = AddU32(32, bitIdx.ProvenTo<u32>()).ClampTo<u8>();
                         rep.FprAssigned = AddU32(rep.FprAssigned, 1);
                     } else {
                         freeG = freeG & (u64.MaxValue ^ cb);
                         clobG = clobG | cb;
+                        chosen = bitIdx;
                         rep.GprAssigned = AddU32(rep.GprAssigned, 1);
                     }
                     ai = 0;
@@ -235,6 +400,12 @@ pub RegAllocReport RegAllocModule(
                         sOff = 0 - sbI;
                     } else {
                         sOff = -8;
+                        errs = AddU32(errs, 1);
+                        if (firstKind == 0) {
+                            firstKind = 4;
+                            firstFn = fi;
+                            firstVr = vid;
+                        }
                     }
                     rep.SpilledVRegs = AddU32(rep.SpilledVRegs, 1);
                 }
@@ -261,6 +432,70 @@ pub RegAllocReport RegAllocModule(
                     }
                 }
                 rep.AllocatedVRegs = AddU32(rep.AllocatedVRegs, 1);
+            }
+            vi = AddU32(vi, 1);
+        }
+
+        // Fail-closed R2 (zero active register overlap) & R4 (CrossesCall callee-save) sweep
+        RegResetActive(active);
+        vi = 0;
+        while (vi < vCount) {
+            u32 idx = AddU32(ivBase, vi);
+            if (sortIdx.TryGetAt(vi, out var siEntry)) {
+                idx = siEntry.Idx;
+            }
+            if (idx < ivs.LiveCount) {
+                if (ivs.TryGetAt(idx, out var iv)) {
+                    if (iv.LiveStart != u32.MaxValue && iv.IsSpilled == 0) {
+                        u32 ai = 0;
+                        while (ai < 64) {
+                            if (active.TryGetAt(ai, out var a)) {
+                                if (a.Used != 0 && a.LiveEnd < iv.LiveStart) {
+                                    a.Used = 0;
+                                } else if (
+                                    a.Used != 0
+                                    && a.RegClass == iv.RegClass
+                                    && a.PhysReg == iv.PhysReg
+                                ) {
+                                    errs = AddU32(errs, 1);
+                                    if (firstKind == 0) {
+                                        firstKind = 2;
+                                        firstFn = fi;
+                                        firstVr = iv.VRegId;
+                                    }
+                                }
+                            }
+                            ai = AddU32(ai, 1);
+                        }
+                        if (iv.CrossesCall != 0) {
+                            u64 csM = csGpr;
+                            if (iv.RegClass == RegClassFpr) {
+                                csM = csFpr;
+                            }
+                            if ((csM & RegBitFor(RegPhysBitIdx(iv.RegClass, iv.PhysReg))) == 0) {
+                                errs = AddU32(errs, 1);
+                                if (firstKind == 0) {
+                                    firstKind = 4;
+                                    firstFn = fi;
+                                    firstVr = iv.VRegId;
+                                }
+                            }
+                        }
+                        ai = 0;
+                        while (ai < 64) {
+                            if (active.TryGetAt(ai, out var a)) {
+                                if (a.Used == 0) {
+                                    a.LiveEnd = iv.LiveEnd;
+                                    a.PhysReg = iv.PhysReg;
+                                    a.RegClass = iv.RegClass;
+                                    a.Used = 1;
+                                    break;
+                                }
+                            }
+                            ai = AddU32(ai, 1);
+                        }
+                    }
+                }
             }
             vi = AddU32(vi, 1);
         }
@@ -298,11 +533,7 @@ pub RegAllocReport RegAllocModule(
         fi = AddU32(fi, 1);
     }
 
-    // Fail-closed R1-R6 verification
-    u32 errs = 0;
-    u32 firstKind = 0;
-    u32 firstFn = u32.MaxValue;
-    u32 firstVr = u32.MaxValue;
+    // Fail-closed R1, R3, R5, R6 checks (R2 & R4 already verified per-fn above)
     u32 si = 0;
     while (si < abiSigs.LiveCount) {
         if (abiSigs.TryGetAt(si, out var sig)) {
@@ -345,7 +576,7 @@ pub RegAllocReport RegAllocModule(
                     if (iv.RegClass == RegClassFpr) {
                         m = allFpr;
                     }
-                    valid = (m & RegBitFor(iv.PhysReg)) != 0;
+                    valid = (m & RegBitFor(RegPhysBitIdx(iv.RegClass, iv.PhysReg))) != 0;
                 }
                 if (!valid) {
                     errs = AddU32(errs, 1);
