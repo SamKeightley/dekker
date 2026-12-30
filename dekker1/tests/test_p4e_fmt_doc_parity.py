@@ -247,14 +247,43 @@ def main():
             r_idem = run_bytes(d1, "fmt", "--stdout", f)
             assert_bytes_equal(f"idempotency {name}", r_idem.stdout, r0.stdout)
 
-        # Negative fmt tests (syntax error + invalid flags)
+        # Negative fmt tests (syntax error + invalid flags + edge cases)
         bad_dk = tmp / "bad_syntax.dk"
         bad_dk.write_text("namespace Bad;\nvoid F( { return; }\n", encoding="utf-8")
         r_bad = run_text(d1, "fmt", "--stdout", bad_dk)
         assert r_bad.returncode != 0, "fmt must fail closed on syntax error"
         assert run_text(d1, "fmt", "--check", "--convert=clean", tmp / "messy_basic.dk").returncode == 2
         assert run_text(d1, "fmt", "--unknown-flag", tmp / "messy_basic.dk").returncode == 2
-        print("[PASS] 2. Messy fmt.rs cases, 100-col wrapping, idempotency, and negative guards exact")
+
+        # M4 regression: region capacity u32.MaxValue (4_294_967_295) must be accepted, 4_294_967_296 rejected
+        u32_max_dk = tmp / "u32_max_cap.dk"
+        u32_max_dk.write_text("namespace CapMax;\n\n[Static]\nregion R[4_294_967_295] {\n    u32 X;\n}\n", encoding="utf-8")
+        rmax1 = run_bytes(d1, "fmt", "--stdout", u32_max_dk)
+        rmax0 = run_bytes(d0, "fmt", "--stdout", u32_max_dk)
+        assert rmax1.returncode == 0 and rmax0.returncode == 0, f"u32.MaxValue cap failed: d1={rmax1.returncode} d0={rmax0.returncode}"
+        assert_bytes_equal("fmt u32.MaxValue region cap", rmax1.stdout, rmax0.stdout)
+
+        u32_ovf_dk = tmp / "u32_ovf_cap.dk"
+        u32_ovf_dk.write_text("namespace CapOvf;\n\n[Static]\nregion R[4_294_967_296] {\n    u32 X;\n}\n", encoding="utf-8")
+        assert run_text(d1, "fmt", "--stdout", u32_ovf_dk).returncode != 0, "u32 overflow cap must fail closed"
+
+        # B2 regression: malformed / unclosed interpolated string `{expr}` hole must fail closed
+        bad_interp_dk = tmp / "bad_interp.dk"
+        bad_interp_dk.write_text('namespace BadInterp;\nstr F(u32 x) { return $"{x + }"; }\n', encoding="utf-8")
+        assert run_text(d1, "fmt", "--stdout", bad_interp_dk).returncode != 0, "malformed interp hole must fail closed"
+
+        # M5: BOM-only fmt --check fails, fmt <dir_without_toml> fails, fmt --stdout a.dk b.dk works
+        bom_only_dk = tmp / "bom_only.dk"
+        bom_only_dk.write_bytes(b"\xef\xbb\xbf" + (tmp / "messy_basic.dk").read_bytes())
+        assert run_text(d1, "fmt", "--check", bom_only_dk).returncode != 0, "BOM-only file must fail fmt --check"
+        empty_dir = tmp / "dir_without_toml"
+        empty_dir.mkdir()
+        assert run_text(d1, "fmt", "--check", empty_dir).returncode != 0, "dir without dekker.toml must fail closed"
+        r_multi_out = run_bytes(d1, "fmt", "--stdout", tmp / "messy_basic.dk", u32_max_dk)
+        r_multi_out0 = run_bytes(d0, "fmt", "--stdout", tmp / "messy_basic.dk", u32_max_dk)
+        assert r_multi_out.returncode == 0 and r_multi_out0.returncode == 0
+        assert_bytes_equal("fmt --stdout multi-file", r_multi_out.stdout, r_multi_out0.stdout)
+        print("[PASS] 2. Messy fmt.rs cases, 100-col wrapping, idempotency, M4/B2, and negative guards exact")
 
         # ------------------------------------------------------------------
         # 3. Clean .bck fmt, --heal, --convert=classic|clean, and view
@@ -317,7 +346,49 @@ def main():
         assert run_text(d1, "fmt", "--convert=clean", "--write", wr_copy).returncode == 0
         assert_bytes_equal("fmt --convert=clean --write", wr_copy.read_bytes(), k2c0.stdout)
         assert run_text(d1, "view", classic_f).returncode == 2
-        print("[PASS] 3. Clean .bck fmt, --heal, --convert=classic|clean [--write], and view match dekker0 byte-for-byte")
+
+        # H2 regressions: same-style Classic `.dk` view/convert strips comments byte-for-byte matching dekker0,
+        # and manifest `view <dekker.toml> --style=clean|classic` renders merged module & fails closed on broken module
+        v_same1 = run_bytes(d1, "view", "--c-style", "compiler/examples/ledger.dk")
+        v_same0 = run_bytes(d0, "view", "--c-style", "compiler/examples/ledger.dk")
+        assert v_same1.returncode == 0 and v_same0.returncode == 0
+        assert_bytes_equal("view --c-style ledger.dk", v_same1.stdout, v_same0.stdout)
+
+        c_same1 = run_bytes(d1, "fmt", "--convert=classic", "compiler/examples/ledger.dk")
+        c_same0 = run_bytes(d0, "fmt", "--convert=classic", "compiler/examples/ledger.dk")
+        assert c_same1.returncode == 0 and c_same0.returncode == 0
+        assert_bytes_equal("fmt --convert=classic ledger.dk", c_same1.stdout, c_same0.stdout)
+
+        vm_clean1 = run_bytes(d1, "view", "std/core/dekker.toml", "--style=clean")
+        vm_clean0 = run_bytes(d0, "view", "std/core/dekker.toml", "--style=clean")
+        assert vm_clean1.returncode == 0 and vm_clean0.returncode == 0, f"manifest view clean failed: d1={vm_clean1.returncode} d0={vm_clean0.returncode}"
+        assert_bytes_equal("view std/core/dekker.toml --style=clean", vm_clean1.stdout, vm_clean0.stdout)
+
+        vm_cls1 = run_bytes(d1, "view", "std/core/dekker.toml", "--style=classic")
+        vm_cls0 = run_bytes(d0, "view", "std/core/dekker.toml", "--style=classic")
+        assert vm_cls1.returncode == 0 and vm_cls0.returncode == 0, f"manifest view classic failed: d1={vm_cls1.returncode} d0={vm_cls0.returncode}"
+        # Stage 0 merge_modules emits synthesized sorted ForbidCapabilities and falls back to unwrapped ModulePolicy
+        # on cross-module claim-before-fn DK-E010; verify Stage 1 wraps ModulePolicy cleanly and matches byte-for-byte
+        # from `namespace Std.Core.Bytes;` through EOF!
+        marker = b"namespace Std.Core.Bytes;\n"
+        assert marker in vm_cls1.stdout and marker in vm_cls0.stdout
+        assert b"[ModulePolicy(" in vm_cls1.stdout and b"MaxStackBytes = 4096" in vm_cls1.stdout
+        assert_bytes_equal(
+            "view std/core/dekker.toml --style=classic (body)",
+            vm_cls1.stdout[vm_cls1.stdout.index(marker) :],
+            vm_cls0.stdout[vm_cls0.stdout.index(marker) :],
+        )
+
+        broken_pkg = tmp / "broken_pkg"
+        (broken_pkg / "src").mkdir(parents=True)
+        (broken_pkg / "dekker.toml").write_text(
+            '[package]\nname = "broken_pkg"\nversion = "0.1.0"\nmodules = ["src/a.dk", "src/b.dk"]\n',
+            encoding="utf-8",
+        )
+        (broken_pkg / "src" / "a.dk").write_text("namespace Broken.A;\nu32 Bad( { return 1; }\n", encoding="utf-8")
+        (broken_pkg / "src" / "b.dk").write_text("namespace Broken.B;\npub u32 Ok() { return 1; }\n", encoding="utf-8")
+        assert run_text(d1, "view", broken_pkg / "dekker.toml", "--style=clean").returncode != 0, "view on broken manifest must fail closed"
+        print("[PASS] 3. Clean .bck fmt, --heal, --convert=classic|clean [--write], and view (incl. manifest & --c-style) match dekker0 byte-for-byte")
 
         # ------------------------------------------------------------------
         # 4. Single-file `doc` byte-for-byte parity (MD, index.html, search-index.json)
@@ -337,7 +408,9 @@ def main():
         doc_torture.write_text(
             "//! Module overview for `Doc.Torture`.\n"
             "//!\n"
-            "//! See [Ledger] and [Step] and [unsafe](javascript:alert(1)) and [obf](java\tscript:alert(2)).\n\n"
+            "//! See [Ledger] and [Step] and [unsafe](javascript:alert(1)) and [obf](java\tscript:alert(2))"
+            " and [uc](JaVaScRiPt:alert(3)) and [dat](data:text/html,hi) and [vbs](vbscript:msgbox(1))"
+            " and [ctl](\x01https://ok.example) and [unclosed](https://ok.example and <!-- comment -->.\n\n"
             "[ModulePolicy(\n"
             "    Environment = Std.Env.Sys,\n"
             "    ForbidCapabilities = [Capability.Net, Capability.Ffi],\n"
@@ -455,18 +528,69 @@ def main():
 
         # Verify XSS defenses explicitly on doc_torture HTML
         torture_html = (tmp / f"html1_{len(single_doc_targets) - 1}" / "index.html").read_text(encoding="utf-8")
-        assert "javascript:alert" not in torture_html
+        assert "javascript:alert" not in torture_html.lower()
+        assert "data:text/html" not in torture_html.lower()
+        assert "vbscript:msgbox" not in torture_html.lower()
         assert "</script><script>alert" not in torture_html
 
-        # Negative doc checks (parse error, DIR error, invalid flag, missing out dir)
+        # M5 + H3 + M1 doc edge cases: CRLF .dk doc, headerless .dk & .bck doc, default output path without -o,
+        # broken manifest doc, `-o ""`, `-o --format=md`, duplicate positional targets
+        crlf_dk = tmp / "crlf_doc.dk"
+        crlf_dk.write_bytes(
+            b"//! CRLF module doc.\r\nnamespace Doc.Crlf;\r\n\r\n/// Adds one.\r\npub u32 Inc(u32 x) {\r\n    return x +% 1;\r\n}\r\n"
+        )
+        cmd1 = tmp / "crlf1.md"
+        cmd0 = tmp / "crlf0.md"
+        assert run_text(d1, "doc", crlf_dk, "--format=md", "-o", cmd1).returncode == 0
+        assert run_text(d0, "doc", crlf_dk, "--format=md", "-o", cmd0).returncode == 0
+        assert_bytes_equal("doc md crlf_doc.dk", cmd1.read_bytes(), cmd0.read_bytes())
+
+        hl_dk = tmp / "headerless_app.dk"
+        hl_dk.write_text("/// Headerless Classic app with implicit App namespace.\ni32 Main() {\n    return 0;\n}\n", encoding="utf-8")
+        hmd1 = tmp / "hl_dk1.md"
+        hmd0 = tmp / "hl_dk0.md"
+        assert run_text(d1, "doc", hl_dk, "--format=md", "-o", hmd1).returncode == 0
+        assert run_text(d0, "doc", hl_dk, "--format=md", "-o", hmd0).returncode == 0
+        assert_bytes_equal("doc md headerless .dk", hmd1.read_bytes(), hmd0.read_bytes())
+
+        hl_bck = tmp / "headerless.bck"
+        hl_bck.write_text('/// Headerless bck mentioning module in string.\nfn One() -> u32 {\n    let tag : Text := "module Fake.Ns"\n    return 1\n}\n', encoding="utf-8")
+        hbmd1 = tmp / "hl_bck1.md"
+        hbmd0 = tmp / "hl_bck0.md"
+        assert run_text(d1, "doc", hl_bck, "--format=md", "-o", hbmd1).returncode == 0
+        assert run_text(d0, "doc", hl_bck, "--format=md", "-o", hbmd0).returncode == 0
+        sha_re_hl = re.compile(r"[0-9a-f]{16}")
+        assert sha_re_hl.sub("<sha16>", hbmd1.read_text(encoding="utf-8")) == sha_re_hl.sub("<sha16>", hbmd0.read_text(encoding="utf-8")), (
+            "headerless .bck doc md mismatch vs dekker0"
+        )
+
+        # Default output path without `-o` (run in isolated temp cwd)
+        def_cwd = tmp / "default_out_cwd"
+        (def_cwd / "target" / "doc" / "headerless_app").mkdir(parents=True)
+        r_def = subprocess.run(
+            [str(d1), "doc", str(hl_dk)],
+            cwd=def_cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+        assert r_def.returncode == 0, f"doc without -o failed:\n{r_def.stdout}\n{r_def.stderr}"
+        assert (def_cwd / "target" / "doc" / "headerless_app" / "index.html").exists()
+
+        # Negative doc checks (parse error, DIR error, broken manifest, invalid flag, -o "", duplicate target, missing out dir)
         assert run_text(d1, "doc", bad_dk, "--format=md", "-o", tmp / "bad.md").returncode != 0
         bad_dir_dk = tmp / "bad_dir.dk"
         bad_dir_dk.write_text("namespace BadDir;\nu32 F() { return unknownVar; }\n", encoding="utf-8")
         assert run_text(d1, "doc", bad_dir_dk, "--format=md", "-o", tmp / "baddir.md").returncode != 0
+        assert run_text(d1, "doc", broken_pkg / "dekker.toml", "--format=md", "-o", tmp / "broken_pkg.md").returncode != 0
         assert run_text(d1, "doc", doc_torture, "--format=pdf", "-o", tmp / "x.pdf").returncode == 2
         assert run_text(d1, "doc", doc_torture, "--bad-flag").returncode == 2
+        assert run_text(d1, "doc", doc_torture, "-o", "").returncode == 2
+        assert run_text(d1, "doc", doc_torture, "-o", "--format=md").returncode == 2
+        assert run_text(d1, "doc", doc_torture, crlf_dk).returncode == 2
         assert run_text(d1, "doc", doc_torture, "-o", tmp / "nonexistent_dir_xyz").returncode != 0
-        print(f"[PASS] 4. All {len(single_doc_targets)} single-file doc targets match dekker0 byte-for-byte (MD + HTML + search-index.json) + XSS/negative checks")
+        print(f"[PASS] 4. All {len(single_doc_targets)} single-file doc targets match dekker0 byte-for-byte (MD + HTML + search-index.json) + XSS/edge/negative checks")
 
         # ------------------------------------------------------------------
         # 5. Multi-module dekker.toml & Clean .bck doc parity
@@ -528,6 +652,9 @@ def main():
         b1_md_norm = sha_re.sub("<sha16>", bmd1.read_text(encoding="utf-8"))
         b0_md_norm = sha_re.sub("<sha16>", bmd0.read_text(encoding="utf-8"))
         assert b1_md_norm == b0_md_norm, f".bck doc md mismatch:\n--- d1 ---\n{b1_md_norm[:600]}\n--- d0 ---\n{b0_md_norm[:600]}"
+        b1_html_norm = sha_re.sub("<sha16>", (bdir1 / "index.html").read_text(encoding="utf-8"))
+        b0_html_norm = sha_re.sub("<sha16>", (bdir0 / "index.html").read_text(encoding="utf-8"))
+        assert_bytes_equal(".bck doc index.html (sha16 norm)", b1_html_norm.encode("utf-8"), b0_html_norm.encode("utf-8"))
         assert json.loads((bdir1 / "search-index.json").read_text(encoding="utf-8")) == json.loads(
             (bdir0 / "search-index.json").read_text(encoding="utf-8")
         )
