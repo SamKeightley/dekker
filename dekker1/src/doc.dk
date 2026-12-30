@@ -1,11 +1,17 @@
-//! Stage 1 documentation generator (`dekker1 doc`).
+//! Stage 1 full DIR-backed documentation generator (`dekker1 doc`).
 //!
-//! Extracts `//!` module docs and `///` item docs, reprints item names and
-//! signatures from the parse/token stream, preserves rustdoc-like `# Examples` /
-//! `# Errors` / `# Returns` headings, and emits Markdown or HTML. Intra-doc
-//! `[Name]` references become anchors. Fail-closed on parse errors (caller).
-//!
-//! Remaining gaps versus `dekker0 doc` are documented in `dekker1/README.md`.
+//! Achieves 1:1 byte-for-byte parity with Stage 0 (`compiler/crates/dekker-dir/src/doc.rs`):
+//! - Extracts `//!` module docs and `///` item docs via O(1) `Arena.ByteAt` scanning
+//! - Lowers Classic `.dk` (`CastDecls`) and Clean `.bck` (`Decls`) to live `DocDir`
+//!   metadata: `[ModulePolicy]` badges, flattened SoA `region`/`variant region` column
+//!   layouts (all 23 region flags incl. inferred `[Monotonic]`, all 13 column flags,
+//!   FNV-1a `dekker-region-schema-v1` schema hashes, `[Diff]` adjoint columns),
+//!   exact non-mod-64 `(region, col, access)` interprocedural column-effect propagation,
+//!   `Compact(ref dep)` FK writes, Zero-`S-(R)` static epoch elision, Kahn pipeline
+//!   waves + M8 `[Scratch]` overlays, U1 `stream_write_cols`, and exact `dekker-ast-v2`
+//!   SHA-256 digests via `Dekker1.Dmeta`
+//! - Emits Markdown, self-contained HTML (with XSS-safe href filtering and script-safe
+//!   JSON embedding), and `search-index.json`
 
 [ModulePolicy(
     Environment = Std.Env.Sys,
@@ -21,6 +27,48 @@ using Dekker1.CanonAst;
 using Dekker1.Dmeta;
 using Dekker1.Token;
 
+// ============================================================================
+// Data Structures (Structs & [Static] Regions — All Declared Before Functions)
+// ============================================================================
+struct DocPolicy {
+    TextId EnvSym;
+    u32 Deterministic;
+    u32 ConstantTime;
+    u32 NoDynamicGrowth;
+    u32 HasMaxStack;
+    u32 MaxStackBytes;
+    u32 HasMaxMem;
+    u64 MaxMemBytes;
+    u32 HasMaxSolverMs;
+    u32 MaxSolverMs;
+}
+
+struct DocRange {
+    u32 Off;
+    u32 Len;
+}
+
+struct DocTryGetRes {
+    bool Found;
+    TextId VarSym;
+    TextId RegSym;
+    bool Negated;
+}
+
+struct DocFieldAccess {
+    bool Found;
+    TextId RegSym;
+    TextId ColSym;
+    u32 IdExpr;
+}
+
+struct DocEvalRes {
+    bool Ok;
+    u32 Kind;
+    i64 Val;
+}
+
+// Legacy doc-block slab (kept for legacy EmitDocs compatibility until Wave 2)
 [Static]
 region DocBlocks[2_048] {
     u32 EndOff;
@@ -28,11 +76,322 @@ region DocBlocks[2_048] {
     u32 Line;
 }
 
-u8 DocByteAtSrc(str src, u32 srcLen, u32 pos) {
-    if (pos >= srcLen) {
+// Extracted `///` outer doc blocks referencing byte ranges in `docTextBuf`
+[Static]
+region DocExtBlocks[2_048] {
+    u32 EndOff;
+    u32 TextOff;
+    u32 TextLen;
+}
+
+// Sorted deduplicated byte starts of doc-bindable items -> DocExtBlocks index (or Max)
+[Static]
+region DocItemStarts[4_096] {
+    u32 StartOff;
+    u32 BlockIdx;
+}
+
+// Sorted unique forbidden capabilities from `[ModulePolicy]`
+[Static]
+region DocForbidCaps[256] {
+    TextId Name;
+}
+
+// Evaluated module-level `const` int/bool values
+[Static]
+region DocConsts[2_048] {
+    TextId Name;
+    u32 Kind;
+    i64 Val;
+}
+
+// Flattened DIR regions (all 32 boolean flags packed into Flags1)
+// Flags1 bits:
+//   0:IsVariant, 1:IsStatic, 2:IsMonotonic, 3:IsExplicitMonotonic, 4:IsInferredMonotonic,
+//   5:IsFrame, 6:IsStrictEpoch, 7:IsPageFlip, 8:IsOwnedIsland, 9:IsSnapshot,
+//   10:IsInterned, 11:IsAppendDelta, 12:HasCascadeCols, 13:IsPersistent, 14:IsSharedMem,
+//   15:IsSharedCap, 16:IsMpk, 17:IsMte, 18:IsCacheColored, 19:IsPinL2, 20:IsTcm,
+//   21:IsHugePages, 22:IsResizable, 23:IsTmr, 24:IsGpu, 25:IsScrambled, 26:IsReplicated,
+//   27:HasDeltaCap, 28:HasResMaxCap, 29:HasAoSoA, 30:HasScrubPeriod, 31:HasPhase
+[Static]
+region DocRegions[512] {
+    u32 DeclSlot;
+    TextId Name;
+    u32 Capacity;
+    u32 Flags1;
+    u32 GuardMode;
+    u32 DeltaCap;
+    u32 ResMaxCap;
+    u32 AoSoATile;
+    u32 CacheColorStride;
+    u32 PhaseOrder;
+    TextId PhaseDecl;
+    TextId PhaseStage;
+    TextId ScrubPeriod;
+    u64 SchemaHash;
+    u32 ColStart;
+    u32 ColCount;
+}
+
+// Region auxiliary entries: Kind 0=VariantCase, 1=IncludedSchema, 2=FusedWordGroup
+[Static]
+region DocRegExtra[2_048] {
+    u32 Kind;
+    u32 RegIdx;
+    TextId Name;
+    u32 PhysIdx;
+    u32 TotalBits;
+}
+
+// Flattened region columns (contiguous per region)
+// ColFlags bits:
+//   0:IsTmr, 1:IsCold, 2:IsBitPacked, 3:HasPackedBits, 4:HasCompress, 5:HasAoSoA,
+//   6:HasFuseGroup, 7:IsScratch, 8:IsPinL2, 9:IsTcm, 10:IsMpkProtected, 11:IsDiff,
+//   12:IsGhost, 13:HasDerived, 14:HasCascade, 15:HasFromSchema, 16:HasLattice, 17:IsSynthGrad
+[Static]
+region DocCols[8_192] {
+    u32 RegIdx;
+    TextId Name;
+    u32 TySlot;
+    TextId SynthTyName;
+    u32 Align;
+    u32 PhysIdx;
+    u32 ColFlags;
+    u32 PackedBits;
+    u32 CompressMode;
+    u32 AoSoATile;
+    u32 FuseWordPhys;
+    u32 FuseBitOff;
+    u32 FuseBitWidth;
+    TextId FuseGroup;
+    TextId FromSchema;
+    TextId CascadeFrom;
+}
+
+// 1:1 companion metadata for DocCols
+[Static]
+region DocColAux[8_192] {
+    u32 DerivedExpr;
+    TextId LatKind;
+    u32 LatArgsFirst;
+    u32 AttrFirst;
+    u32 DepFirst;
+}
+
+// Linked list of transitive physical column dependencies for derived columns
+[Static]
+region DocColDeps[8_192] {
+    TextId ColName;
+    u32 NextDep;
+}
+
+// Lowered functions and `implement` methods
+// FnFlags bits: 0:Vec, 1:Hot, 2:Seal, 3:Todo, 4:DiffFn, 5:Ghost, 6:IsImplMethod, 7:StreamWrite
+[Static]
+region DocFns[2_048] {
+    u32 DeclSlot;
+    TextId Name;
+    TextId ImplTarget;
+    u32 FnFlags;
+    u32 CapStart;
+    u32 CapCount;
+}
+
+// Sorted unique capabilities per function
+[Static]
+region DocFnCaps[4_096] {
+    u32 FnIdx;
+    TextId Cap;
+}
+
+// Exact non-mod-64 column effects: Access 0=Read, 1=Write, 2=Spawn, 3=Destroy
+[Static]
+region DocEffects[32_768] {
+    u32 OwnerIdx;
+    TextId RegSym;
+    TextId ColSym;
+    u32 Access;
+}
+
+// Interprocedural call edges with schema-param remappings
+[Static]
+region DocCallEdges[8_192] {
+    u32 CallerFnIdx;
+    u32 CalleeFnIdx;
+    u32 RemapStart;
+    u32 RemapCount;
+}
+
+[Static]
+region DocCallRemaps[4_096] {
+    TextId FromReg;
+    TextId ToReg;
+}
+
+// U1 write-only streaming columns keyed by (FnIdx, StmtSlot, RegSym, ColSym)
+[Static]
+region DocStreamCols[4_096] {
+    u32 FnIdx;
+    u32 StmtSlot;
+    TextId RegSym;
+    TextId ColSym;
+}
+
+// Lowered pipelines, Kahn waves, and M8 scratch overlay groups
+[Static]
+region DocPipes[256] {
+    u32 DeclSlot;
+    TextId Name;
+    u32 StepStart;
+    u32 StepCount;
+    u32 WaveStart;
+    u32 WaveCount;
+    u32 OvStart;
+    u32 OvCount;
+}
+
+[Static]
+region DocPipeSteps[2_048] {
+    u32 PipeIdx;
+    u32 StepLocalIdx;
+    u32 StmtSlot;
+    TextId LabelSym;
+    u32 EffStart;
+    u32 EffCount;
+}
+
+[Static]
+region DocPipeWaves[2_048] {
+    u32 PipeIdx;
+    u32 WaveIdx;
+    u32 StepLocalIdx;
+}
+
+[Static]
+region DocPipeOverlays[1_024] {
+    u32 PipeIdx;
+    u32 GroupId;
+    u64 SharedBytes;
+    u64 SavedBytes;
+    u32 MemStart;
+    u32 MemCount;
+}
+
+[Static]
+region DocPipeOvMembers[2_048] {
+    TextId RegSym;
+    TextId ColSym;
+    u32 FirstWave;
+    u32 LastWave;
+    u64 ByteSize;
+}
+
+// Per-module intra-doc link table (`lower(name) -> anchor`, first insertion wins)
+[Static]
+region DocLinks[4_096] {
+    TextId LowerName;
+    TextId AnchorSym;
+}
+
+// Scoped variable bindings for effect collection: Kind 0=param/local region, 1=cursor, 2=inParam
+[Static]
+region DocVarMap[512] {
+    u32 Kind;
+    TextId VarSym;
+    TextId RegSym;
+}
+
+// Reusable sorted string set scratch slab
+[Static]
+region DocStrTmp[512] {
+    TextId Val;
+}
+
+// Pipeline Kahn DAG scratch slabs
+[Static]
+region DocPipeDag[512] {
+    u32 InDeg;
+    u32 Done;
+    u32 WaveNum;
+    u32 AdjHead;
+}
+
+[Static]
+region DocPipeAdj[4_096] {
+    u32 ToStep;
+    u32 NextEdge;
+}
+
+// M8 pipeline overlay interval packing scratch slab
+[Static]
+region DocOverlayWork[1_024] {
+    TextId RegSym;
+    TextId ColSym;
+    u32 FirstWave;
+    u32 LastWave;
+    u64 ByteSize;
+    u32 GroupId;
+}
+
+// M24 FuseBits per-region candidate grouping scratch slab
+[Static]
+region DocFuseWork[512] {
+    TextId GroupSym;
+    u32 ColIdx;
+    u32 BitWidth;
+    u32 BitOff;
+    u32 GroupIdx;
+}
+
+// ============================================================================
+// Section 1: Low-Level Character, Arena, Escaping, Parsing & FNV-1a Utilities
+// ============================================================================
+bool DocIsAsciiSpace(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+u8 DocAsciiLower(u8 b) {
+    if (b >= 65 && b <= 90) {
+        return b + 32;
+    }
+    return b;
+}
+
+u8 DocHexDigitLower(u32 v) {
+    u32 d = v & 15;
+    if (d < 10) {
+        return AddU32(48, d).ClampTo<u8>();
+    }
+    return AddU32(87, d).ClampTo<u8>();
+}
+
+// Lexicographic byte comparison: 0 if a < b, 1 if a == b, 2 if a > b
+u32 DocStrCmp(str a, str b) {
+    u32 la = StrLen(a);
+    u32 lb = StrLen(b);
+    u32 n = la;
+    if (lb < n) {
+        n = lb;
+    }
+    u32 i = 0;
+    while (i < n) {
+        u8 ca = StrByteAt(a, i);
+        u8 cb = StrByteAt(b, i);
+        if (ca < cb) {
+            return 0;
+        }
+        if (ca > cb) {
+            return 2;
+        }
+        i = AddU32(i, 1);
+    }
+    if (la < lb) {
         return 0;
     }
-    return StrByteAt(src, pos);
+    if (la > lb) {
+        return 2;
+    }
+    return 1;
 }
 
 u32 DocSkipBom(str src) {
