@@ -16,6 +16,8 @@
 )]
 namespace Dekker1.Fmt;
 
+using Dekker1.Ast;
+using Dekker1.CanonAst;
 using Dekker1.Token;
 
 // CommentKind: 1=//! module doc, 2=/// outer doc, 3=line, 4=block
@@ -1165,6 +1167,147 @@ pub bool FormatSource(str src, in Tokens tokens, u32 tokenCount, in Text text, A
 
 pub bool FormattedEquals(str src, str formatted) {
     return FmtSourcesEqual(src, formatted);
+}
+
+// Wave 0 locked P4.5 formatter API stubs (implemented by Wave 1 Worker W1)
+pub bool FmtArenasEqual(in Arena a, in Arena b) {
+    u32 la = a.UsedBytes;
+    u32 lb = b.UsedBytes;
+    if (la != lb) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < la) {
+        if (a.ByteAt(i) != b.ByteAt(i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub bool FmtFormatClassic(
+    in Arena srcBuf,
+    CastModule cmod,
+    in CastComments cmts,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 unused = AddU32(srcBuf.UsedBytes, cmts.LiveCount);
+    u32 u2 = AddU32(attrs.LiveCount, aargs.LiveCount);
+    u32 u3 = AddU32(types.LiveCount, meta.LiveCount);
+    u32 u4 = AddU32(contracts.LiveCount, decls.LiveCount);
+    u32 u5 = AddU32(members.LiveCount, stmts.LiveCount);
+    u32 u6 = AddU32(exprs.LiveCount, eaux.LiveCount);
+    u32 u7 = StrLen(text.Get(cmod.NamespaceSym));
+    if (
+        !cmod.Ok
+        || unused > u32.MaxValue
+        || u2 > u32.MaxValue
+        || u3 > u32.MaxValue
+        || u4 > u32.MaxValue
+        || u5 > u32.MaxValue
+        || u6 > u32.MaxValue
+        || u7 > u32.MaxValue
+    ) {
+        return false;
+    }
+    outBuf.Reset();
+    return false;
+}
+
+pub bool FmtHealBck(in Arena srcBuf, Arena outBuf) {
+    outBuf.Reset();
+    return srcBuf.UsedBytes > u32.MaxValue;
+}
+
+pub bool FmtFormatCleanBck(
+    in Arena srcBuf,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    TextId nsSym,
+    TextId profileSym,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 u1 = AddU32(srcBuf.UsedBytes, decls.LiveCount);
+    u32 u2 = AddU32(params.LiveCount, members.LiveCount);
+    u32 u3 = AddU32(args.LiveCount, arms.LiveCount);
+    u32 u4 = AddU32(stmts.LiveCount, exprs.LiveCount);
+    u32 u5 = AddU32(attrs.LiveCount, typeNodes.LiveCount);
+    u32 u6 = AddU32(contracts.LiveCount, StrLen(text.Get(nsSym)));
+    u32 u7 = StrLen(text.Get(profileSym));
+    outBuf.Reset();
+    return u1 > u32.MaxValue || u2 > u32.MaxValue || u3 > u32.MaxValue || u4 > u32.MaxValue || u5 > u32.MaxValue || u6 > u32.MaxValue || u7 > u32.MaxValue;
+}
+
+pub bool FmtConvertClassicToClean(
+    CastModule cmod,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 u1 = AddU32(attrs.LiveCount, aargs.LiveCount);
+    u32 u2 = AddU32(types.LiveCount, meta.LiveCount);
+    u32 u3 = AddU32(contracts.LiveCount, decls.LiveCount);
+    u32 u4 = AddU32(members.LiveCount, stmts.LiveCount);
+    u32 u5 = AddU32(exprs.LiveCount, eaux.LiveCount);
+    u32 u6 = StrLen(text.Get(cmod.NamespaceSym));
+    outBuf.Reset();
+    return cmod.Ok && u1 > u32.MaxValue && u2 > u32.MaxValue && u3 > u32.MaxValue && u4 > u32.MaxValue && u5 > u32.MaxValue && u6 > u32.MaxValue;
+}
+
+pub bool FmtConvertCleanToClassic(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    TextId nsSym,
+    TextId profileSym,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 u1 = AddU32(decls.LiveCount, params.LiveCount);
+    u32 u2 = AddU32(members.LiveCount, args.LiveCount);
+    u32 u3 = AddU32(arms.LiveCount, stmts.LiveCount);
+    u32 u4 = AddU32(exprs.LiveCount, attrs.LiveCount);
+    u32 u5 = AddU32(typeNodes.LiveCount, contracts.LiveCount);
+    u32 u6 = AddU32(StrLen(text.Get(nsSym)), StrLen(text.Get(profileSym)));
+    outBuf.Reset();
+    return u1 > u32.MaxValue || u2 > u32.MaxValue || u3 > u32.MaxValue || u4 > u32.MaxValue || u5 > u32.MaxValue || u6 > u32.MaxValue;
 }
 
 claim "DEKKER1-FMT-01: Stage 1 token formatter is deterministic with zero dynamic heap growth" {
