@@ -1150,6 +1150,386 @@ void C23bEmitTypeMangleDepth(in C23bTypes types, in Text text, u32 tyId, u32 dep
         }
         case 10: {
             C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+        }
+        case 11: {
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+        }
+        case 12: {
+            C23hPushStr(outBuf, "Slice_");
+            C23bEmitTypeMangleDepth(types, text, t.InnerTy, AddU32(depth, 1), outBuf);
+        }
+        case 13: {
+            C23hPushStr(outBuf, "Opt_");
+            C23bEmitTypeMangleDepth(types, text, t.InnerTy, AddU32(depth, 1), outBuf);
+        }
+        case 14: {
+            C23hPushStr(outBuf, "Res_");
+            C23bEmitTypeMangleDepth(types, text, t.InnerTy, AddU32(depth, 1), outBuf);
+            C23hPushByte(outBuf, 95);
+            C23bEmitTypeMangleDepth(types, text, t.ErrTy, AddU32(depth, 1), outBuf);
+        }
+        case 15: {
+            C23hPushStr(outBuf, "Columnar_");
+            C23bEmitTypeMangleDepth(types, text, t.InnerTy, AddU32(depth, 1), outBuf);
+            C23hPushByte(outBuf, 95);
+            C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
+        }
+        case 16: {
+            C23hPushStr(outBuf, "Topology_");
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+            C23hPushByte(outBuf, 95);
+            C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
+        }
+        case 17: {
+            C23hPushStr(outBuf, "SpscRing_");
+            C23bEmitTypeMangleDepth(types, text, t.InnerTy, AddU32(depth, 1), outBuf);
+            C23hPushByte(outBuf, 95);
+            C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
+        }
+        default: {
+            C23hPushStr(outBuf, "unit");
+        }
+    }
+}
+
+void C23bEmitTypeMangle(in C23bTypes types, in Text text, u32 tyId, Arena outBuf) {
+    C23bEmitTypeMangleDepth(types, text, tyId, 0, outBuf);
+}
+
+void C23bEmitTypeC(in C23bTypes types, in Text text, u32 tyId, Arena outBuf) {
+    if (!types.TryGetAt(tyId, out var t)) {
+        C23hPushStr(outBuf, "uint8_t");
+        return;
+    }
+    switch (t.Kind) {
+        case 0: {
+            C23hPushStr(outBuf, "uint8_t");
+        }
+        case 1: {
+            C23hPushStr(outBuf, C23bScalarCType(t.SubKind));
+        }
+        case 2: {
+            C23hPushStr(outBuf, "DkBckStr");
+        }
+        case 3: {
+            C23hPushStr(outBuf, "DkLink");
+        }
+        case 4: {
+            C23hPushStr(outBuf, "DkMmio");
+        }
+        case 5: {
+            C23hPushStr(outBuf, "DkBckReadFile");
+        }
+        case 6: {
+            C23hPushStr(outBuf, "DkBckWriteDir");
+        }
+        case 7: {
+            C23hPushStr(outBuf, "DkBckLines");
+        }
+        case 8: {
+            C23hPushStr(outBuf, "DkBckIoErr");
+        }
+        case 9: {
+            C23hPushStr(outBuf, "bck_");
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+        }
+        case 10: {
+            C23hPushStr(outBuf, "bck_");
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+        }
+        case 11: {
+            C23hPushStr(outBuf, "bck_");
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+        }
+        case 12: {
+            C23hPushStr(outBuf, "DkBckSlice_");
+            C23bEmitTypeMangle(types, text, t.InnerTy, outBuf);
+        }
+        case 13: {
+            C23hPushStr(outBuf, "DkOpt_");
+            C23bEmitTypeMangle(types, text, t.InnerTy, outBuf);
+        }
+        case 14: {
+            C23hPushStr(outBuf, "DkRes_");
+            C23bEmitTypeMangle(types, text, t.InnerTy, outBuf);
+            C23hPushByte(outBuf, 95);
+            C23bEmitTypeMangle(types, text, t.ErrTy, outBuf);
+        }
+        case 15: {
+            C23hPushStr(outBuf, "DkColumnar_");
+            C23bEmitTypeMangle(types, text, t.InnerTy, outBuf);
+            C23hPushByte(outBuf, 95);
+            C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
+        }
+        case 16: {
+            C23hPushStr(outBuf, "DkTopology_");
+            C23bSanitizeIdentPart(text.Get(t.Name), outBuf);
+            C23hPushByte(outBuf, 95);
+            C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
+        }
+        case 17: {
+            C23hPushStr(outBuf, "DkSpscRing_");
+            C23bEmitTypeMangle(types, text, t.InnerTy, outBuf);
+            C23hPushByte(outBuf, 95);
+            C23hPushU64(outBuf, t.Cap.ProvenTo<u64>());
+        }
+        default: {
+            C23hPushStr(outBuf, "uint8_t");
+        }
+    }
+}
+
+void C23bEmitReturnTypeC(in C23bTypes types, in Text text, u32 tyId, Arena outBuf) {
+    if (C23bTypeKind(types, tyId) == 0) {
+        C23hPushStr(outBuf, "void");
+        return;
+    }
+    C23bEmitTypeC(types, text, tyId, outBuf);
+}
+
+// ============================================================================
+// 3. Lookup Helpers & TypeNode Resolution
+// ============================================================================
+u32 C23bFindSchemaByName(in C23bSchemas schemas, in Text text, str name) {
+    u32 count = schemas.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (schemas.TryGetAt(i, out var s)) {
+            if (s.IsGenericTemplate == 0 && StrEq(text.Get(s.Name), name)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bFindVariantByName(in C23bVariants variants, in Text text, str name) {
+    u32 count = variants.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (variants.TryGetAt(i, out var v)) {
+            if (v.IsGenericTemplate == 0 && StrEq(text.Get(v.Name), name)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bFindEnumOrStateDecl(in Decls decls, in Text text, str name) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                (d.Tag == DeclsTag.EnumDecl || d.Tag == DeclsTag.StateDecl)
+                && StrEq(text.Get(d.Name), name)
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bFindAliasDecl(in Decls decls, in Text text, str name) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl && StrEq(text.Get(d.Name), name)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bFindConstByName(in C23bConsts consts, in Text text, str name) {
+    u32 count = consts.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (consts.TryGetAt(i, out var c)) {
+            if (StrEq(text.Get(c.Name), name)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bLookupCapSub(in C23bCapSub capSub, in Text text, str name) {
+    u32 count = capSub.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (capSub.TryGetAt(i, out var cs)) {
+            if (cs.Active == 1 && StrEq(text.Get(cs.Name), name)) {
+                return cs.Val;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+void C23bClearCapSub(C23bCapSub capSub) {
+    u32 count = capSub.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (capSub.TryGetAt(i, out var cs)) {
+            cs.Active = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23bSetCapSub(C23bCapSub capSub, TextId nameSym, u32 val) {
+    if (nameSym == 0) {
+        return;
+    }
+    u32 count = capSub.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (capSub.TryGetAt(i, out var cs)) {
+            if (cs.Active == 1 && cs.Name == nameSym) {
+                cs.Val = val;
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 j = 0;
+    while (j < count) {
+        if (capSub.TryGetAt(j, out var cs2)) {
+            if (cs2.Active == 0) {
+                cs2.Name = nameSym;
+                cs2.Val = val;
+                cs2.Active = 1;
+                return;
+            }
+        }
+        j = AddU32(j, 1);
+    }
+    if (capSub.LiveCount >= 32) {
+        return;
+    }
+    var id = capSub.Spawn();
+    if (capSub.TryGet(id, out var nc)) {
+        nc.Name = nameSym;
+        nc.Val = val;
+        nc.Active = 1;
+    }
+}
+
+u32 C23bResolveCapVal(in C23bCapSub capSub, in C23bConsts consts, in Text text, str raw) {
+    if (StrLen(raw) == 0) {
+        return 256;
+    }
+    u32 sub = C23bLookupCapSub(capSub, text, raw);
+    if (sub > 0) {
+        return sub;
+    }
+    if (C23bIsValidU64Lit(raw)) {
+        u64 v = C23bParseU64(raw);
+        if (v == 0) {
+            return 1;
+        }
+        if (v > 65536) {
+            return 65536;
+        }
+        return v.ProvenTo<u32>();
+    }
+    u32 cIdx = C23bFindConstByName(consts, text, raw);
+    if (cIdx != u32.MaxValue) {
+        if (consts.TryGetAt(cIdx, out var c)) {
+            if (c.EvalKind == 1 && c.IntVal > 0 && c.IntVal <= 65536) {
+                return c.IntVal.ProvenTo<u32>();
+            }
+        }
+    }
+    return 256;
+}
+
+bool C23bDeclHasUnconstrainedTypeParam(in TypeNodes typeNodes, in Text text, u32 genericFirst) {
+    u32 cur = genericFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 32) {
+        if (!typeNodes.TryGetAt(cur, out var gp)) {
+            break;
+        }
+        bool isBrand = StrLen(text.Get(gp.UnitOrBrand)) > 0;
+        bool isConst = (gp.Flags & 32) != 0;
+        if (!isBrand && !isConst) {
+            return true;
+        }
+        cur = gp.NextType;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+bool C23bTypeNodeHasSecretDepth(
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in Text text,
+    u32 typeSlot,
+    u32 depth,
+) {
+    if (typeSlot == u32.MaxValue || depth >= 16) {
+        return false;
+    }
+    if (!typeNodes.TryGetAt(typeSlot, out var tn)) {
+        return false;
+    }
+    if ((tn.Flags & 4) != 0) {
+        return true;
+    }
+    str nm = text.Get(tn.Name);
+    if (StrLen(nm) > 0) {
+        u32 sIdx = C23bFindSchemaByName(schemas, text, nm);
+        if (sIdx != u32.MaxValue) {
+            if (schemas.TryGetAt(sIdx, out var sc)) {
+                if (sc.IsSecret == 1) {
+                    return true;
+                }
+            }
+        }
+        u32 vIdx = C23bFindVariantByName(variants, text, nm);
+        if (vIdx != u32.MaxValue) {
+            if (variants.TryGetAt(vIdx, out var vr)) {
+                if (vr.IsSecret == 1) {
+                    return true;
+                }
+            }
+        }
+    }
+    if (tn.InnerSlot != u32.MaxValue) {
+        if (C23bTypeNodeHasSecretDepth(
+            typeNodes,
+            schemas,
+            variants,
+            text,
+            tn.InnerSlot,
+            AddU32(depth, 1),
+        )) {
+            return true;
+        }
+    }
+    if (tn.ErrSlot != u32.MaxValue) {
+        if (C23bTypeNodeHasSecretDepth(
+            typeNodes,
+            schemas,
+            variants,
+            text,
+            tn.ErrSlot,
+            AddU32(depth, 1),
+        )) {
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
