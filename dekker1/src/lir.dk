@@ -1165,6 +1165,386 @@ void LirlRestoreVarSnap(LirlState st, LirlAux aux, u32 snapStart, u32 varCount) 
             vReg = sn.SnapVReg;
             dBlk = sn.SnapDefBlk;
         }
+        if (aux.TryGetAt(i, out var v)) {
+            v.VarCurVReg = vReg;
+            v.VarDefBlk = dBlk;
+        }
+        i = AddU32(i, 1);
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.VarCount = varCount;
+    }
+}
+
+void LirlBindNodeVReg(in LirlState st, LirlNodeMap nodeMap, u32 nid, u32 localVReg, u32 localBlk) {
+    if (nid == u32.MaxValue || localVReg == u32.MaxValue) {
+        return;
+    }
+    u32 gen = 0;
+    if (st.TryGetAt(0, out var s)) {
+        gen = s.CurFnGen;
+    }
+    if (nid < nodeMap.LiveCount) {
+        if (nodeMap.TryGetAt(nid, out var nm)) {
+            nm.FnGen = gen;
+            nm.LocalVReg = localVReg;
+            nm.LocalBlk = localBlk;
+        }
+    }
+}
+
+u32 LirlCoerceVRegTy(
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    u32 blkIdx,
+    u32 srcVReg,
+    u8 wantTy,
+    u8 stratum,
+    u32 line,
+) {
+    if (srcVReg == u32.MaxValue || wantTy == LirTyVoid) {
+        return srcVReg;
+    }
+    u8 curTy = LirlGetVRegTy(stInsts, srcVReg);
+    if (curTy == wantTy) {
+        return srcVReg;
+    }
+    u8 convOp = LirOpCopy;
+    if (
+        (curTy == LirTyI8 || curTy == LirTyI16 || curTy == LirTyI32 || curTy == LirTyI64)
+        && (wantTy == LirTyI8 || wantTy == LirTyI16 || wantTy == LirTyI32 || wantTy == LirTyI64)
+    ) {
+        if (LirlElemBytesForTy(wantTy) > LirlElemBytesForTy(curTy)) {
+            convOp = LirOpZExt;
+        } else {
+            convOp = LirOpTrunc;
+        }
+    } else if (
+        (curTy == LirTyI8 || curTy == LirTyI16 || curTy == LirTyI32 || curTy == LirTyI64)
+        && (wantTy == LirTyF32 || wantTy == LirTyF64)
+    ) {
+        convOp = LirOpIntToFloat;
+    } else if (
+        (curTy == LirTyF32 || curTy == LirTyF64)
+        && (wantTy == LirTyI8 || wantTy == LirTyI16 || wantTy == LirTyI32 || wantTy == LirTyI64)
+    ) {
+        convOp = LirOpFloatToInt;
+    }
+    return LirlEmitValInst(
+        st,
+        stBlks,
+        stInsts,
+        blkIdx,
+        convOp,
+        wantTy,
+        srcVReg,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        stratum,
+        LirlBaseInstFlags(st, 0),
+        line,
+    );
+}
+
+u32 LirlGetNodeVReg(
+    in BcastNodes nodes,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    LirlState st,
+    LirlNodeMap nodeMap,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirlAux aux,
+    LirConsts lConsts,
+    u32 nid,
+    u8 fallbackTy,
+) {
+    u32 curBlk = 0;
+    u32 gen = 0;
+    u8 curStratum = 0;
+    if (st.TryGetAt(0, out var s)) {
+        curBlk = s.CurBlk;
+        gen = s.CurFnGen;
+        curStratum = s.CurStratum;
+    }
+    if (nid != u32.MaxValue && nid < nodeMap.LiveCount) {
+        u32 lv = u32.MaxValue;
+        u32 defBlk = u32.MaxValue;
+        if (nodeMap.TryGetAt(nid, out var nm)) {
+            if (nm.FnGen == gen && nm.LocalVReg != u32.MaxValue) {
+                lv = nm.LocalVReg;
+                defBlk = nm.LocalBlk;
+            }
+        }
+        if (lv != u32.MaxValue) {
+            if (defBlk == curBlk || LirlStructDominates(stBlks, defBlk, curBlk)) {
+                return lv;
+            }
+        }
+    }
+    if (nid != u32.MaxValue && nid < nodes.LiveCount) {
+        var n16 = BcastReadNode16(nodes, nid);
+        if (n16.Opcode == BcastOpConst) {
+            return LirlEmitBcastConstInBlk(
+                bConsts,
+                bTypes,
+                st,
+                stBlks,
+                stInsts,
+                lConsts,
+                curBlk,
+                n16.InA,
+                n16.TypeId,
+                BcastFlagStratum(n16.Flags),
+                n16.Flags,
+                n16.InC,
+            );
+        }
+
+        if (n16.Opcode == BcastOpSymRef) {
+            u32 vi = LirlFindVar(st, aux, n16.InA);
+            if (vi != u32.MaxValue) {
+                u32 vr = u32.MaxValue;
+                u32 db = u32.MaxValue;
+                if (aux.TryGetAt(vi, out var vv)) {
+                    vr = vv.VarCurVReg;
+                    db = vv.VarDefBlk;
+                }
+                if (vr != u32.MaxValue) {
+                    if (db == curBlk || LirlStructDominates(stBlks, db, curBlk)) {
+                        return vr;
+                    }
+                }
+            }
+        }
+        if (n16.Opcode == BcastOpParam) {
+            u8 pTy = LirlResolveTyNonVoid(bTypes, n16.TypeId, fallbackTy);
+            u32 dstLv = LirlAllocStVReg(
+                st,
+                stInsts,
+                pTy,
+                LirDefParam,
+                BcastFlagStratum(n16.Flags),
+                0,
+            );
+
+            if (dstLv != u32.MaxValue) {
+                u32 pInst = LirlAllocStInstRaw(
+                    st,
+                    stInsts,
+                    LirOpParam,
+                    pTy,
+                    dstLv,
+                    n16.InA,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    BcastFlagStratum(n16.Flags),
+                    LirlBaseInstFlags(st, n16.Flags),
+                    0,
+                );
+
+                LirlInsertParamInEntry(st, stBlks, stInsts, pInst);
+                LirlBindNodeVReg(st, nodeMap, nid, dstLv, 0);
+                if (n16.InB != 0) {
+                    LirlBindVar(st, aux, n16.InB, pTy, dstLv, 0);
+                }
+                return dstLv;
+            }
+        }
+    }
+    return LirlEmitZeroInBlk(st, stBlks, stInsts, lConsts, curBlk, fallbackTy, curStratum, 0);
+}
+
+bool LirlIsPureCondOp(u8 op) {
+    return op == BcastOpConst || op == BcastOpSymRef || op == BcastOpAdd || op == BcastOpSub || op == BcastOpMul || op == BcastOpBitLogic || op == BcastOpCmp || op == BcastOpSelect || op == BcastOpOp;
+}
+
+u8 LirlMapCmpOp(u32 subOp) {
+    if (subOp == 0) {
+        return LirOpICmpEq;
+    }
+    if (subOp == 1) {
+        return LirOpICmpNe;
+    }
+    if (subOp == 2 || subOp == 10) {
+        return LirOpICmpSLt;
+    }
+    if (subOp == 3 || subOp == 11) {
+        return LirOpICmpSLe;
+    }
+    if (subOp == 4 || subOp == 12) {
+        return LirOpICmpULt;
+    }
+    if (subOp == 5 || subOp == 13) {
+        return LirOpICmpULe;
+    }
+    if (subOp == 6) {
+        return LirOpFCmpEq;
+    }
+    if (subOp == 7) {
+        return LirOpFCmpNe;
+    }
+    if (subOp == 8 || subOp == 14) {
+        return LirOpFCmpLt;
+    }
+    return LirOpFCmpLe;
+}
+
+bool LirlCmpSwapsOperands(u32 subOp) {
+    return subOp >= 10 && subOp <= 15;
+}
+
+u32 LirlEvalPureCondOp(
+    in BcastTypes bTypes,
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    u32 curBlk,
+    BcastNode16 n16,
+    u32 rA,
+    u32 rB,
+    u32 rC,
+) {
+    u8 strat = BcastFlagStratum(n16.Flags);
+    u8 fl = LirlBaseInstFlags(st, n16.Flags);
+    u8 ty = LirlResolveTyNonVoid(bTypes, n16.TypeId, LirTyI32);
+    bool noTrap = BcastFlagProvenNoTrap(n16.Flags);
+    if (n16.Opcode == BcastOpCmp) {
+        u32 sA = rA;
+        u32 sB = rB;
+        if (LirlCmpSwapsOperands(n16.InC)) {
+            sA = rB;
+            sB = rA;
+        }
+        return LirlEmitValInst(
+            st,
+            stBlks,
+            stInsts,
+            curBlk,
+            LirlMapCmpOp(n16.InC),
+            LirTyI8,
+            sA,
+            sB,
+            u32.MaxValue,
+            0,
+            0,
+            strat,
+            fl,
+            0,
+        );
+    }
+
+    if (n16.Opcode == BcastOpSelect) {
+        return LirlEmitValInst(
+            st,
+            stBlks,
+            stInsts,
+            curBlk,
+            LirOpSelect,
+            ty,
+            rA,
+            rB,
+            rC,
+            0,
+            0,
+            strat,
+            fl,
+            0,
+        );
+    }
+
+    u8 op = LirOpCopy;
+    u32 outB = rB;
+    if (n16.Opcode == BcastOpAdd) {
+        op = LirOpAdd;
+        if (n16.InC == 3) {
+            op = LirOpFAdd;
+        } else if (n16.InC == 0 && !noTrap) {
+            op = LirOpAddTrap;
+        } else if (n16.InC == 0 && noTrap) {
+            fl = LirlOrU8(fl, LirIflagProvenNoTrap);
+        }
+    } else if (n16.Opcode == BcastOpSub) {
+        op = LirOpSub;
+        if (n16.InC == 3) {
+            op = LirOpFSub;
+        } else if (n16.InC == 0 && !noTrap) {
+            op = LirOpSubTrap;
+        } else if (n16.InC == 0 && noTrap) {
+            fl = LirlOrU8(fl, LirIflagProvenNoTrap);
+        }
+    } else if (n16.Opcode == BcastOpMul) {
+        op = LirOpMul;
+        if (n16.InC == 3) {
+            op = LirOpFMul;
+        } else if (n16.InC == 0 && !noTrap) {
+            op = LirOpMulTrap;
+        } else if (n16.InC == 0 && noTrap) {
+            fl = LirlOrU8(fl, LirIflagProvenNoTrap);
+        }
+    } else if (n16.Opcode == BcastOpBitLogic) {
+        op = LirOpAnd;
+        if (n16.InC == 1) {
+            op = LirOpOr;
+        } else if (n16.InC == 2) {
+            op = LirOpXor;
+        } else if (n16.InC == 3) {
+            if (noTrap) {
+                op = LirOpShl;
+                fl = LirlOrU8(fl, LirIflagProvenNoTrap);
+            } else {
+                op = LirOpShlTrap;
+            }
+        } else if (n16.InC == 4) {
+            op = LirOpLShr;
+        } else if (n16.InC == 5) {
+            op = LirOpAShr;
+        } else if (n16.InC == 6) {
+            op = LirOpNot;
+            outB = u32.MaxValue;
+        } else if (n16.InC == 7) {
+            op = LirOpBExtr;
+        }
+    } else {
+        outB = u32.MaxValue;
+        if (n16.InC == 0) {
+            op = LirOpNeg;
+        } else if (n16.InC == 1) {
+            op = LirOpFNeg;
+        } else if (n16.InC == 2) {
+            op = LirOpZExt;
+        } else if (n16.InC == 3) {
+            op = LirOpSExt;
+        } else if (n16.InC == 4) {
+            op = LirOpTrunc;
+        } else if (n16.InC == 5) {
+            op = LirOpIntToFloat;
+        } else if (n16.InC == 6) {
+            op = LirOpFloatToInt;
+        }
+    }
+    return LirlEmitValInst(
+        st,
+        stBlks,
+        stInsts,
+        curBlk,
+        op,
+        ty,
+        rA,
+        outB,
+        u32.MaxValue,
+        0,
+        0,
+        strat,
+        fl,
+        0,
+    );
+}
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
