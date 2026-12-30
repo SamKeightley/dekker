@@ -877,6 +877,386 @@ pub(crate) fn check_value_refinements(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_call_result_refinements(
+    subject: &str,
+    kind: &str,
+    label: &str,
+    preds: &[String],
+    val_expr: ExprId,
+    arena: &AstArena,
+    module: &Module,
+    env: &RefinementEnv,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    obligations: &mut Vec<ProofObligation>,
+) -> bool {
+    let Expr::Call { callee, args } = arena.expr(unwrap_grouped(val_expr, arena)) else {
+        return false;
+    };
+    let Expr::Ident(sym) = arena.expr(unwrap_grouped(*callee, arena)) else {
+        return false;
+    };
+    let callee_name = arena.text.resolve(*sym);
+    let Some(callee_fn) = module.functions.iter().find(|f| f.name == callee_name) else {
+        return false;
+    };
+    if propagated_return_predicates(callee_fn, module, arena, dir).is_empty() {
+        return false;
+    }
+    let base = unwrap_alias_type_ref(&callee_fn.ret_ty, &dir.type_aliases);
+    if base.optional || base.error_ty.is_some() || integer_range(&base.name).is_none() {
+        return false;
+    }
+    let fresh = format!("__dk_call_ret_{}", obligations.len());
+    let mut local = env.clone();
+    local
+        .var_scalar_types
+        .insert(fresh.clone(), base.name.clone());
+    local.var_is_bool.insert(fresh.clone(), false);
+    local.assume_callee_return_refinements(&fresh, callee_fn, args, module, arena, dir);
+    let mut subst = BTreeMap::new();
+    let mut subst_vars = BTreeSet::new();
+    subst.insert("self".to_string(), smt_var_name(&fresh));
+    subst_vars.insert(fresh);
+    verify_refinement_predicates(
+        subject,
+        kind,
+        label,
+        preds,
+        &subst,
+        &subst_vars,
+        &local,
+        dir,
+        solver,
+        mode,
+        obligations,
+    );
+    true
+}
+
+/// Return predicates a caller may assume: the declared return refinements, plus
+/// the refinements of a parameter that every return path yields unchanged.
+pub(crate) fn propagated_return_predicates(
+    callee_fn: &FnDecl,
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Vec<String> {
+    let mut preds = effective_refinement_predicates(&callee_fn.ret_ty, &dir.type_aliases);
+    if let Some(param_name) = returned_parameter(callee_fn, module, arena) {
+        if let Some(param) = callee_fn.params.iter().find(|p| p.name == param_name) {
+            for pred in effective_refinement_predicates(&param.ty, &dir.type_aliases) {
+                if !preds.iter().any(|existing| existing == &pred) {
+                    preds.push(pred);
+                }
+            }
+        }
+    }
+    for pred in synthesize_return_predicates(callee_fn, module, arena, dir) {
+        if !preds.iter().any(|existing| existing == &pred) {
+            preds.push(pred);
+        }
+    }
+    preds
+}
+
+fn synthesize_return_predicates(
+    callee_fn: &FnDecl,
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Vec<String> {
+    let base = unwrap_alias_type_ref(&callee_fn.ret_ty, &dir.type_aliases);
+    if base.optional || base.error_ty.is_some() || integer_range(&base.name).is_none() {
+        return Vec::new();
+    }
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return Vec::new();
+    };
+    let mut returns = Vec::new();
+    if collect_guarded_returns(stmts, arena, &[], &mut returns).is_err() || returns.is_empty() {
+        return Vec::new();
+    }
+    let mut candidates = vec![
+        "self != 0".to_string(),
+        "self > 0".to_string(),
+        "self >= 1".to_string(),
+    ];
+    for c in body_integer_constants(&returns, arena, dir) {
+        candidates.push(format!("self <= {c}"));
+        candidates.push(format!("self < {c}"));
+        candidates.push(format!("self >= {c}"));
+        candidates.push(format!("self == {c}"));
+    }
+    for param in &callee_fn.params {
+        if matches!(param.mode, ParamMode::Out) {
+            continue;
+        }
+        let pbase = unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+        if integer_range(&pbase.name).is_some() {
+            candidates.push(format!("self == {}", param.name));
+            candidates.push(format!("self < {}", param.name));
+            candidates.push(format!("self <= {}", param.name));
+        }
+    }
+    candidates.retain(|pred| {
+        returns.iter().all(|(expr, guards)| {
+            return_satisfies_pred(*expr, guards, pred, callee_fn, stmts, module, arena, dir)
+        })
+    });
+    candidates
+}
+
+fn collect_guarded_returns(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    guards: &[(ExprId, bool)],
+    out: &mut Vec<(ExprId, Vec<(ExprId, bool)>)>,
+) -> Result<(), ()> {
+    let mut live = guards.to_vec();
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => {
+                out.push((*expr, live));
+                return Ok(());
+            }
+            Stmt::Return(None) => return Err(()),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let mut then_guards = live.clone();
+                then_guards.push((*cond, true));
+                collect_guarded_returns(then_body, arena, &then_guards, out)?;
+                let mut else_guards = live.clone();
+                else_guards.push((*cond, false));
+                collect_guarded_returns(else_body, arena, &else_guards, out)?;
+                let then_returns = block_always_returns(then_body, arena);
+                let else_returns = block_always_returns(else_body, arena);
+                if then_returns && else_returns {
+                    return Ok(());
+                }
+                if then_returns {
+                    live.push((*cond, false));
+                } else if else_returns {
+                    live.push((*cond, true));
+                }
+            }
+            _ => {
+                if stmt_contains_return(sid, arena) {
+                    return Err(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stmts_contain_return(stmts: &[StmtId], arena: &AstArena) -> bool {
+    stmts.iter().any(|&sid| stmt_contains_return(sid, arena))
+}
+
+fn stmt_contains_return(sid: StmtId, arena: &AstArena) -> bool {
+    match arena.stmt(sid) {
+        Stmt::Return(_) => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => stmts_contain_return(then_body, arena) || stmts_contain_return(else_body, arena),
+        Stmt::With {
+            body, else_body, ..
+        } => stmts_contain_return(body, arena) || stmts_contain_return(else_body, arena),
+        Stmt::Switch { arms, .. } => arms
+            .iter()
+            .any(|arm| stmts_contain_return(&arm.body, arena)),
+        Stmt::While { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForRange { body, .. }
+        | Stmt::Defer { body }
+        | Stmt::Parallel(body)
+        | Stmt::Foreach { body, .. }
+        | Stmt::Snapshot { body, .. }
+        | Stmt::GhostBlock(body) => stmts_contain_return(body, arena),
+        Stmt::VarDecl { .. }
+        | Stmt::Assign { .. }
+        | Stmt::ExprStmt(_)
+        | Stmt::Break
+        | Stmt::Continue => false,
+    }
+}
+
+fn block_always_returns(stmts: &[StmtId], arena: &AstArena) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(_) => return true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if block_always_returns(then_body, arena)
+                && block_always_returns(else_body, arena) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn body_integer_constants(
+    returns: &[(ExprId, Vec<(ExprId, bool)>)],
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Vec<i128> {
+    let mut out = Vec::new();
+    for (expr, guards) in returns {
+        if let Some(n) = integer_literal(*expr, arena) {
+            out.push(n);
+        }
+        for (cond, _) in guards {
+            collect_cond_constants(*cond, arena, dir, &mut out);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn collect_cond_constants(cond: ExprId, arena: &AstArena, dir: &DirModule, out: &mut Vec<i128>) {
+    match arena.expr(unwrap_grouped(cond, arena)) {
+        Expr::Binary { lhs, rhs, .. } => {
+            if let Some(n) = const_int_value(*lhs, arena, dir) {
+                out.push(n);
+            }
+            if let Some(n) = const_int_value(*rhs, arena, dir) {
+                out.push(n);
+            }
+        }
+        Expr::Unary { rhs, .. } => collect_cond_constants(*rhs, arena, dir, out),
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn return_satisfies_pred(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    pred: &str,
+    callee_fn: &FnDecl,
+    stmts: &[StmtId],
+    module: &Module,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    if let Some(n) = integer_literal(unwrap_grouped(expr, arena), arena)
+        .or_else(|| folded_constant_arith(expr, arena, dir))
+    {
+        return literal_satisfies_pred(n, pred, callee_fn, arena, dir);
+    }
+    if let Some(delta) = bounded_increment(expr, guards, callee_fn, stmts, module, arena, dir) {
+        return increment_satisfies_pred(expr, delta, pred, arena, dir);
+    }
+    let Some(name) = returned_ident(expr, arena) else {
+        return false;
+    };
+    if !callee_fn
+        .params
+        .iter()
+        .any(|p| p.name == name && !matches!(p.mode, ParamMode::Out))
+    {
+        return false;
+    }
+    if param_is_assigned(stmts, module, arena, &name) {
+        return false;
+    }
+    if ident_satisfies_pred(&name, pred, callee_fn, dir) {
+        return true;
+    }
+    if callee_fn.contracts.iter().any(|contract| {
+        contract.kind == ContractKind::Requires
+            && requires_implies_pred(&contract.expr_text, &name, pred)
+    }) {
+        return true;
+    }
+    guards.iter().any(|(cond, truth)| {
+        guard_implies_pred(
+            *cond, *truth, &name, pred, callee_fn, stmts, module, arena, dir,
+        )
+    })
+}
+
+fn requires_implies_pred(requires: &str, name: &str, pred: &str) -> bool {
+    let have = requires.replace(' ', "");
+    let want = pred.replace(' ', "").replace("self", name);
+    have == want
+}
+
+fn literal_satisfies_pred(
+    n: i128,
+    pred: &str,
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let _ = (callee_fn, arena, dir);
+    if pred == "self != 0" {
+        return n != 0;
+    }
+    if pred == "self > 0" || pred == "self >= 1" {
+        return n > 0;
+    }
+    if let Some(c) = pred.strip_prefix("self <= ").and_then(|s| s.parse().ok()) {
+        return n <= c;
+    }
+    if let Some(c) = pred.strip_prefix("self < ").and_then(|s| s.parse().ok()) {
+        return n < c;
+    }
+    if let Some(c) = pred.strip_prefix("self >= ").and_then(|s| s.parse().ok()) {
+        return n >= c;
+    }
+    if let Some(c) = pred.strip_prefix("self == ").and_then(|s| s.parse().ok()) {
+        return n == c;
+    }
+    false
+}
+
+fn ident_satisfies_pred(name: &str, pred: &str, callee_fn: &FnDecl, dir: &DirModule) -> bool {
+    let Some(param) = callee_fn
+        .params
+        .iter()
+        .find(|p| p.name == name && !matches!(p.mode, ParamMode::Out))
+    else {
+        return false;
+    };
+    if pred == format!("self == {name}") {
+        return true;
+    }
+    effective_refinement_predicates(&param.ty, &dir.type_aliases)
+        .iter()
+        .any(|p| predicate_implies(p, pred, name))
+}
+
+fn predicate_implies(have: &str, want: &str, name: &str) -> bool {
+    let have = have.replace(' ', "");
+    let want = want.replace(' ', "");
+    if have == want || have == want.replace("self", name) {
+        return true;
+    }
+    let have = have.replace(name, "self");
+    have == want
+}
+
+#[allow(clippy::too_many_arguments)]
+fn guard_implies_pred(
+    cond: ExprId,
+    truth: bool,
+}
+
 /// Checks refinement obligations for a compound assignment (`x += delta` or `x -= delta`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_compound_assign_refinements(
