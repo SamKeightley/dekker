@@ -582,3 +582,355 @@ i32 Main() { return 0; }
     );
 }
 
+#[test]
+fn manifest_loads_precompiled_dmeta_dependency_and_enforces_ceilings_and_pins() {
+    let dep_src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Dep.Math;
+
+[Capability(Clock)]
+pub u64 ScaleValue(u64 x)
+    requires(x < 1000)
+    ensures(result >= x)
+{
+    return x + x;
+}
+"#;
+    let (dep_mod, dep_dir) = parse_and_lower(dep_src);
+    let dep_own_root = sha256(b"dep-math-own");
+    let dep_proof_root = sha256(b"dep-math-pkg-root");
+    let dep_proof_hex = sha256_to_hex(&dep_proof_root);
+    let dep_dmeta = encode_dmeta(
+        &dep_mod,
+        &dep_dir,
+        "dep.math",
+        "0.4.0",
+        dep_own_root,
+        dep_proof_root,
+        3,
+        true,
+        &[],
+    );
+    let dep_sha = sha256_hex(&dep_dmeta);
+    let pin_prefix = &dep_sha[..16];
+
+    // A. Direct `.dmeta` path with valid allow, require, and sha256 pin
+    let mut loader = BinaryMemLoader::new();
+    loader.add_text(
+        "app/dekker.toml",
+        &format!(
+            r#"
+[package]
+name = "demo.app"
+version = "0.1.0"
+entry = "src/main.dk"
+
+[policy]
+deterministic = true
+no_dynamic_growth = true
+
+[dependencies]
+"dep.math" = {{ path = "deps/dep.math.dmeta", version = "0.4.0", sha256 = "{pin_prefix}", allow = ["Clock"], require = ["Deterministic", "NoDynamicGrowth"] }}
+"#
+        ),
+    );
+    loader.add_text(
+        "app/src/main.dk",
+        r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Demo.App;
+using Dep.Math;
+i32 Main() {
+    u64 v = ScaleValue(21);
+    return 0;
+}
+"#,
+    );
+    loader.add_bin("app/deps/dep.math.dmeta", dep_dmeta.clone());
+
+    let mut diags = DiagnosticBag::new();
+    let loaded = load_package_with_loader(Path::new("app/dekker.toml"), &mut loader, &mut diags)
+        .unwrap_or_else(|| panic!("expected .dmeta load to pass:\n{}", diags.to_human("app")));
+    assert_eq!(loaded.merged_module.namespace, "Demo.App");
+    assert_eq!(loaded.dependency_proof_roots.len(), 1);
+    let root = &loaded.dependency_proof_roots[0];
+    assert_eq!(root.package, "dep.math");
+    assert_eq!(root.version, "0.4.0");
+    assert_eq!(root.dmeta_sha256, dep_sha);
+    assert_eq!(
+        root.proof_merkle_root.as_deref(),
+        Some(dep_proof_hex.as_str())
+    );
+    assert_eq!(root.capabilities, vec!["Clock".to_string()]);
+
+    let merged_dir = lower_to_dir(&loaded.merged_module, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("merged"));
+    assert!(merged_dir.fn_index.contains_key("ScaleValue"));
+    assert!(merged_dir.fn_index.contains_key("Main"));
+
+    // B. Directory containing `<dep.name>.dmeta` without `dekker.toml` on real filesystem (`FsPackageLoader`)
+    let tmp = std::env::temp_dir().join(format!("dekker_p36_dmeta_dir_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("src")).unwrap();
+    fs::create_dir_all(tmp.join("deps").join("math_bin")).unwrap();
+    fs::write(
+        tmp.join("dekker.toml"),
+        format!(
+            r#"
+[package]
+name = "fs.app"
+version = "0.1.0"
+
+[dependencies]
+"dep.math" = {{ path = "deps/math_bin", sha256 = "{pin_prefix}", allow = ["Clock"], require = ["Deterministic"] }}
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src").join("main.dk"),
+        "namespace Fs.App;\nusing Dep.Math;\ni32 Main() { u64 v = ScaleValue(5); return 0; }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("deps").join("math_bin").join("dep.math.dmeta"),
+        &dep_dmeta,
+    )
+    .unwrap();
+
+    let mut fs_diags = DiagnosticBag::new();
+    let fs_loaded = load_package(&tmp.join("dekker.toml"), &mut fs_diags)
+        .unwrap_or_else(|| panic!("expected FS .dmeta dir load:\n{}", fs_diags.to_human("fs")));
+    assert_eq!(fs_loaded.merged_module.namespace, "Fs.App");
+    assert_eq!(
+        fs_loaded.dependency_proof_roots[0]
+            .proof_merkle_root
+            .as_deref(),
+        Some(dep_proof_hex.as_str())
+    );
+    let _ = fs::remove_dir_all(&tmp);
+
+    // C. Capability ceiling violation -> DK-E702
+    loader.add_text(
+        "app/dekker.toml",
+        r#"
+[package]
+name = "demo.app"
+version = "0.1.0"
+entry = "src/main.dk"
+
+[dependencies]
+"dep.math" = { path = "deps/dep.math.dmeta", version = "0.4.0", allow = [] }
+"#,
+    );
+    let mut cap_diags = DiagnosticBag::new();
+    assert!(
+        load_package_with_loader(Path::new("app/dekker.toml"), &mut loader, &mut cap_diags)
+            .is_none()
+    );
+    assert!(cap_diags.items().iter().any(|d| d.code == "DK-E702"));
+
+    // D. Policy `require` violation (`ConstantTime` not set on dep) -> DK-E704
+    loader.add_text(
+        "app/dekker.toml",
+        r#"
+[package]
+name = "demo.app"
+version = "0.1.0"
+entry = "src/main.dk"
+
+[dependencies]
+"dep.math" = { path = "deps/dep.math.dmeta", version = "0.4.0", allow = ["Clock"], require = ["ConstantTime"] }
+"#,
+    );
+    let mut pol_diags = DiagnosticBag::new();
+    assert!(
+        load_package_with_loader(Path::new("app/dekker.toml"), &mut loader, &mut pol_diags)
+            .is_none()
+    );
+    assert!(pol_diags.items().iter().any(|d| d.code == "DK-E704"));
+
+    // E. SHA-256 pin mismatch -> DK-E705
+    loader.add_text(
+        "app/dekker.toml",
+        r#"
+[package]
+name = "demo.app"
+version = "0.1.0"
+entry = "src/main.dk"
+
+[dependencies]
+"dep.math" = { path = "deps/dep.math.dmeta", version = "0.4.0", sha256 = "0000000000000000", allow = ["Clock"] }
+"#,
+    );
+    let mut pin_diags = DiagnosticBag::new();
+    assert!(
+        load_package_with_loader(Path::new("app/dekker.toml"), &mut loader, &mut pin_diags)
+            .is_none()
+    );
+    assert!(pin_diags.items().iter().any(|d| d.code == "DK-E705"));
+
+    // F. Corrupt `.dmeta` artifact -> DK-E709
+    let mut corrupt_dmeta = dep_dmeta.clone();
+    corrupt_dmeta[DMETA_HEADER_BYTES + 10] ^= 0xFF;
+    loader.add_bin("app/deps/dep.math.dmeta", corrupt_dmeta);
+    loader.add_text(
+        "app/dekker.toml",
+        r#"
+[package]
+name = "demo.app"
+version = "0.1.0"
+entry = "src/main.dk"
+
+[dependencies]
+"dep.math" = { path = "deps/dep.math.dmeta", version = "0.4.0", allow = ["Clock"] }
+"#,
+    );
+    let mut cor_diags = DiagnosticBag::new();
+    assert!(
+        load_package_with_loader(Path::new("app/dekker.toml"), &mut loader, &mut cor_diags)
+            .is_none()
+    );
+    assert!(cor_diags.items().iter().any(|d| d.code == "DK-E709"));
+}
+
+#[test]
+fn rfc6962_merkle_properties_and_transitive_sensitivity() {
+    // 1. Determinism & empty root sentinel
+    assert_eq!(merkle_root_sha256(&[]), sha256(b"dekker:merkle:empty:v1"));
+
+    let a = merkle_leaf_sha256(b"ob-a");
+    let b = merkle_leaf_sha256(b"ob-b");
+    let c = merkle_leaf_sha256(b"ob-c");
+    assert_eq!(
+        merkle_root_sha256(&[a, b, c]),
+        merkle_root_sha256(&[a, b, c])
+    );
+
+    // 2. Domain separation: leaf(left || right) != node(left, right)
+    let mut concat = Vec::with_capacity(64);
+    concat.extend_from_slice(&a);
+    concat.extend_from_slice(&b);
+    assert_ne!(
+        merkle_leaf_sha256(&concat),
+        merkle_node_sha256(&a, &b),
+        "RFC-6962 domain separation must prevent leaf/internal-node forgery"
+    );
+
+    // 3. Odd-leaf promotion without duplication (prevents CVE-2012-2459)
+    let root_3 = merkle_root_sha256(&[a, b, c]);
+    let expected_3 = merkle_node_sha256(&merkle_node_sha256(&a, &b), &c);
+    assert_eq!(root_3, expected_3);
+    let root_4_dup = merkle_root_sha256(&[a, b, c, c]);
+    assert_ne!(
+        root_3, root_4_dup,
+        "odd leaf must be promoted without duplication"
+    );
+
+    // 4. Transitive sensitivity across leaf -> mid -> root package proof roots
+    let pkg_root = |ast_tag: &[u8], own: [u8; 32], dep_roots: &[[u8; 32]]| -> [u8; 32] {
+        let dep_leaves: Vec<[u8; 32]> = dep_roots
+            .iter()
+            .map(|r| merkle_leaf_sha256(sha256_to_hex(r).as_bytes()))
+            .collect();
+        let dep_merkle = merkle_root_sha256(&dep_leaves);
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"dekker:pkg_proof_root:v1\0");
+        buf.extend_from_slice(&sha256(ast_tag));
+        buf.extend_from_slice(&own);
+        buf.extend_from_slice(&dep_merkle);
+        sha256(&buf)
+    };
+
+    let leaf_v1 = pkg_root(b"leaf", merkle_root_sha256(&[a]), &[]);
+    let mid_v1 = pkg_root(b"mid", merkle_root_sha256(&[b]), &[leaf_v1]);
+    let root_v1 = pkg_root(b"root", merkle_root_sha256(&[c]), &[mid_v1]);
+
+    // Perturb a single obligation in the leaf package
+    let a_perturbed = merkle_leaf_sha256(b"ob-a-mutated");
+    let leaf_v2 = pkg_root(b"leaf", merkle_root_sha256(&[a_perturbed]), &[]);
+    let mid_v2 = pkg_root(b"mid", merkle_root_sha256(&[b]), &[leaf_v2]);
+    let root_v2 = pkg_root(b"root", merkle_root_sha256(&[c]), &[mid_v2]);
+
+    assert_ne!(leaf_v1, leaf_v2);
+    assert_ne!(mid_v1, mid_v2);
+    assert_ne!(
+        root_v1, root_v2,
+        "changing a leaf dependency's proof_merkle_root must propagate to root package proof_merkle_root"
+    );
+}
+
+#[test]
+fn dmeta_verified_extern_flag_and_anti_spoofing() {
+    let src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Demo.ExternFlag;
+pub u32 DoubleIt(u32 x) requires(x < 1000) ensures(result == x + x) {
+    return x + x;
+}
+"#;
+    let (module, dir) = parse_and_lower(src);
+
+    let verified_bytes = encode_dmeta(
+        &module,
+        &dir,
+        "demo.extern",
+        "0.1.0",
+        sha256(b"own"),
+        sha256(b"pkg"),
+        1,
+        true,
+        &[],
+    );
+    let verified_art = decode_dmeta(&verified_bytes).expect("decode verified .dmeta");
+    let verified_fn = verified_art
+        .stub_module
+        .functions
+        .iter()
+        .find(|f| f.name == "DoubleIt")
+        .expect("DoubleIt stub");
+    assert!(
+        dekker_dir::dmeta::is_dmeta_verified_extern(verified_fn),
+        "proof-verified .dmeta stub must be recognized as external verified symbol"
+    );
+
+    let unverified_bytes = encode_dmeta(
+        &module,
+        &dir,
+        "demo.extern",
+        "0.1.0",
+        sha256(b"own"),
+        sha256(b"pkg"),
+        1,
+        false,
+        &[],
+    );
+    let unverified_art = decode_dmeta(&unverified_bytes).expect("decode unverified .dmeta");
+    let unverified_fn = unverified_art
+        .stub_module
+        .functions
+        .iter()
+        .find(|f| f.name == "DoubleIt")
+        .expect("DoubleIt stub");
+    assert!(
+        !dekker_dir::dmeta::is_dmeta_verified_extern(unverified_fn),
+        "unverified .dmeta stub must stay fail-closed (not marked verified extern)"
+    );
+
+    // Spoofing `[__dmeta_verified_extern]` in user source must NEVER pass `is_dmeta_verified_extern`.
+    let spoof_src = r#"
+namespace Demo.Spoof;
+[__dmeta_verified_extern]
+pub u32 Forged(u32 x) ensures(result > x) todo;
+"#;
+    let (spoof_mod, _) = parse_and_lower(spoof_src);
+    let forged_fn = spoof_mod
+        .functions
+        .iter()
+        .find(|f| f.name == "Forged")
+        .expect("Forged fn");
+    assert!(
+        !dekker_dir::dmeta::is_dmeta_verified_extern(forged_fn),
+        "source-written [__dmeta_verified_extern] must never spoof a verified .dmeta extern"
+    );
+}
