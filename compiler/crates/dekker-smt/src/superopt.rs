@@ -2245,3 +2245,18 @@ impl SymState {
             && self.trapped_const == Some(false)
     }
 }
+
+struct EquivEncoder<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    decls: Vec<String>,
+    asserts: Vec<String>,
+    next_tmp: usize,
+    param_regions: BTreeMap<usize, String>,
+    /// Shared initial column constants: `(region_param_idx, col_name) -> SymVal`.
+    init_cols: BTreeMap<(usize, String), SymVal>,
+    /// Single-row handle soundness tracker per region param: `region_param_idx -> handle_smt`.
+    region_handles: BTreeMap<usize, String>,
+    /// Shared `TryGet` success predicate per region param.
+    tryget_ok_vars: BTreeMap<usize, String>,
+}
