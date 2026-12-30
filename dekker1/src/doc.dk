@@ -14314,6 +14314,386 @@ u32 DocRenderClassicTypes(
         searchBuf,
     );
 
+    DocBufPushStr(sidebarBuf, "</ul>");
+    return itemCount;
+}
+
+bool DocFnIsDestroyFree(in DocEffects fnEffs, u32 fnIdx, TextId regSym) {
+    u32 ei = 0;
+    while (ei < fnEffs.LiveCount) {
+        if (fnEffs.TryGetAt(ei, out var ef)) {
+            if (ef.OwnerIdx == fnIdx && ef.RegSym == regSym && ef.Access == 3) {
+                return false;
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+    return true;
+}
+
+void DocFormatClassicFnSig(
+    in CastDecls decls,
+    in CastTypes types,
+    in CastMeta meta,
+    in Text text,
+    u32 declSlot,
+    bool isGhost,
+    Arena sigBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    if (isGhost) {
+        DocBufPushStr(sigBuf, "ghost ");
+    }
+    CastFormatTypeRef(types, text, d.RetTySlot, sigBuf);
+    DocBufPushByte(sigBuf, 32);
+    DocBufPushStr(sigBuf, text.Get(d.Name));
+    CastFormatGenericParams(meta, types, text, d.GenFirst, sigBuf);
+    DocBufPushByte(sigBuf, 40);
+    DocFormatClassicParams(types, meta, text, d.ParamFirst, sigBuf);
+    DocBufPushByte(sigBuf, 41);
+
+    if (d.WhereFirst != u32.MaxValue) {
+        DocBufPushStr(sigBuf, " where ");
+        u32 wCur = d.WhereFirst;
+        u32 wIdx = 0;
+        while (wCur != u32.MaxValue) {
+            if (meta.TryGetAt(wCur, out var wp)) {
+                if (wIdx > 0) {
+                    DocBufPushStr(sigBuf, ", ");
+                }
+                DocBufPushStr(sigBuf, text.Get(wp.Name));
+                if (wp.Mode == 1) {
+                    DocBufPushStr(sigBuf, " : has ");
+                } else {
+                    DocBufPushStr(sigBuf, " : ");
+                }
+                DocBufPushStr(sigBuf, text.Get(wp.AuxSym));
+                wIdx = AddU32(wIdx, 1);
+                wCur = wp.NextNode;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+void DocRenderFnEffectLists(
+    in CastDecls decls,
+    in CastTypes types,
+    in CastMeta meta,
+    in DocRegions regs,
+    in DocEffects fnEffs,
+    in Text text,
+    u32 fi,
+    u32 declSlot,
+    Arena mdBuf,
+    Arena mainHtmlBuf,
+) {
+    using var readsMd = Arena.Scratch(4.KB);
+    using var readsHtml = Arena.Scratch(4.KB);
+    using var writesMd = Arena.Scratch(4.KB);
+    using var writesHtml = Arena.Scratch(4.KB);
+    using var layMd = Arena.Scratch(2.KB);
+    using var layHtml = Arena.Scratch(2.KB);
+    using var frzMd = Arena.Scratch(2.KB);
+    using var frzHtml = Arena.Scratch(2.KB);
+
+    u32 rCnt = 0;
+    u32 wCnt = 0;
+    u32 lCnt = 0;
+    TextId lastLayReg = 0;
+    u32 ei = 0;
+    while (ei < fnEffs.LiveCount) {
+        if (fnEffs.TryGetAt(ei, out var ef)) {
+            if (ef.OwnerIdx == fi) {
+                var rNm = text.Get(ef.RegSym);
+                var cNm = text.Get(ef.ColSym);
+                if (ef.Access == 0) {
+                    if (rCnt > 0) {
+                        DocBufPushStr(readsMd, "`, `");
+                        DocBufPushStr(readsHtml, ", ");
+                    }
+                    DocBufPushStr(readsMd, rNm);
+                    DocBufPushByte(readsMd, 46);
+                    DocBufPushStr(readsMd, cNm);
+                    DocBufPushStr(readsHtml, rNm);
+                    DocBufPushByte(readsHtml, 46);
+                    DocBufPushStr(readsHtml, cNm);
+                    rCnt = AddU32(rCnt, 1);
+                } else if (ef.Access == 1) {
+                    if (wCnt > 0) {
+                        DocBufPushStr(writesMd, "`, `");
+                        DocBufPushStr(writesHtml, ", ");
+                    }
+                    DocBufPushStr(writesMd, rNm);
+                    DocBufPushByte(writesMd, 46);
+                    DocBufPushStr(writesMd, cNm);
+                    DocBufPushStr(writesHtml, rNm);
+                    DocBufPushByte(writesHtml, 46);
+                    DocBufPushStr(writesHtml, cNm);
+                    wCnt = AddU32(wCnt, 1);
+                } else if (lCnt == 0 || ef.RegSym != lastLayReg) {
+                    if (lCnt > 0) {
+                        DocBufPushStr(layMd, "`, `");
+                        DocBufPushStr(layHtml, ", ");
+                    }
+                    DocBufPushStr(layMd, rNm);
+                    DocBufPushStr(layHtml, rNm);
+                    lastLayReg = ef.RegSym;
+                    lCnt = AddU32(lCnt, 1);
+                }
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+
+    u32 fCnt = 0;
+    if (decls.TryGetAt(declSlot, out var fd)) {
+        u32 pCur = fd.ParamFirst;
+        while (pCur != u32.MaxValue) {
+            if (meta.TryGetAt(pCur, out var pm)) {
+                if (types.TryGetAt(pm.TySlot, out var pt)) {
+                    if (
+                        DocFindRegionIdx(regs, pt.Name) != u32.MaxValue
+                        && DocFnIsDestroyFree(fnEffs, fi, pt.Name)
+                    ) {
+                        if (fCnt > 0) {
+                            DocBufPushStr(frzMd, "`, `");
+                            DocBufPushStr(frzHtml, ", ");
+                        }
+                        var rn = text.Get(pt.Name);
+                        DocBufPushStr(frzMd, rn);
+                        DocBufPushStr(frzHtml, rn);
+                        fCnt = AddU32(fCnt, 1);
+                    }
+                }
+                pCur = pm.NextNode;
+            } else {
+                break;
+            }
+        }
+    }
+
+    if (rCnt > 0) {
+        DocBufPushStr(mdBuf, "- **Reads:** `");
+        DocBufPushRange(mdBuf, readsMd, 0, readsMd.UsedBytes);
+        DocBufPushStr(mdBuf, "`\n");
+    }
+    if (wCnt > 0) {
+        DocBufPushStr(mdBuf, "- **Writes:** `");
+        DocBufPushRange(mdBuf, writesMd, 0, writesMd.UsedBytes);
+        DocBufPushStr(mdBuf, "`\n");
+    }
+    if (lCnt > 0) {
+        DocBufPushStr(mdBuf, "- **Mutates Layout:** `");
+        DocBufPushRange(mdBuf, layMd, 0, layMd.UsedBytes);
+        DocBufPushStr(mdBuf, "`\n");
+    }
+    if (fCnt > 0) {
+        DocBufPushStr(mdBuf, "- **Zero-`S-(R)` Static Epoch Elision:** `");
+        DocBufPushRange(mdBuf, frzMd, 0, frzMd.UsedBytes);
+        DocBufPushStr(mdBuf, "`\n");
+    }
+
+    if (rCnt > 0 || wCnt > 0 || lCnt > 0 || fCnt > 0) {
+        DocBufPushStr(mainHtmlBuf, "    <div class=\"effects\">");
+        if (rCnt > 0) {
+            DocBufPushStr(mainHtmlBuf, "<div><strong>reads:</strong> <code>");
+            DocAppendHtmlEscRange(mainHtmlBuf, readsHtml, 0, readsHtml.UsedBytes);
+            DocBufPushStr(mainHtmlBuf, "</code></div>");
+        }
+        if (wCnt > 0) {
+            DocBufPushStr(mainHtmlBuf, "<div><strong>writes:</strong> <code>");
+            DocAppendHtmlEscRange(mainHtmlBuf, writesHtml, 0, writesHtml.UsedBytes);
+            DocBufPushStr(mainHtmlBuf, "</code></div>");
+        }
+        if (lCnt > 0) {
+            DocBufPushStr(mainHtmlBuf, "<div><strong>mutates_layout:</strong> <code>");
+            DocAppendHtmlEscRange(mainHtmlBuf, layHtml, 0, layHtml.UsedBytes);
+            DocBufPushStr(mainHtmlBuf, "</code></div>");
+        }
+        if (fCnt > 0) {
+            DocBufPushStr(mainHtmlBuf, "<div><strong>zero-S-(R) epoch elision:</strong> <code>");
+            DocAppendHtmlEscRange(mainHtmlBuf, frzHtml, 0, frzHtml.UsedBytes);
+            DocBufPushStr(mainHtmlBuf, "</code></div>");
+        }
+        DocBufPushStr(mainHtmlBuf, "</div>\n");
+    }
+}
+
+u32 DocRenderClassicFunctions(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in DocRegions regs,
+    in DocFns fns,
+    in DocFnCaps fnCaps,
+    in DocEffects fnEffs,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    bool hasFreeFn = false;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var fc)) {
+            if ((fc.FnFlags & 64) == 0) {
+                hasFreeFn = true;
+                break;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    if (!hasFreeFn) {
+        return itemCount;
+    }
+
+    DocBufPushStr(mdBuf, "### Functions\n\n");
+    DocBufPushStr(mainHtmlBuf, "  <h3>Functions</h3>\n");
+    DocBufPushStr(sidebarBuf, "  <div class=\"nav-group\">Functions</div><ul>");
+
+    using var anc = Arena.Scratch(1.KB);
+    using var sig = Arena.Scratch(4.KB);
+    fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var fnr)) {
+            if ((fnr.FnFlags & 64) == 0) {
+                u32 dSlot = fnr.DeclSlot;
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, dSlot);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var fnName = text.Get(fnr.Name);
+                bool isGhost = (fnr.FnFlags & 32) != 0;
+                u32 contractFirst = u32.MaxValue;
+                if (decls.TryGetAt(dSlot, out var fd)) {
+                    if ((fd.Flags & 1) != 0) {
+                        isGhost = true;
+                    }
+                    contractFirst = fd.ContractFirst;
+                }
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "fn", fnName);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, fnName);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                str sKind = "fn";
+                if (isGhost) {
+                    sKind = "ghost fn";
+                }
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    fnName,
+                    sKind,
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                sig.Reset();
+                DocFormatClassicFnSig(decls, types, meta, text, dSlot, isGhost, sig);
+
+                // Markdown header & badges
+                DocBufPushStr(mdBuf, "#### `");
+                DocBufPushRange(mdBuf, sig, 0, sig.UsedBytes);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+                if (isGhost) {
+                    DocBufPushStr(
+                        mdBuf,
+                        "- **Verification:** `ghost` *(zero-runtime-cost specification function)*\n",
+                    );
+                }
+
+                if (fnr.CapCount > 0) {
+                    DocBufPushStr(mdBuf, "- **Capabilities:** `[Capability(");
+                    u32 ci = 0;
+                    while (ci < fnr.CapCount) {
+                        if (ci > 0) {
+                            DocBufPushStr(mdBuf, ", ");
+                        }
+                        if (fnCaps.TryGetAt(AddU32(fnr.CapStart, ci), out var cr)) {
+                            DocBufPushStr(mdBuf, text.Get(cr.Cap));
+                        }
+                        ci = AddU32(ci, 1);
+                    }
+                    DocBufPushStr(mdBuf, ")]`\n");
+                }
+
+                // HTML card open & badges
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\">\n    <div class=\"card-head\"><code class=\"sig\">",
+                );
+
+                DocAppendHtmlEscRange(mainHtmlBuf, sig, 0, sig.UsedBytes);
+                DocBufPushStr(mainHtmlBuf, "</code>");
+                if (isGhost) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">ghost</span>");
+                }
+                u32 ci2 = 0;
+                while (ci2 < fnr.CapCount) {
+                    if (fnCaps.TryGetAt(AddU32(fnr.CapStart, ci2), out var cr2)) {
+                        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-cap\">Capability(");
+                        DocAppendHtmlEscStr(mainHtmlBuf, text.Get(cr2.Cap));
+                        DocBufPushStr(mainHtmlBuf, ")</span>");
+                    }
+                    ci2 = AddU32(ci2, 1);
+                }
+                if ((fnr.FnFlags & 1) != 0) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">Vectorize</span>");
+                }
+                if ((fnr.FnFlags & 2) != 0) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Hot</span>");
+                }
+                if ((fnr.FnFlags & 8) != 0) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-forbid\">todo</span>");
+                }
+                DocBufPushStr(mainHtmlBuf, "</div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+
+                // Effects (emits into both mdBuf and mainHtmlBuf in exact order)
+                DocRenderFnEffectLists(
+                    decls,
+                    types,
+                    meta,
+                    regs,
+                    fnEffs,
+                    text,
+                    fi,
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
