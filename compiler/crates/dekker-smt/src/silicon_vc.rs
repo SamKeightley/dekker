@@ -21,7 +21,7 @@ use dekker_front::diag::DiagnosticBag;
 use dekker_front::parser::parse_standalone_expr;
 
 use crate::refinement;
-use crate::solver::bv_lia::{interpret_smt2_with_model, SmtAnswer};
+use crate::solver::bv_lia::SmtAnswer;
 use crate::{
     conversion_source_range, expr_key, integer_literal, integer_range, push_obligation,
     push_unknown_contract, resolve_column_target, sanitize_smt_comment, smt_integer,
@@ -110,7 +110,14 @@ fn check_smt2_satisfiable(
             );
         }
         SolverMode::Z3 => {
-            if let Some((is_unsat, _)) = solver.z3_runner.and_then(|run| run(smt2)) {
+            if solver.max_solver_ms == Some(0) {
+                return (
+                    ProofStatus::Failed,
+                    "z3_smtlib2".to_string(),
+                    Some(crate::fuel_exhausted_message(0)),
+                );
+            }
+            if let Some((is_unsat, _)) = crate::call_z3_limited(solver, smt2) {
                 if !is_unsat {
                     return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
                 }
@@ -118,6 +125,13 @@ fn check_smt2_satisfiable(
                     ProofStatus::Failed,
                     "z3_smtlib2".to_string(),
                     Some(unsat_reason.to_string()),
+                );
+            }
+            if let Some(limit) = solver.max_solver_ms {
+                return (
+                    ProofStatus::Failed,
+                    "z3_smtlib2".to_string(),
+                    Some(crate::fuel_exhausted_message(limit)),
                 );
             }
             return (
@@ -127,28 +141,37 @@ fn check_smt2_satisfiable(
             );
         }
         SolverMode::AutoZ3 => {
-            if let Some((is_unsat, _)) = solver.z3_runner.and_then(|run| run(smt2)) {
-                if !is_unsat {
-                    return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+            if solver.max_solver_ms != Some(0) {
+                if let Some((is_unsat, _)) = crate::call_z3_limited(solver, smt2) {
+                    if !is_unsat {
+                        return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+                    }
+                    return (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some(unsat_reason.to_string()),
+                    );
                 }
-                return (
-                    ProofStatus::Failed,
-                    "z3_smtlib2".to_string(),
-                    Some(unsat_reason.to_string()),
-                );
             }
         }
         SolverMode::Builtin => {}
     }
 
-    match interpret_smt2_with_model(smt2) {
-        (SmtAnswer::Sat, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
-        (SmtAnswer::Unsat, _) => (
+    match crate::interpret_smt2_limited(smt2, solver.max_solver_ms) {
+        (_, _, true) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(crate::fuel_exhausted_message(
+                solver.max_solver_ms.unwrap_or(0),
+            )),
+        ),
+        (SmtAnswer::Sat, _, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
+        (SmtAnswer::Unsat, _, _) => (
             ProofStatus::Failed,
             "dekker_smt_builtin".to_string(),
             Some(unsat_reason.to_string()),
         ),
-        (SmtAnswer::Unknown, _) => (
+        (SmtAnswer::Unknown, _, _) => (
             ProofStatus::Failed,
             "dekker_smt_builtin".to_string(),
             Some("builtin SMT-LIB checker could not verify satisfiability of query".to_string()),
