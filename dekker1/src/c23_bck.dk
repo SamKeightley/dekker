@@ -4950,6 +4950,386 @@ void C23bEmitSchemaDef(
     C23hEmitLn(outBuf, "};");
 
     // Constructor `bck_<Name>_make(...)`
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, sC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, sC);
+    C23hPushStr(outBuf, "_make(");
+    if (sc.FieldCount == 0) {
+        C23hPushStr(outBuf, "void");
+    } else {
+        u32 fCur2 = sc.FieldFirst;
+        u32 fIdx2 = 0;
+        while (fCur2 != u32.MaxValue && fIdx2 < 256) {
+            if (!sfields.TryGetAt(fCur2, out var sf2)) {
+                break;
+            }
+            if (fIdx2 > 0) {
+                C23hPushStr(outBuf, ", ");
+            }
+            C23bEmitTypeC(types, text, sf2.TyId, outBuf);
+            C23hPushStr(outBuf, " p_");
+            C23bSanitizeIdentPart(text.Get(sf2.Name), outBuf);
+            fCur2 = sf2.NextField;
+            fIdx2 = AddU32(fIdx2, 1);
+        }
+    }
+    C23hEmitLn(outBuf, ") {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, sC);
+    C23hEmitLn(outBuf, " _s;");
+    C23hEmitLn(outBuf, "    memset(&_s, 0, sizeof(_s));");
+    u32 fCur3 = sc.FieldFirst;
+    u32 fGuard3 = 0;
+    while (fCur3 != u32.MaxValue && fGuard3 < 256) {
+        if (!sfields.TryGetAt(fCur3, out var sf3)) {
+            break;
+        }
+        C23hPushStr(outBuf, "    _s.");
+        C23bSanitizeFieldToBuf(text.Get(sf3.Name), outBuf);
+        C23hPushStr(outBuf, " = p_");
+        C23bSanitizeIdentPart(text.Get(sf3.Name), outBuf);
+        C23hEmitLn(outBuf, ";");
+        fCur3 = sf3.NextField;
+        fGuard3 = AddU32(fGuard3, 1);
+    }
+    C23hEmitLn(outBuf, "    return _s;");
+    C23hEmitLn(outBuf, "}");
+
+    // `pick` projection helper `bck_<View>_from_<Base>(bck_<Base> src)`
+    str pickBase = text.Get(sc.PickBaseName);
+    if (StrLen(pickBase) > 0 && C23bFindSchemaByName(schemas, text, pickBase) != u32.MaxValue) {
+        using var bPartBuf = Arena.Scratch(256);
+        C23bSanitizeIdentPart(pickBase, bPartBuf);
+        str bPart = bPartBuf.AsStr();
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, sC);
+        C23hPushByte(outBuf, 32);
+        C23hPushStr(outBuf, sC);
+        C23hPushStr(outBuf, "_from_");
+        C23hPushStr(outBuf, bPart);
+        C23hPushStr(outBuf, "(bck_");
+        C23hPushStr(outBuf, bPart);
+        C23hEmitLn(outBuf, " src) {");
+        C23hEmitLn(outBuf, "    (void)src;");
+        C23hPushStr(outBuf, "    ");
+        C23hPushStr(outBuf, sC);
+        C23hEmitLn(outBuf, " _v;");
+        C23hEmitLn(outBuf, "    memset(&_v, 0, sizeof(_v));");
+        u32 fCur4 = sc.FieldFirst;
+        u32 fGuard4 = 0;
+        while (fCur4 != u32.MaxValue && fGuard4 < 256) {
+            if (!sfields.TryGetAt(fCur4, out var sf4)) {
+                break;
+            }
+            C23hPushStr(outBuf, "    _v.");
+            C23bSanitizeFieldToBuf(text.Get(sf4.Name), outBuf);
+            C23hPushStr(outBuf, " = src.");
+            C23bSanitizeFieldToBuf(text.Get(sf4.Name), outBuf);
+            C23hEmitLn(outBuf, ";");
+            fCur4 = sf4.NextField;
+            fGuard4 = AddU32(fGuard4, 1);
+        }
+        C23hEmitLn(outBuf, "    return _v;");
+        C23hEmitLn(outBuf, "}");
+    }
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitVariantDef(
+    in C23bTypes types,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    in Text text,
+    TextId nameSym,
+    Arena outBuf,
+) {
+    u32 vIdx = C23bFindVariantByName(variants, text, text.Get(nameSym));
+    if (vIdx == u32.MaxValue) {
+        return;
+    }
+    if (!variants.TryGetAt(vIdx, out var vr)) {
+        return;
+    }
+    using var vNameBuf = Arena.Scratch(256);
+    C23hPushStr(vNameBuf, "bck_");
+    C23bSanitizeIdentPart(text.Get(vr.Name), vNameBuf);
+    str vC = vNameBuf.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, vC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, vC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    if (vr.ArmCount > 0) {
+        C23hEmitLn(outBuf, "enum {");
+        u32 aCur = vr.ArmFirst;
+        u32 aIdx = 0;
+        while (aCur != u32.MaxValue && aIdx < 256) {
+            if (!varms.TryGetAt(aCur, out var va)) {
+                break;
+            }
+            C23hPushStr(outBuf, "    ");
+            C23hPushStr(outBuf, vC);
+            C23hPushStr(outBuf, "_TAG_");
+            C23bSanitizeIdentPart(text.Get(va.Name), outBuf);
+            C23hPushStr(outBuf, " = ");
+            C23hPushU64(outBuf, aIdx.ProvenTo<u64>());
+            C23hPushByte(outBuf, 117);
+            if (va.NextArm != u32.MaxValue) {
+                C23hPushByte(outBuf, 44);
+            }
+            C23hPushByte(outBuf, 10);
+            aCur = va.NextArm;
+            aIdx = AddU32(aIdx, 1);
+        }
+        C23hEmitLn(outBuf, "};");
+    }
+
+    C23hPushStr(outBuf, "struct ");
+    C23hPushStr(outBuf, vC);
+    C23hEmitLn(outBuf, " {");
+    C23hEmitLn(outBuf, "    uint32_t tag;");
+    C23hEmitLn(outBuf, "    union {");
+    if (vr.ArmCount == 0) {
+        C23hEmitLn(outBuf, "        uint8_t _dk_empty;");
+    } else {
+        u32 aCur2 = vr.ArmFirst;
+        u32 aGuard2 = 0;
+        while (aCur2 != u32.MaxValue && aGuard2 < 256) {
+            if (!varms.TryGetAt(aCur2, out var va2)) {
+                break;
+            }
+            C23hEmitLn(outBuf, "        struct {");
+            if (va2.PayCount == 0) {
+                C23hEmitLn(outBuf, "            uint8_t _dk_empty;");
+            } else {
+                u32 pCur = va2.PayFirst;
+                u32 pIdx = 0;
+                while (pCur != u32.MaxValue && pIdx < 64) {
+                    if (!vpay.TryGetAt(pCur, out var vp)) {
+                        break;
+                    }
+                    C23hPushStr(outBuf, "            ");
+                    C23bEmitTypeC(types, text, vp.TyId, outBuf);
+                    C23hPushStr(outBuf, " f");
+                    C23hPushU64(outBuf, pIdx.ProvenTo<u64>());
+                    C23hEmitLn(outBuf, ";");
+                    pCur = vp.NextPay;
+                    pIdx = AddU32(pIdx, 1);
+                }
+            }
+            C23hPushStr(outBuf, "        } ");
+            C23bSanitizeFieldToBuf(text.Get(va2.Name), outBuf);
+            C23hEmitLn(outBuf, ";");
+            aCur2 = va2.NextArm;
+            aGuard2 = AddU32(aGuard2, 1);
+        }
+    }
+    C23hEmitLn(outBuf, "    } payload;");
+    C23hEmitLn(outBuf, "};");
+
+    // Per-arm constructors `bck_<Variant>_<Arm>(...)`
+    u32 aCur3 = vr.ArmFirst;
+    u32 aGuard3 = 0;
+    while (aCur3 != u32.MaxValue && aGuard3 < 256) {
+        if (!varms.TryGetAt(aCur3, out var va3)) {
+            break;
+        }
+        using var aIdentBuf = Arena.Scratch(256);
+        C23bSanitizeIdentPart(text.Get(va3.Name), aIdentBuf);
+        str aIdent = aIdentBuf.AsStr();
+        using var aFieldBuf = Arena.Scratch(256);
+        C23bSanitizeFieldToBuf(text.Get(va3.Name), aFieldBuf);
+        str aField = aFieldBuf.AsStr();
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+        C23hPushStr(outBuf, vC);
+        C23hPushByte(outBuf, 32);
+        C23hPushStr(outBuf, vC);
+        C23hPushByte(outBuf, 95);
+        C23hPushStr(outBuf, aIdent);
+        C23hPushByte(outBuf, 40);
+        if (va3.PayCount == 0) {
+            C23hPushStr(outBuf, "void");
+        } else {
+            u32 pCur2 = va3.PayFirst;
+            u32 pIdx2 = 0;
+            while (pCur2 != u32.MaxValue && pIdx2 < 64) {
+                if (!vpay.TryGetAt(pCur2, out var vp2)) {
+                    break;
+                }
+                if (pIdx2 > 0) {
+                    C23hPushStr(outBuf, ", ");
+                }
+                C23bEmitTypeC(types, text, vp2.TyId, outBuf);
+                C23hPushStr(outBuf, " p_");
+                C23hPushU64(outBuf, pIdx2.ProvenTo<u64>());
+                pCur2 = vp2.NextPay;
+                pIdx2 = AddU32(pIdx2, 1);
+            }
+        }
+        C23hEmitLn(outBuf, ") {");
+        C23hPushStr(outBuf, "    ");
+        C23hPushStr(outBuf, vC);
+        C23hEmitLn(outBuf, " _v;");
+        C23hEmitLn(outBuf, "    memset(&_v, 0, sizeof(_v));");
+        C23hPushStr(outBuf, "    _v.tag = ");
+        C23hPushStr(outBuf, vC);
+        C23hPushStr(outBuf, "_TAG_");
+        C23hPushStr(outBuf, aIdent);
+        C23hEmitLn(outBuf, ";");
+        u32 pIdx3 = 0;
+        while (pIdx3 < va3.PayCount) {
+            C23hPushStr(outBuf, "    _v.payload.");
+            C23hPushStr(outBuf, aField);
+            C23hPushStr(outBuf, ".f");
+            C23hPushU64(outBuf, pIdx3.ProvenTo<u64>());
+            C23hPushStr(outBuf, " = p_");
+            C23hPushU64(outBuf, pIdx3.ProvenTo<u64>());
+            C23hEmitLn(outBuf, ";");
+            pIdx3 = AddU32(pIdx3, 1);
+        }
+        C23hEmitLn(outBuf, "    return _v;");
+        C23hEmitLn(outBuf, "}");
+        aCur3 = va3.NextArm;
+        aGuard3 = AddU32(aGuard3, 1);
+    }
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitOptionDef(in C23bTypes types, in Text text, u32 optTyId, Arena outBuf) {
+    u32 innerTy = C23bTypeInner(types, optTyId);
+    if (C23bTypeKind(types, innerTy) == 3) {
+        return;
+    }
+    using var oName = Arena.Scratch(256);
+    C23hPushStr(oName, "DkOpt_");
+    C23bEmitTypeMangle(types, text, innerTy, oName);
+    str oC = oName.AsStr();
+
+    using var iName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, innerTy, iName);
+    str iC = iName.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, " {");
+    C23hEmitLn(outBuf, "    bool has_value;");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, iC);
+    C23hEmitLn(outBuf, " value;");
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, ";");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, oC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, oC);
+    C23hPushStr(outBuf, "_some(");
+    C23hPushStr(outBuf, iC);
+    C23hEmitLn(outBuf, " v) {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, " o; memset(&o, 0, sizeof(o)); o.has_value = true; o.value = v; return o;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, oC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, "_none(void) {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, oC);
+    C23hEmitLn(outBuf, " o; memset(&o, 0, sizeof(o)); o.has_value = false; return o;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitResultDef(in C23bTypes types, in Text text, u32 resTyId, Arena outBuf) {
+    u32 okTy = C23bTypeInner(types, resTyId);
+    u32 errTy = C23bTypeErr(types, resTyId);
+    using var rName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, resTyId, rName);
+    str rC = rName.AsStr();
+
+    using var okName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, okTy, okName);
+    str okC = okName.AsStr();
+
+    using var errName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, errTy, errName);
+    str errC = errName.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, " {");
+    C23hEmitLn(outBuf, "    bool is_ok;");
+    C23hEmitLn(outBuf, "    union {");
+    C23hPushStr(outBuf, "        ");
+    C23hPushStr(outBuf, okC);
+    C23hEmitLn(outBuf, " ok;");
+    C23hPushStr(outBuf, "        ");
+    C23hPushStr(outBuf, errC);
+    C23hEmitLn(outBuf, " err;");
+    C23hEmitLn(outBuf, "    } u;");
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, ";");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, rC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, rC);
+    C23hPushStr(outBuf, "_ok(");
+    C23hPushStr(outBuf, okC);
+    C23hEmitLn(outBuf, " v) {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, " r; memset(&r, 0, sizeof(r)); r.is_ok = true; r.u.ok = v; return r;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, rC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, rC);
+    C23hPushStr(outBuf, "_err(");
+    C23hPushStr(outBuf, errC);
+    C23hEmitLn(outBuf, " e) {");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, rC);
+    C23hEmitLn(outBuf, " r; memset(&r, 0, sizeof(r)); r.is_ok = false; r.u.err = e; return r;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitColumnarDef(in C23bTypes types, in Text text, u32 colTyId, Arena outBuf) {
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
