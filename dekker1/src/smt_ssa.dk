@@ -11675,6 +11675,120 @@ void SssaWalkStmt(
     }
 
     if (s.Tag == StmtsTag.ContinueStmt) {
+        u32 lDepth = 0;
+        u32 curLtcCnt = 0;
+        if (st.TryGetAt(0, out var sc0)) {
+            lDepth = sc0.LoopCtxDepth;
+            curLtcCnt = sc0.LoopCtcCount;
+        }
+        if (lDepth > 0 && lDepth <= 32) {
+            u32 lcStmt = u32.MaxValue;
+            u32 lcStep = u32.MaxValue;
+            u32 lcStart = 0;
+            u32 lcEnd = 0;
+            u32 lcHasCtc = 0;
+            u32 lcDecCnt = 0;
+            if (loopCtx.TryGetAt(SubU32(lDepth, 1), out var lctxC)) {
+                lcStmt = lctxC.StmtSlot;
+                lcStep = lctxC.ForStepStmt;
+                lcStart = lctxC.LtcStart;
+                lcEnd = lctxC.LtcEnd;
+                lcHasCtc = lctxC.HasContracts;
+                lcDecCnt = lctxC.DecCount;
+            }
+            if (lcStep != u32.MaxValue && lcStep != stmtSlot) {
+                SssaWalkStmt(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    st,
+                    terms,
+                    ssaDecls,
+                    vars,
+                    facts,
+                    snaps,
+                    deltas,
+                    pureCalls,
+                    subst,
+                    modVars,
+                    loopCtcs,
+                    loopCtx,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    lcStep,
+                    AddU32(depth, 1),
+                );
+            }
+
+            if (lcHasCtc == 1 && SssaGetTerminated(st) == 0) {
+                SssaVerifyLoopLatch(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    st,
+                    terms,
+                    ssaDecls,
+                    vars,
+                    facts,
+                    deltas,
+                    pureCalls,
+                    subst,
+                    loopCtcs,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    lcStmt,
+                    lcStart,
+                    lcEnd,
+                    lcDecCnt,
+                    depth,
+                );
+            }
+        } else if (lDepth > 32 && curLtcCnt > 0) {
+            SssaEmitLiaVc(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                SssaMkBool(terms, true),
+                false,
+                u32.MaxValue,
+                "loop_invariant_step",
+                "nested loop context overflow on continue",
+                u32.MaxValue,
+                stmtSlot,
+                u32.MaxValue,
+                0,
+                0,
+                "loop nesting exceeded verification context stack on continue",
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
         if (st.TryGetAt(0, out var sc)) {
             sc.Terminated = 1;
             sc.ContHit = 1;
@@ -11713,6 +11827,10 @@ void SssaWalkStmt(
 
         u32 outerVars = SssaGetVarCount(st);
         u32 outerFacts = SssaGetFactCount(st);
+        u32 outerDeltas = SssaGetDeltaCount(st);
+        u32 preSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+        u32 preSnapEnd = SssaGetSnapTop(st);
+
         if (s.LoopVar != 0) {
             SssaPushVar(st, vars, ssaDecls, text, s.LoopVar, 0, SssaUnknownType(), 0, 0, 0, initT);
         }
@@ -11738,6 +11856,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11746,11 +11865,26 @@ void SssaWalkStmt(
             AddU32(depth, 1),
         );
 
+        u32 bodyTerm = SssaGetTerminated(st);
+        u32 bodySnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+        u32 bodySnapEnd = SssaGetSnapTop(st);
+
         SssaSetVarCount(st, outerVars);
         SssaSetFactCount(st, outerFacts);
+        SssaSetDeltaCount(st, outerDeltas);
+        SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+        if (SssaGetSnapOverflow(st) != 0) {
+            SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+        }
         if (st.TryGetAt(0, out var swR)) {
             swR.Terminated = 0;
+            swR.BreakHit = 0;
+            swR.ContHit = 0;
         }
+
+        u32 elseTerm = 0;
+        u32 elseSnapStart = preSnapStart;
+        u32 elseSnapEnd = preSnapEnd;
         if (s.ElseFirst != u32.MaxValue) {
             SssaWalkStmts(
                 decls,
@@ -11774,6 +11908,7 @@ void SssaWalkStmt(
                 subst,
                 modVars,
                 loopCtcs,
+                loopCtx,
                 opts,
                 text,
                 obs,
@@ -11782,12 +11917,52 @@ void SssaWalkStmt(
                 AddU32(depth, 1),
             );
 
+            elseTerm = SssaGetTerminated(st);
+            elseSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+            elseSnapEnd = SssaGetSnapTop(st);
+
             SssaSetVarCount(st, outerVars);
             SssaSetFactCount(st, outerFacts);
+            SssaSetDeltaCount(st, outerDeltas);
+            SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+            if (SssaGetSnapOverflow(st) != 0) {
+                SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+            }
             if (st.TryGetAt(0, out var swR2)) {
                 swR2.Terminated = 0;
+                swR2.BreakHit = 0;
+                swR2.ContHit = 0;
             }
         }
+
+        // Join `with` body and `else` (or implicit fallthrough) matching `IfStmt` semantics
+        if (bodyTerm == 1 && elseTerm == 1) {
+            SssaSetTerminated(st, 1);
+        } else if (SssaGetSnapOverflow(st) != 0) {
+            SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+        } else if (bodyTerm == 1 && elseTerm == 0) {
+            SssaRestoreSnapshot(snaps, vars, deltas, elseSnapStart, elseSnapEnd);
+        } else if (bodyTerm == 0 && elseTerm == 1) {
+            SssaRestoreSnapshot(snaps, vars, deltas, bodySnapStart, bodySnapEnd);
+        } else {
+            u32 withCond = SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaBoolType(text));
+            SssaJoinSnapshots(
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                deltas,
+                snaps,
+                text,
+                withCond,
+                bodySnapStart,
+                bodySnapEnd,
+                elseSnapStart,
+                elseSnapEnd,
+            );
+        }
+
+        SssaSetSnapTop(st, preSnapStart);
         return;
     }
 
@@ -11822,7 +11997,11 @@ void SssaWalkStmt(
 
         u32 outerVars = SssaGetVarCount(st);
         u32 outerFacts = SssaGetFactCount(st);
+        u32 outerDeltas = SssaGetDeltaCount(st);
         if (s.ElseFirst != u32.MaxValue) {
+            u32 preSnapStart = SssaTakeSnapshot(st, vars, deltas, snaps, outerVars, outerDeltas);
+            u32 preSnapEnd = SssaGetSnapTop(st);
+
             SssaWalkStmts(
                 decls,
                 params,
@@ -11845,6 +12024,7 @@ void SssaWalkStmt(
                 subst,
                 modVars,
                 loopCtcs,
+                loopCtx,
                 opts,
                 text,
                 obs,
@@ -11855,8 +12035,16 @@ void SssaWalkStmt(
 
             SssaSetVarCount(st, outerVars);
             SssaSetFactCount(st, outerFacts);
+            SssaSetDeltaCount(st, outerDeltas);
+            SssaRestoreSnapshot(snaps, vars, deltas, preSnapStart, preSnapEnd);
+            if (SssaGetSnapOverflow(st) != 0) {
+                SssaHavocOuterRange(st, vars, ssaDecls, deltas, text, outerVars, outerDeltas);
+            }
+            SssaSetSnapTop(st, preSnapStart);
             if (st.TryGetAt(0, out var smR)) {
                 smR.Terminated = 0;
+                smR.BreakHit = 0;
+                smR.ContHit = 0;
             }
         }
         if (s.LoopVar != 0) {
@@ -11888,6 +12076,7 @@ void SssaWalkStmt(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -11920,6 +12109,7 @@ void SssaWalkStmts(
     SssaSubst subst,
     SssaModVars modVars,
     SssaLoopContracts loopCtcs,
+    SssaLoopCtx loopCtx,
     SmtcOptions opts,
     Text text,
     SmtcObligations obs,
@@ -11955,6 +12145,7 @@ void SssaWalkStmts(
             subst,
             modVars,
             loopCtcs,
+            loopCtx,
             opts,
             text,
             obs,
@@ -12025,6 +12216,7 @@ pub void SssaVerifyFunction(
     using var subst = SssaSubst.Init();
     using var modVars = SssaModVars.Init();
     using var loopCtcs = SssaLoopContracts.Init();
+    using var loopCtx = SssaLoopCtx.Init();
 
     var stId = st.Spawn();
     if (!st.TryGet(stId, out var initSt)) {
@@ -12069,6 +12261,9 @@ pub void SssaVerifyFunction(
     initSt.ConservColSym = 0;
     initSt.ConservIsOkGuard = 0;
     initSt.ConservContractSlot = u32.MaxValue;
+    initSt.SnapOverflow = 0;
+    initSt.LoopCtxDepth = 0;
+    initSt.LoopCtxOverflow = 0;
 
     // Detect function-level conservation & ensures clauses
     u32 ci = 0;
@@ -12323,6 +12518,7 @@ pub void SssaVerifyFunction(
         subst,
         modVars,
         loopCtcs,
+        loopCtx,
         opts,
         text,
         obs,
@@ -12495,26 +12691,28 @@ bool SssaIsTrapFailed(in SssaFailTraps failTraps, u32 exprSlot, u32 stmtSlot, u3
     return false;
 }
 
-void SssaRecordFailTrap(SssaFailTraps failTraps, u32 exprSlot, u32 stmtSlot, u32 trapBit) {
+bool SssaRecordFailTrap(SssaFailTraps failTraps, u32 exprSlot, u32 stmtSlot, u32 trapBit) {
     u32 i = 0;
     while (i < failTraps.LiveCount) {
         if (failTraps.TryGetAt(i, out var ft)) {
             if (ft.ExprSlot == exprSlot && ft.StmtSlot == stmtSlot) {
                 ft.TrapMask = ft.TrapMask | trapBit;
-                return;
+                return true;
             }
         }
         i = AddU32(i, 1);
     }
     if (failTraps.LiveCount >= 4_096) {
-        return;
+        return false;
     }
     var fid = failTraps.Spawn();
     if (failTraps.TryGet(fid, out var nft)) {
         nft.ExprSlot = exprSlot;
         nft.StmtSlot = stmtSlot;
         nft.TrapMask = trapBit;
+        return true;
     }
+    return false;
 }
 
 bool SssaExprsSamePureIdent(in Exprs exprs, u32 aIdx, u32 bIdx) {
@@ -12580,7 +12778,9 @@ pub void SssaHarvestSuperopt(
     while (oi < obs.LiveCount) {
         if (obs.TryGetAt(oi, out var ob)) {
             if (ob.Status != 0 && ob.TrapBit != 0) {
-                SssaRecordFailTrap(failTraps, ob.ExprSlot, ob.StmtSlot, ob.TrapBit);
+                if (!SssaRecordFailTrap(failTraps, ob.ExprSlot, ob.StmtSlot, ob.TrapBit)) {
+                    return;
+                }
             }
         }
         oi = AddU32(oi, 1);
