@@ -13580,28 +13580,5 @@ pub bool FmtConvertCleanToClassic(
 }
 
 claim "DEKKER1-FMT-01: Stage 1 AST-based Classic/Clean formatter, .bck healer, and bidirectional converter are deterministic with zero dynamic heap growth" {
-            FmtEnsureNewline(rawBuf, st);
-        }
-        if (tokKind == TokenKind.LBrace) {
-            FmtEnsureNewline(rawBuf, st);
-        }
-        if (tokKind == TokenKind.RBrace && !keepElse && !keepSemi) {
-            FmtEnsureNewline(rawBuf, st);
-        }
-        FmtMaybeWrapAfter(rawBuf, st, tokKind);
-        if (tIdx < u32.MaxValue) {
-            tIdx += 1;
-        }
-    }
-    FmtEnsureNewline(rawBuf, st);
-    FmtCanonicalizeLines(rawBuf, outBuf);
-    return true;
-}
-
-pub bool FormattedEquals(str src, str formatted) {
-    return FmtSourcesEqual(src, formatted);
-}
-
-claim "DEKKER1-FMT-01: Stage 1 token formatter is deterministic with zero dynamic heap growth" {
     verify policy(Dekker1.Fmt, Deterministic && NoDynamicGrowth);
 }
