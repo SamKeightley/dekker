@@ -357,3 +357,153 @@ pub u32 SafeRecip(NonZeroU32 d) {
     );
 }
 
+#[test]
+fn concolic_evaluates_int_max_and_min_value_guards_with_zero_false_positives() {
+    let src = r#"
+namespace Fuzz.IntBounds;
+
+pub u32 SafeInc(u32 a) {
+    if (a == u32.MaxValue) {
+        return 0;
+    }
+    return a + 1;
+}
+
+pub u32 SafeAdd(u32 a, u32 b) {
+    if (a > u32.MaxValue - b) {
+        return 0;
+    }
+    return a + b;
+}
+
+pub i32 SafeNeg(i32 x) {
+    if (x == i32.MinValue) {
+        return 0;
+    }
+    return -x;
+}
+"#;
+
+    let report = fuzz_source(
+        "int_bounds.dk",
+        src,
+        GuidedFuzzConfig {
+            max_seeds: 32,
+            ..GuidedFuzzConfig::default()
+        },
+    );
+
+    assert_eq!(
+        report.targets_fuzzed,
+        vec![
+            "SafeInc".to_string(),
+            "SafeAdd".to_string(),
+            "SafeNeg".to_string(),
+        ]
+    );
+    assert!(
+        report.findings.is_empty(),
+        "u32.MaxValue / i32.MinValue guards must produce 0 findings:\n{}",
+        report.to_human("int_bounds.dk")
+    );
+}
+
+#[test]
+fn concolic_bck_subslice_uses_half_open_start_end_semantics() {
+    let valid_src = r#"@profile(systems)
+module fuzz.subslice_valid exports [valid_subslice]
+
+fn valid_subslice(s : Slice[u8]) -> u16 {
+    must s.len >= 8 else return 0
+    let sub := s.subslice(4, 6)
+    return sub.u16_le(0)
+}
+"#;
+
+    let valid_report = fuzz_source(
+        "subslice_valid.bck",
+        valid_src,
+        GuidedFuzzConfig {
+            max_seeds: 32,
+            ..GuidedFuzzConfig::default()
+        },
+    );
+    assert_eq!(valid_report.targets_fuzzed, vec!["valid_subslice"]);
+    assert!(
+        valid_report.findings.is_empty(),
+        "valid s.subslice(4, 6) on len >= 8 must produce 0 findings:\n{}",
+        valid_report.to_human("subslice_valid.bck")
+    );
+
+    let invalid_src = r#"@profile(systems)
+module fuzz.subslice_invalid exports [invalid_subslice]
+
+fn invalid_subslice(s : Slice[u8]) -> usize {
+    must s.len >= 8 else return 0
+    let sub := s.subslice(4, 2)
+    return sub.len
+}
+"#;
+
+    let invalid_report = fuzz_source(
+        "subslice_invalid.bck",
+        invalid_src,
+        GuidedFuzzConfig {
+            max_seeds: 32,
+            ..GuidedFuzzConfig::default()
+        },
+    );
+    assert_eq!(invalid_report.targets_fuzzed, vec!["invalid_subslice"]);
+    assert!(
+        invalid_report
+            .findings
+            .iter()
+            .any(|f| f.function == "invalid_subslice" && f.kind == "slice_oob"),
+        "inverted s.subslice(4, 2) must trap slice_oob:\n{}",
+        invalid_report.to_human("subslice_invalid.bck")
+    );
+}
+
+#[test]
+fn concolic_bck_slice_get_traps_when_unguarded_and_passes_when_guarded() {
+    let src = r#"@profile(systems)
+module fuzz.slice_get exports [get_unguarded, get_guarded]
+
+fn get_unguarded(s : Slice[u8], i : usize) -> u8? {
+    return s.get(i)
+}
+
+fn get_guarded(s : Slice[u8], i : usize) -> u8? {
+    if i < s.len {
+        return s.get(i)
+    }
+    return none
+}
+"#;
+
+    let report = fuzz_source(
+        "slice_get.bck",
+        src,
+        GuidedFuzzConfig {
+            max_seeds: 32,
+            ..GuidedFuzzConfig::default()
+        },
+    );
+    assert_eq!(
+        report.targets_fuzzed,
+        vec!["get_unguarded".to_string(), "get_guarded".to_string()]
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.function == "get_unguarded" && f.kind == "slice_oob"),
+        "unguarded s.get(i) must report slice_oob:\n{}",
+        report.to_human("slice_get.bck")
+    );
+    assert!(
+        !report.findings.iter().any(|f| f.function == "get_guarded"),
+        "guarded `if i < s.len {{ return s.get(i) }}` must produce 0 findings:\n{}",
+        report.to_human("slice_get.bck")
+    );
+}
