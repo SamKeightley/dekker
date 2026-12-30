@@ -9520,6 +9520,89 @@ void BchkCheckAllBodies(
                 fnCaps,
                 effects,
                 locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                vBody,
+                0,
+            );
+        }
+
+        dIdx = AddU32(dIdx, 1);
+    }
+}
+
+void BchkCheckTransitiveIsrAllocs(
+    BchkFns fns,
+    in BchkCallEdges callEdges,
+    BchkCtx ctx,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 iter = 0;
+    while (iter < 64) {
+        bool changed = false;
+        u32 eIdx = 0;
+        while (eIdx < callEdges.LiveCount) {
+            u32 caller = u32.MaxValue;
+            u32 callee = u32.MaxValue;
+            if (callEdges.TryGetAt(eIdx, out var ed)) {
+                caller = ed.CallerFnIdx;
+                callee = ed.CalleeFnIdx;
+            }
+            u32 calleeAlloc = 0;
+            if (callee != u32.MaxValue) {
+                if (fns.TryGetAt(callee, out var ce)) {
+                    calleeAlloc = ce.HasTransAlloc;
+                }
+            }
+            if (calleeAlloc == 1 && caller != u32.MaxValue) {
+                if (fns.TryGetAt(caller, out var cr)) {
+                    if (cr.HasTransAlloc == 0) {
+                        cr.HasTransAlloc = 1;
+                        changed = true;
+                    }
+                }
+            }
+            eIdx = AddU32(eIdx, 1);
+        }
+        if (!changed) {
+            break;
+        }
+        iter = AddU32(iter, 1);
+    }
+
+    u32 fIdx = 0;
+    while (fIdx < fns.LiveCount) {
+        if (fns.TryGetAt(fIdx, out var f)) {
+            if (f.IsIsr == 1 && f.HasDirectAlloc == 0 && f.HasTransAlloc == 1) {
+                BchkEmitDiagSym(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E339",
+                    "E_ISR_ALLOC",
+                    f.Line,
+                    "`@isr` handler `",
+                    f.Name,
+                    "` transitively calls a helper that performs growable allocation",
+                    "forbid growable allocation inside `@isr(...)` interrupt handlers and their callees",
+                    "remove allocating callee from `@isr` call graph",
+                );
+            }
+        }
+
+        fIdx = AddU32(fIdx, 1);
+    }
+}
+
+// =========================================================================
+// Locked Public Entrypoints (`BchkCheckModule`, `BchkFormatHolesJson`)
+// =========================================================================
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
@@ -9537,20 +9620,180 @@ pub u32 BchkCheckModule(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ holes.LiveCount ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue && StrLen(text.Get(profileName)) == 0) {
-        return 0;
+    using var ctx = BchkCtx.Init();
+    using var uCur = BchkUnitCur.Init();
+    using var units = BchkUnits.Init();
+    using var tyPool = BchkTypePool.Init();
+    using var states = BchkStates.Init();
+    using var schemas = BchkSchemas.Init();
+    using var sfields = BchkSchemaFields.Init();
+    using var variants = BchkVariants.Init();
+    using var varms = BchkVariantArms.Init();
+    using var consts = BchkConsts.Init();
+    using var aliases = BchkAliases.Init();
+    using var fns = BchkFns.Init();
+    using var fnParams = BchkFnParams.Init();
+    using var callEdges = BchkCallEdges.Init();
+    using var fnCaps = BchkFnCaps.Init();
+    using var effects = BchkEffects.Init();
+    using var locals = BchkLocals.Init();
+    using var moveSnap = BchkMoveSnap.Init();
+    using var borrowBuf = BchkBorrowBuf.Init();
+    using var armCov = BchkArmCov.Init();
+    using var bindBuf = BchkBindBuf.Init();
+
+    // Resolve active `@profile(...)`
+    str profStr = text.Get(profileName);
+    if (StrLen(profStr) == 0) {
+        u32 pAttr = AstFindOwnerAttr(attrs, text, 0, 0, "profile");
+        if (pAttr != u32.MaxValue) {
+            profStr = AstAttrRaw(attrs, text, pAttr);
+        }
+    }
+    u32 profKind = 0;
+    if (StrEq(profStr, "script")) {
+        profKind = 1;
+    } else if (StrEq(profStr, "app")) {
+        profKind = 2;
+    } else if (StrEq(profStr, "freestanding")) {
+        profKind = 3;
+    }
+
+    var ctxId = ctx.Spawn();
+    if (ctx.TryGet(ctxId, out var c0)) {
+        c0.ErrorCount = 0;
+        c0.ProfileKind = profKind;
+        c0.HasModCeiling = 0;
+        c0.CurFnDecl = u32.MaxValue;
+        c0.CurFnIdx = u32.MaxValue;
+        c0.CurFnName = 0;
+        c0.CurFnIsr = 0;
+        c0.CurFnHasAlloc = 0;
+        c0.CurRetOkTy = 0;
+        c0.CurRetErrTy = 0;
+        c0.ScopeDepth = 1;
+        c0.LoopDepth = 0;
+        c0.InContract = 0;
+        c0.InHandle = 0;
+        c0.LocalStart = 0;
+        c0.NextAnonBrand = 1;
+    }
+    var curId = uCur.Spawn();
+    if (uCur.TryGet(curId, out var uc0)) {
+        uc0.Pos = 0;
+        uc0.Failed = 0;
+    }
+    BchkUnitInit(units);
+    BchkTypeInit(tyPool);
+
+    // Pass 1: Nominal headers, exports (`DK-E332`), and module-level capabilities (`DK-E715`)
+    BchkRegisterModuleHeaders(
+        decls,
+        members,
+        attrs,
+        typeNodes,
+        ctx,
+        states,
+        schemas,
+        variants,
+        aliases,
+        effects,
+        fnCaps,
+        text,
+        diags,
+    );
+
+    // Pass 2: Resolve schemas/picks, variants, consts, and function signatures
+    BchkResolveSchemasVariantsConstsFns(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        ctx,
+        uCur,
+        units,
+        tyPool,
+        states,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        consts,
+        aliases,
+        fns,
+        fnParams,
+        fnCaps,
+        text,
+        diags,
+    );
+
+    // Pass 2b: Direct schema value cycle DFS (`DK-E329`)
+    BchkCheckSchemaCycles(tyPool, schemas, sfields, ctx, text, diags);
+
+    // Pass 3: Function bodies, contracts, verify blocks, and typed holes (`??`)
+    BchkCheckAllBodies(
+        decls,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        ctx,
+        uCur,
+        units,
+        tyPool,
+        states,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        consts,
+        aliases,
+        fns,
+        fnParams,
+        callEdges,
+        fnCaps,
+        effects,
+        locals,
+        moveSnap,
+        borrowBuf,
+        armCov,
+        bindBuf,
+        holes,
+        text,
+        diags,
+    );
+
+    // Pass 4: Transitive `@isr` growable allocation check (`DK-E339`)
+    BchkCheckTransitiveIsrAllocs(fns, callEdges, ctx, text, diags);
+
+    if (ctx.TryGetAt(0, out var cEnd)) {
+        return cEnd.ErrorCount;
     }
     return 0;
 }
 
 pub void BchkFormatHolesJson(in BchkHoles holes, in Text text, str fileName, Arena outBuf) {
     outBuf.AppendStr("{\"file\":\"");
-    outBuf.AppendStr(fileName);
+    BchkAppendJsonEscaped(outBuf, fileName);
     outBuf.AppendStr("\",\"holes\":[");
-    if (holes.LiveCount > u32.MaxValue || text.Count > u32.MaxValue) {
-        outBuf.AppendStr("]}\n");
-        return;
+    u32 idx = 0;
+    while (idx < holes.LiveCount) {
+        if (holes.TryGetAt(idx, out var h)) {
+            if (idx > 0) {
+                outBuf.AppendByte(44);
+            }
+            outBuf.AppendStr("{\"fn\":\"");
+            BchkAppendJsonEscaped(outBuf, text.Get(h.FnName));
+            outBuf.AppendStr("\",\"line\":");
+            outBuf.AppendU64(h.Line);
+            outBuf.AppendStr(",\"col\":1,\"expected_type\":\"");
+            BchkAppendJsonEscaped(outBuf, text.Get(h.ExpectedType));
+            outBuf.AppendStr("\",\"capabilities\":[],\"locals\":[]}");
+        }
+        idx = AddU32(idx, 1);
     }
     outBuf.AppendStr("]}\n");
 }
