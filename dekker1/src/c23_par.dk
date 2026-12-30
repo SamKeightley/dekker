@@ -1151,6 +1151,246 @@ void C23pEmitReduceMergeHelpers(Arena outBuf) {
         "DK_MAYBE_UNUSED static inline int32_t dk_reduce_bitor_i32(int32_t a, int32_t b) { return (int32_t)((uint32_t)a | (uint32_t)b); }",
     );
 
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_reduce_bitor_u32(uint32_t a, uint32_t b) { return a | b; }",
+    );
+
+    // Type-generic C11 merge dispatchers (strict C11 + MSVC /std:c11)
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REDUCE_MERGE_ADD(a, b) _Generic((a), int64_t: dk_reduce_add_i64, uint64_t: dk_reduce_add_u64, int32_t: dk_reduce_add_i32, int16_t: dk_reduce_add_i32, int8_t: dk_reduce_add_i32, uint32_t: dk_reduce_add_u32, float: dk_reduce_add_f32, double: dk_reduce_add_f64, default: dk_reduce_add_u64)((a), (b))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REDUCE_MERGE_MUL(a, b) _Generic((a), int64_t: dk_reduce_mul_i64, uint64_t: dk_reduce_mul_u64, int32_t: dk_reduce_mul_i32, int16_t: dk_reduce_mul_i32, int8_t: dk_reduce_mul_i32, uint32_t: dk_reduce_mul_u32, float: dk_reduce_mul_f32, double: dk_reduce_mul_f64, default: dk_reduce_mul_u64)((a), (b))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REDUCE_MERGE_MIN(a, b) _Generic((a), int64_t: dk_reduce_min_i64, uint64_t: dk_reduce_min_u64, int32_t: dk_reduce_min_i32, int16_t: dk_reduce_min_i32, int8_t: dk_reduce_min_i32, uint32_t: dk_reduce_min_u32, float: dk_reduce_min_f32, double: dk_reduce_min_f64, default: dk_reduce_min_u64)((a), (b))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REDUCE_MERGE_MAX(a, b) _Generic((a), int64_t: dk_reduce_max_i64, uint64_t: dk_reduce_max_u64, int32_t: dk_reduce_max_i32, int16_t: dk_reduce_max_i32, int8_t: dk_reduce_max_i32, uint32_t: dk_reduce_max_u32, float: dk_reduce_max_f32, double: dk_reduce_max_f64, default: dk_reduce_max_u64)((a), (b))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REDUCE_MERGE_BITAND(a, b) _Generic((a), int64_t: dk_reduce_bitand_i64, uint64_t: dk_reduce_bitand_u64, int32_t: dk_reduce_bitand_i32, int16_t: dk_reduce_bitand_i32, int8_t: dk_reduce_bitand_i32, uint32_t: dk_reduce_bitand_u32, default: dk_reduce_bitand_u64)((a), (b))",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "#define DK_REDUCE_MERGE_BITOR(a, b) _Generic((a), int64_t: dk_reduce_bitor_i64, uint64_t: dk_reduce_bitor_u64, int32_t: dk_reduce_bitor_i32, int16_t: dk_reduce_bitor_i32, int8_t: dk_reduce_bitor_i32, uint32_t: dk_reduce_bitor_u32, default: dk_reduce_bitor_u64)((a), (b))",
+    );
+}
+
+void C23pEmitParForAndPipeTrampolines(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "typedef void (*DkParRangeFn)(uint32_t chunk_idx, uint32_t lo, uint32_t hi, void *ctx);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkParForChunkArg { DkParRangeFn fn; void *ctx; uint32_t chunk_idx; uint32_t lo; uint32_t hi; } DkParForChunkArg;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_par_for_worker(void *raw) { const DkParForChunkArg *a = (const DkParForChunkArg *)raw; a->fn(a->chunk_idx, a->lo, a->hi, a->ctx); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_par_for(uint32_t total_items, uint32_t chunk_size, DkParRangeFn fn, void *ctx) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (total_items == 0u || fn == NULL) { return 0u; }");
+    C23hEmitLn(outBuf, "    if (chunk_size == 0u) { chunk_size = 64u; }");
+    C23hEmitLn(outBuf, "    const uint32_t max_w = (uint32_t)(DK_PAR_MAX_WORKERS);");
+    C23hEmitLn(outBuf, "    uint32_t n_chunks = (total_items + chunk_size - 1u) / chunk_size;");
+    C23hEmitLn(outBuf, "    if (n_chunks > max_w) { n_chunks = max_w; }");
+    C23hEmitLn(outBuf, "    if (n_chunks == 0u) { n_chunks = 1u; }");
+    C23hEmitLn(
+        outBuf,
+        "#if defined(DK_SINGLE_THREAD_DETERMINISTIC) && DK_SINGLE_THREAD_DETERMINISTIC",
+    );
+
+    C23hEmitLn(outBuf, "    for (uint32_t c = 0u; c < n_chunks; c++) {");
+    C23hEmitLn(
+        outBuf,
+        "        uint32_t lo = (uint32_t)(((uint64_t)total_items * (uint64_t)c) / (uint64_t)n_chunks);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        uint32_t hi = (uint32_t)(((uint64_t)total_items * (uint64_t)(c + 1u)) / (uint64_t)n_chunks);",
+    );
+
+    C23hEmitLn(outBuf, "        fn(c, lo, hi, ctx);");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    return n_chunks;");
+    C23hEmitLn(outBuf, "#else");
+    C23hEmitLn(outBuf, "    uint32_t workers = dk_par_worker_count();");
+    C23hEmitLn(outBuf, "    if (workers <= 1u || n_chunks <= 1u) {");
+    C23hEmitLn(outBuf, "        for (uint32_t c = 0u; c < n_chunks; c++) {");
+    C23hEmitLn(
+        outBuf,
+        "            uint32_t lo = (uint32_t)(((uint64_t)total_items * (uint64_t)c) / (uint64_t)n_chunks);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "            uint32_t hi = (uint32_t)(((uint64_t)total_items * (uint64_t)(c + 1u)) / (uint64_t)n_chunks);",
+    );
+
+    C23hEmitLn(outBuf, "            fn(c, lo, hi, ctx);");
+    C23hEmitLn(outBuf, "        }");
+    C23hEmitLn(outBuf, "        return n_chunks;");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    DkParForChunkArg args[DK_PAR_MAX_WORKERS];");
+    C23hEmitLn(outBuf, "    DkParJob jobs[DK_PAR_MAX_WORKERS];");
+    C23hEmitLn(outBuf, "    for (uint32_t c = 0u; c < n_chunks; c++) {");
+    C23hEmitLn(outBuf, "        args[c].fn = fn; args[c].ctx = ctx; args[c].chunk_idx = c;");
+    C23hEmitLn(
+        outBuf,
+        "        args[c].lo = (uint32_t)(((uint64_t)total_items * (uint64_t)c) / (uint64_t)n_chunks);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "        args[c].hi = (uint32_t)(((uint64_t)total_items * (uint64_t)(c + 1u)) / (uint64_t)n_chunks);",
+    );
+
+    C23hEmitLn(outBuf, "        jobs[c].fn = dk_par_for_worker; jobs[c].arg = &args[c];");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    dk_par_dispatch(jobs, n_chunks);");
+    C23hEmitLn(outBuf, "    return n_chunks;");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "}");
+
+    // Strict-C11 file-scope pipeline wave trampolines for lock-free multi-step waves
+    C23hEmitLn(outBuf, "typedef struct DkPipeArg_Void { void (*fn)(void); } DkPipeArg_Void;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_Void(void *raw) { ((DkPipeArg_Void *)raw)->fn(); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_R { void (*fn)(DkRegion *); DkRegion *r0; } DkPipeArg_R;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_R(void *raw) { DkPipeArg_R *a = (DkPipeArg_R *)raw; a->fn(a->r0); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_CR { void (*fn)(const DkRegion *); const DkRegion *r0; } DkPipeArg_CR;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_CR(void *raw) { DkPipeArg_CR *a = (DkPipeArg_CR *)raw; a->fn(a->r0); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RF32 { void (*fn)(DkRegion *, float); DkRegion *r0; float a1; } DkPipeArg_RF32;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RF32(void *raw) { DkPipeArg_RF32 *a = (DkPipeArg_RF32 *)raw; a->fn(a->r0, a->a1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RF64 { void (*fn)(DkRegion *, double); DkRegion *r0; double a1; } DkPipeArg_RF64;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RF64(void *raw) { DkPipeArg_RF64 *a = (DkPipeArg_RF64 *)raw; a->fn(a->r0, a->a1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RU32 { void (*fn)(DkRegion *, uint32_t); DkRegion *r0; uint32_t a1; } DkPipeArg_RU32;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RU32(void *raw) { DkPipeArg_RU32 *a = (DkPipeArg_RU32 *)raw; a->fn(a->r0, a->a1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RU64 { void (*fn)(DkRegion *, uint64_t); DkRegion *r0; uint64_t a1; } DkPipeArg_RU64;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RU64(void *raw) { DkPipeArg_RU64 *a = (DkPipeArg_RU64 *)raw; a->fn(a->r0, a->a1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RI32 { void (*fn)(DkRegion *, int32_t); DkRegion *r0; int32_t a1; } DkPipeArg_RI32;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RI32(void *raw) { DkPipeArg_RI32 *a = (DkPipeArg_RI32 *)raw; a->fn(a->r0, a->a1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RI64 { void (*fn)(DkRegion *, int64_t); DkRegion *r0; int64_t a1; } DkPipeArg_RI64;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RI64(void *raw) { DkPipeArg_RI64 *a = (DkPipeArg_RI64 *)raw; a->fn(a->r0, a->a1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RR { void (*fn)(DkRegion *, DkRegion *); DkRegion *r0; DkRegion *r1; } DkPipeArg_RR;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RR(void *raw) { DkPipeArg_RR *a = (DkPipeArg_RR *)raw; a->fn(a->r0, a->r1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_RCR { void (*fn)(DkRegion *, const DkRegion *); DkRegion *r0; const DkRegion *r1; } DkPipeArg_RCR;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_RCR(void *raw) { DkPipeArg_RCR *a = (DkPipeArg_RCR *)raw; a->fn(a->r0, a->r1); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "typedef struct DkPipeArg_CRR { void (*fn)(const DkRegion *, DkRegion *); const DkRegion *r0; DkRegion *r1; } DkPipeArg_CRR;",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static void dk_pipe_tramp_CRR(void *raw) { DkPipeArg_CRR *a = (DkPipeArg_CRR *)raw; a->fn(a->r0, a->r1); }",
+    );
+}
+
 pub void C23pEmitParRuntimeHelpers(
     in Decls decls,
     in Stmts stmts,
