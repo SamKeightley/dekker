@@ -272,7 +272,7 @@ pub region LirFns[8_192] {
 }
 
 [Static]
-pub region LirBlocks[65_536] {
+pub region LirBlocks[262_144] {
     u32 FnId;
     u32 LocalIdx;
     u32 InstFirst;
@@ -290,7 +290,7 @@ pub region LirBlocks[65_536] {
 }
 
 [Static]
-pub region LirInsts[524_288] {
+pub region LirInsts[2_097_152] {
     u32 BlockId;
     u8 Op;
     u8 Ty;
@@ -309,14 +309,14 @@ pub region LirInsts[524_288] {
 
 // Multi-operand pool (Kind: 0=VReg, 1=BlockId, 2=Imm/Tag)
 [Static]
-pub region LirOps[524_288] {
+pub region LirOps[1_048_576] {
     u32 VRegOrVal;
     u32 AuxBlockOrTag;
     u8 Kind;
 }
 
 [Static]
-pub region LirPhis[32_768] {
+pub region LirPhis[131_072] {
     u32 BlockId;
     u32 DstVReg;
     u8 Ty;
@@ -326,14 +326,14 @@ pub region LirPhis[32_768] {
 }
 
 [Static]
-pub region LirPhiArgs[65_536] {
+pub region LirPhiArgs[262_144] {
     u32 PhiId;
     u32 PredBlockId;
     u32 ValVReg;
 }
 
 [Static]
-pub region LirVRegs[524_288] {
+pub region LirVRegs[2_097_152] {
     u32 FnId;
     u8 Ty;
     u32 DefBlock;
@@ -386,17 +386,17 @@ pub region LirDynImpls[2_048] {
 }
 
 [Static]
-pub region LirPreds[65_536] {
+pub region LirPreds[262_144] {
     u32 BlockId;
 }
 
 [Static]
-pub region LirSuccs[65_536] {
+pub region LirSuccs[262_144] {
     u32 BlockId;
 }
 
 [Static]
-pub region LirConsts[32_768] {
+pub region LirConsts[131_072] {
     u8 Kind;
     u64 IntVal;
     TextId Sym;
