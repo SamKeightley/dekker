@@ -2350,6 +2350,386 @@ void BcstRegisterLiveFns(
                     var fid = fns.Spawn();
                     if (fns.TryGet(fid, out var bf)) {
                         bf.DeclSlot = di;
+                        bf.Name = d.Name;
+                        bf.RootNode = u32.MaxValue;
+                        bf.BodyRegion = u32.MaxValue;
+                        bf.ParamFirst = d.ParamFirst;
+                        bf.ParamCount = d.ParamCount;
+                        bf.RetTypeId = retTyId;
+                        bf.Stratum = fnStratum;
+                        bf.Flags = BcastPackFlags(
+                            fnStratum,
+                            0,
+                            fnStratum == BcastStratumS0,
+                            hasDps != 0,
+                            false,
+                            false,
+                        );
+
+                        bf.Reachable = 1;
+                        bf.HasDps = hasDps;
+                        bf.ReadMask = eff.ReadMask;
+                        bf.WriteMask = eff.WriteMask;
+                        bf.LayoutMask = eff.LayoutMask;
+                    }
+                    if (declFnMap.TryGetAt(di, out var dmSet)) {
+                        dmSet.FnIdx = fid.Slot;
+                        dmSet.IsLive = 1;
+                    }
+                    if (st.TryGetAt(0, out var sLive)) {
+                        sLive.LiveFnCount = AddU32(sLive.LiveFnCount, 1);
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    di = 0;
+    while (di < dynImpls.LiveCount) {
+        if (dynImpls.TryGetAt(di, out var imp)) {
+            u32 targetFn = u32.MaxValue;
+            if (imp.TargetDeclSlot < declFnMap.LiveCount) {
+                if (declFnMap.TryGetAt(imp.TargetDeclSlot, out var dmGet)) {
+                    targetFn = dmGet.FnIdx;
+                }
+            }
+            imp.TargetBcastFn = targetFn;
+            if (targetFn == u32.MaxValue) {
+                if (imp.TableId < dynTables.LiveCount) {
+                    if (dynTables.TryGetAt(imp.TableId, out var dtBad)) {
+                        dtBad.Valid = 0;
+                    }
+                }
+                BcstEmitErrLeaf(
+                    st,
+                    diags,
+                    text,
+                    "DK-E307",
+                    "bcast",
+                    1,
+                    "Dyn dispatch implementation target was stripped or missing",
+                    0,
+                );
+            }
+        }
+
+        di = AddU32(di, 1);
+    }
+}
+
+u32 BcstLookupBcastFnByName(
+    in Decls decls,
+    in BcastFns fns,
+    in Text text,
+    TextId fnName,
+    TextId implTarget,
+) {
+    if (fnName == 0) {
+        return u32.MaxValue;
+    }
+    u32 freeMatch = u32.MaxValue;
+    u32 i = 0;
+    while (i < fns.LiveCount) {
+        if (fns.TryGetAt(i, out var bf)) {
+            if (bf.Reachable == 1 && BcstSymMatches(text, bf.Name, fnName)) {
+                if (bf.DeclSlot < decls.LiveCount) {
+                    if (decls.TryGetAt(bf.DeclSlot, out var d)) {
+                        if (implTarget != 0 && d.Tag == DeclsTag.FnDecl) {
+                            if (BcstSymMatches(text, d.ImplTarget, implTarget)) {
+                                return i;
+                            }
+                        } else if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0) {
+                            return i;
+                        } else if (d.Tag == DeclsTag.PipelineDecl && implTarget == 0) {
+                            return i;
+                        }
+                    }
+                }
+                if (freeMatch == u32.MaxValue) {
+                    freeMatch = i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (implTarget == 0) {
+        return freeMatch;
+    }
+    return u32.MaxValue;
+}
+
+// ============================================================================
+// Section 5: Scope Cactus Stack, Region Queue & Iterative Expression Lowerer
+// ============================================================================
+u32 BcstScopePush(
+    BcstVarScope scope,
+    BcstState st,
+    TextId varName,
+    u32 nodeId,
+    u16 tyId,
+    TextId regName,
+    u32 dynTableId,
+    u32 varKind,
+    u32 isOut,
+) {
+    if (varName == 0) {
+        return u32.MaxValue;
+    }
+    u32 topIdx = 0;
+    u32 prevHead = u32.MaxValue;
+    if (st.TryGetAt(0, out var s0)) {
+        topIdx = s0.ScopeTop;
+        prevHead = s0.CurScopeHead;
+    }
+    if (topIdx >= BcstMaxScope) {
+        return prevHead;
+    }
+    if (topIdx < scope.LiveCount) {
+        if (scope.TryGetAt(topIdx, out var e)) {
+            e.VarName = varName;
+            e.NodeId = nodeId;
+            e.TypeId = tyId;
+            e.RegName = regName;
+            e.DynTableId = dynTableId;
+            e.VarKind = varKind;
+            e.IsOut = isOut;
+            e.PrevIdx = prevHead;
+        }
+    } else {
+        var sid = scope.Spawn();
+        if (scope.TryGet(sid, out var ne)) {
+            ne.VarName = varName;
+            ne.NodeId = nodeId;
+            ne.TypeId = tyId;
+            ne.RegName = regName;
+            ne.DynTableId = dynTableId;
+            ne.VarKind = varKind;
+            ne.IsOut = isOut;
+            ne.PrevIdx = prevHead;
+        }
+    }
+    if (st.TryGetAt(0, out var s1)) {
+        s1.ScopeTop = AddU32(topIdx, 1);
+        s1.CurScopeHead = topIdx;
+    }
+    return topIdx;
+}
+
+BcstVarInfo BcstScopeLookup(in BcstVarScope scope, in BcstState st, TextId varName) {
+    if (varName == 0) {
+        return BcstVarInfo {
+            Found = 0,
+            ScopeIdx = u32.MaxValue,
+            NodeId = u32.MaxValue,
+            TypeId = BcstTyIdVoid,
+            RegName = 0,
+            DynTableId = u32.MaxValue,
+            VarKind = 0,
+            IsOut = 0,
+        };
+    }
+    u32 cur = u32.MaxValue;
+    if (st.TryGetAt(0, out var s0)) {
+        cur = s0.CurScopeHead;
+    }
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 512) {
+        if (!scope.TryGetAt(cur, out var e)) {
+            break;
+        }
+        if (e.VarName == varName) {
+            return BcstVarInfo {
+                Found = 1,
+                ScopeIdx = cur,
+                NodeId = e.NodeId,
+                TypeId = e.TypeId,
+                RegName = e.RegName,
+                DynTableId = e.DynTableId,
+                VarKind = e.VarKind,
+                IsOut = e.IsOut,
+            };
+        }
+        cur = e.PrevIdx;
+        guard = AddU32(guard, 1);
+    }
+    return BcstVarInfo {
+        Found = 0,
+        ScopeIdx = u32.MaxValue,
+        NodeId = u32.MaxValue,
+        TypeId = BcstTyIdVoid,
+        RegName = 0,
+        DynTableId = u32.MaxValue,
+        VarKind = 0,
+        IsOut = 0,
+    };
+}
+
+u32 BcstAllocRegion(
+    BcastRegions regions,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    u32 ownerFn,
+    u32 parentReg,
+    u8 kind,
+    u8 stratum,
+    u16 aux,
+    u32 line,
+) {
+    if (regions.LiveCount >= BcstMaxRegions) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            line,
+            "BCAST region table capacity exceeded (max 65536)",
+            1,
+        );
+
+        return u32.MaxValue;
+    }
+    var rid = regions.Spawn();
+    if (regions.TryGet(rid, out var r)) {
+        r.OwnerFn = ownerFn;
+        r.ParentRegion = parentReg;
+        r.NodeFirst = 0;
+        r.NodeCount = 0;
+        r.ResultNode = u32.MaxValue;
+        r.Kind = kind;
+        r.Stratum = stratum;
+        r.Aux = aux;
+        return rid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+bool BcstEnqueueWork(
+    BcstRegWork workQ,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    u32 regId,
+    u32 workKind,
+    u32 stmtFirst,
+    u32 auxSlot,
+    u32 auxVal,
+    u32 scopeHead,
+    u32 depth,
+    TextId loopVarSym,
+    TextId loopVarReg,
+    u32 loopVarKind,
+    u16 loopVarTy,
+    u32 line,
+) {
+    if (depth >= BcstMaxDepth) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            line,
+            "BCAST RVSDG nesting depth exceeded (max 256)",
+            0,
+        );
+
+        return false;
+    }
+    u32 tailIdx = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        tailIdx = s0.WorkTail;
+    }
+    if (tailIdx >= BcstMaxWork) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            line,
+            "BCAST region worklist capacity exceeded (max 4096)",
+            1,
+        );
+
+        return false;
+    }
+    if (tailIdx < workQ.LiveCount) {
+        if (workQ.TryGetAt(tailIdx, out var w)) {
+            w.RegionId = regId;
+            w.WorkKind = workKind;
+            w.StmtFirst = stmtFirst;
+            w.AuxSlot = auxSlot;
+            w.AuxVal = auxVal;
+            w.ScopeHead = scopeHead;
+            w.Depth = depth;
+            w.LoopVarSym = loopVarSym;
+            w.LoopVarReg = loopVarReg;
+            w.LoopVarKind = loopVarKind;
+            w.LoopVarTy = loopVarTy;
+        }
+    } else {
+        var wid = workQ.Spawn();
+        if (workQ.TryGet(wid, out var nw)) {
+            nw.RegionId = regId;
+            nw.WorkKind = workKind;
+            nw.StmtFirst = stmtFirst;
+            nw.AuxSlot = auxSlot;
+            nw.AuxVal = auxVal;
+            nw.ScopeHead = scopeHead;
+            nw.Depth = depth;
+            nw.LoopVarSym = loopVarSym;
+            nw.LoopVarReg = loopVarReg;
+            nw.LoopVarKind = loopVarKind;
+            nw.LoopVarTy = loopVarTy;
+        }
+    }
+    if (st.TryGetAt(0, out var s1)) {
+        s1.WorkTail = AddU32(tailIdx, 1);
+    }
+    return true;
+}
+
+bool BcstIsExprProvenNoTrap(in C23hProvenElide provenElide, in BcstState st, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (st.TryGetAt(0, out var s0)) {
+        if (s0.ProveElide == 0) {
+            return false;
+        }
+    }
+    u32 i = 0;
+    while (i < provenElide.LiveCount) {
+        if (provenElide.TryGetAt(i, out var pe)) {
+            if (pe.ExprSlot == exprSlot && pe.TrapMask != 0) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+u16 BcstNodeTypeId(in BcastNodes nodes, u32 nodeId) {
+    if (nodeId == u32.MaxValue) {
+        return BcstTyIdVoid;
+    }
+    if (nodes.TryGetAt(nodeId, out var n)) {
+        return n.TypeId;
+    }
+    return BcstTyIdVoid;
+}
+
+bool BcstIsRegionDeclName(in Decls decls, in Text text, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    str want = text.Get(sym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
