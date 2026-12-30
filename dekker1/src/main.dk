@@ -157,8 +157,9 @@ i32 BuildPackage(str manifestPath, str outPath) {
                 return 1;
             }
             using var tokens = Tokens.Init();
-            var lexStats = LexSource(srcBuf.AsStr(), text, tokens);
-            var ast = ParseTokens(
+            using var modDiags = Diagnostics.Init();
+            var lexStats = LexSourceWithDiagnostics(srcBuf.AsStr(), text, tokens, modDiags);
+            var ast = ParseTokensWithDiagnostics(
                 tokens,
                 lexStats.TokenCount,
                 text,
@@ -169,9 +170,15 @@ i32 BuildPackage(str manifestPath, str outPath) {
                 decls,
                 stmts,
                 exprs,
+                modDiags,
             );
 
             if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0) {
+                if (modDiags.LiveCount > 0) {
+                    using var modDiagBuf = Arena.Scratch(128.KB);
+                    RenderDiagsHuman(modDiags, text, fullPath, srcBuf.AsStr(), modDiagBuf);
+                    PrintStr(modDiagBuf.AsStr());
+                }
                 PrintStr("[ERROR] Lex/parse error in module");
                 PrintStr(fullPath);
                 return 1;
@@ -199,8 +206,25 @@ i32 BuildPackage(str manifestPath, str outPath) {
         }
     }
 
-    var dir = AnalyzeModuleDir(decls, params, members, args, arms, stmts, exprs, text);
+    using var pkgDiags = Diagnostics.Init();
+    var dir = AnalyzeModuleDirWithDiagnostics(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        text,
+        pkgDiags,
+    );
+
     if (totalParseErrs > 0 || dir.ErrorCount > 0) {
+        if (pkgDiags.LiveCount > 0) {
+            using var pkgDiagBuf = Arena.Scratch(128.KB);
+            RenderDiagsHuman(pkgDiags, text, manifestPath, "", pkgDiagBuf);
+            PrintStr(pkgDiagBuf.AsStr());
+        }
         PrintStr("[ERROR] Package DIR verification failed");
         PrintU64("DIR errors", dir.ErrorCount);
         return 1;
@@ -376,8 +400,9 @@ void PrintCliUsage() {
     PrintStr("=== dekker1 v0.4.0 ===");
     PrintStr("usage:");
     PrintStr("  dekker1");
-    PrintStr("  dekker1 check <file.dk>");
+    PrintStr("  dekker1 check <file.dk|file.bck> [--json|--agent-diag]");
     PrintStr("  dekker1 --explain <code>");
+    PrintStr("  dekker1 explain <code>");
     PrintStr("  dekker1 context <file.dk>");
     PrintStr("  dekker1 prove <file.dk> [out.proofs.json]");
     PrintStr("  dekker1 build <file.dk> <out.c>");
@@ -387,6 +412,50 @@ void PrintCliUsage() {
     PrintStr("  dekker1 fmt <file.dk>");
     PrintStr("  dekker1 fmt --check <file.dk>");
     PrintStr("  dekker1 doc <file.dk> -o <out_dir_or_file>");
+}
+
+bool PathEndsWithBck(str path) {
+    u32 len = StrLen(path);
+    if (len < 4) {
+        return false;
+    }
+    u8 b0 = StrByteAt(path, SubU32(len, 4));
+    u8 b1 = StrByteAt(path, SubU32(len, 3));
+    u8 b2 = StrByteAt(path, SubU32(len, 2));
+    u8 b3 = StrByteAt(path, SubU32(len, 1));
+    if (b0 != 46) {
+        return false;
+    }
+    if (b1 != 98 && b1 != 66) {
+        return false;
+    }
+    if (b2 != 99 && b2 != 67) {
+        return false;
+    }
+    if (b3 != 107 && b3 != 75) {
+        return false;
+    }
+    return true;
+}
+
+void EmitRenderedDiags(in Diagnostics diags, in Text text, str filePath, str src, u32 diagFormat) {
+    using var diagBuf = Arena.Scratch(512.KB);
+    if (diagFormat == 1) {
+        RenderDiagsJson(diags, text, filePath, diagBuf);
+        PrintStr(diagBuf.AsStr());
+        return;
+    }
+    if (diagFormat == 2) {
+        RenderDiagsAgentJsonl(diags, text, filePath, diagBuf);
+        if (diagBuf.UsedBytes > 0) {
+            PrintStr(diagBuf.AsStr());
+        }
+        return;
+    }
+    if (diags.LiveCount > 0) {
+        RenderDiagsHuman(diags, text, filePath, src, diagBuf);
+        PrintStr(diagBuf.AsStr());
+    }
 }
 
 bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
@@ -399,12 +468,13 @@ bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
     return false;
 }
 
-i32 RunCliMode(str cmd, str filePath, str outPath) {
+i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
     using var srcBuf = Arena.Scratch(1.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
     }
+    bool isBck = PathEndsWithBck(filePath);
     using var text = Text.Init(524_288);
     using var tokens = Tokens.Init();
     using var params = Params.Init();
@@ -414,24 +484,111 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
     using var decls = Decls.Init();
     using var stmts = Stmts.Init();
     using var exprs = Exprs.Init();
-    var lexStats = LexSource(srcBuf.AsStr(), text, tokens);
-    var ast = ParseTokens(
-        tokens,
-        lexStats.TokenCount,
-        text,
-        params,
-        members,
-        args,
-        arms,
-        decls,
-        stmts,
-        exprs,
-    );
+    using var diags = Diagnostics.Init();
+    var lexStats = LexStats {
+        TokenCount = 0,
+        KeywordCount = 0,
+        IdentCount = 0,
+        LiteralCount = 0,
+        ForeignIdiomCount = 0,
+        UnknownCount = 0,
+        LineCount = 1,
+    };
+    var ast = ParseSummary {
+        Namespace = 0,
+        SyntaxKind = 0,
+        ProfileName = 0,
+        PolicyDeterministic = 0,
+        PolicyNoDynGrowth = 0,
+        PolicyConstantTime = 0,
+        PolicyCount = 0,
+        UsingCount = 0,
+        UnitCount = 0,
+        EnumCount = 0,
+        StructCount = 0,
+        ColumnsCount = 0,
+        InterfaceCount = 0,
+        RegionCount = 0,
+        VariantRegionCount = 0,
+        ImplementCount = 0,
+        FnCount = 0,
+        PipelineCount = 0,
+        ClaimCount = 0,
+        DeclCount = 0,
+        StmtCount = 0,
+        ExprCount = 0,
+        ErrorCount = 0,
+        ForeignIdiomErrors = 0,
+    };
+    if (isBck) {
+        lexStats = LexBckSource(srcBuf.AsStr(), text, tokens, diags);
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+            ast = ParseBckTokens(
+                tokens,
+                lexStats.TokenCount,
+                text,
+                params,
+                members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                diags,
+            );
+        }
+    } else {
+        lexStats = LexSourceWithDiagnostics(srcBuf.AsStr(), text, tokens, diags);
+        if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+            ast = ParseTokensWithDiagnostics(
+                tokens,
+                lexStats.TokenCount,
+                text,
+                params,
+                members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                diags,
+            );
+        }
+    }
 
-    if (FrontEndFailed(lexStats.UnknownCount, ast.ErrorCount)) {
+    u32 frontErrs = DiagErrorCount(diags);
+    if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || frontErrs > 0) {
+        EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+        if (diagFormat == 0) {
+            u32 shownParseErrs = ast.ErrorCount;
+            if (shownParseErrs == 0 && lexStats.UnknownCount == 0) {
+                shownParseErrs = frontErrs;
+            }
+            FrontEndFailed(lexStats.UnknownCount, shownParseErrs);
+        }
         return 1;
     }
-    using var diags = Diagnostics.Init();
+    if (isBck) {
+        if (StrEq(cmd, "check")) {
+            if (diagFormat == 1 || diagFormat == 2) {
+                EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+                return 0;
+            }
+            PrintStr("=== dekker1 v0.4.0 Native Check (.bck Lex + Parse) ===");
+            PrintStr(filePath);
+            PrintStr(text.Get(ast.Namespace));
+            PrintU64("Lines scanned", lexStats.LineCount);
+            PrintU64("Tokens lexed", lexStats.TokenCount);
+            PrintU64("AST Decls", ast.DeclCount);
+            PrintU64("AST Stmts", ast.StmtCount);
+            PrintU64("AST Exprs", ast.ExprCount);
+            PrintU64("Parse errors", ast.ErrorCount);
+            PrintStr("[PASS] dekker1 parsed .bck source with zero malloc!");
+            return 0;
+        }
+        PrintStr("[ERROR] Stage 1 .bck DIR/C23 lowering is not yet implemented");
+        return 1;
+    }
     var dir = AnalyzeModuleDirWithDiagnostics(
         decls,
         params,
@@ -577,6 +734,13 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
         PrintStr("[PASS] dekker1 compiled .dk -> C23 natively with zero malloc!");
         return 0;
     }
+    if (diagFormat == 1 || diagFormat == 2) {
+        EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            return 1;
+        }
+        return 0;
+    }
     PrintStr("=== dekker1 v0.4.0 Native Check (Lex + Parse + DIR) ===");
     PrintStr(filePath);
     PrintStr(text.Get(ast.Namespace));
@@ -587,9 +751,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
     PrintU64("AST Exprs", ast.ExprCount);
     PrintU64("Parse errors", ast.ErrorCount);
     if (diags.LiveCount > 0) {
-        using var diagBuf = Arena.Scratch(256.KB);
-        RenderDiagsHuman(diags, text, filePath, srcBuf.AsStr(), diagBuf);
-        PrintStr(diagBuf.AsStr());
+        EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), 0);
     }
     PrintU64("DIR errors", dir.ErrorCount);
     if (dir.ErrorCount > 0) {
@@ -605,7 +767,11 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
 
 [Capability(Fs)]
 i32 RunFmt(str filePath, bool checkOnly) {
-    using var srcBuf = Arena.Scratch(256.KB);
+    if (PathEndsWithBck(filePath)) {
+        PrintStr("[ERROR] Stage 1 .bck fmt is not yet implemented");
+        return 1;
+    }
+    using var srcBuf = Arena.Scratch(1.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -689,7 +855,11 @@ bool WriteDocFile(str outPath, str content) {
 
 [Capability(Fs)]
 i32 RunDoc(str filePath, str outPath) {
-    using var srcBuf = Arena.Scratch(256.KB);
+    if (PathEndsWithBck(filePath)) {
+        PrintStr("[ERROR] Stage 1 .bck doc is not yet implemented");
+        return 1;
+    }
+    using var srcBuf = Arena.Scratch(1.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
@@ -757,7 +927,7 @@ i32 Main() {
         return 0;
     }
     var arg1 = CliArgAt(1);
-    if (StrEq(arg1, "--explain") && argc == 3) {
+    if ((StrEq(arg1, "--explain") || StrEq(arg1, "explain")) && argc == 3) {
         using var explainBuf = Arena.Scratch(16.KB);
         if (!ExplainDiagCode(CliArgAt(2), explainBuf)) {
             PrintStr("Unknown diagnostic code");
@@ -767,25 +937,45 @@ i32 Main() {
         return 0;
     }
     if (StrEq(arg1, "check") && argc >= 3) {
-        return RunCliMode("check", CliArgAt(2), "");
+        str filePath = "";
+        u32 diagFormat = 0;
+        u32 ci = 2;
+        while (ci < argc) {
+            var ca = CliArgAt(ci);
+            if (StrEq(ca, "--json")) {
+                diagFormat = 1;
+            } else if (StrEq(ca, "--agent-diag")) {
+                diagFormat = 2;
+            } else if (StrLen(filePath) == 0) {
+                filePath = ca;
+            }
+            if (ci < u32.MaxValue) {
+                ci += 1;
+            }
+        }
+        if (StrLen(filePath) == 0) {
+            PrintCliUsage();
+            return 1;
+        }
+        return RunCliMode("check", filePath, "", diagFormat);
     }
     if (StrEq(arg1, "context") && argc >= 3) {
-        return RunCliMode("context", CliArgAt(2), "");
+        return RunCliMode("context", CliArgAt(2), "", 0);
     }
     if (StrEq(arg1, "prove") && argc >= 3) {
         if (argc >= 4) {
-            return RunCliMode("prove", CliArgAt(2), CliArgAt(3));
+            return RunCliMode("prove", CliArgAt(2), CliArgAt(3), 0);
         }
-        return RunCliMode("prove", CliArgAt(2), "");
+        return RunCliMode("prove", CliArgAt(2), "", 0);
     }
     if (StrEq(arg1, "build") && argc >= 4) {
-        return RunCliMode("build", CliArgAt(2), CliArgAt(3));
+        return RunCliMode("build", CliArgAt(2), CliArgAt(3), 0);
     }
     if (StrEq(arg1, "build-pe") && argc >= 4) {
-        return RunCliMode("build-pe", CliArgAt(2), CliArgAt(3));
+        return RunCliMode("build-pe", CliArgAt(2), CliArgAt(3), 0);
     }
     if (StrEq(arg1, "build-elf") && argc >= 4) {
-        return RunCliMode("build-elf", CliArgAt(2), CliArgAt(3));
+        return RunCliMode("build-elf", CliArgAt(2), CliArgAt(3), 0);
     }
     if (StrEq(arg1, "build-pkg") && argc >= 4) {
         return BuildPackage(CliArgAt(2), CliArgAt(3));
