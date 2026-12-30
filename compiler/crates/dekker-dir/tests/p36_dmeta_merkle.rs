@@ -334,3 +334,251 @@ pub u32 Add(u32 a, u32 b) { return a + b; }
     );
 }
 
+#[test]
+fn bcki_and_inspect_renderers_emit_deterministic_structured_output() {
+    let src = r#"
+[ModulePolicy(Deterministic = true, MaxMemoryBytes = 262_144)]
+namespace Demo.Inspect;
+
+pub struct Point {
+    i32 x;
+    i32 y;
+}
+
+pub region Grid[16] {
+    i32 cell;
+}
+
+[Capability(Clock)]
+pub i32 Step(ref Grid g, in i32 delta)
+    requires(delta >= 0)
+    ensures(result >= 0)
+{
+    foreach (var id in g) {
+        id.cell = delta;
+    }
+    return delta;
+}
+"#;
+    let (module, dir) = parse_and_lower(src);
+    let own_root = sha256(b"inspect-own");
+    let pkg_root = sha256(b"inspect-pkg");
+    let encoded = encode_dmeta(
+        &module,
+        &dir,
+        "demo.inspect",
+        "0.3.0",
+        own_root,
+        pkg_root,
+        4,
+        true,
+        &[DmetaDepLink {
+            package: "demo.core".to_string(),
+            version: "0.1.0".to_string(),
+            dmeta_sha256: "c".repeat(64),
+            proof_merkle_root: "d".repeat(64),
+            capabilities: vec!["Clock".to_string()],
+        }],
+    );
+    let artifact = decode_dmeta(&encoded).unwrap();
+
+    let bcki = emit_bcki_from_dmeta(&artifact);
+    assert_eq!(bcki, emit_bcki_from_dmeta(&artifact));
+    assert!(bcki.contains(&format!(
+        "// proof_merkle_root: {}",
+        sha256_to_hex(&pkg_root)
+    )));
+    assert!(bcki.contains("MaxMemoryBytes = 262144"));
+    assert!(bcki.contains("module Demo.Inspect exports ["));
+    assert!(bcki.contains("struct Point {"));
+    assert!(bcki.contains("region Grid[16] {"));
+    assert!(bcki.contains("fn Step("));
+    assert!(bcki.contains("writes(Grid.cell)"));
+    assert!(bcki.contains("require delta >= 0"));
+    assert!(bcki.contains("ensure result >= 0"));
+
+    let human = render_dmeta_inspect(&artifact, false);
+    assert_eq!(human, render_dmeta_inspect(&artifact, false));
+    assert!(human.contains("demo.inspect v0.3.0"));
+    assert!(human.contains(&sha256_to_hex(&pkg_root)));
+    assert!(human.contains("max_memory=Some(262144)"));
+    assert!(human.contains("Grid[16]"));
+    assert!(human.contains("Step("));
+    assert!(human.contains("demo.core v0.1.0"));
+
+    let json = render_dmeta_inspect(&artifact, true);
+    assert_eq!(json, render_dmeta_inspect(&artifact, true));
+    assert!(json.contains("\"format\": \"DKMETA01\""));
+    assert!(json.contains("\"package\": \"demo.inspect\""));
+    assert!(json.contains(&format!(
+        "\"proof_merkle_root\": \"{}\"",
+        sha256_to_hex(&pkg_root)
+    )));
+    assert!(json.contains("\"max_memory_bytes\": 262144"));
+    assert!(json.contains("\"capabilities_used\": [\"Clock\"]"));
+    assert!(json.contains("\"name\": \"Grid\""));
+    assert!(json.contains("\"name\": \"Step\""));
+    assert!(json.contains("\"package\": \"demo.core\""));
+}
+
+struct BinaryMemLoader {
+    text_files: BTreeMap<PathBuf, String>,
+    bin_files: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+impl BinaryMemLoader {
+    fn norm(p: &Path) -> PathBuf {
+        p.components().collect()
+    }
+
+    fn new() -> Self {
+        Self {
+            text_files: BTreeMap::new(),
+            bin_files: BTreeMap::new(),
+        }
+    }
+
+    fn add_text(&mut self, path: &str, content: &str) {
+        self.text_files
+            .insert(Self::norm(Path::new(path)), content.to_string());
+    }
+
+    fn add_bin(&mut self, path: &str, bytes: Vec<u8>) {
+        self.bin_files.insert(Self::norm(Path::new(path)), bytes);
+    }
+}
+
+impl PackageSourceLoader for BinaryMemLoader {
+    fn read_file(&mut self, path: &Path) -> io::Result<String> {
+        let key = Self::norm(path);
+        self.text_files
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, key.display().to_string()))
+    }
+
+    fn list_dir(&mut self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        let dir = Self::norm(path);
+        let mut out: Vec<PathBuf> = self
+            .text_files
+            .keys()
+            .chain(self.bin_files.keys())
+            .filter(|p| p.parent() == Some(dir.as_path()))
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        if out.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                dir.display().to_string(),
+            ));
+        }
+        Ok(out)
+    }
+
+    fn read_bytes(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        let key = Self::norm(path);
+        if let Some(b) = self.bin_files.get(&key) {
+            return Ok(b.clone());
+        }
+        if let Some(s) = self.text_files.get(&key) {
+            return Ok(s.as_bytes().to_vec());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            key.display().to_string(),
+        ))
+    }
+}
+
+#[test]
+fn manifest_max_memory_bytes_parsing_tightening_and_non_weakening() {
+    // 1. Parsing valid `max_memory_bytes` with underscores
+    let mut diags = DiagnosticBag::new();
+    let manifest = parse_manifest(
+        r#"
+[package]
+name = "demo.mem"
+version = "0.1.0"
+
+[policy]
+deterministic = true
+max_memory_bytes = 1_048_576
+"#,
+        &mut diags,
+    );
+    assert!(!diags.has_errors(), "{}", diags.to_human("dekker.toml"));
+    assert_eq!(manifest.policy.max_memory_bytes, Some(1_048_576));
+
+    // 2. Malformed `max_memory_bytes` in `dekker.toml` -> DK-E709
+    let mut bad_diags = DiagnosticBag::new();
+    let _ = parse_manifest(
+        r#"
+[package]
+name = "demo.badmem"
+version = "0.1.0"
+
+[policy]
+max_memory_bytes = "not_a_number"
+"#,
+        &mut bad_diags,
+    );
+    assert!(bad_diags
+        .items()
+        .iter()
+        .any(|d| d.code == "DK-E709" && d.message.contains("max_memory_bytes")));
+
+    // 3. Tightening in module (`min(mod, pkg)`) succeeds and propagates into DirPolicy
+    let mut loader = BinaryMemLoader::new();
+    loader.add_text(
+        "pkg/dekker.toml",
+        r#"
+[package]
+name = "demo.mem"
+version = "0.1.0"
+
+[policy]
+deterministic = true
+max_memory_bytes = 65_536
+"#,
+    );
+    loader.add_text(
+        "pkg/src/main.dk",
+        r#"
+[ModulePolicy(Deterministic = true, MaxMemoryBytes = 32_768)]
+namespace Demo.Mem;
+i32 Main() { return 0; }
+"#,
+    );
+    let mut ok_diags = DiagnosticBag::new();
+    let loaded = load_package_with_loader(Path::new("pkg/dekker.toml"), &mut loader, &mut ok_diags)
+        .expect("tightening MaxMemoryBytes must succeed");
+    let dir = lower_to_dir(&loaded.merged_module, &mut ok_diags);
+    assert!(!ok_diags.has_errors(), "{}", ok_diags.to_human("pkg"));
+    assert_eq!(dir.policy.max_memory_bytes, Some(32_768));
+
+    // 4. Weakening (`MaxMemoryBytes > manifest.policy.max_memory_bytes`) -> DK-E703
+    loader.add_text(
+        "pkg/src/main.dk",
+        r#"
+[ModulePolicy(Deterministic = true, MaxMemoryBytes = 131_072)]
+namespace Demo.Mem;
+i32 Main() { return 0; }
+"#,
+    );
+    let mut weak_diags = DiagnosticBag::new();
+    assert!(
+        load_package_with_loader(Path::new("pkg/dekker.toml"), &mut loader, &mut weak_diags)
+            .is_none()
+    );
+    assert!(
+        weak_diags
+            .items()
+            .iter()
+            .any(|d| d.code == "DK-E703" && d.message.contains("MaxMemoryBytes")),
+        "expected DK-E703 for MaxMemoryBytes weakening, got:\n{}",
+        weak_diags.to_human("pkg")
+    );
+}
+
