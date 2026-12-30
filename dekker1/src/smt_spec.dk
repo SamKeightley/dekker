@@ -6121,6 +6121,99 @@ i64 SspcI64Min() {
     return m - 1;
 }
 
+u64 SspcU64SignBit() {
+    u64 m = 9_223_372_036_854_775_807;
+    return m + 1;
+}
+
+void SspcEqPushBvConstU64(Arena outBuf, u64 uIn, u32 bits) {
+    u64 u = uIn;
+    if (bits < 64 && bits > 0) {
+        u = u & SspcMaskBitsU64(bits);
+    }
+    SmtcPushStr(outBuf, "(_ bv");
+    SmtcPushU64(outBuf, u);
+    SmtcPushByte(outBuf, 32);
+    SmtcPushU64(outBuf, bits.ClampTo<u64>());
+    SmtcPushByte(outBuf, 41);
+}
+
+TextId SspcEqBvConstU64Sym(Text text, u64 uIn, u32 bits) {
+    using var b = Arena.Scratch(128);
+    SspcEqPushBvConstU64(b, uIn, bits);
+    return text.Intern(b.AsStr());
+}
+
+u64 SspcEqLitHighU64(SspcEqVal v) {
+    return SspcU64SignBit() + v.ConstVal.ClampTo<u64>();
+}
+
+SspcEqVal SspcEqMakeIntLitVal(Text text, u64 rawV) {
+    if (rawV <= 9_223_372_036_854_775_807) {
+        return SspcEqVal {
+            Valid = 1,
+            IsUnsupported = 0,
+            Kind = 5,
+            SmtExpr = 0,
+            Bits = 64,
+            IsSigned = 1,
+            HasConst = 1,
+            ConstVal = rawV.ClampTo<i64>(),
+            RegIdx = u32.MaxValue,
+            ErrMsg = 0,
+        };
+    }
+    u64 off = rawV - SspcU64SignBit();
+    return SspcEqVal {
+        Valid = 1,
+        IsUnsupported = 0,
+        Kind = 5,
+        SmtExpr = SspcEqBvConstU64Sym(text, rawV, 64),
+        Bits = 64,
+        IsSigned = 0,
+        HasConst = 0,
+        ConstVal = off.ClampTo<i64>(),
+        RegIdx = u32.MaxValue,
+        ErrMsg = 0,
+    };
+}
+
+SspcEqVal SspcEqMaterializeIntBv(Text text, SspcEqVal v) {
+    if (v.Valid == 0) {
+        return v;
+    }
+    if (v.Kind == 5) {
+        if (v.IsSigned == 0) {
+            u64 rawU = SspcEqLitHighU64(v);
+            return SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = 0,
+                SmtExpr = SspcEqBvConstU64Sym(text, rawU, 64),
+                Bits = 64,
+                IsSigned = 0,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+        }
+        return SspcEqVal {
+            Valid = 1,
+            IsUnsupported = 0,
+            Kind = 0,
+            SmtExpr = SspcEqBvConstSym(text, v.ConstVal, 64),
+            Bits = 64,
+            IsSigned = 1,
+            HasConst = 1,
+            ConstVal = v.ConstVal,
+            RegIdx = u32.MaxValue,
+            ErrMsg = 0,
+        };
+    }
+    return v;
+}
+
 void SspcEqPushBvConst(Arena outBuf, i64 val, u32 bits) {
     u64 u = SspcI64BitsU64(val);
     if (bits < 64 && bits > 0) {
@@ -6417,6 +6510,21 @@ SspcEqVal SspcEqCoerceInt(
         return v;
     }
     if (v.Kind == 5) {
+        if (v.IsSigned == 0) {
+            u64 rawU = SspcEqLitHighU64(v);
+            return SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = 0,
+                SmtExpr = SspcEqBvConstU64Sym(text, rawU, dstBits),
+                Bits = dstBits,
+                IsSigned = dstSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+        }
         i64 tr = SspcEqTruncI64(v.ConstVal, dstSigned, dstBits);
         return SspcEqVal {
             Valid = 1,
@@ -7114,8 +7222,23 @@ SspcEqVal SspcEqEvalBinary(
     SspcEqVal l = lIn;
     SspcEqVal r = rIn;
     if (l.Kind == 5 && r.Kind == 5) {
-        l = SspcEqCoerceInt(meta, declBuf, assertBuf, text, l, 1, 64);
-        r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, 1, 64);
+        if (l.IsSigned == 0 || r.IsSigned == 0) {
+            if (
+                (l.IsSigned == 1 && l.HasConst == 1 && l.ConstVal < 0)
+                || (r.IsSigned == 1 && r.HasConst == 1 && r.ConstVal < 0)
+            ) {
+                return SspcEqValErr(
+                    1,
+                    text.Intern("mixed negative and unsigned 64-bit integer literals in equivalence"),
+                );
+            }
+
+            l = SspcEqCoerceInt(meta, declBuf, assertBuf, text, l, 0, 64);
+            r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, 0, 64);
+        } else {
+            l = SspcEqCoerceInt(meta, declBuf, assertBuf, text, l, 1, 64);
+            r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, 1, 64);
+        }
     } else if (l.Kind == 0 && r.Kind == 5) {
         r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, l.IsSigned, l.Bits);
     } else if (l.Kind == 5 && r.Kind == 0) {
