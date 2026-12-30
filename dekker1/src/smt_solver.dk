@@ -5700,6 +5700,9 @@ SmtcSolveRes SsolSolveUf(
                 }
                 k = AddU32(k, 1);
             }
+            if (k < nAtoms) {
+                return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+            }
             if (!SsolCdclAddClauseFromBuf(st, wh, wn, clauses, lits, units, buf, bLen)) {
                 return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
             }
@@ -7092,14 +7095,11 @@ u32 SsolLiaElabLin(
         if (SsolLinIsConst(linExprs, xLin)) {
             SmtcI128 xVal = SsolLinConstVal(linExprs, xLin);
             SsolI128Res qRes = SsolI128DivFloorPos(xVal, dVal.Hi, dVal.Lo);
-            if (dVal.Neg != 0) {
-                qRes = SsolI128DivCeilPos(xVal, dVal.Hi, dVal.Lo);
-                if (qRes.Valid == 1) {
-                    qRes.Val = SmtcI128Neg(qRes.Val);
-                }
-            }
             if (qRes.Valid == 0) {
                 return u32.MaxValue;
+            }
+            if (dVal.Neg != 0) {
+                qRes.Val = SmtcI128Neg(qRes.Val);
             }
             if (!isMod) {
                 return SsolLinMakeConst(linExprs, qRes.Val);
@@ -11362,6 +11362,9 @@ SmtcSolveRes SsolSolveLia(
                     bLen = AddU32(bLen, 1);
                 }
                 ci = AddU32(ci, 1);
+            }
+            if (ci < activeCnt) {
+                return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
             }
             if (!SsolCdclAddClauseFromBuf(st, wh, wn, clauses, lits, units, buf, bLen)) {
                 return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
