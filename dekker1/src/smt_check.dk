@@ -11444,6 +11444,386 @@ SchkSymExecOut SchkSymExecStmtChain(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
+                text,
+                nodes,
+                env,
+                inlineDepth,
+                0,
+            );
+
+            if (rhsN == u32.MaxValue) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+            u32 prevN = u32.MaxValue;
+            if (env.TryGetAt(eIdx, out var evPrev)) {
+                prevN = evPrev.NodeIdx;
+            }
+            u32 nextN = rhsN;
+            if (s.AssignOp == TokenKind.PlusEq) {
+                nextN = SchkSymNewBin(nodes, TokenKind.Plus, prevN, rhsN, 0);
+            } else if (s.AssignOp == TokenKind.MinusEq) {
+                nextN = SchkSymNewBin(nodes, TokenKind.Minus, prevN, rhsN, 0);
+            } else if (s.AssignOp == TokenKind.StarEq) {
+                nextN = SchkSymNewBin(nodes, TokenKind.Star, prevN, rhsN, 0);
+            } else if (s.AssignOp != TokenKind.Assign) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+            if (nextN == u32.MaxValue) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+            if (st.HasRet == 1) {
+                nextN = SchkSymNewIte(
+                    nodes,
+                    st.RetCondNode,
+                    prevN,
+                    nextN,
+                    SchkSymNodeIsBool(nodes, prevN),
+                );
+            }
+
+            if (env.TryGetAt(eIdx, out var evUpd)) {
+                evUpd.NodeIdx = nextN;
+            }
+        } else if (s.Tag == StmtsTag.ReturnStmt) {
+            if (s.ValueExpr == u32.MaxValue) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+            u32 valN = SchkSymEvalExpr(
+                s.ValueExpr,
+                dom,
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                nodes,
+                env,
+                inlineDepth,
+                0,
+            );
+
+            if (valN == u32.MaxValue) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+            if (st.HasRet == 0) {
+                st.HasRet = 1;
+                st.AlwaysRet = 1;
+                st.RetCondNode = SchkSymNewBool(nodes, 1);
+                st.RetValNode = valN;
+            } else {
+                st.RetValNode = SchkSymNewIte(
+                    nodes,
+                    st.RetCondNode,
+                    st.RetValNode,
+                    valN,
+                    SchkSymNodeIsBool(nodes, valN),
+                );
+
+                st.RetCondNode = SchkSymNewBool(nodes, 1);
+                st.AlwaysRet = 1;
+            }
+        } else if (s.Tag == StmtsTag.IfStmt) {
+            u32 condN = SchkSymEvalExpr(
+                s.CondExpr,
+                dom,
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                nodes,
+                env,
+                inlineDepth,
+                0,
+            );
+
+            if (condN == u32.MaxValue || SchkSymNodeIsBool(nodes, condN) != 1) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+            u32 baseEnvLen = env.LiveCount;
+            u32 preSnapStart = saveStack.LiveCount;
+            u32 ei = 0;
+            while (ei < baseEnvLen) {
+                if (env.TryGetAt(ei, out var ePre)) {
+                    if (saveStack.LiveCount >= 512) {
+                        SchkSymEnvDeactivateFrom(env, envMark);
+                        return failOut;
+                    }
+                    var sid = saveStack.Spawn();
+                    if (saveStack.TryGet(sid, out var sv)) {
+                        sv.EnvIdx = ei;
+                        sv.OldNodeIdx = ePre.NodeIdx;
+                        sv.OldActive = ePre.Active;
+                    }
+                }
+                ei = AddU32(ei, 1);
+            }
+
+            SchkSymExecOut tOut = SchkSymExecStmtChain(
+                s.ThenFirst,
+                st,
+                dom,
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                nodes,
+                env,
+                saveStack,
+                inlineDepth,
+                nextD,
+            );
+
+            if (tOut.IsOk == 0) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+
+            // Snapshot post-then values, then restore pre-if state for else branch
+            u32 thenSnapStart = saveStack.LiveCount;
+            ei = 0;
+            while (ei < baseEnvLen) {
+                if (env.TryGetAt(ei, out var eThen)) {
+                    if (saveStack.LiveCount >= 512) {
+                        SchkSymEnvDeactivateFrom(env, envMark);
+                        return failOut;
+                    }
+                    var sid2 = saveStack.Spawn();
+                    if (saveStack.TryGet(sid2, out var sv2)) {
+                        sv2.EnvIdx = ei;
+                        sv2.OldNodeIdx = eThen.NodeIdx;
+                        sv2.OldActive = eThen.Active;
+                    }
+                }
+                ei = AddU32(ei, 1);
+            }
+
+            ei = 0;
+            while (ei < baseEnvLen) {
+                if (saveStack.TryGetAt(AddU32(preSnapStart, ei), out var preSv)) {
+                    if (env.TryGetAt(ei, out var eRest)) {
+                        eRest.NodeIdx = preSv.OldNodeIdx;
+                        eRest.Active = preSv.OldActive;
+                    }
+                }
+                ei = AddU32(ei, 1);
+            }
+
+            SchkSymExecOut eOut = st;
+            if (s.ElseFirst != u32.MaxValue) {
+                eOut = SchkSymExecStmtChain(
+                    s.ElseFirst,
+                    st,
+                    dom,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    nodes,
+                    env,
+                    saveStack,
+                    inlineDepth,
+                    nextD,
+                );
+            }
+
+            if (eOut.IsOk == 0) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+
+            // Merge outer active env slots via `ite(condN, thenNode, elseNode)`
+            ei = 0;
+            while (ei < baseEnvLen) {
+                u32 tNode = u32.MaxValue;
+                if (saveStack.TryGetAt(AddU32(thenSnapStart, ei), out var tSv)) {
+                    tNode = tSv.OldNodeIdx;
+                }
+                if (env.TryGetAt(ei, out var eCur)) {
+                    if (eCur.Active == 1 && tNode != eCur.NodeIdx) {
+                        eCur.NodeIdx = SchkSymNewIte(
+                            nodes,
+                            condN,
+                            tNode,
+                            eCur.NodeIdx,
+                            SchkSymNodeIsBool(nodes, tNode),
+                        );
+                    }
+                }
+
+                ei = AddU32(ei, 1);
+            }
+            st = SchkSymMergeReturnStates(nodes, condN, tOut, eOut);
+            if (st.IsOk == 0) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+        } else if (s.Tag == StmtsTag.SwitchStmt) {
+            u32 scrN = SchkSymEvalExpr(
+                s.ScrutineeExpr,
+                dom,
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                nodes,
+                env,
+                inlineDepth,
+                0,
+            );
+
+            if (scrN == u32.MaxValue) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+            st = SchkSymExecSwitchArms(
+                scrN,
+                s.ArmFirst,
+                st,
+                dom,
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                nodes,
+                env,
+                saveStack,
+                inlineDepth,
+                nextD,
+            );
+
+            if (st.IsOk == 0) {
+                SchkSymEnvDeactivateFrom(env, envMark);
+                return failOut;
+            }
+        } else {
+            SchkSymEnvDeactivateFrom(env, envMark);
+            return failOut;
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    SchkSymEnvDeactivateFrom(env, envMark);
+    return st;
+}
+
+SchkSymExecOut SchkSymExecSwitchArms(
+    u32 scrN,
+    u32 armSlot,
+    SchkSymExecOut inSt,
+    SchkLatDomain dom,
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    SchkSymNodes nodes,
+    SchkSymEnv env,
+    SchkSymSave saveStack,
+    u32 inlineDepth,
+    u32 depth,
+) {
+    SchkSymExecOut failOut = SchkSymExecOut {
+        IsOk = 0,
+        HasRet = 0,
+        AlwaysRet = 0,
+        RetCondNode = u32.MaxValue,
+        RetValNode = u32.MaxValue,
+    };
+    if (armSlot == u32.MaxValue) {
+        return inSt;
+    }
+    if (depth >= 24) {
+        return failOut;
+    }
+    if (!arms.TryGetAt(armSlot, out var arm)) {
+        return failOut;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (arm.PatKind == 0) {
+        return SchkSymExecStmtChain(
+            arm.BodyFirst,
+            inSt,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            nodes,
+            env,
+            saveStack,
+            inlineDepth,
+            nextD,
+        );
+    }
+
+    if (arm.PatKind != 1) {
+        return failOut;
+    }
+    u32 patN = SchkSymEvalExpr(
+        arm.PatExpr,
+        dom,
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        nodes,
+        env,
+        inlineDepth,
+        0,
+    );
+
+    if (patN == u32.MaxValue) {
+        return failOut;
+    }
+    u32 condN = SchkSymNewBin(nodes, TokenKind.EqEq, scrN, patN, 1);
+    u32 baseEnvLen = env.LiveCount;
+    u32 preSnapStart = saveStack.LiveCount;
+    u32 ei = 0;
+    while (ei < baseEnvLen) {
+        if (env.TryGetAt(ei, out var ePre)) {
+            if (saveStack.LiveCount >= 512) {
+                return failOut;
 }
 
 pub void SchkVerifyCrdtLattices(
