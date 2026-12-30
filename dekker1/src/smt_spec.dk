@@ -4938,6 +4938,386 @@ SspcCallCount SspcCountAstCallSitesForFn(
                 }
                 if (s.NextStmt != u32.MaxValue && top < 4_095) {
                     SspcPushReqWork(rw, top, 0, s.NextStmt);
+                    top = AddU32(top, 1);
+                }
+                if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+                    continue;
+                }
+                if (s.Tag == StmtsTag.VarDecl) {
+                    if (s.VarType != 0) {
+                        SmtcAliasUnwrap vuw = SmtcUnwrapAliasType(
+                            decls,
+                            typeNodes,
+                            text,
+                            s.VarType,
+                            s.TypeSlot,
+                        );
+
+                        SspcAddLocalTy(localTys, ltLen, s.VarName, vuw.BaseTypeName);
+                        if (ltLen < 256) {
+                            ltLen = AddU32(ltLen, 1);
+                        }
+                    }
+                    if (s.InitExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.InitExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.Assign) {
+                    if (s.TargetExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.TargetExpr);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.ValueExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.ValueExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.ExprStmt || s.Tag == StmtsTag.CheckStmt) {
+                    if (s.ExprSlot != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.ExprSlot);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.ReturnStmt || s.Tag == StmtsTag.FailStmt) {
+                    if (s.ValueExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.ValueExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.IfStmt || s.Tag == StmtsTag.WhenStmt) {
+                    if (s.ElseFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.ElseFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.ThenFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.ThenFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.CondExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.CondExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.WhileStmt) {
+                    if (s.BodyFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.BodyFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.CondExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.CondExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.ForStmt) {
+                    if (s.BodyFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.BodyFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.StepStmt != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.StepStmt);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.CondExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.CondExpr);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.InitStmt != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.InitStmt);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.RangeForStmt) {
+                    if (s.BodyFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.BodyFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.CondExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.CondExpr);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.ValueExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.ValueExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.ForeachStmt || s.Tag == StmtsTag.SnapshotStmt) {
+                    if (s.BodyFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.BodyFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.RegionExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.RegionExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.WithStmt) {
+                    if (s.ElseFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.ElseFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.BodyFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.BodyFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.InitExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.InitExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.SwitchStmt) {
+                    u32 armCur = s.ArmFirst;
+                    u32 aGuard = 0;
+                    while (armCur != u32.MaxValue && aGuard < 128) {
+                        if (!arms.TryGetAt(armCur, out var arm)) {
+                            break;
+                        }
+                        if (arm.BodyFirst != u32.MaxValue && top < 4_095) {
+                            SspcPushReqWork(rw, top, 0, arm.BodyFirst);
+                            top = AddU32(top, 1);
+                        }
+                        armCur = arm.NextArm;
+                        aGuard = AddU32(aGuard, 1);
+                    }
+                    if (s.ScrutineeExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.ScrutineeExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (
+                    s.Tag == StmtsTag.DeferStmt
+                    || s.Tag == StmtsTag.ParallelStmt
+                    || s.Tag == StmtsTag.HandleStmt
+                ) {
+                    if (s.BodyFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.BodyFirst);
+                        top = AddU32(top, 1);
+                    }
+                } else if (s.Tag == StmtsTag.MustElseStmt) {
+                    if (s.ElseFirst != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 0, s.ElseFirst);
+                        top = AddU32(top, 1);
+                    }
+                    if (s.InitExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, s.InitExpr);
+                        top = AddU32(top, 1);
+                    }
+                }
+            } else if (wKind == 1) {
+                if (wNode == u32.MaxValue) {
+                    continue;
+                }
+                if (!exprs.TryGetAt(wNode, out var e)) {
+                    continue;
+                }
+                if (e.Tag == ExprsTag.Call) {
+                    if (SspcCallMatchesFn(
+                        decls,
+                        exprs,
+                        text,
+                        localTys,
+                        ltLen,
+                        e.CalleeExpr,
+                        targetName,
+                        targetImplTy,
+                        curImplTy,
+                    )) {
+                        totalSites = AddU32(totalSites, 1);
+                        if (reqExprIdx != u32.MaxValue) {
+                            u32 cOk = SspcEvalReqConstExpr(
+                                exprs,
+                                args,
+                                params,
+                                text,
+                                targetParamFirst,
+                                e.ArgFirst,
+                                reqExprIdx,
+                                0,
+                            );
+
+                            if (cOk == 1) {
+                                constSatCount = AddU32(constSatCount, 1);
+                                if (isCallerWellFounded && di != targetDeclIdx) {
+                                    hasWfConstCaller = 1;
+                                }
+                            }
+                        }
+                    } else if (e.CalleeExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.CalleeExpr);
+                        top = AddU32(top, 1);
+                    }
+                    u32 aCur = e.ArgFirst;
+                    u32 aGuard = 0;
+                    while (aCur != u32.MaxValue && aGuard < 64) {
+                        if (!args.TryGetAt(aCur, out var al)) {
+                            break;
+                        }
+                        if (al.ExprSlot != u32.MaxValue && top < 4_095) {
+                            SspcPushReqWork(rw, top, 1, al.ExprSlot);
+                            top = AddU32(top, 1);
+                        }
+                        aCur = al.NextArg;
+                        aGuard = AddU32(aGuard, 1);
+                    }
+                } else if (e.Tag == ExprsTag.Ident && targetImplTy == 0 && e.Sym == targetName) {
+                    // Bare non-call reference to function name (potential function pointer escape)
+                    escaped = 1;
+                } else if (
+                    e.Tag == ExprsTag.Binary
+                    || e.Tag == ExprsTag.IndexExpr
+                    || e.Tag == ExprsTag.TryFallbackExpr
+                ) {
+                    if (e.LhsExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.LhsExpr);
+                        top = AddU32(top, 1);
+                    }
+                    if (e.RhsExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.RhsExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (e.Tag == ExprsTag.Unary) {
+                    if (e.RhsExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.RhsExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+                    if (e.BaseExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.BaseExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (e.Tag == ExprsTag.NumericConversion) {
+                    if (e.ConversionSource != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.ConversionSource);
+                        top = AddU32(top, 1);
+                    }
+                } else if (
+                    e.Tag == ExprsTag.OkVal
+                    || e.Tag == ExprsTag.ErrVal
+                    || e.Tag == ExprsTag.TryOp
+                    || e.Tag == ExprsTag.MoveExpr
+                ) {
+                    if (e.InnerExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.InnerExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (e.Tag == ExprsTag.IsPat) {
+                    if (e.ScrutineeExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.ScrutineeExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (e.Tag == ExprsTag.BitSliceExpr) {
+                    if (e.LhsExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.LhsExpr);
+                        top = AddU32(top, 1);
+                    }
+                    if (e.RhsExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.RhsExpr);
+                        top = AddU32(top, 1);
+                    }
+                    if (e.InnerExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.InnerExpr);
+                        top = AddU32(top, 1);
+                    }
+                } else if (e.Tag == ExprsTag.StructLit || e.Tag == ExprsTag.AnonStructLit) {
+                    u32 fCur = e.FieldFirst;
+                    u32 fGuard = 0;
+                    while (fCur != u32.MaxValue && fGuard < 64) {
+                        if (!args.TryGetAt(fCur, out var fl)) {
+                            break;
+                        }
+                        if (fl.ExprSlot != u32.MaxValue && top < 4_095) {
+                            SspcPushReqWork(rw, top, 1, fl.ExprSlot);
+                            top = AddU32(top, 1);
+                        }
+                        fCur = fl.NextArg;
+                        fGuard = AddU32(fGuard, 1);
+                    }
+                } else if (e.Tag == ExprsTag.LambdaExpr) {
+                    if ((e.ExprFlags & 1) != 0) {
+                        if (e.InnerExpr != u32.MaxValue && top < 4_095) {
+                            SspcPushReqWork(rw, top, 0, e.InnerExpr);
+                            top = AddU32(top, 1);
+                        }
+                    } else if (e.InnerExpr != u32.MaxValue && top < 4_095) {
+                        SspcPushReqWork(rw, top, 1, e.InnerExpr);
+                        top = AddU32(top, 1);
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    return SspcCallCount {
+        TotalSites = totalSites,
+        Escaped = escaped,
+        ConstSatisfied = constSatCount,
+        HasWellFoundedConstCaller = hasWfConstCaller,
+    };
+}
+
+bool SspcCallReqMatchesContract(
+    str obDesc,
+    u32 obAuxIdx,
+    u32 calleeDeclIdx,
+    str calleeSubj,
+    u32 contractIdx,
+    str contractRaw,
+    u32 calleeReqCount,
+) {
+    using var patBuf = Arena.Scratch(512);
+    SmtcPushStr(patBuf, calleeSubj);
+    SmtcPushStr(patBuf, " requires(");
+    bool namesCallee = SmtcStrContains(obDesc, patBuf.AsStr());
+    if (namesCallee) {
+        if (StrLen(contractRaw) == 0 || SmtcStrContains(obDesc, contractRaw)) {
+            return true;
+        }
+        return false;
+    }
+    if (SmtcStrContains(obDesc, " requires(")) {
+        // Explicitly names a different callee in description
+        return false;
+    }
+    if (
+        obAuxIdx == contractIdx
+        && (StrLen(contractRaw) == 0 || SmtcStrContains(obDesc, contractRaw))
+    ) {
+        return true;
+    }
+    if (
+        obAuxIdx == calleeDeclIdx
+        && (calleeReqCount <= 1 || SmtcStrContains(obDesc, contractRaw))
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool SspcIsCallerWellFounded(in SspcReqFnInfo fnInfos, u32 callerDeclIdx, TextId callerSubj) {
+    u32 i = 0;
+    while (i < fnInfos.LiveCount) {
+        if (fnInfos.TryGetAt(i, out var fi)) {
+            if (
+                (callerDeclIdx != u32.MaxValue && fi.DeclSlot == callerDeclIdx)
+                || (callerDeclIdx == u32.MaxValue && fi.Subject == callerSubj)
+            ) {
+                return fi.HasUnprovenReq == 0 && fi.HasFailedVc == 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub void SspcEmitFnRequiresAndReconcile(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcFnProven fnProven,
+    SmtcModel scratchModel,
+) {
+    using var fnInfos = SspcReqFnInfo.Init();
+    using var rw = SspcReqWork.Init();
+    using var localTys = SspcReqLocalTys.Init();
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
