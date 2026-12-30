@@ -171,7 +171,7 @@ u64 OptReadDigestU64(in Arena d, u32 off) {
 u32 OptRunIcfPass(in LirFns fns, in LirBlocks blocks, in LirInsts insts, OptIcfMap icfMap) {
     u32 folded = 0;
     using var hashBuf = Arena.Scratch(16.KB);
-    using var digest32 = Arena.Scratch(64.B);
+    using var digest32 = Arena.Scratch(1.KB);
     u32 fi = 0;
     while (fi < fns.LiveCount) {
         hashBuf.Reset();
@@ -305,6 +305,7 @@ pub OptReport OptRunModule(
             rep.DceInsts,
             OptRefreshUsesAndCountDead(fns, blocks, insts, ops, phis, phiArgs, vregs, fi),
         );
+
         if (fns.TryGetAt(fi, out var fn)) {
             bool lowP = cfg.LowPower != 0 || OptFnHasAttr(attrs, text, fn.DeclSlot, "LowPower", "low_power");
             u32 prevSimdLoop = 0;

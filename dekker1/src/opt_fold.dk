@@ -177,7 +177,7 @@ pub OptConstRes OptEvalConstBin(u8 op, u8 ty, u64 a, u64 b) {
 }
 
 pub bool OptTrySuperoptBitwise(in LirVRegs vregs, LirInsts insts, u32 idx, u8 op, u32 sa, u32 sb) {
-    if (op != LirOpAdd || sa >= vregs.LiveCount || sb >= vregs.LiveCount) {
+    if ((op != LirOpAdd && op != LirOpAddTrap) || sa >= vregs.LiveCount || sb >= vregs.LiveCount) {
         return false;
     }
     u8 dkA = 0;
@@ -231,10 +231,10 @@ pub bool OptTrySuperoptBitwise(in LirVRegs vregs, LirInsts insts, u32 idx, u8 op
         }
     }
 
-    // U4: (x & y) + (x | y) -> x + y
+    // U4: (x & y) + (x | y) -> x + y (preserves checked AddTrap if op == LirOpAddTrap)
     if ((opA == LirOpAnd && opB == LirOpOr) || (opA == LirOpOr && opB == LirOpAnd)) {
         if (insts.TryGetAt(idx, out var dst)) {
-            dst.Op = LirOpAdd;
+            dst.Op = op;
             dst.SrcA = xA;
             dst.SrcB = yA;
             return true;
@@ -244,6 +244,9 @@ pub bool OptTrySuperoptBitwise(in LirVRegs vregs, LirInsts insts, u32 idx, u8 op
 }
 
 pub bool OptInstCanCse(u8 op) {
+    if (op == LirOpAddTrap || op == LirOpSubTrap || op == LirOpMulTrap) {
+        return true;
+    }
     if (!OptOpIsPure(op)) {
         return false;
     }

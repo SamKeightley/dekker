@@ -245,7 +245,7 @@ pub bool OptPushI32(Arena dst, i32 v) {
         if (!OptPushByte(dst, 45)) {
             return false;
         }
-        if (v == i32.MinValue) {
+        if (v < -2_147_483_647) {
             return OptPushStr(dst, "2147483648");
         }
         return OptPushU32(dst, (0 - v).ClampTo<u32>());
