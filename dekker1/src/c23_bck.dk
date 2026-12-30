@@ -4570,6 +4570,386 @@ void C23bEmitRuntimeCapsAndScript(Arena outBuf) {
     C23hEmitLn(
         outBuf,
         "    char cpath[512]; memcpy(cpath, rf.path.data, rf.path.len); cpath[rf.path.len] = '\\0';",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    FILE *fp = fopen(cpath, \"rb\"); if (fp == NULL) { out_err->code = 2u; out_err->msg = dk_bck_str_from_cstr(\"open failed\"); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    size_t n = fread(dk_bck_static_file_buf, 1u, sizeof(dk_bck_static_file_buf) - 1u, fp); fclose(fp); dk_bck_static_file_buf[n] = '\\0';",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    size_t ls = 0u; for (size_t i = 0u; i <= n && out_lines->len < 64u; ++i) { if (i == n || dk_bck_static_file_buf[i] == '\\n') { size_t sl = i - ls; if (sl > 0u && dk_bck_static_file_buf[ls + sl - 1u] == '\\r') { --sl; } if (i < n || sl > 0u) { out_lines->items[out_lines->len] = dk_bck_str_new(dk_bck_static_file_buf + ls, sl); out_lines->len += 1u; } ls = i + 1u; } }",
+    );
+
+    C23hEmitLn(outBuf, "    return true;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckLines dk_bck_lines_filter_larger_than(DkBckLines src, size_t min_bytes) { DkBckLines dst; memset(&dst, 0, sizeof(dst)); for (size_t i = 0u; i < src.len && i < 64u; ++i) { if (src.items[i].len > min_bytes) { dst.items[dst.len] = src.items[i]; dst.len += 1u; } } return dst; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckStr dk_bck_lines_to_tsv(DkBckLines src) { size_t used = 0u; for (size_t i = 0u; i < src.len && i < 64u; ++i) { char hdr[64]; int hn = snprintf(hdr, sizeof(hdr), \"%lu\\t%lu\\t\", (unsigned long)i, (unsigned long)src.items[i].len); if (hn > 0 && used + (size_t)hn < sizeof(dk_bck_static_tsv_buf)) { memcpy(dk_bck_static_tsv_buf + used, hdr, (size_t)hn); used += (size_t)hn; } if (src.items[i].data != NULL && src.items[i].len > 0u && used + src.items[i].len + 1u < sizeof(dk_bck_static_tsv_buf)) { memcpy(dk_bck_static_tsv_buf + used, src.items[i].data, src.items[i].len); used += src.items[i].len; } if (used + 1u < sizeof(dk_bck_static_tsv_buf)) { dk_bck_static_tsv_buf[used++] = '\\n'; } } dk_bck_static_tsv_buf[used] = '\\0'; return dk_bck_str_new(dk_bck_static_tsv_buf, used); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckStr dk_bck_lines_count_summary(DkBckLines src) { int n = snprintf(dk_bck_static_summary_buf, sizeof(dk_bck_static_summary_buf), \"lines=%lu\", (unsigned long)src.len); size_t len = n > 0 ? (size_t)n : 0u; return dk_bck_str_new(dk_bck_static_summary_buf, len); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_write_dir_write_atomic_raw(DkBckWriteDir wd, DkBckStr name, DkBckStr content, DkBckIoErr *out_err) {",
+    );
+
+    C23hEmitLn(outBuf, "    out_err->code = 0u; out_err->msg = dk_bck_str_new(\"\", 0u);");
+    C23hEmitLn(
+        outBuf,
+        "    if (wd.path.data == NULL || wd.path.len == 0u) { (void)name; (void)content; return true; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (wd.path.len + 1u + name.len >= 1024u || name.data == NULL) { out_err->code = 1u; out_err->msg = dk_bck_str_from_cstr(\"output path too long\"); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    char full[1024]; memcpy(full, wd.path.data, wd.path.len); size_t pos = wd.path.len; if (pos > 0u && full[pos - 1u] != '/' && full[pos - 1u] != '\\\\') { full[pos++] = '/'; } memcpy(full + pos, name.data, name.len); pos += name.len; full[pos] = '\\0';",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    FILE *fp = fopen(full, \"wb\"); if (fp == NULL) { out_err->code = 2u; out_err->msg = dk_bck_str_from_cstr(\"fopen write failed\"); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    size_t written = (content.data != NULL && content.len > 0u) ? fwrite(content.data, 1u, content.len, fp) : 0u; fclose(fp);",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    if (written != content.len) { out_err->code = 3u; out_err->msg = dk_bck_str_from_cstr(\"short write\"); return false; }",
+    );
+
+    C23hEmitLn(outBuf, "    return true;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#ifdef _MSC_VER");
+    C23hEmitLn(outBuf, "#pragma warning(pop)");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitRuntimePreamble(in C23bCtx ctx, Arena outBuf) {
+    C23bEmitRuntimeHeaderPreamble(ctx, outBuf);
+    C23hEmitLn(outBuf, "#ifndef DK_BCK_RUNTIME_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_BCK_RUNTIME_DEFINED");
+    C23hEmitLn(outBuf, "");
+    C23bEmitRuntimeCoreShims(outBuf);
+    C23bEmitRuntimeStrAndSlice(outBuf);
+    C23bEmitRuntimeLinkMmioSecret(outBuf);
+    C23bEmitRuntimeCapsAndScript(outBuf);
+    C23hEmitLn(outBuf, "#endif /* DK_BCK_RUNTIME_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+// ============================================================================
+// 7. Topological Type Emission (States, Enums, Schemas, Variants, Containers)
+// ============================================================================
+void C23bEmitStateAndEnumDecls(
+    in Decls decls,
+    in Members members,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.StateDecl || d.Tag == DeclsTag.EnumDecl) {
+                str nm = text.Get(d.Name);
+                using var cNameBuf = Arena.Scratch(256);
+                if (
+                    d.Tag == DeclsTag.StateDecl
+                    && (C23bFindSchemaByName(schemas, text, nm) != u32.MaxValue || C23bFindVariantByName(variants, text, nm) != u32.MaxValue)
+                ) {
+                    C23hPushStr(cNameBuf, "bck_state_");
+                } else {
+                    C23hPushStr(cNameBuf, "bck_");
+                }
+                C23bSanitizeIdentPart(nm, cNameBuf);
+                str cnm = cNameBuf.AsStr();
+
+                C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+                C23hPushStr(outBuf, cnm);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "#define DK_BCK_TY_");
+                C23hPushStr(outBuf, cnm);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "typedef enum ");
+                C23hPushStr(outBuf, cnm);
+                C23hEmitLn(outBuf, " {");
+                u32 mCur = d.MemberFirst;
+                u32 mIdx = 0;
+                if (mCur == u32.MaxValue) {
+                    C23hPushStr(outBuf, "    ");
+                    C23hPushStr(outBuf, cnm);
+                    C23hEmitLn(outBuf, "__EMPTY = 0");
+                } else {
+                    while (mCur != u32.MaxValue && mIdx < 512) {
+                        if (!members.TryGetAt(mCur, out var m)) {
+                            break;
+                        }
+                        C23hPushStr(outBuf, "    ");
+                        C23hPushStr(outBuf, cnm);
+                        C23hPushByte(outBuf, 95);
+                        C23bSanitizeIdentPart(text.Get(m.Name), outBuf);
+                        C23hPushStr(outBuf, " = ");
+                        if (m.HasVal == 1 && StrLen(text.Get(m.ValLit)) > 0) {
+                            C23hEmitCleanNum(outBuf, text.Get(m.ValLit));
+                        } else {
+                            C23hPushU64(outBuf, mIdx.ProvenTo<u64>());
+                            C23hPushByte(outBuf, 117);
+                        }
+                        if (m.NextMember != u32.MaxValue) {
+                            C23hPushByte(outBuf, 44);
+                        }
+                        C23hPushByte(outBuf, 10);
+                        mCur = m.NextMember;
+                        mIdx = AddU32(mIdx, 1);
+                    }
+                }
+                C23hPushStr(outBuf, "} ");
+                C23hPushStr(outBuf, cnm);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "#endif");
+                C23hEmitLn(outBuf, "");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+}
+
+void C23bEmitForwardTypedefs(
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in Text text,
+    Arena outBuf,
+) {
+    bool any = false;
+    u32 si = 0;
+    while (si < schemas.LiveCount) {
+        if (schemas.TryGetAt(si, out var sc)) {
+            if (sc.IsGenericTemplate == 0) {
+                using var cBuf = Arena.Scratch(256);
+                C23hPushStr(cBuf, "bck_");
+                C23bSanitizeIdentPart(text.Get(sc.Name), cBuf);
+                str cnm = cBuf.AsStr();
+                C23hPushStr(outBuf, "#ifndef DK_BCK_FWD_");
+                C23hPushStr(outBuf, cnm);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "#define DK_BCK_FWD_");
+                C23hPushStr(outBuf, cnm);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "typedef struct ");
+                C23hPushStr(outBuf, cnm);
+                C23hPushByte(outBuf, 32);
+                C23hPushStr(outBuf, cnm);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "#endif");
+                any = true;
+            }
+        }
+        si = AddU32(si, 1);
+    }
+    u32 vi = 0;
+    while (vi < variants.LiveCount) {
+        if (variants.TryGetAt(vi, out var vr)) {
+            if (vr.IsGenericTemplate == 0) {
+                using var cBuf2 = Arena.Scratch(256);
+                C23hPushStr(cBuf2, "bck_");
+                C23bSanitizeIdentPart(text.Get(vr.Name), cBuf2);
+                str cnm2 = cBuf2.AsStr();
+                C23hPushStr(outBuf, "#ifndef DK_BCK_FWD_");
+                C23hPushStr(outBuf, cnm2);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "#define DK_BCK_FWD_");
+                C23hPushStr(outBuf, cnm2);
+                C23hEmitLn(outBuf, "_DEFINED");
+                C23hPushStr(outBuf, "typedef struct ");
+                C23hPushStr(outBuf, cnm2);
+                C23hPushByte(outBuf, 32);
+                C23hPushStr(outBuf, cnm2);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "#endif");
+                any = true;
+            }
+        }
+        vi = AddU32(vi, 1);
+    }
+    if (any) {
+        C23hEmitLn(outBuf, "");
+    }
+}
+
+void C23bEmitSliceTypedefOnly(in C23bTypes types, in Text text, u32 sliceTyId, Arena outBuf) {
+    u32 elemTy = C23bTypeInner(types, sliceTyId);
+    using var slName = Arena.Scratch(256);
+    C23hPushStr(slName, "DkBckSlice_");
+    C23bEmitTypeMangle(types, text, elemTy, slName);
+    str slC = slName.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, " {");
+    C23hPushStr(outBuf, "    const ");
+    C23bEmitTypeC(types, text, elemTy, outBuf);
+    C23hEmitLn(outBuf, " *data;");
+    C23hEmitLn(outBuf, "    size_t len;");
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, ";");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitSliceHelpersOnly(in C23bTypes types, in Text text, u32 sliceTyId, Arena outBuf) {
+    u32 elemTy = C23bTypeInner(types, sliceTyId);
+    using var slName = Arena.Scratch(256);
+    C23hPushStr(slName, "DkBckSlice_");
+    C23bEmitTypeMangle(types, text, elemTy, slName);
+    str slC = slName.AsStr();
+
+    using var elName = Arena.Scratch(256);
+    C23bEmitTypeC(types, text, elemTy, elName);
+    str elC = elName.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_FN_");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_FN_");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, elC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, slC);
+    C23hPushStr(outBuf, "_get(");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, " s, size_t off) {");
+    C23hPushStr(outBuf, "    dk_assert(s.data != NULL && off < s.len, \"");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, ".get OOB\");");
+    C23hEmitLn(outBuf, "    return s.data[off];");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, slC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, slC);
+    C23hPushStr(outBuf, "_sub(");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, " s, size_t off, size_t len) {");
+    C23hPushStr(outBuf, "    dk_assert(off <= s.len && len <= (s.len - off), \"");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, ".slice OOB\");");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, " sub;");
+    C23hEmitLn(outBuf, "    sub.data = (s.data != NULL && len > 0u) ? (s.data + off) : s.data;");
+    C23hEmitLn(outBuf, "    sub.len = len;");
+    C23hEmitLn(outBuf, "    return sub;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+    C23hPushStr(outBuf, slC);
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, slC);
+    C23hPushStr(outBuf, "_subslice(");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, " s, size_t start, size_t end) {");
+    C23hPushStr(outBuf, "    dk_assert(start <= end && end <= s.len, \"");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, ".subslice OOB\");");
+    C23hEmitLn(outBuf, "    size_t len = end - start;");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, slC);
+    C23hEmitLn(outBuf, " sub;");
+    C23hEmitLn(outBuf, "    sub.data = (s.data != NULL && len > 0u) ? (s.data + start) : s.data;");
+    C23hEmitLn(outBuf, "    sub.len = len;");
+    C23hEmitLn(outBuf, "    return sub;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitSchemaDef(
+    in C23bTypes types,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in Text text,
+    TextId nameSym,
+    Arena outBuf,
+) {
+    u32 sIdx = C23bFindSchemaByName(schemas, text, text.Get(nameSym));
+    if (sIdx == u32.MaxValue) {
+        return;
+    }
+    if (!schemas.TryGetAt(sIdx, out var sc)) {
+        return;
+    }
+    using var sNameBuf = Arena.Scratch(256);
+    C23hPushStr(sNameBuf, "bck_");
+    C23bSanitizeIdentPart(text.Get(sc.Name), sNameBuf);
+    str sC = sNameBuf.AsStr();
+
+    C23hPushStr(outBuf, "#ifndef DK_BCK_TY_");
+    C23hPushStr(outBuf, sC);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_BCK_TY_");
+    C23hPushStr(outBuf, sC);
+    C23hEmitLn(outBuf, "_DEFINED");
+
+    C23hPushStr(outBuf, "struct ");
+    C23hPushStr(outBuf, sC);
+    C23hEmitLn(outBuf, " {");
+    if (sc.FieldCount == 0) {
+        C23hEmitLn(outBuf, "    uint8_t _dk_empty;");
+    } else {
+        u32 fCur = sc.FieldFirst;
+        u32 fGuard = 0;
+        while (fCur != u32.MaxValue && fGuard < 256) {
+            if (!sfields.TryGetAt(fCur, out var sf)) {
+                break;
+            }
+            C23hPushStr(outBuf, "    ");
+            C23bEmitTypeC(types, text, sf.TyId, outBuf);
+            C23hPushByte(outBuf, 32);
+            C23bSanitizeFieldToBuf(text.Get(sf.Name), outBuf);
+            C23hEmitLn(outBuf, ";");
+            fCur = sf.NextField;
+            fGuard = AddU32(fGuard, 1);
+        }
+    }
+    C23hEmitLn(outBuf, "};");
+
+    // Constructor `bck_<Name>_make(...)`
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
