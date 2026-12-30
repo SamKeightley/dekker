@@ -133,7 +133,31 @@ pub OptCoreCounts OptRunCoreFn(
                 OptConstRes ca = OptTryConstInt(vregs, insts, consts, sa);
                 OptConstRes cb = OptTryConstInt(vregs, insts, consts, sb);
                 if (ca.Found && cb.Found) {
-                    OptConstRes ev = OptEvalConstBin(op, ty, ca.Val, cb.Val);
+                    u8 evalTy = ty;
+                    bool tyOk = true;
+                    if (op >= LirOpICmpEq && op <= LirOpICmpULe) {
+                        u8 tyA = 0;
+                        u8 tyB = 0;
+                        if (sa < vregs.LiveCount) {
+                            if (vregs.TryGetAt(sa, out var vra)) {
+                                tyA = vra.Ty;
+                            }
+                        }
+                        if (sb < vregs.LiveCount) {
+                            if (vregs.TryGetAt(sb, out var vrb)) {
+                                tyB = vrb.Ty;
+                            }
+                        }
+                        if (tyA == tyB && tyA >= LirTyI8 && tyA <= LirTyI64) {
+                            evalTy = tyA;
+                        } else {
+                            tyOk = false;
+                        }
+                    }
+                    OptConstRes ev = OptConstRes { Found = false, Val = 0 };
+                    if (tyOk) {
+                        ev = OptEvalConstBin(op, evalTy, ca.Val, cb.Val);
+                    }
                     if (ev.Found) {
                         u32 ci = OptInternIntConst(consts, ty, ev.Val);
                         if (ci != u32.MaxValue) {
