@@ -7218,6 +7218,386 @@ SspcEqExprRes SspcEqEvalExpr(
                 IsSigned = 0,
                 HasConst = 1,
                 ConstVal = bv.ClampTo<i64>(),
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            },
+            St = st,
+        };
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        SspcEqVal lv = SspcEqLookupLocal(meta, locals, e.Sym);
+        if (lv.Valid == 1) {
+            return SspcEqExprRes { Val = lv, St = st };
+        }
+
+        // Check ConstDecl
+        u32 cDecl = SspcFindDeclByTagAndName(decls, DeclsTag.ConstDecl, e.Sym);
+        if (cDecl != u32.MaxValue) {
+            SspcU64Opt cv = SspcEvalConstU64(decls, stmts, exprs, text, exprIdx, 0);
+            if (cv.Valid == 1) {
+                return SspcEqExprRes {
+                    Val = SspcEqVal {
+                        Valid = 1,
+                        IsUnsupported = 0,
+                        Kind = 5,
+                        SmtExpr = 0,
+                        Bits = 64,
+                        IsSigned = 1,
+                        HasConst = 1,
+                        ConstVal = cv.Val.ClampTo<i64>(),
+                        RegIdx = u32.MaxValue,
+                        ErrMsg = 0,
+                    },
+                    St = st,
+                };
+            }
+        }
+
+        // In .bck verify blocks, free variables become fresh unconstrained symbolic inputs
+        u32 allowFree = 0;
+        if (meta.TryGetAt(0, out var mf)) {
+            allowFree = mf.AllowFreeVars;
+        }
+        if (allowFree == 1) {
+            u32 fBits = hintBits;
+            if (fBits == 0) {
+                fBits = 64;
+            }
+            using var fvName = Arena.Scratch(128);
+            SmtcPushStr(fvName, "fv_");
+            SmtcPushSanitizedIdent(fvName, text.Get(e.Sym));
+            SspcEqDeclareBv(declBuf, fvName.AsStr(), fBits);
+            SspcEqVal fv = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = 0,
+                SmtExpr = text.Intern(fvName.AsStr()),
+                Bits = fBits,
+                IsSigned = hintSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqSetLocal(meta, locals, e.Sym, fv, 0, u32.MaxValue);
+            return SspcEqExprRes { Val = fv, St = st };
+        }
+        return SspcEqExprRes {
+            Val = SspcEqValErr(1, text.Intern("unresolved identifier in equivalence check")),
+            St = st,
+        };
+    }
+    if (e.Tag == ExprsTag.Field) {
+        if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                u32 regIdx = SspcEqLookupCursor(meta, cursors, be.Sym);
+                if (regIdx != u32.MaxValue) {
+                    u32 colIdx = SspcEqGetOrInitCol(
+                        decls,
+                        members,
+                        typeNodes,
+                        meta,
+                        cols,
+                        handles,
+                        declBuf,
+                        text,
+                        regIdx,
+                        e.FieldName,
+                    );
+
+                    if (colIdx != u32.MaxValue) {
+                        if (cols.TryGetAt(colIdx, out var col)) {
+                            return SspcEqExprRes {
+                                Val = SspcEqVal {
+                                    Valid = 1,
+                                    IsUnsupported = 0,
+                                    Kind = col.Kind,
+                                    SmtExpr = col.CurSmt,
+                                    Bits = col.Bits,
+                                    IsSigned = col.IsSigned,
+                                    HasConst = 0,
+                                    ConstVal = 0,
+                                    RegIdx = u32.MaxValue,
+                                    ErrMsg = 0,
+                                },
+                                St = st,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        return SspcEqExprRes {
+            Val = SspcEqValErr(1, text.Intern("unsupported field access in equivalence check")),
+            St = st,
+        };
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        SspcEqExprRes rr = SspcEqEvalExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            meta,
+            locals,
+            retLocals,
+            cols,
+            cursors,
+            handles,
+            snapLocals,
+            snapCols,
+            snapRets,
+            declBuf,
+            assertBuf,
+            text,
+            e.RhsExpr,
+            st,
+            hintBits,
+            hintSigned,
+            AddU32(depth, 1),
+        );
+
+        st = rr.St;
+        if (rr.Val.Valid == 0) {
+            return rr;
+        }
+        if (e.OpKind == TokenKind.Minus) {
+            if (rr.Val.Kind == 5) {
+                i64 cvIn = rr.Val.ConstVal;
+                if (cvIn == SspcI64Min()) {
+                    return SspcEqExprRes {
+                        Val = SspcEqValErr(1, text.Intern("literal negation overflow")),
+                        St = st,
+                    };
+                }
+                SspcEqVal nv = rr.Val;
+                nv.ConstVal = SspcNegI64(cvIn);
+                return SspcEqExprRes { Val = nv, St = st };
+            }
+            if (rr.Val.Kind == 0) {
+                if (rr.Val.IsSigned == 1 && rr.Val.Bits > 0 && rr.Val.Bits <= 64) {
+                    i64 minI = SspcMinSignedForBits(rr.Val.Bits);
+                    using var trb = Arena.Scratch(128);
+                    SmtcPushStr(trb, "(= ");
+                    SmtcPushStr(trb, text.Get(rr.Val.SmtExpr));
+                    SmtcPushByte(trb, 32);
+                    SspcEqPushBvConst(trb, minI, rr.Val.Bits);
+                    SmtcPushByte(trb, 41);
+                    SspcEqBool trc = SspcEqBindBool(
+                        meta,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        trb.AsStr(),
+                        0,
+                        0,
+                    );
+
+                    st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, trc);
+                }
+                using var nb = Arena.Scratch(128);
+                SmtcPushStr(nb, "(bvneg ");
+                SmtcPushStr(nb, text.Get(rr.Val.SmtExpr));
+                SmtcPushByte(nb, 41);
+                SspcEqVal res = SspcEqBindBv(
+                    meta,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    nb.AsStr(),
+                    rr.Val.IsSigned,
+                    rr.Val.Bits,
+                    0,
+                    0,
+                );
+
+                return SspcEqExprRes { Val = res, St = st };
+            }
+        }
+        if (e.OpKind == TokenKind.Bang || e.OpKind == TokenKind.Tilde) {
+            if (rr.Val.Kind == 1) {
+                SspcEqBool lb = SspcEqBool {
+                    Valid = 1,
+                    IsUnsupported = 0,
+                    SmtExpr = rr.Val.SmtExpr,
+                    HasConst = rr.Val.HasConst,
+                    ConstVal = rr.Val.ConstVal.ClampTo<u32>(),
+                    ErrMsg = 0,
+                };
+
+                SspcEqBool nb = SspcEqMkNot(meta, declBuf, assertBuf, text, lb);
+                return SspcEqExprRes {
+                    Val = SspcEqVal {
+                        Valid = 1,
+                        IsUnsupported = 0,
+                        Kind = 1,
+                        SmtExpr = nb.SmtExpr,
+                        Bits = 1,
+                        IsSigned = 0,
+                        HasConst = nb.HasConst,
+                        ConstVal = nb.ConstVal.ClampTo<i64>(),
+                        RegIdx = u32.MaxValue,
+                        ErrMsg = 0,
+                    },
+                    St = st,
+                };
+            }
+            if (rr.Val.Kind == 0) {
+                using var bnb = Arena.Scratch(128);
+                SmtcPushStr(bnb, "(bvnot ");
+                SmtcPushStr(bnb, text.Get(rr.Val.SmtExpr));
+                SmtcPushByte(bnb, 41);
+                SspcEqVal res2 = SspcEqBindBv(
+                    meta,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    bnb.AsStr(),
+                    rr.Val.IsSigned,
+                    rr.Val.Bits,
+                    0,
+                    0,
+                );
+
+                return SspcEqExprRes { Val = res2, St = st };
+            }
+        }
+        return SspcEqExprRes {
+            Val = SspcEqValErr(1, text.Intern("unsupported unary operator in equivalence check")),
+            St = st,
+        };
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        SspcEqExprRes lr = SspcEqEvalExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            meta,
+            locals,
+            retLocals,
+            cols,
+            cursors,
+            handles,
+            snapLocals,
+            snapCols,
+            snapRets,
+            declBuf,
+            assertBuf,
+            text,
+            e.LhsExpr,
+            st,
+            hintBits,
+            hintSigned,
+            AddU32(depth, 1),
+        );
+
+        st = lr.St;
+        if (lr.Val.Valid == 0) {
+            return lr;
+        }
+        u32 rHintB = hintBits;
+        u32 rHintS = hintSigned;
+        if (lr.Val.Kind == 0) {
+            rHintB = lr.Val.Bits;
+            rHintS = lr.Val.IsSigned;
+        }
+        SspcEqExprRes rr = SspcEqEvalExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            meta,
+            locals,
+            retLocals,
+            cols,
+            cursors,
+            handles,
+            snapLocals,
+            snapCols,
+            snapRets,
+            declBuf,
+            assertBuf,
+            text,
+            e.RhsExpr,
+            st,
+            rHintB,
+            rHintS,
+            AddU32(depth, 1),
+        );
+
+        st = rr.St;
+        if (rr.Val.Valid == 0) {
+            return rr;
+        }
+        SspcEqVal bVal = SspcEqEvalBinary(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            e.OpKind,
+            lr.Val,
+            rr.Val,
+            st,
+            st,
+        );
+
+        if (bVal.Valid == 0) {
+            return SspcEqExprRes { Val = bVal, St = st };
+        }
+        SspcEqBool tr = SspcEqBinaryTrapCond(
+            meta,
+            declBuf,
+            assertBuf,
+            text,
+            e.OpKind,
+            lr.Val,
+            rr.Val,
+            bVal,
+        );
+
+        st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, tr);
+        return SspcEqExprRes { Val = bVal, St = st };
+    }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        SspcEqExprRes sr = SspcEqEvalExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            meta,
+            locals,
+            retLocals,
+            cols,
+            cursors,
+            handles,
+            snapLocals,
+            snapCols,
+            snapRets,
+            declBuf,
+            assertBuf,
+            text,
+            e.ConversionSource,
+            st,
+            hintBits,
+            hintSigned,
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
