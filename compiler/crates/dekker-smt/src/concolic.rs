@@ -1813,3 +1813,51 @@ struct ExecResult {
     sym_byte_decls: BTreeSet<String>,
     trap: Option<TrapEvent>,
 }
+
+fn execute_concolic(
+    func: &FnDecl,
+    params: &[FuzzParam],
+    seed: &Seed,
+    module: &Module,
+    dir: &DirModule,
+    max_steps: usize,
+) -> ExecResult {
+    let init_env = build_initial_env(params, seed);
+    let mut interp = ConcolicInterp::new(module, dir, init_env.clone(), init_env, max_steps, false);
+
+    let FnBody::Block(stmts) = &func.body else {
+        return ExecResult {
+            trace: Vec::new(),
+            sym_byte_decls: BTreeSet::new(),
+            trap: None,
+        };
+    };
+
+    let ctrl = interp.exec_block(stmts);
+    let trap = match ctrl {
+        Control::Trap(t) => Some(t),
+        Control::Return(ret_val) => interp.check_ensures(func, ret_val),
+        Control::Next => interp.check_ensures(func, Val::Unit),
+        Control::Break | Control::Continue | Control::StepLimit => None,
+    };
+
+    ExecResult {
+        trace: interp.trace,
+        sym_byte_decls: interp.sym_byte_decls,
+        trap,
+    }
+}
+
+struct ConcolicInterp<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    env: BTreeMap<String, Val>,
+    old_env: BTreeMap<String, Val>,
+    trace: Vec<PathCond>,
+    sym_byte_decls: BTreeSet<String>,
+    steps: usize,
+    max_steps: usize,
+    call_depth: usize,
+    /// When `true`, evaluates `requires` symbolically without failing on concrete traps or short-circuiting `&&`/`||`.
+    symbolic_contract_mode: bool,
+}
