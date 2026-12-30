@@ -391,6 +391,386 @@ region SsolOctDbm[16_384] {
 region SsolOctHalf[128] {
     u32 Valid;
     u32 WNeg;
+    u64 WHi;
+    u64 WLo;
+    u64 Prov0;
+    u64 Prov1;
+    u32 ProvMany;
+}
+
+[Static]
+region SsolSimState[4] {
+    u32 NumOrigVars;
+    u32 NumVars;
+    u32 FuelLeft;
+    u32 FuelHit;
+    u32 Overflowed;
+    u32 CutCount;
+}
+
+[Static]
+region SsolSimVars[256] {
+    u32 GlobalVar;
+    u32 IsBasic;
+    u32 IsInt;
+    u32 BNeg;
+    u64 BHi;
+    u64 BLo;
+    u64 BDenHi;
+    u64 BDenLo;
+    u32 HasLo;
+    u32 LoNeg;
+    u64 LoHi;
+    u64 LoLo;
+    u64 LoDenHi;
+    u64 LoDenLo;
+    u32 LoId;
+    u32 HasHi;
+    u32 HiNeg;
+    u64 HiHi;
+    u64 HiLo;
+    u64 HiDenHi;
+    u64 HiDenLo;
+    u32 HiId;
+}
+
+// 256 x 256 Exact Rational Simplex Tableau Matrix (row r, col c => r * 256 + c)
+[Static]
+region SsolSimMat[65_536] {
+    u32 NonZero;
+    u32 NumNeg;
+    u64 NumHi;
+    u64 NumLo;
+    u64 DenHi;
+    u64 DenLo;
+}
+
+[Static]
+region SsolSimCutProv[64] {
+    u64 Mask0;
+    u64 Mask1;
+    u32 Many;
+    u64 BranchMask;
+}
+
+// ----------------------------------------------------------------------------
+// 6. QF_BV Bit-Blaster & Concrete Evaluator Regions
+// ----------------------------------------------------------------------------
+[Static]
+region SsolBvCtx[4] {
+    u32 VarCount;
+    u32 BoolVarCount;
+    u32 Overflowed;
+    u32 LocalLen;
+    u32 ExpandLen;
+    u32 CurDepth;
+}
+
+[Static]
+region SsolBvVars[512] {
+    TextId Name;
+    u32 DeclIdx;
+    u32 Start;
+    u32 Width;
+    u64 ValLo;
+    u64 ValHi;
+}
+
+[Static]
+region SsolBvBools[512] {
+    TextId Name;
+    u32 DeclIdx;
+    u32 Lit;
+    u32 BoolVal;
+}
+
+[Static]
+region SsolBvBits[131_072] {
+    u32 Lit;
+}
+
+[Static]
+region SsolBvEvalLocals[8_192] {
+    TextId Name;
+    u32 Kind;
+    u32 Width;
+    u64 Lo;
+    u64 Hi;
+    u32 Prev;
+}
+
+// ============================================================================
+// Section A: Checked 128-Bit Sign-Magnitude Integer & Exact Rational Math
+// ============================================================================
+SmtcI128 SsolNorm128(u32 neg, u64 hi, u64 lo) {
+    if (hi == 0 && lo == 0) {
+        return SmtcI128 { Neg = 0, Hi = 0, Lo = 0 };
+    }
+    return SmtcI128 { Neg = neg, Hi = hi, Lo = lo };
+}
+
+bool SsolIsZero128(SmtcI128 v) {
+    return v.Hi == 0 && v.Lo == 0;
+}
+
+bool SsolIsPos128(SmtcI128 v) {
+    return v.Neg == 0 && (v.Hi != 0 || v.Lo != 0);
+}
+
+bool SsolIsNeg128(SmtcI128 v) {
+    return v.Neg != 0 && (v.Hi != 0 || v.Lo != 0);
+}
+
+// Magnitude comparison: 0 if a < b, 1 if a == b, 2 if a > b
+u32 SsolMagCmp(u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
+    if (aHi < bHi) {
+        return 0;
+    }
+    if (aHi > bHi) {
+        return 2;
+    }
+    if (aLo < bLo) {
+        return 0;
+    }
+    if (aLo > bLo) {
+        return 2;
+    }
+    return 1;
+}
+
+SsolI128Res SsolI128AddChk(SmtcI128 a, SmtcI128 b) {
+    SmtcI128 na = SsolNorm128(a.Neg, a.Hi, a.Lo);
+    SmtcI128 nb = SsolNorm128(b.Neg, b.Hi, b.Lo);
+    if (na.Neg == nb.Neg) {
+        u64 carry = 0;
+        if (na.Lo > u64.MaxValue - nb.Lo) {
+            carry = 1;
+        }
+        u64 lo = na.Lo +% nb.Lo;
+        if (na.Hi > u64.MaxValue - nb.Hi) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        u64 hi = na.Hi + nb.Hi;
+        if (carry != 0) {
+            if (hi == u64.MaxValue) {
+                return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+            }
+            hi = hi + 1;
+        }
+        return SsolI128Res { Valid = 1, Val = SsolNorm128(na.Neg, hi, lo) };
+    }
+    u32 mc = SsolMagCmp(na.Hi, na.Lo, nb.Hi, nb.Lo);
+    if (mc == 1) {
+        return SsolI128Res { Valid = 1, Val = SmtcI128Zero() };
+    }
+    if (mc == 2) {
+        u64 borrow = 0;
+        if (na.Lo < nb.Lo) {
+            borrow = 1;
+        }
+        u64 lo = na.Lo -% nb.Lo;
+        u64 hi = (na.Hi -% nb.Hi) -% borrow;
+        return SsolI128Res { Valid = 1, Val = SsolNorm128(na.Neg, hi, lo) };
+    }
+    u64 borrow2 = 0;
+    if (nb.Lo < na.Lo) {
+        borrow2 = 1;
+    }
+    u64 lo2 = nb.Lo -% na.Lo;
+    u64 hi2 = (nb.Hi -% na.Hi) -% borrow2;
+    return SsolI128Res { Valid = 1, Val = SsolNorm128(nb.Neg, hi2, lo2) };
+}
+
+SsolI128Res SsolI128SubChk(SmtcI128 a, SmtcI128 b) {
+    return SsolI128AddChk(a, SmtcI128Neg(b));
+}
+
+SsolI128Res SsolI128MulChk(SmtcI128 a, SmtcI128 b) {
+    SmtcI128 na = SsolNorm128(a.Neg, a.Hi, a.Lo);
+    SmtcI128 nb = SsolNorm128(b.Neg, b.Hi, b.Lo);
+    if (SsolIsZero128(na) || SsolIsZero128(nb)) {
+        return SsolI128Res { Valid = 1, Val = SmtcI128Zero() };
+    }
+    if (na.Hi != 0 && nb.Hi != 0) {
+        return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u32 resNeg = 0;
+    if (na.Neg != nb.Neg) {
+        resNeg = 1;
+    }
+    u64 mask32 = 4_294_967_295;
+    u64 a0 = na.Lo & mask32;
+    u64 a1 = na.Lo >> 32;
+    u64 b0 = nb.Lo & mask32;
+    u64 b1 = nb.Lo >> 32;
+    u64 ll = a0 *% b0;
+    u64 lh = a0 *% b1;
+    u64 hl = a1 *% b0;
+    u64 hh = a1 *% b1;
+    u64 mid = (ll >> 32) +% (lh & mask32) +% (hl & mask32);
+    u64 pLo = (ll & mask32) | (mid << 32);
+    u64 pHi = hh +% (lh >> 32) +% (hl >> 32) +% (mid >> 32);
+    if (na.Hi != 0) {
+        if (nb.Lo != 0 && na.Hi > u64.MaxValue / nb.Lo) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        u64 cross = na.Hi *% nb.Lo;
+        if (pHi > u64.MaxValue - cross) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        pHi = pHi + cross;
+    } else if (nb.Hi != 0) {
+        if (na.Lo != 0 && nb.Hi > u64.MaxValue / na.Lo) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        u64 cross2 = na.Lo *% nb.Hi;
+        if (pHi > u64.MaxValue - cross2) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        pHi = pHi + cross2;
+    }
+    return SsolI128Res { Valid = 1, Val = SsolNorm128(resNeg, pHi, pLo) };
+}
+
+SsolU128DivRes SsolU128DivMod(u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
+    if (bHi == 0 && bLo == 0) {
+        return SsolU128DivRes { Valid = 0, QHi = 0, QLo = 0, RHi = 0, RLo = 0 };
+    }
+    if (aHi == 0 && bHi == 0) {
+        return SsolU128DivRes { Valid = 1, QHi = 0, QLo = aLo / bLo, RHi = 0, RLo = aLo % bLo };
+    }
+    if (SsolMagCmp(aHi, aLo, bHi, bLo) == 0) {
+        return SsolU128DivRes { Valid = 1, QHi = 0, QLo = 0, RHi = aHi, RLo = aLo };
+    }
+    u64 qHi = 0;
+    u64 qLo = 0;
+    u64 rHi = 0;
+    u64 rLo = 0;
+    u64 one = 1;
+    u32 step = 128;
+    while (step > 0) {
+        step = SubU32(step, 1);
+        u64 rCarry = (rHi >> 63) & 1;
+        rHi = (rHi << 1) | ((rLo >> 63) & 1);
+        u64 aBit = 0;
+        if (step >= 64) {
+            u64 sh = (step -% 64).ClampTo<u64>() & 63;
+            aBit = (aHi >> sh) & 1;
+        } else {
+            u64 sh2 = step.ClampTo<u64>() & 63;
+            aBit = (aLo >> sh2) & 1;
+        }
+        rLo = (rLo << 1) | aBit;
+        if (rCarry != 0 || SsolMagCmp(rHi, rLo, bHi, bLo) != 0) {
+            u64 borrow = 0;
+            if (rLo < bLo) {
+                borrow = 1;
+            }
+            rLo = rLo -% bLo;
+            rHi = (rHi -% bHi) -% borrow;
+            if (step >= 64) {
+                u64 sh3 = (step -% 64).ClampTo<u64>() & 63;
+                qHi = qHi | (one << sh3);
+            } else {
+                u64 sh4 = step.ClampTo<u64>() & 63;
+                qLo = qLo | (one << sh4);
+            }
+        }
+    }
+    return SsolU128DivRes { Valid = 1, QHi = qHi, QLo = qLo, RHi = rHi, RLo = rLo };
+}
+
+SmtcI128 SsolU128Gcd(u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
+    u64 xHi = aHi;
+    u64 xLo = aLo;
+    u64 yHi = bHi;
+    u64 yLo = bLo;
+    if (xHi == 0 && xLo == 0 && yHi == 0 && yLo == 0) {
+        return SmtcI128FromU64(1);
+    }
+    u32 guard = 0;
+    while ((yHi != 0 || yLo != 0) && guard < 300) {
+        if (xHi == 0 && yHi == 0) {
+            u64 rem = xLo % yLo;
+            xLo = yLo;
+            yLo = rem;
+        } else {
+            SsolU128DivRes dv = SsolU128DivMod(xHi, xLo, yHi, yLo);
+            if (dv.Valid == 0) {
+                return SmtcI128FromU64(1);
+            }
+            xHi = yHi;
+            xLo = yLo;
+            yHi = dv.RHi;
+            yLo = dv.RLo;
+        }
+        guard = AddU32(guard, 1);
+    }
+    if (xHi == 0 && xLo == 0) {
+        return SmtcI128FromU64(1);
+    }
+    return SsolNorm128(0, xHi, xLo);
+}
+
+// Floor division floor(a / b) requiring positive b > 0
+SsolI128Res SsolI128DivFloorPos(SmtcI128 a, u64 bHi, u64 bLo) {
+    SmtcI128 na = SsolNorm128(a.Neg, a.Hi, a.Lo);
+    SsolU128DivRes dv = SsolU128DivMod(na.Hi, na.Lo, bHi, bLo);
+    if (dv.Valid == 0) {
+        return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (na.Neg == 0) {
+        return SsolI128Res { Valid = 1, Val = SsolNorm128(0, dv.QHi, dv.QLo) };
+    }
+    if (dv.RHi == 0 && dv.RLo == 0) {
+        return SsolI128Res { Valid = 1, Val = SsolNorm128(1, dv.QHi, dv.QLo) };
+    }
+    return SsolI128SubChk(SsolNorm128(1, dv.QHi, dv.QLo), SmtcI128FromU64(1));
+}
+
+// Ceiling division ceil(a / b) requiring positive b > 0
+SsolI128Res SsolI128DivCeilPos(SmtcI128 a, u64 bHi, u64 bLo) {
+    SmtcI128 na = SsolNorm128(a.Neg, a.Hi, a.Lo);
+    SsolU128DivRes dv = SsolU128DivMod(na.Hi, na.Lo, bHi, bLo);
+    if (dv.Valid == 0) {
+        return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (na.Neg != 0) {
+        return SsolI128Res { Valid = 1, Val = SsolNorm128(1, dv.QHi, dv.QLo) };
+    }
+    if (dv.RHi == 0 && dv.RLo == 0) {
+        return SsolI128Res { Valid = 1, Val = SsolNorm128(0, dv.QHi, dv.QLo) };
+    }
+    return SsolI128AddChk(SsolNorm128(0, dv.QHi, dv.QLo), SmtcI128FromU64(1));
+}
+
+SsolI128Res SsolParseDecU128Strict(str s) {
+    u32 len = StrLen(s);
+    if (len == 0 || len > 40) {
+        return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+    }
+    SmtcI128 acc = SmtcI128Zero();
+    SmtcI128 ten = SmtcI128FromU64(10);
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch < 48 || ch > 57) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        SsolI128Res m = SsolI128MulChk(acc, ten);
+        if (m.Valid == 0) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        u64 d = (ch -% 48).ClampTo<u64>();
+        SsolI128Res a = SsolI128AddChk(m.Val, SmtcI128FromU64(d));
+        if (a.Valid == 0) {
+            return SsolI128Res { Valid = 0, Val = SmtcI128Zero() };
+        }
+        acc = a.Val;
+        i = AddU32(i, 1);
+    }
+    return SsolI128Res { Valid = 1, Val = acc };
+}
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
