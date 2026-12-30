@@ -4630,6 +4630,386 @@ u32 BcstLowerExpr(
                         sp = AddU32(sp, 1);
                     }
                 } else {
+                    tyTmp = BcstNodeTypeId(nodes, valA);
+                    flTmp = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpOp,
+                        flTmp,
+                        tyTmp,
+                        valA,
+                        0,
+                        15,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.TryFallbackExpr: {
+                if (phase == 0) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.LhsExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else if (phase == 1) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 2);
+                        BcstExprStackPush(stk, sp, e.RhsExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    tyTmp = BcstNodeTypeId(nodes, valA);
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpSelect,
+                        flTmp,
+                        tyTmp,
+                        valA,
+                        valA,
+                        valB,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.IsPat: {
+                if (phase == 0 && e.ScrutineeExpr != u32.MaxValue) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.ScrutineeExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    if (e.BindVar != 0) {
+                        BcstScopePush(
+                            scope,
+                            st,
+                            e.BindVar,
+                            valA,
+                            BcstNodeTypeId(nodes, valA),
+                            0,
+                            u32.MaxValue,
+                            0,
+                            0,
+                        );
+                    }
+
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpOp,
+                        flTmp,
+                        BcstTyIdBool,
+                        valA,
+                        e.PatKind,
+                        12,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.MoveExpr: {
+                if (phase == 0 && e.InnerExpr != u32.MaxValue) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.InnerExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    tyTmp = BcstNodeTypeId(nodes, valA);
+                    flTmp = BcastPackFlags(BcastStratumS0, 4, true, false, false, false);
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpOp,
+                        flTmp,
+                        tyTmp,
+                        valA,
+                        0,
+                        7,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.SwitchExpr: {
+                if (phase == 0 && e.ScrutineeExpr != u32.MaxValue) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.ScrutineeExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    t3 = u32.MaxValue;
+                    u32 curFnS = 0;
+                    u32 parRegS = u32.MaxValue;
+                    if (st.TryGetAt(0, out var ss)) {
+                        curFnS = ss.CurFnIdx;
+                        parRegS = ss.CurRegId;
+                        t3 = ss.CurScopeHead;
+                    }
+                    t1 = BcstAllocRegion(
+                        regions,
+                        st,
+                        text,
+                        diags,
+                        curFnS,
+                        parRegS,
+                        BcastRegGammaArm,
+                        BcastStratumS0,
+                        0,
+                        line,
+                    );
+
+                    if (e.ArgFirst != u32.MaxValue) {
+                        if (arms.TryGetAt(e.ArgFirst, out var a0)) {
+                            if (t1 != u32.MaxValue) {
+                                BcstEnqueueWork(
+                                    workQ,
+                                    st,
+                                    text,
+                                    diags,
+                                    t1,
+                                    3,
+                                    a0.BodyFirst,
+                                    u32.MaxValue,
+                                    0,
+                                    t3,
+                                    AddU32(depth, 1),
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    line,
+                                );
+                            }
+
+                            if (a0.NextArm != u32.MaxValue) {
+                                t2 = BcstAllocRegion(
+                                    regions,
+                                    st,
+                                    text,
+                                    diags,
+                                    curFnS,
+                                    parRegS,
+                                    BcastRegGammaArm,
+                                    BcastStratumS0,
+                                    0,
+                                    line,
+                                );
+
+                                if (t2 != u32.MaxValue) {
+                                    BcstEnqueueWork(
+                                        workQ,
+                                        st,
+                                        text,
+                                        diags,
+                                        t2,
+                                        6,
+                                        a0.NextArm,
+                                        valA,
+                                        0,
+                                        t3,
+                                        AddU32(depth, 1),
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        line,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpGamma,
+                        flTmp,
+                        BcstTyIdU32,
+                        valA,
+                        t1,
+                        t2,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.MatchExpr: {
+                if (phase == 0 && e.ScrutineeExpr != u32.MaxValue) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.ScrutineeExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    t3 = u32.MaxValue;
+                    u32 curFnM = 0;
+                    u32 parRegM = u32.MaxValue;
+                    if (st.TryGetAt(0, out var ss2)) {
+                        curFnM = ss2.CurFnIdx;
+                        parRegM = ss2.CurRegId;
+                        t3 = ss2.CurScopeHead;
+                    }
+                    t1 = BcstAllocRegion(
+                        regions,
+                        st,
+                        text,
+                        diags,
+                        curFnM,
+                        parRegM,
+                        BcastRegGammaArm,
+                        BcastStratumS0,
+                        0,
+                        line,
+                    );
+
+                    if (e.ArgFirst != u32.MaxValue) {
+                        if (arms.TryGetAt(e.ArgFirst, out var ma0)) {
+                            if (t1 != u32.MaxValue) {
+                                BcstEnqueueWork(
+                                    workQ,
+                                    st,
+                                    text,
+                                    diags,
+                                    t1,
+                                    3,
+                                    ma0.BodyFirst,
+                                    u32.MaxValue,
+                                    0,
+                                    t3,
+                                    AddU32(depth, 1),
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    line,
+                                );
+                            }
+
+                            if (ma0.NextArm != u32.MaxValue) {
+                                t2 = BcstAllocRegion(
+                                    regions,
+                                    st,
+                                    text,
+                                    diags,
+                                    curFnM,
+                                    parRegM,
+                                    BcastRegGammaArm,
+                                    BcastStratumS0,
+                                    0,
+                                    line,
+                                );
+
+                                if (t2 != u32.MaxValue) {
+                                    BcstEnqueueWork(
+                                        workQ,
+                                        st,
+                                        text,
+                                        diags,
+                                        t2,
+                                        6,
+                                        ma0.NextArm,
+                                        valA,
+                                        0,
+                                        t3,
+                                        AddU32(depth, 1),
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        line,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpGamma,
+                        flTmp,
+                        BcstTyIdU32,
+                        valA,
+                        t1,
+                        t2,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.Query: {
+                if (phase == 0 && e.SourceExpr != u32.MaxValue) {
+                    if (AddU32(depth, 1) >= BcstMaxDepth || sp >= BcstMaxExprStack) {
+                        doneFrame = true;
+                    } else {
+                        BcstExprSetPhase(stk, curIdx, 1);
+                        BcstExprStackPush(stk, sp, e.SourceExpr, AddU32(depth, 1));
+                        sp = AddU32(sp, 1);
+                    }
+                } else {
+                    flTmp = BcastPackFlags(BcastStratumS1, 0, false, false, true, false);
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpOp,
+                        flTmp,
+                        BcstTyIdU64,
+                        valA,
+                        e.StageCount,
+                        19,
+                        line,
+                    );
+
+                    doneFrame = true;
+                }
+            }
+            case ExprsTag.InterpStr: {
+                t1 = BcstPushConst(consts, st, text, diags, 2, BcstTyIdStr, 0, e.Raw, line);
+                if (t1 != u32.MaxValue) {
+                    resNode = BcstPushNodeChecked(
+                        nodes,
+                        st,
+                        text,
+                        diags,
+                        BcastOpConst,
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
