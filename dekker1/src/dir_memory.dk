@@ -8750,6 +8750,303 @@ bool DmemCheckStmtChain(
                 }
                 return true;
             }
+            case StmtsTag.BreakStmt: {
+                return true;
+            }
+            case StmtsTag.ContinueStmt: {
+                return true;
+            }
+            case StmtsTag.FailStmt: {
+                if (s.ValueExpr != u32.MaxValue) {
+                    DmemCheckExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        s.ValueExpr,
+                        AddU32(depth, 1),
+                    );
+                }
+
+                return true;
+            }
+            default: {
+                u32 dmemNoop = 0;
+                Assert(dmemNoop == 0);
+            }
+        }
+        cur = s.NextStmt;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+// ============================================================================
+// Pass B: Function / Pipeline / Lattice Driver
+// ============================================================================
+u32 DmemDeclHasCapFs(in Decls decls, in Attrs attrs, in Text text, u32 declSlot) {
+    if (decls.TryGetAt(declSlot, out var d)) {
+        if (d.HasCapFs == 1) {
+            return 1;
+        }
+    }
+    u32 n = attrs.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (
+                a.OwnerKind == 1
+                && a.OwnerSlot == declSlot
+                && StrEq(text.Get(a.Name), "Capability")
+            ) {
+                if (DmemRawContainsWord(text.Get(a.ArgsRaw), "Fs")) {
+                    return 1;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+void DmemAnalyzeOneCallable(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 declSlot,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    if ((d.DeclFlags & 2) != 0) {
+        return;
+    }
+    u32 paramHead = u32.MaxValue;
+    u32 bodyHead = u32.MaxValue;
+    TextId implTarget = 0;
+    if (d.Tag == DeclsTag.FnDecl) {
+        if (d.IsTodo == 1) {
+            return;
+        }
+        paramHead = d.ParamFirst;
+        bodyHead = d.BodyFirst;
+        implTarget = d.ImplTarget;
+    } else if (d.Tag == DeclsTag.PipelineDecl) {
+        paramHead = d.ParamFirst;
+        bodyHead = d.BodyFirst;
+    } else if (d.Tag == DeclsTag.LatticeDecl) {
+        paramHead = d.ParamFirst;
+        bodyHead = d.BodyFirst;
+    } else {
+        return;
+    }
+
+    using var fnCtx = DmemFnCtx.Init();
+    using var locals = DmemLocals.Init();
+    using var snaps = DmemBranchSnap.Init();
+    using var defers = DmemDeferStack.Init();
+    using var snapStack = DmemSnapStack.Init();
+
+    var ctxId = fnCtx.Spawn();
+    if (fnCtx.TryGet(ctxId, out var fc)) {
+        fc.DeclSlot = declSlot;
+        fc.ScopeDepth = 1;
+        fc.ForeachDepth = 0;
+        fc.ParallelDepth = 0;
+        fc.HasCapFs = DmemDeclHasCapFs(decls, attrs, text, declSlot);
+        fc.IsTransitionFn = 0;
+        fc.TransProto = 0;
+        fc.TransToState = 0;
+        fc.TransToTerm = 0;
+    }
+
+    // Bind `self` for implement methods on regions
+    if (implTarget != 0) {
+        u32 rIdx = DmemFindRegInfo(regInfo, implTarget);
+        if (rIdx != u32.MaxValue) {
+            DmemBindLocal(
+                locals,
+                text.Intern("self"),
+                0,
+                d.Line,
+                1,
+                implTarget,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+            );
+        }
+    }
+
+    // Bind parameters at ScopeDepth = 0
+    u32 pCur = paramHead;
+    u32 pSteps = 0;
+    while (pCur != u32.MaxValue && pSteps < 256) {
+        if (!params.TryGetAt(pCur, out var p)) {
+            break;
+        }
+        var pTi = DmemUnpackType(decls, typeNodes, regInfo, text, p.TypeSlot, p.TypeName, 0);
+        u32 pRo = pTi.IsReadOnly;
+        if (p.IsIn == 1 || p.ParamMode == 1) {
+            pRo = 1;
+        }
+        u32 pMove = 0;
+        u32 pAuto = 1;
+        if (pTi.AffineKind == 1 || pTi.AffineKind == 2 || pTi.AffineKind == 4) {
+            pMove = 1;
+            if (p.ParamMode == 4) {
+                pAuto = 0;
+            } else {
+                pAuto = 1;
+            }
+        } else if (pTi.AffineKind == 3) {
+            pMove = 1;
+            pAuto = 1;
+        }
+        DmemBindLocal(
+            locals,
+            p.Name,
+            0,
+            p.Line,
+            pTi.VarKind,
+            pTi.RegName,
+            pRo,
+            pTi.HandleFlags,
+            pMove,
+            pTi.AffineKind,
+            pTi.ProtoName,
+            pTi.ProtoState,
+            pAuto,
+            0,
+            0,
+            0,
+            0,
+        );
+
+        pCur = p.NextParam;
+        pSteps = AddU32(pSteps, 1);
+    }
+
+    bool bodyExits = DmemCheckStmtChain(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        regInfo,
+        regDeps,
+        protoStates,
+        fnCtx,
+        locals,
+        snaps,
+        defers,
+        snapStack,
+        ms,
+        text,
+        diags,
+        bodyHead,
+        0,
+    );
+
+    if (!bodyExits) {
+        DmemRunScopeDefers(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            1,
+            0,
+        );
+
+        DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, 1, d.Line);
+        DmemRunScopeDefers(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            0,
+            0,
+        );
+
+        DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, 0, d.Line);
+    }
+}
+
+// ============================================================================
+// Locked Public Entry Point
+// ============================================================================
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
@@ -8766,8 +9063,8 @@ pub u32 DmemAnalyzeMemory(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ policyNoDynGrowth ^ policyDeterministic ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue) {
+    u32 contractSink = contracts.LiveCount;
+    if (contractSink == u32.MaxValue) {
         return 0;
     }
     return 0;
