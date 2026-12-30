@@ -7597,3 +7597,383 @@ C23fExprInfo C23fInferExprInfoDepth(
         }
         case ExprsTag.Ident: {
             str idStr = text.Get(e.Sym);
+            if (StrEq(idStr, "none")) {
+                var inf = C23fEmptyInfo();
+                inf.DkType = e.Sym;
+                inf.Kind = 7;
+                return inf;
+            }
+            u32 vSlot = C23fFindActiveVar(vars, e.Sym);
+            if (vSlot != u32.MaxValue) {
+                if (vars.TryGetAt(vSlot, out var v)) {
+                    var inf = C23fEmptyInfo();
+                    inf.DkType = v.DkType;
+                    inf.TypeSlot = v.TypeSlot;
+                    inf.RegionName = v.RegionName;
+                    inf.RegionVar = v.RegionVar;
+                    inf.OrigDeclSlot = v.OrigDeclSlot;
+                    inf.MonoIdx = v.MonoIdx;
+                    if (v.Kind == 2 || v.Kind == 3 || v.Kind == 20) {
+                        inf.Kind = 2;
+                    } else if (v.Kind == 17) {
+                        inf.Kind = 3;
+                    } else if (v.Kind == 18) {
+                        inf.Kind = 4;
+                    } else if (v.Kind == 19) {
+                        inf.Kind = 5;
+                    } else {
+                        inf.Kind = 1;
+                    }
+                    return inf;
+                }
+            }
+            u32 teIdx = C23fFindTypeEnv(tenv, e.Sym);
+            if (teIdx != u32.MaxValue) {
+                if (tenv.TryGetAt(teIdx, out var te)) {
+                    if (te.IsConst == 1) {
+                        var inf = C23fEmptyInfo();
+                        inf.DkType = text.Intern("u32");
+                        inf.Kind = 1;
+                        return inf;
+                    }
+                }
+            }
+            u32 cIdx = C23hLookupConst(consts, text, idStr);
+            if (cIdx != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx, out var cv)) {
+                    var inf = C23fEmptyInfo();
+                    inf.DkType = cv.TypeName;
+                    if (inf.DkType == 0) {
+                        if (cv.ValKind == 2) {
+                            inf.DkType = text.Intern("bool");
+                        } else if (cv.ValKind == 3) {
+                            inf.DkType = text.Intern("u8");
+                        } else {
+                            inf.DkType = text.Intern("u64");
+                        }
+                    }
+                    inf.Kind = 1;
+                    return inf;
+                }
+            }
+            return C23fEmptyInfo();
+        }
+        case ExprsTag.Unary: {
+            if (e.OpKind == TokenKind.Bang) {
+                var inf = C23fEmptyInfo();
+                inf.DkType = text.Intern("bool");
+                inf.Kind = 1;
+                return inf;
+            }
+            var rInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.RhsExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            if (e.OpKind == TokenKind.Minus && rInf.DkType == 0) {
+                var inf = C23fEmptyInfo();
+                inf.DkType = text.Intern("i64");
+                inf.Kind = 8;
+                return inf;
+            }
+            return rInf;
+        }
+        case ExprsTag.MoveExpr: {
+            return C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                AddU32(depth, 1),
+                text,
+            );
+        }
+        case ExprsTag.NumericConversion: {
+            var inf = C23fEmptyInfo();
+            if (e.ConversionKind == 2) {
+                inf.DkType = e.ConversionOptional;
+            } else {
+                inf.DkType = e.ConversionTarget;
+            }
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.IsPat: {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("bool");
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.StructLit: {
+            var inf = C23fEmptyInfo();
+            inf.Kind = 1;
+            TextId cleanName = C23fStripName(text, C23fStNsSym(st), text.Get(e.TypeName));
+            if (e.TypeSlot != u32.MaxValue) {
+                u32 sSlot = C23fFindDeclByKindAndName(
+                    decls,
+                    text,
+                    DeclsTag.StructDecl,
+                    text.Get(cleanName),
+                );
+
+                if (sSlot != u32.MaxValue) {
+                    var ta = C23fResolveNodeTypeArgs(
+                        typeNodes,
+                        consts,
+                        aliases,
+                        tenv,
+                        e.TypeSlot,
+                        text,
+                    );
+
+                    u32 mIdx = C23fFindMonoSpec(monoSpecs, text, sSlot, 1, ta);
+                    if (mIdx != u32.MaxValue) {
+                        if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+                            inf.DkType = ms.SpecName;
+                            inf.OrigDeclSlot = sSlot;
+                            inf.MonoIdx = mIdx;
+                            return inf;
+                        }
+                    }
+                    inf.DkType = C23fBuildMangledSpecName(aliases, text, text.Get(cleanName), ta);
+                    inf.OrigDeclSlot = sSlot;
+                    return inf;
+                }
+            }
+            inf.DkType = cleanName;
+            return inf;
+        }
+        case ExprsTag.IndexExpr: {
+            var lhsInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.LhsExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            if ((lhsInf.Kind == 3 || lhsInf.Kind == 4) && lhsInf.RegionName != 0) {
+                var inf = C23fEmptyInfo();
+                inf.DkType = lhsInf.RegionName;
+                inf.Kind = 1;
+                return inf;
+            }
+            var infB = C23fEmptyInfo();
+            infB.DkType = text.Intern("bool");
+            infB.Kind = 1;
+            return infB;
+        }
+        case ExprsTag.BitSliceExpr: {
+            var lhsInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.LhsExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            if (lhsInf.DkType != 0) {
+                return lhsInf;
+            }
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("u64");
+            inf.Kind = 1;
+            return inf;
+        }
+        case ExprsTag.Field: {
+            str fStr = text.Get(e.FieldName);
+            if (
+                StrEq(fStr, "Slot")
+                || StrEq(fStr, "Offset")
+                || StrEq(fStr, "Len")
+                || StrEq(fStr, "LiveCount")
+                || StrEq(fStr, "RetiredCount")
+                || StrEq(fStr, "DeltaCount")
+                || StrEq(fStr, "Count")
+                || StrEq(fStr, "UsedBytes")
+                || StrEq(fStr, "CapacityBytes")
+                || StrEq(fStr, "Capacity")
+                || StrEq(fStr, "WireSize")
+            ) {
+                var inf = C23fEmptyInfo();
+                inf.DkType = text.Intern("u32");
+                inf.Kind = 1;
+                return inf;
+            }
+            if (StrEq(fStr, "IsClosed")) {
+                var inf = C23fEmptyInfo();
+                inf.DkType = text.Intern("bool");
+                inf.Kind = 1;
+                return inf;
+            }
+            if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    str bStr = text.Get(be.Sym);
+                    if (StrEq(fStr, "MaxValue") || StrEq(fStr, "MinValue")) {
+                        var inf = C23fEmptyInfo();
+                        inf.DkType = be.Sym;
+                        inf.Kind = 1;
+                        return inf;
+                    }
+                    if (IsDeclaredEnumOrTag(decls, text, be.Sym)) {
+                        var inf = C23fEmptyInfo();
+                        inf.DkType = be.Sym;
+                        inf.Kind = 1;
+                        return inf;
+                    }
+                    u32 vSlot = C23fFindActiveVar(vars, be.Sym);
+                    if (vSlot != u32.MaxValue) {
+                        if (vars.TryGetAt(vSlot, out var v)) {
+                            if (v.Kind == 8) {
+                                return C23fLookupColInfo(
+                                    decls,
+                                    members,
+                                    typeNodes,
+                                    monoSpecs,
+                                    text,
+                                    text.Get(v.RegionName),
+                                    fStr,
+                                );
+                            }
+                        }
+                    }
+                } else if (be.Tag == ExprsTag.IndexExpr) {
+                    // `r[id].Col`
+                    var regInf = C23fInferExprInfoDepth(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        be.LhsExpr,
+                        AddU32(depth, 1),
+                        text,
+                    );
+
+                    if (regInf.Kind == 2 && regInf.RegionName != 0) {
+                        return C23fLookupColInfo(
+                            decls,
+                            members,
+                            typeNodes,
+                            monoSpecs,
+                            text,
+                            text.Get(regInf.RegionName),
+                            fStr,
+                        );
+                    }
+                }
+            }
+
+            // Qualified const `Mod.ConstName`
+            u32 cIdx = C23hLookupConst(consts, text, fStr);
+            if (cIdx != u32.MaxValue) {
+                using var qBuf = Arena.Scratch(256);
+                if (C23fFlattenFieldChain(exprs, text, e.BaseExpr, qBuf)) {
+                    if (C23fIsNsSuffixMatch(text, C23fStNsSym(st), qBuf.AsStr())) {
+                        if (consts.TryGetAt(cIdx, out var cv)) {
+                            var inf = C23fEmptyInfo();
+                            inf.DkType = cv.TypeName;
+                            inf.Kind = 1;
+                            return inf;
+                        }
+                    }
+                }
+            }
+
+            // Struct field lookup
+            var baseInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.BaseExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            if (baseInf.DkType != 0) {
+                var sfInf = C23fLookupStructFieldInfo(
+                    decls,
+                    members,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    monoSpecs,
+                    tenv,
+                    text,
+                    text.Get(baseInf.DkType),
+                    fStr,
+                );
+
+                if (sfInf.DkType != 0) {
+                    return sfInf;
+                }
