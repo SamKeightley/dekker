@@ -2003,3 +2003,136 @@ fn expr_is_signed(expr: &SsaExpr) -> bool {
         _ => false,
     }
 }
+
+fn pair_is_signed(lhs: &SsaExpr, rhs: &SsaExpr) -> bool {
+    match (expr_explicit_signedness(lhs), expr_explicit_signedness(rhs)) {
+        (Some(ls), Some(rs)) => ls || rs,
+        (Some(ls), None) => ls,
+        (None, Some(rs)) => rs,
+        (None, None) => expr_is_signed(lhs) || expr_is_signed(rhs),
+    }
+}
+
+fn infer_bv_width_opt(expr: &SsaExpr) -> Option<u32> {
+    match expr {
+        SsaExpr::IntConst(_) => None,
+        SsaExpr::Var(v) => Some(width_of(&v.sort)),
+        SsaExpr::SpanLen(_) | SsaExpr::ArenaUsed(_) | SsaExpr::ArenaCap(_) => Some(32),
+        SsaExpr::Unary { rhs, sort, .. } => {
+            if matches!(sort, SsaSort::Bool | SsaSort::UnboundedInt) {
+                infer_bv_width_opt(rhs)
+            } else {
+                Some(width_of(sort))
+            }
+        }
+        SsaExpr::Binary { lhs, rhs, sort, .. } => {
+            let lw = infer_bv_width_opt(lhs);
+            let rw = infer_bv_width_opt(rhs);
+            let child_w = lw.into_iter().chain(rw).max();
+            if matches!(sort, SsaSort::Bool | SsaSort::UnboundedInt) {
+                child_w
+            } else {
+                Some(width_of(sort).max(child_w.unwrap_or(0)))
+            }
+        }
+        SsaExpr::Ite {
+            then_val, else_val, ..
+        } => infer_bv_width_opt(then_val)
+            .into_iter()
+            .chain(infer_bv_width_opt(else_val))
+            .max(),
+        _ => Some(64),
+    }
+}
+
+fn infer_bv_width(expr: &SsaExpr) -> u32 {
+    infer_bv_width_opt(expr).unwrap_or(64).max(1)
+}
+
+fn width_of(sort: &SsaSort) -> u32 {
+    match sort {
+        SsaSort::Int { bits, .. } => *bits,
+        _ => 64,
+    }
+}
+
+fn fmt_int(v: i128) -> String {
+    crate::solver::rat::format_smt_int(v)
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn bv_resize(name: &str, from: u32, to: u32, signed: bool) -> String {
+    if from == to || from == 0 || to == 0 {
+        name.to_string()
+    } else if from < to {
+        if signed {
+            format!("((_ sign_extend {}) {name})", to - from)
+        } else {
+            format!("((_ zero_extend {}) {name})", to - from)
+        }
+    } else {
+        format!("((_ extract {} 0) {name})", to - 1)
+    }
+}
+
+fn bv_zero(bits: u32) -> String {
+    let b = bits.max(1);
+    format!("(_ bv0 {b})")
+}
+
+fn bv_max(bits: u32, signed: bool) -> String {
+    let b = bits.max(1);
+    let val: u128 = if signed {
+        if b >= 128 {
+            i128::MAX as u128
+        } else {
+            (1u128 << (b - 1)) - 1
+        }
+    } else if b >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << b) - 1
+    };
+    format!("(_ bv{val} {b})")
+}
+
+fn bv_min(bits: u32) -> String {
+    let b = bits.max(1);
+    if b > 128 {
+        bv_zero(b)
+    } else {
+        format!("(_ bv{} {b})", 1u128 << (b - 1))
+    }
+}
+
+fn bv_all_ones(bits: u32) -> String {
+    bv_max(bits, false)
+}
+
+fn bv_min_ext(bits: u32) -> String {
+    format!("((_ sign_extend 1) {})", bv_min(bits))
+}
+
+fn bv_max_ext(bits: u32) -> String {
+    format!("((_ sign_extend 1) {})", bv_max(bits, true))
+}
+
+fn bv_bits_const(width: u32, value: u32) -> String {
+    let w = width.max(1);
+    format!("(_ bv{value} {w})")
+}
+
+fn bv_int_const(width: u32, value: i128) -> String {
+    let w = width.max(1);
+    let mask = if w >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << w) - 1
+    };
+    format!("(_ bv{} {w})", (value as u128) & mask)
+}
