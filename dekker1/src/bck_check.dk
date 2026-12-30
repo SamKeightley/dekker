@@ -3060,6 +3060,386 @@ void BchkVerifyAssignable(
         return;
     }
     if (!tyPool.TryGetAt(foundVal.TyIdx, out var ft)) {
+        return;
+    }
+
+    // Lift non-optional `T` into `T?` (handles `some(x)` stripped by parser)
+    if (et.Kind == 19 && ft.Kind != 19) {
+        BchkVerifyAssignable(
+            units,
+            tyPool,
+            schemas,
+            sfields,
+            ctx,
+            text,
+            diags,
+            et.InnerIdx,
+            foundVal,
+            line,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+
+    // Unwrap matching `Optional(A)` vs `Optional(B)`
+    if (et.Kind == 19 && ft.Kind == 19) {
+        BchkVal innerV = BchkVal {
+            TyIdx = ft.InnerIdx,
+            CapQual = foundVal.CapQual,
+            IsSecret = foundVal.IsSecret,
+            OriginKind = foundVal.OriginKind,
+            OriginDepth = foundVal.OriginDepth,
+            IsMutPlace = 0,
+            LocalOwnerDepth = 0,
+            HasIsoOwn = foundVal.HasIsoOwn,
+        };
+        BchkVerifyAssignable(
+            units,
+            tyPool,
+            schemas,
+            sfields,
+            ctx,
+            text,
+            diags,
+            et.InnerIdx,
+            innerV,
+            line,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+
+    // 1. Secret leak check (`DK-E922`)
+    bool expAllowsSecret = et.IsSecret == 1 || BchkTypeContainsSecret(tyPool, schemas, sfields, text, expTyIdx, 0);
+
+    bool foundHasSecret = foundVal.IsSecret == 1 || BchkTypeContainsSecret(tyPool, schemas, sfields, text, foundVal.TyIdx, 0);
+
+    if (foundHasSecret && !expAllowsSecret) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E922",
+            "E_SECRET_LEAK",
+            line,
+            "cannot implicitly convert or leak `secret` value to non-`secret` target",
+            "never implicitly convert or leak `secret` data to a public sink without explicit declassification",
+            "keep target `secret` or use constant-time `secret_eq`",
+        );
+
+        return;
+    }
+
+    // 2. Link forge check (`DK-E328` / `E_LINK_FORGE`)
+    if (et.Kind == 11 && ft.Kind != 11 && ft.Kind != 22) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "cannot forge or convert non-`Link` value into unforgeable `Link[T @G]`",
+            "handles (`Link[T @G]`) are unforgeable and cannot be forged from integers; mint them from a `topology` pool",
+            "mint a `Link[T @G]` from `pool.mint(...)`",
+        );
+
+        return;
+    }
+    if (ft.Kind == 11 && (et.Kind == 3 || et.Kind == 4 || et.Kind == 6 || et.Kind == 7)) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "unforgeable `Link[T @G]` cannot be converted to a numeric type",
+            "do not coerce unforgeable `Link[T @G]` handles to integers",
+            "remove numeric conversion of `Link`",
+        );
+
+        return;
+    }
+
+    // 3. Brand mismatch (`DK-E330` / `E_BRAND`)
+    if (
+        (et.Kind == 11 && ft.Kind == 11)
+        || (et.Kind == 10 && ft.Kind == 10)
+        || (et.Kind == 17 && ft.Kind == 17)
+    ) {
+        str eb = text.Get(et.BrandSym);
+        str fb = text.Get(ft.BrandSym);
+        if (StrLen(eb) > 0 && StrLen(fb) > 0 && !StrEq(eb, fb)) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E330",
+                "E_BRAND",
+                line,
+                "pool/link brand mismatch: distinct `@Brand` parameters cannot be mixed",
+                "match generational `Link[T @G]` and `topology[T] @G` brand parameters `@G` on the same pool instance",
+                "align `@G` brand parameters",
+            );
+
+            return;
+        }
+    }
+
+    // 4. Typestate mismatch (`DK-E317` / `E_TYPESTATE`)
+    if (et.Kind == 17 && ft.Kind == 17 && StrEq(text.Get(et.Name), text.Get(ft.Name))) {
+        str es = text.Get(et.StateSym);
+        str fs = text.Get(ft.StateSym);
+        if ((StrLen(es) > 0 || StrLen(fs) > 0) && !StrEq(es, fs)) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E317",
+                "E_TYPESTATE",
+                line,
+                "typestate mismatch between expected and actual schema state",
+                "follow the declared `state` transitions using `e@TargetState(...)`",
+                "morph the value to the expected typestate before passing or returning it",
+            );
+
+            return;
+        }
+    }
+
+    // 5. Physical unit mismatch (`DK-E312` / `E_UNIT_MISMATCH`)
+    bool etNum = et.Kind == 3 || et.Kind == 4 || et.Kind == 6 || et.Kind == 7;
+    bool ftNum = ft.Kind == 3 || ft.Kind == 4 || ft.Kind == 6 || ft.Kind == 7;
+    if (etNum && ftNum) {
+        if (!BchkUnitsEq(units, text, et.UnitId, ft.UnitId)) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E312",
+                "E_UNIT_MISMATCH",
+                line,
+                "physical unit mismatch between expected and actual numeric value",
+                "match physical unit dimensions on numeric operands and targets",
+                "align physical unit dimensions",
+            );
+
+            return;
+        }
+    }
+}
+
+void BchkRequireCap(
+    BchkCtx ctx,
+    in BchkFnCaps fnCaps,
+    Text text,
+    Diagnostics diags,
+    str capStr,
+    u32 line,
+) {
+    u32 profKind = 0;
+    u32 isIsr = 0;
+    u32 curFnSlot = u32.MaxValue;
+    u32 inHandle = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        profKind = c.ProfileKind;
+        isIsr = c.CurFnIsr;
+        curFnSlot = c.CurFnDecl;
+        inHandle = c.InHandle;
+    }
+    if (inHandle > 0) {
+        return;
+    }
+    if (profKind == 1 && BchkIsScriptForbiddenCap(capStr)) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E715",
+            "E_AMBIENT_IO",
+            line,
+            "`@profile(script)` forbids direct ambient Fs/Net/Clock access; accept attenuated handle parameters instead",
+            "pass attenuated capability handles (such as `ReadFile` or `WriteDir`) instead of ambient `Fs`/`Net`/`Clock`",
+            "use attenuated handle parameter instead of ambient capability",
+        );
+
+        return;
+    }
+    if (isIsr == 1 && BchkIsHostedCap(capStr)) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E339",
+            "E_ISR_ALLOC",
+            line,
+            "`@isr` interrupt handler cannot invoke hosted OS capability",
+            "remove hosted OS capability call from `@isr` interrupt handler",
+            "defer hosted I/O outside `@isr`",
+        );
+
+        return;
+    }
+    if (profKind == 3 && BchkIsHostedCap(capStr)) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E338",
+            "E_PROFILE",
+            line,
+            "`@profile(freestanding)` forbids hosted OS capability",
+            "remove hosted OS capability call under `@profile(freestanding)`",
+            "use freestanding-safe operations only",
+        );
+
+        return;
+    }
+    bool granted = false;
+    if (curFnSlot != u32.MaxValue) {
+        if (BchkHasCapForOwner(fnCaps, text, curFnSlot, capStr)) {
+            granted = true;
+        }
+    } else if (BchkHasCapForOwner(fnCaps, text, u32.MaxValue, capStr)) {
+        granted = true;
+    }
+    if (!granted) {
+        BchkEmitDiagSym(
+            ctx,
+            diags,
+            text,
+            "DK-E708",
+            "E_MISSING_CAP",
+            line,
+            "operation requires capability `",
+            text.Intern(capStr),
+            "`, which is not declared in `using [...]`",
+            "declare every required capability in the enclosing function's `using [...]` clause",
+            "add required capability to `using [...]`",
+        );
+    }
+}
+
+u32 BchkLookupLocal(in BchkCtx ctx, in BchkLocals locals, in Text text, str nameStr) {
+    u32 startIdx = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        startIdx = c.LocalStart;
+    }
+    u32 found = u32.MaxValue;
+    u32 idx = startIdx;
+    while (idx < locals.LiveCount) {
+        if (locals.TryGetAt(idx, out var loc)) {
+            if (loc.Active == 1 && StrEq(text.Get(loc.Name), nameStr)) {
+                found = idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return found;
+}
+
+u32 BchkAddLocal(
+    BchkLocals locals,
+    TextId nameSym,
+    u32 tyIdx,
+    u32 capQual,
+    u32 isSec,
+    u32 origKind,
+    u32 origDepth,
+    u32 locOwnDepth,
+    u32 isParam,
+    u32 isMutPlace,
+    u32 isIso,
+    u32 isNonCopy,
+    u32 scopeDepth,
+    TextId localBrand,
+) {
+    if (locals.LiveCount >= 4096) {
+        return u32.MaxValue;
+    }
+    var lid = locals.Spawn();
+    if (locals.TryGet(lid, out var loc)) {
+        loc.Name = nameSym;
+        loc.TyIdx = tyIdx;
+        loc.CapQual = capQual;
+        loc.IsSecret = isSec;
+        loc.OriginKind = origKind;
+        loc.OriginDepth = origDepth;
+        loc.LocalOwnerDepth = locOwnDepth;
+        loc.IsParam = isParam;
+        loc.IsMutPlace = isMutPlace;
+        loc.IsIso = isIso;
+        loc.IsNonCopy = isNonCopy;
+        loc.IsMoved = 0;
+        loc.ScopeDepth = scopeDepth;
+        loc.Active = 1;
+        loc.LocalBrand = localBrand;
+        return lid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+void BchkPopLocalsAtDepth(in BchkCtx ctx, BchkLocals locals, u32 targetDepth) {
+    u32 startIdx = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        startIdx = c.LocalStart;
+    }
+    u32 idx = startIdx;
+    while (idx < locals.LiveCount) {
+        if (locals.TryGetAt(idx, out var loc)) {
+            if (loc.Active == 1 && loc.ScopeDepth >= targetDepth) {
+                loc.Active = 0;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+}
+
+void BchkExtractAccessPath(
+    in Exprs exprs,
+    u32 exprSlot,
+    BchkBorrowBuf borrowBuf,
+    u32 isExclusive,
+    u32 line,
+) {
+    if (exprSlot == u32.MaxValue || borrowBuf.LiveCount >= 2048) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    TextId rootSym = 0;
+    TextId fldSym = 0;
+    if (e.Tag == ExprsTag.Ident) {
+        rootSym = e.Sym;
+    } else if (e.Tag == ExprsTag.MoveExpr) {
+        if (exprs.TryGetAt(e.InnerExpr, out var ie)) {
+            if (ie.Tag == ExprsTag.Ident) {
+                rootSym = ie.Sym;
+            }
+        }
+    } else if (e.Tag == ExprsTag.Field) {
+        fldSym = e.FieldName;
+        u32 cur = e.BaseExpr;
+        u32 steps = 0;
+        while (cur != u32.MaxValue && steps < 16) {
+            if (exprs.TryGetAt(cur, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    rootSym = be.Sym;
+                    break;
+                } else if (be.Tag == ExprsTag.Field) {
+                    fldSym = be.FieldName;
+                    cur = be.BaseExpr;
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+            steps = AddU32(steps, 1);
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
