@@ -11,7 +11,385 @@ using Dekker1.Ast;
 using Dekker1.Diag;
 using Dekker1.Token;
 
-// Stage 1 strict DIR type, comptime, unit, wire, generic, closure, refinement & contract pass (P4.2 Wave 1 W2)
+// Compact rich type descriptor for Stage 1 strict DIR checking.
+// Kind:
+//  0=Unknown, 1=Void, 2=Bool, 3=Int, 4=Float, 5=Str, 7=Text, 8=Arena,
+//  9=TextId, 10=Handle, 11=SliceRange, 12=Enum, 13=Struct, 14=Region,
+//  15=Cursor, 16=Optional, 17=Result, 18=Closure, 19=IntLit, 20=FloatLit,
+//  21=NoneLit, 22=InterpStr, 23=TypeParam, 24=OtherBuiltin
+struct DtypTy {
+    u32 Kind;
+    u32 Bits;
+    u32 Signed;
+    TextId Name;
+    TextId ErrName;
+    u32 TypeSlot;
+    u32 UnitDimSlot;
+    u32 InnerKind;
+    u32 Flags;
+}
+
+struct DtypIntParse {
+    u32 Valid;
+    u32 OverflowU64;
+    u64 Mag;
+}
+
+struct DtypEvalRes {
+    u32 ValKind;
+    i64 IntVal;
+    u32 BoolVal;
+}
+
+struct DtypWireInfo {
+    u32 Valid;
+    u32 TotalBytes;
+    u32 Align;
+    u32 IsPacked;
+}
+
+struct DtypUnitParseRes {
+    u32 Valid;
+    u32 DimSlot;
+    u32 NextPos;
+}
+
+struct DtypShapeInfo {
+    u32 Valid;
+    u32 Rank;
+    u32 Dim0;
+    u32 Dim1;
+    u32 Dim2;
+    u32 Dim3;
+}
+
+// Single-slot mutable pass state
+[Static]
+region DtypState[4] {
+    u32 ErrorCount;
+    u32 HasUsings;
+    u32 DeferDepth;
+    u32 LoopDepth;
+    u32 DeferLoopBase;
+    u32 GhostDepth;
+    u32 InContract;
+    u32 ScopeDepth;
+    u32 AllowInterpSlot;
+    u32 LocLen;
+    u32 LvalLen;
+}
+
+// Module-level ConstDecl evaluation table
+[Static]
+region DtypConsts[1_024] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 EvalState;
+    u32 ValKind;
+    i64 IntVal;
+    u32 BoolVal;
+    u32 TypeSlot;
+    TextId TypeName;
+}
+
+// Declared physical units (base and derived)
+[Static]
+region DtypUnitDecls[256] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 HasExpr;
+    TextId ExprSym;
+    u32 EvalState;
+    u32 BaseIdx;
+    u32 DimSlot;
+}
+
+// Canonical sparse 4-term Abelian group dimension pool (sorted by BaseIdx asc)
+[Static]
+region DtypDimPool[2_048] {
+    u32 Base0;
+    i32 Exp0;
+    u32 Base1;
+    i32 Exp1;
+    u32 Base2;
+    i32 Exp2;
+    u32 Base3;
+    i32 Exp3;
+}
+
+// Resolved top-level type alias table
+[Static]
+region DtypAliases[512] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 EvalState;
+    u32 BaseTypeSlot;
+    TextId BaseName;
+    u32 IsOpt;
+    u32 HasRefinement;
+}
+
+// Validated wire struct cache
+[Static]
+region DtypWireCache[512] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 EvalState;
+    u32 TotalBytes;
+    u32 Align;
+    u32 IsPacked;
+}
+
+// Lexical variable bindings for current function
+// Flags: bit0=isConst, bit1=isGhost, bit2=isIn
+[Static]
+region DtypLocals[8_192] {
+    TextId Name;
+    u32 Kind;
+    u32 Bits;
+    u32 Signed;
+    TextId TypeName;
+    TextId ErrName;
+    u32 TypeSlot;
+    u32 UnitDimSlot;
+    u32 Flags;
+    u32 Depth;
+}
+
+// Local constant values for comptime evaluation
+[Static]
+region DtypLocalVals[1_024] {
+    TextId Name;
+    u32 Depth;
+    u32 ValKind;
+    i64 IntVal;
+    u32 BoolVal;
+}
+
+// Active generic parameters in current declaration
+[Static]
+region DtypGenericParams[64] {
+    TextId Name;
+    u32 IsConst;
+    u32 Active;
+}
+
+// Active struct names during value-cycle DFS
+[Static]
+region DtypCycleVis[256] {
+    TextId StructName;
+    u32 Active;
+}
+
+// Active contract return type context (single slot)
+[Static]
+region DtypFnRetBox[4] {
+    u32 Kind;
+    u32 Bits;
+    u32 Signed;
+    TextId Name;
+    TextId ErrName;
+    u32 TypeSlot;
+    u32 UnitDimSlot;
+    u32 InnerKind;
+    u32 Flags;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Core DtypTy constructors, diagnostics, string & literal helpers
+// ---------------------------------------------------------------------------
+DtypTy DtypMakeTy(u32 kind, u32 bits, u32 signedFlag, TextId nameSym) {
+    return DtypTy {
+        Kind = kind,
+        Bits = bits,
+        Signed = signedFlag,
+        Name = nameSym,
+        ErrName = 0,
+        TypeSlot = u32.MaxValue,
+        UnitDimSlot = u32.MaxValue,
+        InnerKind = 0,
+        Flags = 0,
+    };
+}
+
+DtypTy DtypUnknownTy() {
+    return DtypMakeTy(0, 0, 0, 0);
+}
+
+DtypTy DtypVoidTy() {
+    return DtypMakeTy(1, 0, 0, 0);
+}
+
+DtypTy DtypBoolTy() {
+    return DtypMakeTy(2, 0, 0, 0);
+}
+
+DtypTy DtypIntTy(u32 signedFlag, u32 bits) {
+    return DtypMakeTy(3, bits, signedFlag, 0);
+}
+
+DtypTy DtypFloatTy(u32 bits, u32 dimSlot) {
+    return DtypTy {
+        Kind = 4,
+        Bits = bits,
+        Signed = 0,
+        Name = 0,
+        ErrName = 0,
+        TypeSlot = u32.MaxValue,
+        UnitDimSlot = dimSlot,
+        InnerKind = 0,
+        Flags = 0,
+    };
+}
+
+DtypTy DtypStrTy() {
+    return DtypMakeTy(5, 0, 0, 0);
+}
+
+DtypTy DtypIntLitTy(u32 negFlag) {
+    return DtypTy {
+        Kind = 19,
+        Bits = 0,
+        Signed = 0,
+        Name = 0,
+        ErrName = 0,
+        TypeSlot = u32.MaxValue,
+        UnitDimSlot = u32.MaxValue,
+        InnerKind = 0,
+        Flags = negFlag,
+    };
+}
+
+DtypTy DtypFloatLitTy(u32 dimSlot) {
+    return DtypTy {
+        Kind = 20,
+        Bits = 0,
+        Signed = 0,
+        Name = 0,
+        ErrName = 0,
+        TypeSlot = u32.MaxValue,
+        UnitDimSlot = dimSlot,
+        InnerKind = 0,
+        Flags = 0,
+    };
+}
+
+u32 DtypDiagLine(u32 line) {
+    if (line == 0) {
+        return 1;
+    }
+    return line;
+}
+
+void DtypEmitErr(
+    DtypState st,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str message,
+    str hint,
+    str repair,
+) {
+    if (st.TryGetAt(0, out var cur)) {
+        cur.ErrorCount = AddU32(cur.ErrorCount, 1);
+    }
+    if (diags.LiveCount < 256) {
+        EmitDiag(diags, text, code, category, DtypDiagLine(line), 1, 0, 1, message, hint, repair);
+    }
+}
+
+void DtypEmitErrSym(
+    DtypState st,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str prefix,
+    TextId nameSym,
+    str suffix,
+    str hint,
+    str repair,
+) {
+    if (st.TryGetAt(0, out var cur)) {
+        cur.ErrorCount = AddU32(cur.ErrorCount, 1);
+    }
+    if (diags.LiveCount < 256) {
+        using var msgBuf = Arena.Scratch(1.KB);
+        msgBuf.AppendStr(prefix);
+        if (nameSym != 0) {
+            msgBuf.AppendStr(text.Get(nameSym));
+        }
+        msgBuf.AppendStr(suffix);
+        EmitDiag(
+            diags,
+            text,
+            code,
+            category,
+            DtypDiagLine(line),
+            1,
+            0,
+            1,
+            msgBuf.AsStr(),
+            hint,
+            repair,
+        );
+    }
+}
+
+bool DtypHasUsings(in DtypState st) {
+    if (st.TryGetAt(0, out var cur)) {
+        return cur.HasUsings == 1;
+    }
+    return false;
+}
+
+bool DtypIsSpaceByte(u8 ch) {
+    return ch == 32 || ch == 9 || ch == 10 || ch == 13;
+}
+
+bool DtypIsDigitByte(u8 ch) {
+    return ch >= 48 && ch <= 57;
+}
+
+bool DtypIsIdentStartByte(u8 ch) {
+    if (ch >= 65 && ch <= 90) {
+        return true;
+    }
+    if (ch >= 97 && ch <= 122) {
+        return true;
+    }
+    return ch == 95;
+}
+
+bool DtypIsIdentContByte(u8 ch) {
+    return DtypIsIdentStartByte(ch) || DtypIsDigitByte(ch);
+}
+
+bool DtypSliceEq(str s, u32 startIdx, u32 endIdx, str target) {
+    u32 sliceLen = SubU32(endIdx, startIdx);
+    if (sliceLen != StrLen(target)) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < sliceLen) {
+        if (StrByteAt(s, AddU32(startIdx, i)) != StrByteAt(target, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool DtypStrTrimEq(str s, str target) {
+    u32 len = StrLen(s);
+    u32 lo = 0;
+    while (lo < len && DtypIsSpaceByte(StrByteAt(s, lo))) {
+        lo = AddU32(lo, 1);
+    }
+    u32 hi = len;
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
