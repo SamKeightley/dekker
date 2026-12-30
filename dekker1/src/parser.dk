@@ -2105,59 +2105,7 @@ u32 ParsePrimary(
     }
     if (k == TokenKind.Bang || k == TokenKind.Minus || k == TokenKind.Tilde) {
         Advance(ps);
-        ExpectKind(ps, tokens, TokenKind.LParen);
-        u32 srcExpr = ParseExpr(ps, tokens, text, args, exprs, 1);
-        ExpectKind(ps, tokens, TokenKind.RParen);
-        u32 stages = 0;
-        TextId whereParam = 0;
-        u32 whereBody = u32.MaxValue;
-        TextId aggOp = 0;
-        TextId aggParam = 0;
-        u32 aggBody = u32.MaxValue;
-        while (EatKind(ps, tokens, TokenKind.PipeArrow)) {
-            var stageOp = PeekLexeme(ps, tokens);
-            if (!IsAtEof(ps, tokens)) {
-                Advance(ps);
-            }
-            if (EatKind(ps, tokens, TokenKind.LParen)) {
-                var lamParam = PeekLexeme(ps, tokens);
-                u32 firstE = ParseExpr(ps, tokens, text, args, exprs, 1);
-                u32 bodyE = firstE;
-                if (EatKind(ps, tokens, TokenKind.FatArrow)) {
-                    bodyE = ParseExpr(ps, tokens, text, args, exprs, 1);
-                }
-                ExpectKind(ps, tokens, TokenKind.RParen);
-                var opStr = text.Get(stageOp);
-                if (StrEq(opStr, "where")) {
-                    whereParam = lamParam;
-                    whereBody = bodyE;
-                } else {
-                    aggOp = stageOp;
-                    aggParam = lamParam;
-                    aggBody = bodyE;
-                }
-            }
-            if (stages < u32.MaxValue) {
-                stages += 1;
-            }
-        }
-        var id = exprs.Spawn(ExprsTag.Query);
-        if (exprs.TryGet(id, out var e)) {
-            e.Line = line;
-            e.SourceExpr = srcExpr;
-            e.StageCount = stages;
-            e.WhereParam = whereParam;
-            e.WhereBody = whereBody;
-            e.AggOp = aggOp;
-            e.AggParam = aggParam;
-            e.AggBody = aggBody;
-        }
-        return id.Slot;
-    }
-
-    if (k == TokenKind.Bang || k == TokenKind.Minus) {
-        Advance(ps);
-        u32 rhs = ParsePostfix(ps, tokens, text, args, exprs);
+        u32 rhs = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 13);
         var id = exprs.Spawn(ExprsTag.Unary);
         if (exprs.TryGet(id, out var e)) {
             e.Line = line;
@@ -2166,66 +2114,241 @@ u32 ParsePrimary(
         }
         return id.Slot;
     }
-
     if (k == TokenKind.LParen) {
+        if (!ClsIsInContract(aux) && ClsLooksLikeLambdaParams(tokens, GetPos(ps))) {
+            return ClsParseLambdaExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, line);
+        }
         Advance(ps);
-        u32 inner = ParseExpr(ps, tokens, text, args, exprs, 1);
-        ExpectKind(ps, tokens, TokenKind.RParen);
+        u32 inner = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        ExpectKindDiag(
+            ps,
+            tokens,
+            text,
+            diags,
+            TokenKind.RParen,
+            "expected `)` closing grouped expression",
+        );
+
+        ClsSetLastGrouped(aux, inner);
         return inner;
     }
-    if (k == TokenKind.Ident || k == TokenKind.Keyword) {
+    if (k == TokenKind.LBrace && ClsLooksLikeStructLitAt(tokens, text, GetPos(ps))) {
+        return ClsParseStructLitBody(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            diags,
+            aux,
+            0,
+            true,
+            line,
+        );
+    }
+
+    if (ClsIsNameTokenAt(tokens, text, GetPos(ps))) {
+        u32 nameStartPos = GetPos(ps);
         Advance(ps);
 
-        // Disambiguate struct literal `Type { Field = expr, ... }` from block `{ ... }`
-        u32 curP = GetPos(ps);
-        if (PeekKindAt(tokens, curP) == TokenKind.LBrace) {
-            var k1 = PeekKindAt(tokens, AddU32(curP, 1));
-            var k2 = PeekKindAt(tokens, AddU32(curP, 2));
-            if (k1 == TokenKind.RBrace || (k1 == TokenKind.Ident && k2 == TokenKind.Assign)) {
-                Advance(ps);
-                u32 fieldCount = 0;
-                u32 fHead = u32.MaxValue;
-                u32 fTail = u32.MaxValue;
-                while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
-                    var fname = PeekLexeme(ps, tokens);
-                    Advance(ps);
-                    ExpectKind(ps, tokens, TokenKind.Assign);
-                    u32 fVal = ParseExpr(ps, tokens, text, args, exprs, 1);
-                    u32 linkSlot = AppendArgLink(args, fHead, fTail, fname, fVal);
-                    if (fHead == u32.MaxValue) {
-                        fHead = linkSlot;
-                    }
-                    fTail = linkSlot;
-                    if (fieldCount < u32.MaxValue) {
-                        fieldCount += 1;
-                    }
-                    EatKind(ps, tokens, TokenKind.Comma);
-                }
+        // Single-parameter lambda shorthand: `x => expr` or `x => { ... }`
+        if (!ClsIsInContract(aux) && EatKind(ps, tokens, TokenKind.FatArrow)) {
+            u32 bodySlot = ClsParseLambdaBody(
+                ps,
+                tokens,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                diags,
+                aux,
+            );
 
-                ExpectKind(ps, tokens, TokenKind.RBrace);
-                var sId = exprs.Spawn(ExprsTag.StructLit);
-                if (exprs.TryGet(sId, out var se)) {
-                    se.Line = line;
-                    se.TypeName = lex;
-                    se.FieldInitCount = fieldCount;
-                    se.FieldFirst = fHead;
-                }
-                return sId.Slot;
+            var lId = exprs.Spawn(ExprsTag.LambdaExpr);
+            if (exprs.TryGet(lId, out var le)) {
+                le.Line = line;
+                le.ArgFirst = u32.MaxValue;
+                le.ArgCount = 1;
+                le.InnerExpr = bodySlot;
             }
+            return lId.Slot;
+        }
+
+        // Qualified struct literal or qualified generic instantiation:
+        // `Mod.Payload { ... }`, `Mod.Pair<u32, i32> { ... }`, `Mod.Ring<u32, 16>.Init()`, `Mod.Swap<u32, i32>(p)`
+        u32 curP = GetPos(ps);
+        if (PeekKindAt(tokens, curP) == TokenKind.Dot) {
+            u32 scan = curP;
+            TextId lastSeg = lex;
+            while (PeekKindAt(tokens, scan) == TokenKind.Dot) {
+                if (ClsIsNameTokenAt(tokens, text, AddU32(scan, 1))) {
+                    lastSeg = PeekLexemeAt(tokens, AddU32(scan, 1));
+                    scan = AddU32(scan, 2);
+                } else {
+                    break;
+                }
+            }
+            var lastSegStr = text.Get(lastSeg);
+            bool isNumConv = (StrEq(lastSegStr, "ClampTo") || StrEq(lastSegStr, "TryTo") || StrEq(lastSegStr, "ProvenTo") || StrEq(lastSegStr, "WrapTo") || StrEq(lastSegStr, "SaturateTo"));
+
+            if (scan > curP) {
+                bool qualStructLit = ClsLooksLikeStructLitAt(tokens, text, scan);
+                u32 qAfterArgs = u32.MaxValue;
+                bool qIsStructLit = false;
+                bool qIsCallOrMem = false;
+                if (!isNumConv) {
+                    qAfterArgs = ClsScanGenericArgsEnd(tokens, scan);
+                    if (qAfterArgs != u32.MaxValue) {
+                        qIsStructLit = ClsLooksLikeStructLitAt(tokens, text, qAfterArgs);
+                        var qAfterK = PeekKindAt(tokens, qAfterArgs);
+                        if (
+                            qAfterK == TokenKind.LParen
+                            || (qAfterK == TokenKind.Dot && ClsIsNameTokenAt(tokens, text, AddU32(qAfterArgs, 1)))
+                        ) {
+                            qIsCallOrMem = true;
+                        }
+                    }
+                }
+                if (qualStructLit || qIsStructLit || qIsCallOrMem) {
+                    var qualSym = InternTokenRange(tokens, text, nameStartPos, scan);
+                    ClsSetPos(ps, scan);
+                    if (qIsStructLit) {
+                        ClsSetPos(ps, qAfterArgs);
+                        return ClsParseStructLitBody(
+                            ps,
+                            tokens,
+                            text,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            diags,
+                            aux,
+                            qualSym,
+                            false,
+                            line,
+                        );
+                    }
+
+                    if (qIsCallOrMem) {
+                        ClsSetPos(ps, qAfterArgs);
+                        return EmitIdentExpr(exprs, qualSym, line);
+                    }
+                    return ClsParseStructLitBody(
+                        ps,
+                        tokens,
+                        text,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        diags,
+                        aux,
+                        qualSym,
+                        false,
+                        line,
+                    );
+                }
+            }
+        }
+
+        // Unqualified explicit generic instantiation:
+        // `Pair<u32, i32> { ... }`, `Ring<u32, 8>.Init()`, `Fold<u32>(...)`
+        u32 afterArgs = ClsScanGenericArgsEnd(tokens, curP);
+        if (afterArgs != u32.MaxValue) {
+            if (ClsLooksLikeStructLitAt(tokens, text, afterArgs)) {
+                ClsSetPos(ps, afterArgs);
+                return ClsParseStructLitBody(
+                    ps,
+                    tokens,
+                    text,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    diags,
+                    aux,
+                    lex,
+                    false,
+                    line,
+                );
+            }
+
+            var afterK = PeekKindAt(tokens, afterArgs);
+            if (
+                afterK == TokenKind.LParen
+                || (afterK == TokenKind.Dot && ClsIsNameTokenAt(tokens, text, AddU32(afterArgs, 1)))
+            ) {
+                ClsSetPos(ps, afterArgs);
+                return EmitIdentExpr(exprs, lex, line);
+            }
+        }
+
+        // Unqualified struct literal: `Type { Field = expr, ... }` or `Type { .. }`
+        if (ClsLooksLikeStructLitAt(tokens, text, curP)) {
+            return ClsParseStructLitBody(
+                ps,
+                tokens,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                diags,
+                aux,
+                lex,
+                false,
+                line,
+            );
         }
 
         return EmitIdentExpr(exprs, lex, line);
     }
-    RecordError(ps, false);
-    if (!IsAtEof(ps, tokens)) {
+    ClsEmitDiagAt(
+        ps,
+        tokens,
+        text,
+        diags,
+        GetPos(ps),
+        false,
+        "DK-E140",
+        "parse",
+        "expected expression",
+        "",
+        "",
+    );
+
+    if (
+        !IsAtEof(ps, tokens)
+        && k != TokenKind.Semi
+        && k != TokenKind.RBrace
+        && k != TokenKind.RParen
+        && k != TokenKind.RBracket
+    ) {
         Advance(ps);
     }
     return EmitIdentExpr(exprs, lex, line);
 }
 
-u32 ParsePostfix(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Exprs exprs) {
-    u32 lhs = ParsePrimary(ps, tokens, text, args, exprs);
+u32 ParsePostfix(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+) {
+    u32 lhs = ParsePrimary(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
     while (!IsAtEof(ps, tokens)) {
+        if (exprs.LiveCount >= 262136) {
+            break;
+        }
         var k = PeekKind(ps, tokens);
         u32 line = PeekLine(ps, tokens);
         if (k == TokenKind.Dot) {
@@ -2246,13 +2369,49 @@ u32 ParsePostfix(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Expr
                 Advance(ps);
                 var target = PeekLexeme(ps, tokens);
                 if (PeekKind(ps, tokens) != TokenKind.Ident) {
-                    RecordError(ps, false);
+                    ClsEmitDiagAt(
+                        ps,
+                        tokens,
+                        text,
+                        diags,
+                        GetPos(ps),
+                        false,
+                        "DK-E101",
+                        "parse",
+                        "expected numeric conversion target type",
+                        "",
+                        "",
+                    );
                 } else {
                     Advance(ps);
                 }
-                ExpectKind(ps, tokens, TokenKind.RAngle);
-                ExpectKind(ps, tokens, TokenKind.LParen);
-                ExpectKind(ps, tokens, TokenKind.RParen);
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.RAngle,
+                    "expected `>` after conversion target",
+                );
+
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.LParen,
+                    "expected `(` after conversion target",
+                );
+
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.RParen,
+                    "expected `)` closing conversion call",
+                );
+
                 u32 conversionKind = 1;
                 if (StrEq(method, "TryTo")) {
                     conversionKind = 2;
@@ -2261,10 +2420,7 @@ u32 ParsePostfix(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Expr
                 }
                 TextId optionalType = 0;
                 if (conversionKind == 2) {
-                    using var optionalBuf = Arena.Scratch(1.KB);
-                    optionalBuf.AppendStr(text.Get(target));
-                    optionalBuf.AppendStr("?");
-                    optionalType = text.Intern(optionalBuf.AsStr());
+                    optionalType = ClsInternOptName(text, target);
                 }
                 var conversionId = exprs.Spawn(ExprsTag.NumericConversion);
                 if (exprs.TryGet(conversionId, out var conversion)) {
@@ -2290,20 +2446,27 @@ u32 ParsePostfix(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Expr
             u32 aHead = u32.MaxValue;
             u32 aTail = u32.MaxValue;
             while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
-                u32 argE = ParseExpr(ps, tokens, text, args, exprs, 1);
+                EatWord(ps, tokens, text, "ref");
+                u32 argE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
                 u32 linkSlot = AppendArgLink(args, aHead, aTail, 0, argE);
                 if (aHead == u32.MaxValue) {
                     aHead = linkSlot;
                 }
                 aTail = linkSlot;
-                if (argCount < u32.MaxValue) {
-                    argCount += 1;
-                }
+                argCount = AddU32(argCount, 1);
                 if (!EatKind(ps, tokens, TokenKind.Comma)) {
                     break;
                 }
             }
-            ExpectKind(ps, tokens, TokenKind.RParen);
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.RParen,
+                "expected `)` closing call arguments",
+            );
+
             var id = exprs.Spawn(ExprsTag.Call);
             if (exprs.TryGet(id, out var e)) {
                 e.Line = line;
@@ -2314,7 +2477,7 @@ u32 ParsePostfix(ParseState ps, in Tokens tokens, Text text, ArgLinks args, Expr
             lhs = id.Slot;
         } else if (k == TokenKind.LBracket) {
             Advance(ps);
-            u32 idxExpr = ParseExpr(ps, tokens, text, args, exprs, 1);
+            u32 idxExpr = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
             if (EatKind(ps, tokens, TokenKind.DotDot)) {
                 ParseExpr(ps, tokens, text, args, exprs, 1);
             }
