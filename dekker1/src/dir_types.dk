@@ -5330,6 +5330,386 @@ void DtypCheckSwitchExhaustive(
                         }
                         if (!covered) {
                             DtypEmitErrSym(
+                                st,
+                                diags,
+                                text,
+                                "DK-E320",
+                                "exhaustiveness",
+                                line,
+                                "non-exhaustive `switch` over variant region tag: missing case `",
+                                m.Name,
+                                "`",
+                                "add a `case` arm for every variant case or `default: { }`",
+                                "add the missing variant `case` arm",
+                            );
+
+                            return;
+                        }
+                    }
+                    cm = m.NextMember;
+                    cSteps = AddU32(cSteps, 1);
+                }
+            }
+        }
+    }
+}
+
+DtypShapeInfo DtypParseShapeAttr(in Attrs attrs, in Text text, u32 regDeclSlot) {
+    u32 attrSlot = AstFindDeclAttr(attrs, text, regDeclSlot, "Shape");
+    if (attrSlot == u32.MaxValue) {
+        return DtypShapeInfo { Valid = 0, Rank = 0, Dim0 = 0, Dim1 = 0, Dim2 = 0, Dim3 = 0 };
+    }
+    str raw = AstAttrRaw(attrs, text, attrSlot);
+    u32 len = StrLen(raw);
+    u32 pos = 0;
+    u32 rank = 0;
+    u32 d0 = 0;
+    u32 d1 = 0;
+    u32 d2 = 0;
+    u32 d3 = 0;
+    while (pos < len && rank < 4) {
+        pos = DtypSkipSpaces(raw, pos, len);
+        u32 start = pos;
+        while (pos < len && StrByteAt(raw, pos) != 44) {
+            pos = AddU32(pos, 1);
+        }
+        u32 end = pos;
+        while (end > start && DtypIsSpaceByte(StrByteAt(raw, SubU32(end, 1)))) {
+            end = SubU32(end, 1);
+        }
+        if (end > start) {
+            u32 val = 0;
+            u32 k = start;
+            while (k < end) {
+                u8 bc = StrByteAt(raw, k);
+                if (DtypIsDigitByte(bc)) {
+                    val = val * 10 + (bc - 48).ProvenTo<u32>();
+                }
+                k = AddU32(k, 1);
+            }
+            if (rank == 0) {
+                d0 = val;
+            } else if (rank == 1) {
+                d1 = val;
+            } else if (rank == 2) {
+                d2 = val;
+            } else {
+                d3 = val;
+            }
+            rank = AddU32(rank, 1);
+        }
+        if (pos < len && StrByteAt(raw, pos) == 44) {
+            pos = AddU32(pos, 1);
+        }
+    }
+    if (rank == 0) {
+        return DtypShapeInfo { Valid = 0, Rank = 0, Dim0 = 0, Dim1 = 0, Dim2 = 0, Dim3 = 0 };
+    }
+    return DtypShapeInfo { Valid = 1, Rank = rank, Dim0 = d0, Dim1 = d1, Dim2 = d2, Dim3 = d3 };
+}
+
+DtypTy DtypRegionPrimaryColTy(
+    u32 regDeclSlot,
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 line,
+) {
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return DtypUnknownTy();
+    }
+    u32 cur = rd.MemberFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 128) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.IsCase == 0 && m.IsInclude == 0 && (m.MemberFlags & 2) == 0) {
+            return DtypResolveTypeNode(
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                m.TypeSlot,
+                m.TypeName,
+                line,
+                0,
+            );
+        }
+
+        cur = m.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    return DtypUnknownTy();
+}
+
+DtypTy DtypCheckEinsumCall(
+    u32 argFirst,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (argFirst == u32.MaxValue) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E325",
+            "tensor",
+            line,
+            "`einsum` requires an index specification string literal",
+            "pass a string spec such as `einsum(\"ik,kj->ij\", a, b, out)`",
+            "add the einsum specification string",
+        );
+
+        return DtypUnknownTy();
+    }
+    u32 specExprSlot = u32.MaxValue;
+    u32 nextArg = u32.MaxValue;
+    if (args.TryGetAt(argFirst, out var a0)) {
+        specExprSlot = a0.ExprSlot;
+        nextArg = a0.NextArg;
+    }
+    str specStr = "";
+    if (specExprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(specExprSlot, out var se)) {
+            if (se.Tag == ExprsTag.StrLit) {
+                specStr = text.Get(se.Raw);
+            }
+        }
+    }
+    u32 sLen = StrLen(specStr);
+
+    // Strip surrounding quotes if present
+    u32 sLo = 0;
+    u32 sHi = sLen;
+    if (sLen >= 2 && StrByteAt(specStr, 0) == 34 && StrByteAt(specStr, SubU32(sLen, 1)) == 34) {
+        sLo = 1;
+        sHi = SubU32(sLen, 1);
+    }
+
+    // Find `->` in spec
+    u32 arrowPos = u32.MaxValue;
+    u32 p = sLo;
+    while (AddU32(p, 1) < sHi) {
+        if (StrByteAt(specStr, p) == 45 && StrByteAt(specStr, AddU32(p, 1)) == 62) {
+            arrowPos = p;
+            break;
+        }
+        p = AddU32(p, 1);
+    }
+    if (arrowPos == u32.MaxValue) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E325",
+            "tensor",
+            line,
+            "invalid `einsum` spec: missing `->`",
+            "use `lhs->rhs` syntax such as `\"ik,kj->ij\"`",
+            "specify `lhs->rhs` in the einsum string",
+        );
+
+        return DtypUnknownTy();
+    }
+
+    // Count comma-separated input groups before `->`
+    u32 numInputs = 1;
+    p = sLo;
+    while (p < arrowPos) {
+        if (StrByteAt(specStr, p) == 44) {
+            numInputs = AddU32(numInputs, 1);
+        }
+        p = AddU32(p, 1);
+    }
+    u32 rhsStart = DtypSkipSpaces(specStr, AddU32(arrowPos, 2), sHi);
+    u32 rhsEnd = sHi;
+    while (rhsEnd > rhsStart && DtypIsSpaceByte(StrByteAt(specStr, SubU32(rhsEnd, 1)))) {
+        rhsEnd = SubU32(rhsEnd, 1);
+    }
+    bool hasOut = (rhsEnd > rhsStart);
+
+    // Evaluate all region args and multiply input physical units
+    u32 reqUnit = u32.MaxValue;
+    u32 outUnit = u32.MaxValue;
+    bool gotOut = false;
+    u32 outLine = line;
+    DtypTy firstColTy = DtypUnknownTy();
+    u32 argIdx = 0;
+    u32 curA = nextArg;
+    while (curA != u32.MaxValue && argIdx < 8) {
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+        DtypTy rTy = DtypCheckExpr(
+            al.ExprSlot,
+            DtypUnknownTy(),
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        if (rTy.Kind == 14 && rTy.Name != 0) {
+            u32 rDecl = DtypFindRegionDecl(decls, text, rTy.Name);
+            if (rDecl != u32.MaxValue) {
+                var shapeInfo = DtypParseShapeAttr(attrs, text, rDecl);
+                if (shapeInfo.Valid == 0) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E325",
+                        "tensor",
+                        line,
+                        "`einsum` operand region `",
+                        rTy.Name,
+                        "` must declare `[Shape(...)]`",
+                        "add `[Shape(D0, ...)]` to tensor regions used in `einsum`",
+                        "annotate the region with `[Shape(...)]`",
+                    );
+                }
+
+                DtypTy colTy = DtypRegionPrimaryColTy(
+                    rDecl,
+                    decls,
+                    members,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    line,
+                );
+
+                if (argIdx == 0) {
+                    firstColTy = colTy;
+                }
+                if (argIdx < numInputs) {
+                    reqUnit = DtypDimMul(dims, reqUnit, colTy.UnitDimSlot);
+                } else if (hasOut && argIdx == numInputs) {
+                    outUnit = colTy.UnitDimSlot;
+                    gotOut = true;
+                    if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+                        outLine = oe.Line;
+                    }
+                }
+            }
+        }
+        argIdx = AddU32(argIdx, 1);
+        curA = al.NextArg;
+    }
+    if (hasOut && gotOut) {
+        if (!DtypDimEq(dims, outUnit, reqUnit)) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E312",
+                "unit",
+                outLine,
+                "`einsum` physical unit mismatch: output region unit does not match product of input units",
+                "ensure the output tensor region's physical unit equals the product of all input tensor units",
+                "update the output region column unit to match the contracted product unit",
+            );
+        }
+
+        return DtypVoidTy();
+    }
+    if (!hasOut && firstColTy.Kind == 4) {
+        return DtypFloatTy(firstColTy.Bits, reqUnit);
+    }
+    return firstColTy;
+}
+
+// ---------------------------------------------------------------------------
+// 11. Refinement Predicates (DK-E303) & Contracts (DK-E326)
+// ---------------------------------------------------------------------------
+void DtypCheckRefinementOnTypeSlot(
+    u32 tSlot,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (tSlot == u32.MaxValue || depth >= 16) {
+        return;
+    }
+    if (!typeNodes.TryGetAt(tSlot, out var tn)) {
+        return;
+    }
+    if (tn.Kind == 6 && tn.RefExprSlot != u32.MaxValue) {
+        u32 useLine = tn.Line;
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
