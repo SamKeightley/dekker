@@ -4049,6 +4049,28 @@ bool LirvVerifyDynHandle(
             return false;
         }
         defBlock = fnBlockFirst;
+        if (lBlocks.TryGetAt(fnBlockFirst, out var entryBlk)) {
+            u32 entryEnd = AddU32(entryBlk.InstFirst, entryBlk.InstCount);
+            if (defIdx >= entryBlk.InstFirst && defIdx < entryEnd) {
+                if (lInsts.TryGetAt(defIdx, out var pIn1)) {
+                    if (pIn1.Op == LirOpParam && pIn1.DstVReg == handleVReg) {
+                        defLocalIdx = SubU32(defIdx, entryBlk.InstFirst);
+                        if (defBlock == useBid && defLocalIdx >= instLocalIdx) {
+                            return false;
+                        }
+                    }
+                }
+            } else if (defIdx < entryBlk.InstCount) {
+                if (lInsts.TryGetAt(AddU32(entryBlk.InstFirst, defIdx), out var pIn2)) {
+                    if (pIn2.Op == LirOpParam && pIn2.DstVReg == handleVReg) {
+                        defLocalIdx = defIdx;
+                        if (defBlock == useBid && defLocalIdx >= instLocalIdx) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
     } else if (defKind == LirDefPhi) {
         if (!LirvBlockInFn(defBlock, fnBlockFirst, fnBlockEnd)) {
             return false;
@@ -4129,6 +4151,108 @@ bool LirvVerifyDynHandle(
     return true;
 }
 
+void LirvVerifyDynTableClosure(
+    in LirDynImpls lDynImpls,
+    LirvPredBits dynBits,
+    u32 tableId,
+    u32 implFirst,
+    u32 implCount,
+    u32 methodCount,
+    u32 expectedRows,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    if (!LirvPreparePredBits(dynBits, expectedRows)) {
+        LirvMarkOverflow(st);
+        LirvRecordErr(
+            st,
+            pDiags,
+            text,
+            8,
+            u32.MaxValue,
+            u32.MaxValue,
+            u32.MaxValue,
+            1,
+            "LIR V8: failed to prepare Dyn closure bitset slab",
+        );
+
+        return;
+    }
+
+    u32 uniquePairs = 0;
+    u32 k = 0;
+    while (k < expectedRows) {
+        u32 rowIdx = AddU32(implFirst, k);
+        if (!lDynImpls.TryGetAt(rowIdx, out var imp)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                8,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V8: failed to read LirDynImpls row within table slice",
+            );
+        } else if (imp.TableId != tableId) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                8,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V8: LirDynTables slice contains row with mismatched TableId",
+            );
+        } else {
+            u16 rawTag = imp.ImplTag;
+            u32 tagU32 = rawTag.ProvenTo<u32>();
+            if (tagU32 >= 1 && tagU32 <= implCount && imp.MethodIdx < methodCount) {
+                u32 pairIdx = AddU32(SubU32(tagU32, 1) *% methodCount, imp.MethodIdx);
+                u32 word = pairIdx / 64;
+                u64 mask = LirvBit64(pairIdx);
+                if (dynBits.TryGetAt(word, out var wb)) {
+                    if ((wb.Bits & mask) != 0) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            8,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            1,
+                            "LIR V8: duplicate (TableId, ImplTag, MethodIdx) entry in LirDynImpls",
+                        );
+                    } else {
+                        wb.Bits = wb.Bits | mask;
+                        uniquePairs = AddU32(uniquePairs, 1);
+                    }
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    if (uniquePairs != expectedRows) {
+        LirvRecordErr(
+            st,
+            pDiags,
+            text,
+            8,
+            u32.MaxValue,
+            u32.MaxValue,
+            u32.MaxValue,
+            1,
+            "LIR V8: incomplete Dyn table closure — missing (ImplTag, MethodIdx) entry",
+        );
+    }
+}
+
 void LirvPassV8(
     in LirFns lFns,
     in LirBlocks lBlocks,
@@ -4138,6 +4262,7 @@ void LirvPassV8(
     in LirDynTables lDynTables,
     in LirDynImpls lDynImpls,
     in LirvFnFlags fnFlags,
+    LirvPredBits dynBits,
     LirvState st,
     LirvPendingDiags pDiags,
     Text text,
@@ -4147,7 +4272,19 @@ void LirvPassV8(
         if (st.TryGetAt(0, out var sd)) {
             sd.CheckedDynTables = AddU32(sd.CheckedDynTables, 1);
         }
-        if (lDynTables.TryGetAt(dti, out var dt)) {
+        if (!lDynTables.TryGetAt(dti, out var dt)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                8,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V8: failed to read LirDynTables record",
+            );
+        } else {
             if (dt.ImplCount == 0) {
                 LirvRecordErr(
                     st,
@@ -4173,6 +4310,89 @@ void LirvPassV8(
                     u32.MaxValue,
                     1,
                     "LIR V8: LirDynTables entry has zero methods (MethodCount == 0)",
+                );
+            }
+
+            if (dt.BrandId == 0) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has invalid zero BrandId",
+                );
+            }
+
+            bool brandSymOk = false;
+            if (dt.BrandSym != 0) {
+                if (StrLen(text.Get(dt.BrandSym)) > 0) {
+                    brandSymOk = true;
+                }
+            }
+            if (!brandSymOk) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has missing or empty BrandSym",
+                );
+            }
+
+            bool sliceOk = false;
+            u32 expectedRows = 0;
+            if (dt.ImplFirst > lDynImpls.LiveCount) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables ImplFirst out of LirDynImpls bounds",
+                );
+            } else if (dt.ImplCount > 0 && dt.MethodCount > 0) {
+                u32 availRows = SubU32(lDynImpls.LiveCount, dt.ImplFirst);
+                if (dt.ImplCount > availRows / dt.MethodCount) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynTables ImplFirst + ImplCount*MethodCount exceeds LirDynImpls bounds",
+                    );
+                } else {
+                    expectedRows = dt.ImplCount *% dt.MethodCount;
+                    sliceOk = true;
+                }
+            }
+
+            if (sliceOk) {
+                LirvVerifyDynTableClosure(
+                    lDynImpls,
+                    dynBits,
+                    dti,
+                    dt.ImplFirst,
+                    dt.ImplCount,
+                    dt.MethodCount,
+                    expectedRows,
+                    st,
+                    pDiags,
+                    text,
                 );
             }
         }
@@ -4225,6 +4445,26 @@ void LirvPassV8(
                         "LIR V8: LirDynImpls MethodIdx out of MethodCount bounds",
                     );
                 }
+
+                if (dt.ImplFirst <= lDynImpls.LiveCount && dt.ImplCount > 0 && dt.MethodCount > 0) {
+                    u32 avail = SubU32(lDynImpls.LiveCount, dt.ImplFirst);
+                    if (dt.ImplCount <= avail / dt.MethodCount) {
+                        u32 sliceEnd = AddU32(dt.ImplFirst, dt.ImplCount *% dt.MethodCount);
+                        if (dii < dt.ImplFirst || dii >= sliceEnd) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                8,
+                                u32.MaxValue,
+                                u32.MaxValue,
+                                u32.MaxValue,
+                                1,
+                                "LIR V8: LirDynImpls row lies outside its LirDynTables slice",
+                            );
+                        }
+                    }
+                }
             }
 
             if (imp.TargetLirFn >= lFns.LiveCount) {
@@ -4253,6 +4493,18 @@ void LirvPassV8(
                         "LIR V8: LirDynImpls TargetLirFn points to unreachable function",
                     );
                 }
+            } else {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    imp.TargetLirFn,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: failed to read LirDynImpls TargetLirFn record",
+                );
             }
         }
 
@@ -4328,7 +4580,7 @@ void LirvPassV8(
                                             bid,
                                             iid,
                                             ins.Line,
-                                            "LIR V8: DynDispatch handleVReg Extra is not a valid dominating VReg",
+                                            "LIR V8: DynDispatch handleVReg Extra is not a valid dominating LirTyDynHandle VReg",
                                         );
                                     }
                                 }
@@ -4494,6 +4746,7 @@ pub LirVerifyReport LirVerifyModule(
             lDynTables,
             lDynImpls,
             fnFlags,
+            predBits,
             st,
             pDiags,
             text,
