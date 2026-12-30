@@ -1531,6 +1531,386 @@ SsolScriptMeta SsolParseCommands(
             }
             u32 dKind = 0;
             if (argCnt > 0) {
+                dKind = 1;
+                meta.HasUf = 1;
+            }
+            var fdId = decls.Spawn();
+            if (decls.TryGet(fdId, out var fd)) {
+                fd.Kind = dKind;
+                fd.Name = fName;
+                fd.RetSortKind = retSrt.Kind;
+                fd.RetSortParam = retSrt.Param;
+                fd.RetSortSym = retSrt.SortSym;
+                fd.ParamStart = pStart;
+                fd.ParamCount = argCnt;
+                fd.BodySexp = u32.MaxValue;
+            }
+            if (retSrt.Kind == 1) {
+                meta.HasInt = 1;
+            } else if (retSrt.Kind == 2) {
+                meta.HasBv = 1;
+            } else if (retSrt.Kind == 3) {
+                meta.HasUf = 1;
+            }
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "define-fun")) {
+            if (cLen != 5) {
+                meta.Valid = 0;
+                return meta;
+            }
+            TextId dfName = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, curCmd, 1));
+            if (dfName == 0 || SsolIsReservedSmtName(text.Get(dfName))) {
+                meta.Valid = 0;
+                return meta;
+            }
+            if (SsolFindDecl(decls, meta.DeclStart, dfName) != u32.MaxValue) {
+                meta.Valid = 0;
+                return meta;
+            }
+            u32 pListIdx = SsolSexpChildAt(sexps, curCmd, 2);
+            u32 pCnt = SsolSexpListLen(sexps, pListIdx);
+            if (pCnt == u32.MaxValue) {
+                meta.Valid = 0;
+                return meta;
+            }
+            SsolSort dfRet = SsolParseSort(
+                sexps,
+                decls,
+                meta.DeclStart,
+                text,
+                SsolSexpChildAt(sexps, curCmd, 3),
+            );
+
+            if (dfRet.Valid == 0 || decls.LiveCount >= 2_048) {
+                meta.Valid = 0;
+                return meta;
+            }
+            u32 dfPStart = funParams.LiveCount;
+            u32 pCur2 = u32.MaxValue;
+            if (sexps.TryGetAt(pListIdx, out var pln2)) {
+                pCur2 = pln2.FirstChild;
+            }
+            while (pCur2 != u32.MaxValue) {
+                if (SsolSexpListLen(sexps, pCur2) != 2) {
+                    meta.Valid = 0;
+                    return meta;
+                }
+                TextId pnSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, pCur2, 0));
+                SsolSort pSrt = SsolParseSort(
+                    sexps,
+                    decls,
+                    meta.DeclStart,
+                    text,
+                    SsolSexpChildAt(sexps, pCur2, 1),
+                );
+
+                if (pnSym == 0 || pSrt.Valid == 0 || funParams.LiveCount >= 1_024) {
+                    meta.Valid = 0;
+                    return meta;
+                }
+                u32 dupIdx = dfPStart;
+                while (dupIdx < funParams.LiveCount) {
+                    if (funParams.TryGetAt(dupIdx, out var exP)) {
+                        if (exP.ParamName == pnSym) {
+                            meta.Valid = 0;
+                            return meta;
+                        }
+                    }
+                    dupIdx = AddU32(dupIdx, 1);
+                }
+                var fpId2 = funParams.Spawn();
+                if (funParams.TryGet(fpId2, out var fp2)) {
+                    fp2.ParamName = pnSym;
+                    fp2.SortKind = pSrt.Kind;
+                    fp2.SortParam = pSrt.Param;
+                    fp2.SortSym = pSrt.SortSym;
+                }
+                if (pSrt.Kind == 1) {
+                    meta.HasInt = 1;
+                } else if (pSrt.Kind == 2) {
+                    meta.HasBv = 1;
+                } else if (pSrt.Kind == 3) {
+                    meta.HasUf = 1;
+                }
+                if (sexps.TryGetAt(pCur2, out var pcn2)) {
+                    pCur2 = pcn2.NextSibling;
+                } else {
+                    break;
+                }
+            }
+            u32 bodyIdx = SsolSexpChildAt(sexps, curCmd, 4);
+            var dfId = decls.Spawn();
+            if (decls.TryGet(dfId, out var dfd)) {
+                dfd.Kind = 2;
+                dfd.Name = dfName;
+                dfd.RetSortKind = dfRet.Kind;
+                dfd.RetSortParam = dfRet.Param;
+                dfd.RetSortSym = dfRet.SortSym;
+                dfd.ParamStart = dfPStart;
+                dfd.ParamCount = pCnt;
+                dfd.BodySexp = bodyIdx;
+            }
+            if (dfRet.Kind == 1) {
+                meta.HasInt = 1;
+            } else if (dfRet.Kind == 2) {
+                meta.HasBv = 1;
+            } else if (dfRet.Kind == 3) {
+                meta.HasUf = 1;
+            }
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "assert")) {
+            if (cLen != 2 || asserts.LiveCount >= 4_096) {
+                meta.Valid = 0;
+                return meta;
+            }
+            u32 aExpr = SsolSexpChildAt(sexps, curCmd, 1);
+            var asId = asserts.Spawn();
+            if (asserts.TryGet(asId, out var asr)) {
+                asr.SexpIdx = aExpr;
+            }
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "check-sat")) {
+            if (cLen != 1) {
+                meta.Valid = 0;
+                return meta;
+            }
+            meta.SawCheckSat = 1;
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "reset-assertions")) {
+            meta.AssertStart = asserts.LiveCount;
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "reset")) {
+            meta.AssertStart = asserts.LiveCount;
+            meta.DeclStart = decls.LiveCount;
+            meta.LogicKind = 0;
+            meta.SawCheckSat = 0;
+            meta.HasBv = 0;
+            meta.HasInt = 0;
+            meta.HasUf = 0;
+            curCmd = nextCmd;
+            continue;
+        }
+        meta.Valid = 0;
+        return meta;
+    }
+    return meta;
+}
+
+// ============================================================================
+// Section C: 2-Watched-Literal / 1-UIP / VSIDS-Heap CDCL SAT Core
+// ============================================================================
+// Literal encoding:
+//   real var v (0..NumVars-1): pos = 2*v, neg = 2*v + 1
+//   SSOL_LIT_ERR   = 4_294_967_293
+//   SSOL_LIT_TRUE  = 4_294_967_294
+//   SSOL_LIT_FALSE = 4_294_967_295
+u32 SsolLitNeg(u32 lit) {
+    if (lit == 4_294_967_293) {
+        return 4_294_967_293;
+    }
+    return lit ^ 1;
+}
+
+bool SsolLitIsReal(u32 lit) {
+    return lit < 4_294_967_290;
+}
+
+void SsolCdclInitState(SsolCnfState st, u32 fuel) {
+    if (st.LiveCount < 4) {
+        var sid = st.Spawn();
+        if (st.TryGet(sid, out var s)) {
+            s.NumVars = 0;
+            s.NumClauses = 0;
+            s.NumLits = 0;
+            s.TrailLen = 0;
+            s.DecLevel = 0;
+            s.QHead = 0;
+            s.SeenStamp = 1;
+            s.FuelLeft = fuel;
+            s.FuelHit = 0;
+            s.Overflowed = 0;
+            s.UnsatAtRoot = 0;
+            s.ConflictsSinceRestart = 0;
+            s.LubyIdx = 1;
+            s.VarInc = 16;
+            s.HeapSize = 0;
+            s.UnitCount = 0;
+        }
+    }
+}
+
+void SsolSetLearnLit(SsolCnfLearnBuf buf, u32 pos, u32 lit) {
+    if (pos < buf.LiveCount) {
+        if (buf.TryGetAt(pos, out var e)) {
+            e.Lit = lit;
+        }
+    } else {
+        while (buf.LiveCount <= pos && buf.LiveCount < 4_096) {
+            var lid = buf.Spawn();
+            if (buf.TryGet(lid, out var ne)) {
+                ne.Lit = 0;
+            }
+        }
+        if (buf.TryGetAt(pos, out var e2)) {
+            e2.Lit = lit;
+        }
+    }
+}
+
+u32 SsolGetLearnLit(in SsolCnfLearnBuf buf, u32 pos) {
+    if (buf.TryGetAt(pos, out var e)) {
+        return e.Lit;
+    }
+    return 0;
+}
+
+u32 SsolHeapVarAt(in SsolCnfHeap heap, u32 pos) {
+    if (heap.TryGetAt(pos, out var h)) {
+        return h.VarId;
+    }
+    return 0;
+}
+
+void SsolHeapSetPos(SsolCnfHeap heap, SsolCnfVars vars, u32 pos, u32 v) {
+    if (heap.TryGetAt(pos, out var h)) {
+        h.VarId = v;
+    }
+    if (vars.TryGetAt(v, out var vr)) {
+        vr.HeapPos = pos;
+    }
+}
+
+bool SsolVarHigherPriority(in SsolCnfVars vars, u32 va, u32 vb) {
+    u32 actA = 0;
+    u32 actB = 0;
+    if (vars.TryGetAt(va, out var a)) {
+        actA = a.Activity;
+    }
+    if (vars.TryGetAt(vb, out var b)) {
+        actB = b.Activity;
+    }
+    if (actA != actB) {
+        return actA > actB;
+    }
+    return va < vb;
+}
+
+void SsolHeapSiftUp(SsolCnfHeap heap, SsolCnfVars vars, u32 startPos) {
+    u32 pos = startPos;
+    u32 v = SsolHeapVarAt(heap, pos);
+    while (pos > 0) {
+        u32 par = SubU32(pos, 1) >> 1;
+        u32 pv = SsolHeapVarAt(heap, par);
+        if (!SsolVarHigherPriority(vars, v, pv)) {
+            break;
+        }
+        SsolHeapSetPos(heap, vars, pos, pv);
+        pos = par;
+    }
+    SsolHeapSetPos(heap, vars, pos, v);
+}
+
+void SsolHeapSiftDown(SsolCnfState st, SsolCnfHeap heap, SsolCnfVars vars, u32 startPos) {
+    u32 sz = 0;
+    if (st.TryGetAt(0, out var s)) {
+        sz = s.HeapSize;
+    }
+    u32 pos = startPos;
+    u32 v = SsolHeapVarAt(heap, pos);
+    while (true) {
+        u32 left = AddU32(pos *% 2, 1);
+        if (left >= sz) {
+            break;
+        }
+        u32 best = left;
+        u32 right = AddU32(left, 1);
+        if (right < sz) {
+            u32 lv = SsolHeapVarAt(heap, left);
+            u32 rv = SsolHeapVarAt(heap, right);
+            if (SsolVarHigherPriority(vars, rv, lv)) {
+                best = right;
+            }
+        }
+        u32 bv = SsolHeapVarAt(heap, best);
+        if (!SsolVarHigherPriority(vars, bv, v)) {
+            break;
+        }
+        SsolHeapSetPos(heap, vars, pos, bv);
+        pos = best;
+    }
+    SsolHeapSetPos(heap, vars, pos, v);
+}
+
+void SsolHeapInsert(SsolCnfState st, SsolCnfHeap heap, SsolCnfVars vars, u32 v) {
+    u32 hPos = u32.MaxValue;
+    if (vars.TryGetAt(v, out var vr)) {
+        hPos = vr.HeapPos;
+    }
+    if (hPos != u32.MaxValue) {
+        return;
+    }
+    u32 sz = 0;
+    if (st.TryGetAt(0, out var s)) {
+        sz = s.HeapSize;
+        if (sz >= 65_536) {
+            return;
+        }
+        s.HeapSize = AddU32(sz, 1);
+    }
+    while (heap.LiveCount <= sz && heap.LiveCount < 65_536) {
+        var hid = heap.Spawn();
+        if (heap.TryGet(hid, out var nh)) {
+            nh.VarId = 0;
+        }
+    }
+    SsolHeapSetPos(heap, vars, sz, v);
+    SsolHeapSiftUp(heap, vars, sz);
+}
+
+u32 SsolHeapPop(SsolCnfState st, SsolCnfHeap heap, SsolCnfVars vars) {
+    u32 sz = 0;
+    if (st.TryGetAt(0, out var s)) {
+        sz = s.HeapSize;
+    }
+    if (sz == 0) {
+        return u32.MaxValue;
+    }
+    u32 topV = SsolHeapVarAt(heap, 0);
+    if (vars.TryGetAt(topV, out var tv)) {
+        tv.HeapPos = u32.MaxValue;
+    }
+    u32 newSz = SubU32(sz, 1);
+    if (st.TryGetAt(0, out var s2)) {
+        s2.HeapSize = newSz;
+    }
+    if (newSz > 0) {
+        u32 lastV = SsolHeapVarAt(heap, newSz);
+        SsolHeapSetPos(heap, vars, 0, lastV);
+        SsolHeapSiftDown(st, heap, vars, 0);
+    }
+    return topV;
+}
+
+u32 SsolCdclFreshVar(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfTrail trail,
+) {
+    u32 nVars = 0;
+    if (st.TryGetAt(0, out var s)) {
+        if (s.Overflowed != 0 || s.NumVars >= 65_536) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
