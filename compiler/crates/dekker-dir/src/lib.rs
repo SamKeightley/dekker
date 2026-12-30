@@ -39,6 +39,10 @@ pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
     ("ConstantTime", "requires constant-time behavior"),
     ("NoDynamicGrowth", "forbids dynamically growing storage"),
     ("MaxStackBytes", "sets the maximum stack budget"),
+    (
+        "MaxSolverMs",
+        "sets the per-obligation SMT solver time limit in milliseconds",
+    ),
     ("ForbidCapabilities", "denies listed ambient capabilities"),
 ];
 
@@ -46,9 +50,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, EffectKind, ExecProfile, Expr, ExprId, FnBody, FnDecl, InterpPart,
-    LambdaBody, LatticeColSpec, MigrateClause, Module, ParamMode, PipelineDecl, RegionMember, Stmt,
-    StmtId, StructDecl, SwitchPattern, SyntaxStyle, TypeAliasDecl, TypeRef, UnaryOp,
+    AssignOp, AstArena, Attr, BckTypeMeta, BinaryOp, ColumnDecl, ContractKind, EffectKind,
+    ExecProfile, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LatticeColSpec,
+    MigrateClause, Module, OwnershipCap, ParamMode, PipelineDecl, RegionMember, Stmt, StmtId,
+    StructDecl, SwitchPattern, SyntaxStyle, TypeAliasDecl, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -59,6 +64,7 @@ pub struct DirPolicy {
     pub constant_time: bool,
     pub no_dynamic_growth: bool,
     pub max_stack_bytes: Option<u32>,
+    pub max_solver_ms: Option<u32>,
     pub forbid_capabilities: BTreeSet<String>,
 }
 
@@ -70,6 +76,7 @@ impl Default for DirPolicy {
             constant_time: false,
             no_dynamic_growth: false,
             max_stack_bytes: None,
+            max_solver_ms: None,
             forbid_capabilities: BTreeSet::new(),
         }
     }
@@ -609,6 +616,7 @@ pub struct DirModule {
 
 fn lower_clean_bck_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     let bck_out = bck_check::check_bck_module_full(module, diags);
+    validate_module_policy(module, diags);
     let mut policy = parse_policy(module);
     match module.profile {
         Some(ExecProfile::Freestanding) => {
@@ -785,6 +793,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     );
     let comptime_branches_owned = comptime.branches.clone();
     let comptime_branches = &comptime_branches_owned;
+    validate_module_policy(module, diags);
     let policy = parse_policy(module);
 
     let mut enum_index = BTreeMap::new();
@@ -4174,6 +4183,25 @@ fn check_switch_exhaustiveness(
     }
 }
 
+fn validate_module_policy(module: &Module, diags: &mut DiagnosticBag) {
+    let span = module.policy_span.unwrap_or_default();
+    for arg in &module.policy {
+        if arg.key.as_deref() == Some("MaxSolverMs")
+            && arg.value.replace('_', "").parse::<u32>().is_err()
+        {
+            diags.error(
+                "DK-E709",
+                "policy",
+                format!(
+                    "invalid integer value `{}` for `[ModulePolicy].MaxSolverMs`",
+                    arg.value
+                ),
+                span,
+            );
+        }
+    }
+}
+
 fn parse_policy(module: &Module) -> DirPolicy {
     let mut policy = DirPolicy::default();
     for arg in &module.policy {
@@ -4193,6 +4221,9 @@ fn parse_policy(module: &Module) -> DirPolicy {
             "NoDynamicGrowth" => policy.no_dynamic_growth = arg.value == "true",
             "MaxStackBytes" => {
                 policy.max_stack_bytes = arg.value.replace('_', "").parse::<u32>().ok();
+            }
+            "MaxSolverMs" => {
+                policy.max_solver_ms = arg.value.replace('_', "").parse::<u32>().ok();
             }
             "ForbidCapabilities" => {
                 let trimmed = arg
@@ -7537,6 +7568,12 @@ fn compute_canonical_ast_sha256(
             let _ = write!(canonical, "stack=1:{};", bytes);
         }
         None => canonical.push_str("stack=0;"),
+    }
+    match policy.max_solver_ms {
+        Some(ms) => {
+            let _ = write!(canonical, "solver_ms=1:{};", ms);
+        }
+        None => canonical.push_str("solver_ms=0;"),
     }
     let _ = write!(canonical, "forbid[{}](", policy.forbid_capabilities.len());
     for cap in &policy.forbid_capabilities {
