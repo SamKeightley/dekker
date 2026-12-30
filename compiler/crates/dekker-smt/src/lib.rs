@@ -768,6 +768,386 @@ fn verify_module_internal(
     reconcile_compositional_call_requires(module, dir, &mut obligations, &mut fn_proven);
 
     // 3. Verify `claim` blocks (`verify policy(...)` and `verify static_proof(...)`)
+    replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
+            dir,
+            "claims",
+            backend,
+            mode,
+            solver_mode_tag(solver.mode),
+            Some(&fn_proven),
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            verify_claim_blocks(module, dir, solver, &fn_proven, obligations);
+        },
+    );
+
+    VerificationReport {
+        namespace: dir.namespace.clone(),
+        ast_sha256: dir.ast_sha256.clone(),
+        mode,
+        obligations,
+        cache_hits,
+        module_cache_hits,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_call_sites_in_expr(
+    eid: ExprId,
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    arena: &AstArena,
+    dir: &DirModule,
+    count: &mut usize,
+    has_escaped_fn_ref: &mut bool,
+) {
+    match arena.expr(eid) {
+        Expr::Call { callee, args } => {
+            if call_matches_subject(*callee, subject, cur_self_ty, ptypes, arena, dir) {
+                *count += 1;
+            } else {
+                count_call_sites_in_expr(
+                    *callee,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            for &a in args {
+                count_call_sites_in_expr(
+                    a,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::Ident(sym) if !subject.contains('.') && arena.text.resolve(*sym) == subject => {
+            *has_escaped_fn_ref = true;
+        }
+        Expr::Lambda { body, .. } => match body {
+            dekker_front::ast::LambdaBody::Expr(e) => count_call_sites_in_expr(
+                *e,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            dekker_front::ast::LambdaBody::Block(stmts) => count_call_sites_in_stmts(
+                stmts,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+        },
+        Expr::Grouped(e)
+        | Expr::Field { base: e, .. }
+        | Expr::OptionalField { base: e, .. }
+        | Expr::Unary { rhs: e, .. }
+        | Expr::Try(e)
+        | Expr::Ref(e)
+        | Expr::Move(e)
+        | Expr::OkVal(Some(e))
+        | Expr::ErrVal(e)
+        | Expr::NumericConversion { receiver: e, .. }
+        | Expr::IsPattern { scrutinee: e, .. } => count_call_sites_in_expr(
+            *e,
+            subject,
+            cur_self_ty,
+            ptypes,
+            arena,
+            dir,
+            count,
+            has_escaped_fn_ref,
+        ),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            count_call_sites_in_expr(
+                *lhs,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            );
+            count_call_sites_in_expr(
+                *rhs,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            );
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            for &e in &[*base, *hi, *lo] {
+                count_call_sites_in_expr(
+                    e,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, fe) in fields {
+                count_call_sites_in_expr(
+                    fe,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            count_call_sites_in_expr(
+                *scrutinee,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            );
+            for arm in arms {
+                count_call_sites_in_expr(
+                    arm.value,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    count_call_sites_in_expr(
+                        *e,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_call_sites_in_stmts(
+    stmts: &[StmtId],
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    arena: &AstArena,
+    dir: &DirModule,
+    count: &mut usize,
+    has_escaped_fn_ref: &mut bool,
+) {
+    for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => count_call_sites_in_expr(
+                *init,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            Stmt::Assign { target, value, .. } => {
+                count_call_sites_in_expr(
+                    *target,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_expr(
+                    *value,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => count_call_sites_in_expr(
+                *e,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                count_call_sites_in_expr(
+                    *cond,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    then_body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    else_body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::While { cond, body } => {
+                count_call_sites_in_expr(
+                    *cond,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    count_call_sites_in_stmts(
+                        &[*i],
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+                if let Some(c) = cond {
+                    count_call_sites_in_expr(
+                        *c,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+                if let Some(s) = step {
+                    count_call_sites_in_stmts(
+                        &[*s],
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
     for cl in &module.claims {
         for v in &cl.verifies {
             match v.kind.as_str() {
