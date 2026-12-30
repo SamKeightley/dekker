@@ -400,6 +400,386 @@ u32 BchkStrCmp(str lhsStr, str rhsStr) {
     if (lenA > lenB) {
         return 2;
     }
+    return 1;
+}
+
+bool BchkIsAsciiSpace(u8 ch) {
+    if (ch == 32 || ch == 9 || ch == 10 || ch == 13) {
+        return true;
+    }
+    return false;
+}
+
+bool BchkIsAsciiDigit(u8 ch) {
+    return ch >= 48 && ch <= 57;
+}
+
+bool BchkIsIdentStart(u8 ch) {
+    if (ch >= 65 && ch <= 90) {
+        return true;
+    }
+    if (ch >= 97 && ch <= 122) {
+        return true;
+    }
+    return ch == 95;
+}
+
+bool BchkIsIdentCont(u8 ch) {
+    if (BchkIsIdentStart(ch)) {
+        return true;
+    }
+    return BchkIsAsciiDigit(ch);
+}
+
+BchkVal BchkMakeUnknownVal() {
+    return BchkVal {
+        TyIdx = 0,
+        CapQual = 0,
+        IsSecret = 0,
+        OriginKind = 0,
+        OriginDepth = 0,
+        IsMutPlace = 0,
+        LocalOwnerDepth = 0,
+        HasIsoOwn = 1,
+    };
+}
+
+BchkVal BchkMakeRval(u32 tyIdx, u32 isSecret) {
+    return BchkVal {
+        TyIdx = tyIdx,
+        CapQual = 0,
+        IsSecret = isSecret,
+        OriginKind = 0,
+        OriginDepth = 0,
+        IsMutPlace = 0,
+        LocalOwnerDepth = 0,
+        HasIsoOwn = 1,
+    };
+}
+
+// =========================================================================
+// Abelian Physical Unit Algebra (`BchkUnits`)
+// =========================================================================
+void BchkUnitInit(BchkUnits units) {
+    if (units.LiveCount >= 4096) {
+        return;
+    }
+    var uid = units.Spawn();
+    if (units.TryGet(uid, out var u)) {
+        u.Count = 0;
+        u.K0 = 0;
+        u.K1 = 0;
+        u.K2 = 0;
+        u.K3 = 0;
+        u.K4 = 0;
+        u.K5 = 0;
+        u.K6 = 0;
+        u.K7 = 0;
+        u.E0 = 1024;
+        u.E1 = 1024;
+        u.E2 = 1024;
+        u.E3 = 1024;
+        u.E4 = 1024;
+        u.E5 = 1024;
+        u.E6 = 1024;
+        u.E7 = 1024;
+    }
+}
+
+u32 BchkUnitCount(in BchkUnits units, u32 uIdx) {
+    if (units.TryGetAt(uIdx, out var u)) {
+        return u.Count;
+    }
+    return 0;
+}
+
+TextId BchkUnitKeyAt(in BchkUnits units, u32 uIdx, u32 pos) {
+    if (units.TryGetAt(uIdx, out var u)) {
+        if (pos == 0) {
+            return u.K0;
+        }
+        if (pos == 1) {
+            return u.K1;
+        }
+        if (pos == 2) {
+            return u.K2;
+        }
+        if (pos == 3) {
+            return u.K3;
+        }
+        if (pos == 4) {
+            return u.K4;
+        }
+        if (pos == 5) {
+            return u.K5;
+        }
+        if (pos == 6) {
+            return u.K6;
+        }
+        if (pos == 7) {
+            return u.K7;
+        }
+    }
+    return 0;
+}
+
+u32 BchkUnitExpAt(in BchkUnits units, u32 uIdx, u32 pos) {
+    if (units.TryGetAt(uIdx, out var u)) {
+        if (pos == 0) {
+            return u.E0;
+        }
+        if (pos == 1) {
+            return u.E1;
+        }
+        if (pos == 2) {
+            return u.E2;
+        }
+        if (pos == 3) {
+            return u.E3;
+        }
+        if (pos == 4) {
+            return u.E4;
+        }
+        if (pos == 5) {
+            return u.E5;
+        }
+        if (pos == 6) {
+            return u.E6;
+        }
+        if (pos == 7) {
+            return u.E7;
+        }
+    }
+    return 1024;
+}
+
+void BchkUnitSetEntry(BchkUnits units, u32 uIdx, u32 pos, TextId keySym, u32 expBiased) {
+    if (units.TryGetAt(uIdx, out var u)) {
+        if (pos == 0) {
+            u.K0 = keySym;
+            u.E0 = expBiased;
+        } else if (pos == 1) {
+            u.K1 = keySym;
+            u.E1 = expBiased;
+        } else if (pos == 2) {
+            u.K2 = keySym;
+            u.E2 = expBiased;
+        } else if (pos == 3) {
+            u.K3 = keySym;
+            u.E3 = expBiased;
+        } else if (pos == 4) {
+            u.K4 = keySym;
+            u.E4 = expBiased;
+        } else if (pos == 5) {
+            u.K5 = keySym;
+            u.E5 = expBiased;
+        } else if (pos == 6) {
+            u.K6 = keySym;
+            u.E6 = expBiased;
+        } else if (pos == 7) {
+            u.K7 = keySym;
+            u.E7 = expBiased;
+        }
+    }
+}
+
+u32 BchkUnitSpawnEmpty(BchkUnits units) {
+    if (units.LiveCount >= 4096) {
+        return 0;
+    }
+    var uid = units.Spawn();
+    if (units.TryGet(uid, out var u)) {
+        u.Count = 0;
+        u.K0 = 0;
+        u.K1 = 0;
+        u.K2 = 0;
+        u.K3 = 0;
+        u.K4 = 0;
+        u.K5 = 0;
+        u.K6 = 0;
+        u.K7 = 0;
+        u.E0 = 1024;
+        u.E1 = 1024;
+        u.E2 = 1024;
+        u.E3 = 1024;
+        u.E4 = 1024;
+        u.E5 = 1024;
+        u.E6 = 1024;
+        u.E7 = 1024;
+        return uid.Slot;
+    }
+    return 0;
+}
+
+u32 BchkUnitBase(BchkUnits units, TextId baseSym) {
+    u32 dst = BchkUnitSpawnEmpty(units);
+    if (dst == 0) {
+        return 0;
+    }
+    if (units.TryGetAt(dst, out var u)) {
+        u.Count = 1;
+        u.K0 = baseSym;
+        u.E0 = 1025;
+    }
+    return dst;
+}
+
+u32 BchkExpAdd(u32 ea, u32 eb) {
+    u32 sum = AddU32(ea, eb);
+    if (sum < 1024) {
+        return 0;
+    }
+    u32 res = SubU32(sum, 1024);
+    if (res > 2048) {
+        return 2048;
+    }
+    return res;
+}
+
+u32 BchkExpNeg(u32 ea) {
+    if (ea >= 2048) {
+        return 0;
+    }
+    return SubU32(2048, ea);
+}
+
+u32 BchkUnitNeg(BchkUnits units, u32 srcIdx) {
+    if (srcIdx == 0) {
+        return 0;
+    }
+    u32 cnt = BchkUnitCount(units, srcIdx);
+    if (cnt == 0) {
+        return 0;
+    }
+    u32 dst = BchkUnitSpawnEmpty(units);
+    if (dst == 0) {
+        return 0;
+    }
+    u32 idx = 0;
+    while (idx < cnt && idx < 8) {
+        TextId k = BchkUnitKeyAt(units, srcIdx, idx);
+        u32 e = BchkExpNeg(BchkUnitExpAt(units, srcIdx, idx));
+        BchkUnitSetEntry(units, dst, idx, k, e);
+        idx = AddU32(idx, 1);
+    }
+    if (units.TryGetAt(dst, out var ud)) {
+        ud.Count = cnt;
+    }
+    return dst;
+}
+
+u32 BchkUnitPow(BchkUnits units, u32 srcIdx, u32 isNeg, u32 mag) {
+    if (srcIdx == 0 || mag == 0) {
+        return 0;
+    }
+    u32 cnt = BchkUnitCount(units, srcIdx);
+    if (cnt == 0) {
+        return 0;
+    }
+    u32 dst = BchkUnitSpawnEmpty(units);
+    if (dst == 0) {
+        return 0;
+    }
+    u32 outCnt = 0;
+    u32 idx = 0;
+    while (idx < cnt && idx < 8) {
+        TextId k = BchkUnitKeyAt(units, srcIdx, idx);
+        u32 e = BchkUnitExpAt(units, srcIdx, idx);
+        u32 eNeg = 0;
+        u32 delta = 0;
+        if (e >= 1024) {
+            delta = SubU32(e, 1024);
+        } else {
+            eNeg = 1;
+            delta = SubU32(1024, e);
+        }
+        u32 prod = 0;
+        if (delta < 100 && mag < 100) {
+            prod = delta * mag;
+        } else {
+            prod = 1000;
+        }
+        if (prod > 1024) {
+            prod = 1024;
+        }
+        u32 resNeg = eNeg ^ isNeg;
+        u32 finalE = 1024;
+        if (resNeg == 0) {
+            finalE = AddU32(1024, prod);
+        } else {
+            finalE = SubU32(1024, prod);
+        }
+        if (finalE != 1024 && outCnt < 8) {
+            BchkUnitSetEntry(units, dst, outCnt, k, finalE);
+            outCnt = AddU32(outCnt, 1);
+        }
+        idx = AddU32(idx, 1);
+    }
+    if (outCnt == 0) {
+        return 0;
+    }
+    if (units.TryGetAt(dst, out var ud)) {
+        ud.Count = outCnt;
+    }
+    return dst;
+}
+
+u32 BchkUnitMul(BchkUnits units, in Text text, u32 aIdx, u32 bIdx) {
+    if (aIdx == 0) {
+        return bIdx;
+    }
+    if (bIdx == 0) {
+        return aIdx;
+    }
+    u32 cntA = BchkUnitCount(units, aIdx);
+    u32 cntB = BchkUnitCount(units, bIdx);
+    if (cntA == 0) {
+        return bIdx;
+    }
+    if (cntB == 0) {
+        return aIdx;
+    }
+    u32 dst = BchkUnitSpawnEmpty(units);
+    if (dst == 0) {
+        return 0;
+    }
+    u32 ia = 0;
+    u32 ib = 0;
+    u32 outCnt = 0;
+    while ((ia < cntA || ib < cntB) && outCnt < 8) {
+        if (ia < cntA && ib < cntB) {
+            TextId ka = BchkUnitKeyAt(units, aIdx, ia);
+            TextId kb = BchkUnitKeyAt(units, bIdx, ib);
+            u32 cmp = BchkStrCmp(text.Get(ka), text.Get(kb));
+            if (cmp == 0) {
+                BchkUnitSetEntry(units, dst, outCnt, ka, BchkUnitExpAt(units, aIdx, ia));
+                outCnt = AddU32(outCnt, 1);
+                ia = AddU32(ia, 1);
+            } else if (cmp == 2) {
+                BchkUnitSetEntry(units, dst, outCnt, kb, BchkUnitExpAt(units, bIdx, ib));
+                outCnt = AddU32(outCnt, 1);
+                ib = AddU32(ib, 1);
+            } else {
+                u32 summed = BchkExpAdd(
+                    BchkUnitExpAt(units, aIdx, ia),
+                    BchkUnitExpAt(units, bIdx, ib),
+                );
+
+                if (summed != 1024) {
+                    BchkUnitSetEntry(units, dst, outCnt, ka, summed);
+                    outCnt = AddU32(outCnt, 1);
+                }
+                ia = AddU32(ia, 1);
+                ib = AddU32(ib, 1);
+            }
+        } else if (ia < cntA) {
+            BchkUnitSetEntry(
+                units,
+                dst,
+                outCnt,
+                BchkUnitKeyAt(units, aIdx, ia),
+                BchkUnitExpAt(units, aIdx, ia),
+            );
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
