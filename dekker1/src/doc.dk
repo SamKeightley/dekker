@@ -9374,6 +9374,386 @@ void DocHashTypeArgStr(Arena outBuf, str s) {
         i = AddU32(i, 1);
     }
     DocAppendU32Dec(outBuf, norm.UsedBytes);
+    DocBufPushByte(outBuf, 58);
+    DocBufPushRange(outBuf, norm, 0, norm.UsedBytes);
+    DocBufPushByte(outBuf, 59);
+}
+
+void DocHashOptStr(Arena outBuf, bool hasVal, str s) {
+    if (hasVal) {
+        DocBufPushStr(outBuf, "1:");
+        DocHashLenStr(outBuf, s);
+    } else {
+        DocBufPushStr(outBuf, "0;");
+    }
+}
+
+void DocHashBit(Arena outBuf, bool v) {
+    if (v) {
+        DocBufPushByte(outBuf, 49);
+    } else {
+        DocBufPushByte(outBuf, 48);
+    }
+}
+
+void DocHashOptU32Dbg(Arena outBuf, bool hasVal, u32 v) {
+    if (hasVal) {
+        DocBufPushStr(outBuf, "Some(");
+        DocAppendU32Dec(outBuf, v);
+        DocBufPushByte(outBuf, 41);
+    } else {
+        DocBufPushStr(outBuf, "None");
+    }
+}
+
+void DocHashTypeRef(in CastTypes types, in Text text, u32 tySlot, Arena outBuf, u32 depth) {
+    if (tySlot == u32.MaxValue || depth >= 16) {
+        DocBufPushStr(outBuf, "ty(0:;0;opt=0;0;err=0;)");
+        return;
+    }
+    if (!types.TryGetAt(tySlot, out var t)) {
+        DocBufPushStr(outBuf, "ty(0:;0;opt=0;0;err=0;)");
+        return;
+    }
+    DocBufPushStr(outBuf, "ty(");
+    DocHashLenStr(outBuf, text.Get(t.Name));
+    DocHashOptStr(outBuf, t.HasUnit != 0, text.Get(t.Unit));
+    DocBufPushStr(outBuf, "opt=");
+    DocHashBit(outBuf, t.Optional != 0);
+    DocBufPushByte(outBuf, 59);
+    DocHashOptStr(outBuf, t.HasRefinement != 0, text.Get(t.Refinement));
+    if (t.ErrTypeSlot != u32.MaxValue) {
+        DocBufPushStr(outBuf, "err=1:");
+        DocHashTypeRef(types, text, t.ErrTypeSlot, outBuf, AddU32(depth, 1));
+    } else {
+        DocBufPushStr(outBuf, "err=0;");
+    }
+    DocBufPushByte(outBuf, 41);
+}
+
+void DocHashSynthTypeRef(str name, Arena outBuf) {
+    DocBufPushStr(outBuf, "ty(");
+    DocHashLenStr(outBuf, name);
+    DocBufPushStr(outBuf, "0;opt=0;0;err=0;)");
+}
+
+void DocHashAttrs(
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in Text text,
+    u32 attrFirst,
+    Arena outBuf,
+) {
+    u32 cnt = 0;
+    u32 c = attrFirst;
+    while (c != u32.MaxValue) {
+        if (attrs.TryGetAt(c, out var a)) {
+            cnt = AddU32(cnt, 1);
+            c = a.NextAttr;
+        } else {
+            break;
+        }
+    }
+    DocBufPushStr(outBuf, "attrs[");
+    DocAppendU32Dec(outBuf, cnt);
+    DocBufPushStr(outBuf, "](");
+    c = attrFirst;
+    while (c != u32.MaxValue) {
+        if (attrs.TryGetAt(c, out var a)) {
+            DocHashLenStr(outBuf, text.Get(a.Name));
+            u32 ac = DocAttrArgCount(aargs, a.ArgFirst);
+            DocBufPushStr(outBuf, "args[");
+            DocAppendU32Dec(outBuf, ac);
+            DocBufPushStr(outBuf, "](");
+            u32 curArg = a.ArgFirst;
+            while (curArg != u32.MaxValue) {
+                if (aargs.TryGetAt(curArg, out var ar)) {
+                    DocHashOptStr(outBuf, ar.HasKey != 0, text.Get(ar.Key));
+                    DocHashLenStr(outBuf, text.Get(ar.Value));
+                    curArg = ar.NextArg;
+                } else {
+                    break;
+                }
+            }
+            DocBufPushByte(outBuf, 41);
+            c = a.NextAttr;
+        } else {
+            break;
+        }
+    }
+    DocBufPushByte(outBuf, 41);
+}
+
+str DocParamModeDbg(u32 mode) {
+    switch (mode) {
+        case 1: {
+            return "In";
+        }
+        case 2: {
+            return "Ref";
+        }
+        case 3: {
+            return "Out";
+        }
+        case 4: {
+            return "Move";
+        }
+        default: {
+            return "Default";
+        }
+    }
+}
+
+str DocEffectKindDbg(u32 mode) {
+    if (mode == 0) {
+        return "Reads";
+    }
+    if (mode == 1) {
+        return "Writes";
+    }
+    return "MutatesLayout";
+}
+
+str DocContractKindStr(u32 kind) {
+    if (kind == 0) {
+        return "requires";
+    }
+    if (kind == 1) {
+        return "ensures";
+    }
+    if (kind == 2) {
+        return "invariant";
+    }
+    return "decreases";
+}
+
+str DocAssignOpDbg(u32 op) {
+    switch (op) {
+        case 1: {
+            return "AddAssign";
+        }
+        case 2: {
+            return "SubAssign";
+        }
+        case 3: {
+            return "MulAssign";
+        }
+        case 4: {
+            return "DivAssign";
+        }
+        default: {
+            return "Assign";
+        }
+    }
+}
+
+str DocBinOpDbg(u32 op) {
+    switch (op) {
+        case 0: {
+            return "Add";
+        }
+        case 1: {
+            return "Sub";
+        }
+        case 2: {
+            return "Mul";
+        }
+        case 3: {
+            return "Div";
+        }
+        case 4: {
+            return "Rem";
+        }
+        case 5: {
+            return "AddWrap";
+        }
+        case 6: {
+            return "SubWrap";
+        }
+        case 7: {
+            return "MulWrap";
+        }
+        case 8: {
+            return "AddSat";
+        }
+        case 9: {
+            return "SubSat";
+        }
+        case 10: {
+            return "MulSat";
+        }
+        case 11: {
+            return "Eq";
+        }
+        case 12: {
+            return "Ne";
+        }
+        case 13: {
+            return "Lt";
+        }
+        case 14: {
+            return "Le";
+        }
+        case 15: {
+            return "Gt";
+        }
+        case 16: {
+            return "Ge";
+        }
+        case 17: {
+            return "And";
+        }
+        case 18: {
+            return "Or";
+        }
+        case 19: {
+            return "BitAnd";
+        }
+        case 20: {
+            return "BitOr";
+        }
+        case 21: {
+            return "BitXor";
+        }
+        case 22: {
+            return "Shl";
+        }
+        case 23: {
+            return "Shr";
+        }
+        case 24: {
+            return "Coalesce";
+        }
+        default: {
+            return "Implies";
+        }
+    }
+}
+
+str DocReduceOpStr(u32 mode) {
+    switch (mode) {
+        case 0: {
+            return "+";
+        }
+        case 1: {
+            return "*";
+        }
+        case 2: {
+            return "min";
+        }
+        case 3: {
+            return "max";
+        }
+        case 4: {
+            return "&";
+        }
+        default: {
+            return "|";
+        }
+    }
+}
+
+void DocHashParams(
+    in CastTypes types,
+    in CastMeta meta,
+    in Text text,
+    u32 paramFirst,
+    Arena outBuf,
+) {
+    u32 cnt = 0;
+    u32 c = paramFirst;
+    while (c != u32.MaxValue) {
+        if (meta.TryGetAt(c, out var p)) {
+            cnt = AddU32(cnt, 1);
+            c = p.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushStr(outBuf, "params[");
+    DocAppendU32Dec(outBuf, cnt);
+    DocBufPushStr(outBuf, "](");
+    c = paramFirst;
+    while (c != u32.MaxValue) {
+        if (meta.TryGetAt(c, out var p)) {
+            DocBufPushStr(outBuf, DocParamModeDbg(p.Mode));
+            DocBufPushByte(outBuf, 58);
+            DocHashTypeRef(types, text, p.TySlot, outBuf, 0);
+            DocHashLenStr(outBuf, text.Get(p.Name));
+            c = p.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushByte(outBuf, 41);
+}
+
+void DocHashEffectsClause(in CastMeta meta, in Text text, u32 effFirst, Arena outBuf) {
+    u32 cnt = 0;
+    u32 c = effFirst;
+    while (c != u32.MaxValue) {
+        if (meta.TryGetAt(c, out var ef)) {
+            cnt = AddU32(cnt, 1);
+            c = ef.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushStr(outBuf, "effs[");
+    DocAppendU32Dec(outBuf, cnt);
+    DocBufPushStr(outBuf, "](");
+    c = effFirst;
+    while (c != u32.MaxValue) {
+        if (meta.TryGetAt(c, out var ef)) {
+            u32 tc = 0;
+            u32 tcur = ef.TySlot;
+            while (tcur != u32.MaxValue) {
+                if (meta.TryGetAt(tcur, out var tn)) {
+                    tc = AddU32(tc, 1);
+                    tcur = tn.NextNode;
+                } else {
+                    break;
+                }
+            }
+            DocBufPushStr(outBuf, DocEffectKindDbg(ef.Mode));
+            DocBufPushByte(outBuf, 91);
+            DocAppendU32Dec(outBuf, tc);
+            DocBufPushStr(outBuf, "](");
+            tcur = ef.TySlot;
+            while (tcur != u32.MaxValue) {
+                if (meta.TryGetAt(tcur, out var tn)) {
+                    DocHashLenStr(outBuf, text.Get(tn.Name));
+                    tcur = tn.NextNode;
+                } else {
+                    break;
+                }
+            }
+            DocBufPushByte(outBuf, 41);
+            c = ef.NextNode;
+        } else {
+            break;
+        }
+    }
+    DocBufPushByte(outBuf, 41);
+}
+
+void DocHashLatticeSpec(
+    in CastAttrArgs aargs,
+    in Text text,
+    bool hasLat,
+    TextId latKind,
+    u32 latArgsFirst,
+    Arena outBuf,
+) {
+    if (!hasLat) {
+        DocBufPushStr(outBuf, "lat=0;");
+        return;
+    }
+    DocBufPushStr(outBuf, "lat=1:");
+    DocHashLenStr(outBuf, text.Get(latKind));
+    u32 ac = DocAttrArgCount(aargs, latArgsFirst);
+    DocBufPushStr(outBuf, "args[");
+    DocAppendU32Dec(outBuf, ac);
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
