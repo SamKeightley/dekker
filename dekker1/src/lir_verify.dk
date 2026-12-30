@@ -2680,6 +2680,386 @@ void LirvPassV5(
                                             if (!kindOk || vr.DefBlock != bid || !idxOk) {
                                                 LirvRecordErr(
                                                     st,
+                                                    pDiags,
+                                                    text,
+                                                    5,
+                                                    fi,
+                                                    bid,
+                                                    iid,
+                                                    ins.Line,
+                                                    "LIR V5: Param DstVReg metadata mismatch in LirVRegs",
+                                                );
+                                            }
+
+                                            recordedKind = vr.DefKind;
+                                        } else {
+                                            bool idxOk = (vr.DefIdx == ii || vr.DefIdx == iid);
+                                            if (
+                                                vr.DefKind != LirDefInst
+                                                || vr.DefBlock != bid
+                                                || !idxOk
+                                            ) {
+                                                LirvRecordErr(
+                                                    st,
+                                                    pDiags,
+                                                    text,
+                                                    5,
+                                                    fi,
+                                                    bid,
+                                                    iid,
+                                                    ins.Line,
+                                                    "LIR V5: instruction DstVReg metadata mismatch in LirVRegs",
+                                                );
+                                            }
+                                        }
+                                    }
+
+                                    if (vregMeta.TryGetAt(localV, out var vm)) {
+                                        if (vm.DefSeen > 0) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V5: SSA single-def violation — VReg defined multiple times",
+                                            );
+                                        }
+
+                                        vm.DefSeen = AddU32(vm.DefSeen, 1);
+                                        vm.DefBlock = bid;
+                                        vm.DefKind = recordedKind;
+                                        vm.DefLocalIdx = ii;
+                                        vm.DefOp = ins.Op;
+                                    }
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+
+                // 5b: Register implicit LirDefParam VRegs with no explicit LirOpParam inst
+                u32 vi = 0;
+                while (vi < fnVRegCount) {
+                    u32 vid = AddU32(fnVRegFirst, vi);
+                    u32 seen = 0;
+                    if (vregMeta.TryGetAt(vi, out var vm)) {
+                        seen = vm.DefSeen;
+                    }
+                    if (seen == 0) {
+                        if (lVRegs.TryGetAt(vid, out var vr)) {
+                            if (vr.DefKind == LirDefParam) {
+                                if (vr.DefBlock != fnBlockFirst && vr.DefBlock != u32.MaxValue) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        vr.DefBlock,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V5: parameter VReg DefBlock must be function entry block",
+                                    );
+                                } else if (vregMeta.TryGetAt(vi, out var vm2)) {
+                                    vm2.DefSeen = 1;
+                                    vm2.DefBlock = fnBlockFirst;
+                                    vm2.DefKind = LirDefParam;
+                                    vm2.DefLocalIdx = 0;
+                                    vm2.DefOp = LirOpParam;
+                                }
+                            }
+                        }
+                    }
+                    vi = AddU32(vi, 1);
+                }
+
+                // 5c: Verify every Phi completeness/dominance & instruction operand use
+                bi = 0;
+                while (bi < fnBlockCount) {
+                    u32 bid = AddU32(fnBlockFirst, bi);
+                    u32 phiFirst = 0;
+                    u32 phiCount = 0;
+                    u32 instFirst = 0;
+                    u32 instCount = 0;
+                    u32 predFirst = 0;
+                    u32 predCount = 0;
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        phiFirst = blk.PhiFirst;
+                        phiCount = blk.PhiCount;
+                        instFirst = blk.InstFirst;
+                        instCount = blk.InstCount;
+                        predFirst = blk.PredFirst;
+                        predCount = blk.PredCount;
+                    }
+                    bool blkReachable = LirvIsBlockReachable(lBlocks, fnBlockFirst, bi);
+
+                    u32 phiI = 0;
+                    while (phiI < phiCount) {
+                        u32 phiId = AddU32(phiFirst, phiI);
+                        if (lPhis.TryGetAt(phiId, out var ph)) {
+                            if (blkReachable) {
+                                if (predCount == 0) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V5: Phi in reachable block with zero predecessors",
+                                    );
+                                }
+
+                                if (ph.ArgCount != predCount) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V5: Phi ArgCount does not match block PredCount",
+                                    );
+                                }
+
+                                u32 pi = 0;
+                                while (pi < predCount) {
+                                    if (lPreds.TryGetAt(AddU32(predFirst, pi), out var pr)) {
+                                        u32 predMult = LirvCountPred(
+                                            lBlocks,
+                                            lPreds,
+                                            bid,
+                                            pr.BlockId,
+                                        );
+
+                                        u32 argMult = LirvCountPhiArgPred(
+                                            lPhiArgs,
+                                            ph.ArgFirst,
+                                            ph.ArgCount,
+                                            pr.BlockId,
+                                        );
+
+                                        if (argMult != predMult) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V5: Phi missing or duplicate predecessor entry",
+                                            );
+                                        }
+                                    }
+
+                                    pi = AddU32(pi, 1);
+                                }
+                            }
+
+                            u32 ai = 0;
+                            while (ai < ph.ArgCount) {
+                                if (lPhiArgs.TryGetAt(AddU32(ph.ArgFirst, ai), out var pa)) {
+                                    u32 predBid = pa.PredBlockId;
+                                    u32 valV = pa.ValVReg;
+                                    if (!LirvBlockInFn(predBid, fnBlockFirst, fnBlockEnd)) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V5: PhiArg PredBlockId outside enclosing function",
+                                        );
+                                    } else if (blkReachable) {
+                                        if (LirvCountPred(lBlocks, lPreds, bid, predBid) == 0) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V5: PhiArg PredBlockId is not a predecessor of Phi block",
+                                            );
+                                        }
+                                    }
+
+                                    if (
+                                        valV == u32.MaxValue
+                                        || !LirvVRegInFn(valV, fnVRegFirst, fnVRegEnd)
+                                    ) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V5: PhiArg ValVReg outside enclosing function VReg range",
+                                        );
+                                    } else {
+                                        u32 localVal = SubU32(valV, fnVRegFirst);
+                                        u32 valDefSeen = 0;
+                                        u32 valDefBlock = u32.MaxValue;
+                                        if (vregMeta.TryGetAt(localVal, out var vm)) {
+                                            valDefSeen = vm.DefSeen;
+                                            valDefBlock = vm.DefBlock;
+                                        }
+                                        if (valDefSeen != 1) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V5: PhiArg ValVReg is undefined or multiply-defined",
+                                            );
+                                        } else if (
+                                            blkReachable
+                                            && LirvBlockInFn(predBid, fnBlockFirst, fnBlockEnd)
+                                        ) {
+                                            u32 predLocal = SubU32(predBid, fnBlockFirst);
+                                            if (LirvIsBlockReachable(
+                                                lBlocks,
+                                                fnBlockFirst,
+                                                predLocal,
+                                            )) {
+                                                if (!LirvBlockInFn(
+                                                    valDefBlock,
+                                                    fnBlockFirst,
+                                                    fnBlockEnd,
+                                                )) {
+                                                    LirvRecordErr(
+                                                        st,
+                                                        pDiags,
+                                                        text,
+                                                        5,
+                                                        fi,
+                                                        bid,
+                                                        u32.MaxValue,
+                                                        1,
+                                                        "LIR V5: PhiArg ValVReg DefBlock outside function",
+                                                    );
+                                                } else {
+                                                    u32 defLocal = SubU32(
+                                                        valDefBlock,
+                                                        fnBlockFirst,
+                                                    );
+
+                                                    if (
+                                                        !LirvIsBlockReachable(lBlocks, fnBlockFirst, defLocal)
+                                                        || !LirvDominates(lBlocks, fnBlockFirst, defLocal, predLocal)
+                                                    ) {
+                                                        LirvRecordErr(
+                                                            st,
+                                                            pDiags,
+                                                            text,
+                                                            5,
+                                                            fi,
+                                                            bid,
+                                                            u32.MaxValue,
+                                                            1,
+                                                            "LIR V5: PhiArg ValVReg does not dominate PredBlockId",
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ai = AddU32(ai, 1);
+                            }
+                        }
+                        phiI = AddU32(phiI, 1);
+                    }
+
+                    u32 ii = 0;
+                    while (ii < instCount) {
+                        u32 iid = AddU32(instFirst, ii);
+                        if (lInsts.TryGetAt(iid, out var ins)) {
+                            u8 op = ins.Op;
+                            if (LirvOpSrcAIsVRegRequired(op)) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcA,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            } else if (LirvOpSrcAIsVRegOptional(op) && ins.SrcA != u32.MaxValue) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcA,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            }
+
+                            if (LirvOpSrcBIsVRegRequired(op)) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcB,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            } else if (LirvOpSrcBIsVRegOptional(op) && ins.SrcB != u32.MaxValue) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
 pub LirVerifyReport LirVerifyModule(
     in LirFns lFns,
     LirBlocks lBlocks,
