@@ -10072,6 +10072,21 @@ DtypTy DtypCheckExpr(
         }
         case ExprsTag.StructLit: {
             TextId sName = DtypStripQualSym(text, e.TypeName);
+            if (StrEq(text.Get(sName), "Dyn")) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "handle",
+                    e.Line,
+                    "cannot forge `Dyn<Proto, @G>` via struct literal; use `DynPack<Proto, @G>(region, id)`",
+                    "construct `Dyn<Proto, @G>` handles exclusively via `DynPack<Proto, @G>(region, id)`",
+                    "replace struct literal with `DynPack<Proto, @G>(region, id)`",
+                );
+
+                return DtypUnknownTy();
+            }
             u32 sDecl = DtypFindStructDecl(decls, text, sName);
             u32 curF = e.FieldFirst;
             u32 steps = 0;
@@ -13105,6 +13120,7 @@ pub u32 DtypAnalyzeTypes(
     DtypCheckStructCycles(decls, members, typeNodes, vis, text, st, diags);
     DtypCheckClosureFieldEscapes(decls, members, typeNodes, aliases, text, st, diags);
     DtypCheckInterfaces(decls, members, text, st, diags);
+    DtypCheckAllDynTypeNodes(decls, typeNodes, text, st, diags);
     DtypCheckReplicatedRegions(decls, members, attrs, text, st, diags);
 
     // Pass 5: Validate generic instantiations & refinement predicates on type aliases, structs, regions, columns, consts
