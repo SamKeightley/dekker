@@ -11053,8 +11053,26 @@ u32 BcstVerifyDynAndAux(
     u32 ai = 0;
     while (ai < bArgs.LiveCount) {
         if (bArgs.TryGetAt(ai, out var a)) {
-            if (a.NextArg != u32.MaxValue && a.NextArg >= bArgs.LiveCount) {
-                errs = BcstVerifyFail(diags, text, errs, "BcastArgs NextArg out of bounds");
+            if (a.NextArg != u32.MaxValue && (a.NextArg >= bArgs.LiveCount || a.NextArg == ai)) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastArgs NextArg out of bounds or cycle",
+                );
+            }
+
+            if (a.AuxTag == 1) {
+                if (a.NodeId >= regions.LiveCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastArgs ParNursery branch RegionId out of bounds",
+                    );
+                }
+            } else if (a.NodeId != u32.MaxValue && a.NodeId >= nodes.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastArgs NodeId out of bounds");
             }
         }
         ai = AddU32(ai, 1);
@@ -11076,15 +11094,16 @@ u32 BcstVerifyDynAndAux(
         ci = AddU32(ci, 1);
     }
 
+    using var dynSeen = BcstVerifyDynSeen.Init();
     u32 dti = 0;
     while (dti < dynTables.LiveCount) {
         if (dynTables.TryGetAt(dti, out var dt)) {
-            if (dt.Valid != 1 || dt.ImplCount == 0 || dt.BrandId == 0) {
+            if (dt.Valid != 1 || dt.ImplCount == 0 || dt.MethodCount == 0 || dt.BrandId == 0) {
                 errs = BcstVerifyFail(
                     diags,
                     text,
                     errs,
-                    "BcastDynTables entry invalid, empty impls, or zero BrandId",
+                    "BcastDynTables entry invalid, empty impls/methods, or zero BrandId",
                 );
             }
 
@@ -11096,6 +11115,78 @@ u32 BcstVerifyDynAndAux(
                     "BcastDynTables empty ProtoName or BrandSym",
                 );
             }
+
+            u64 expectedRows64 = dt.ImplCount.ProvenTo<u64>() * dt.MethodCount.ProvenTo<u64>();
+            if (
+                dt.ImplFirst > dynImpls.LiveCount
+                || expectedRows64 > SubU32(dynImpls.LiveCount, dt.ImplFirst).ProvenTo<u64>()
+            ) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastDynTables ImplFirst/ImplCount*MethodCount out of bounds",
+                );
+            }
+
+            if (
+                dt.ImplCount > 0
+                && dt.MethodCount > 0
+                && expectedRows64 <= BcstMaxDynImpls.ProvenTo<u64>()
+            ) {
+                u32 expectedRows = expectedRows64.ClampTo<u32>();
+                while (dynSeen.LiveCount < expectedRows && dynSeen.LiveCount < 2_048) {
+                    var dsid = dynSeen.Spawn();
+                    if (dynSeen.TryGet(dsid, out var dse)) {
+                        dse.Mark = 0;
+                    }
+                }
+                u32 gen = AddU32(dti, 1);
+                u32 matched = 0;
+                u32 ii = 0;
+                while (ii < dynImpls.LiveCount) {
+                    if (dynImpls.TryGetAt(ii, out var impRow)) {
+                        if (impRow.TableId == dti) {
+                            u32 tagU32 = impRow.ImplTag.ProvenTo<u32>();
+                            if (
+                                tagU32 >= 1
+                                && tagU32 <= dt.ImplCount
+                                && impRow.MethodIdx < dt.MethodCount
+                            ) {
+                                u32 slotIdx = AddU32(
+                                    SubU32(tagU32, 1) * dt.MethodCount,
+                                    impRow.MethodIdx,
+                                );
+
+                                if (slotIdx < dynSeen.LiveCount) {
+                                    if (dynSeen.TryGetAt(slotIdx, out var ds)) {
+                                        if (ds.Mark == gen) {
+                                            errs = BcstVerifyFail(
+                                                diags,
+                                                text,
+                                                errs,
+                                                "BcastDynImpls duplicate (ImplTag, MethodIdx) entry",
+                                            );
+                                        } else {
+                                            ds.Mark = gen;
+                                            matched = AddU32(matched, 1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ii = AddU32(ii, 1);
+                }
+                if (matched != expectedRows) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastDynTables incomplete dispatch closure (missing ImplCount * MethodCount rows)",
+                    );
+                }
+            }
         }
 
         dti = AddU32(dti, 1);
@@ -11106,10 +11197,27 @@ u32 BcstVerifyDynAndAux(
         if (dynImpls.TryGetAt(dii, out var imp)) {
             if (imp.TableId >= dynTables.LiveCount) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastDynImpls TableId out of bounds");
+            } else if (dynTables.TryGetAt(imp.TableId, out var dtImp)) {
+                u32 tagVal = imp.ImplTag.ProvenTo<u32>();
+                if (tagVal == 0 || tagVal > dtImp.ImplCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastDynImpls ImplTag out of range 1..ImplCount",
+                    );
+                }
+
+                if (imp.MethodIdx >= dtImp.MethodCount) {
+                    errs = BcstVerifyFail(
+                        diags,
+                        text,
+                        errs,
+                        "BcastDynImpls MethodIdx out of bounds",
+                    );
+                }
             }
-            if (imp.ImplTag == 0) {
-                errs = BcstVerifyFail(diags, text, errs, "BcastDynImpls ImplTag must be >= 1");
-            }
+
             if (imp.TargetBcastFn >= fns.LiveCount) {
                 errs = BcstVerifyFail(
                     diags,
@@ -11139,12 +11247,74 @@ u32 BcstVerifyDynAndAux(
                 }
             }
 
+            if (dc.HandleNode >= nodes.LiveCount) {
+                errs = BcstVerifyFail(diags, text, errs, "BcastDynCalls HandleNode out of bounds");
+            }
+
             if (dc.ArgFirst != u32.MaxValue && dc.ArgFirst >= bArgs.LiveCount) {
                 errs = BcstVerifyFail(diags, text, errs, "BcastDynCalls ArgFirst out of bounds");
             }
+            if (dc.ArgCount > 0 && dc.ArgFirst == u32.MaxValue) {
+                errs = BcstVerifyFail(
+                    diags,
+                    text,
+                    errs,
+                    "BcastDynCalls nonzero ArgCount with missing ArgFirst",
+                );
+            }
         }
+
         dci = AddU32(dci, 1);
     }
+
+    return errs;
+}
+
+pub u32 BcastVerify(
+    in BcastNodes nodes,
+    in BcastFns fns,
+    in BcastRegions regions,
+    in BcastTypes types,
+    in BcastConsts consts,
+    in BcastArgs bArgs,
+    in BcastCols cols,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in BcastDynCalls dynCalls,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 errs = BcstVerifyNodes(
+        nodes,
+        fns,
+        regions,
+        types,
+        consts,
+        bArgs,
+        cols,
+        dynTables,
+        dynCalls,
+        text,
+        diags,
+        0,
+    );
+
+    errs = BcstVerifyRegionsAndFns(nodes, fns, regions, types, text, diags, errs);
+    errs = BcstVerifyDynAndAux(
+        nodes,
+        fns,
+        regions,
+        types,
+        consts,
+        bArgs,
+        cols,
+        dynTables,
+        dynImpls,
+        dynCalls,
+        text,
+        diags,
+        errs,
+    );
 
     return errs;
 }
