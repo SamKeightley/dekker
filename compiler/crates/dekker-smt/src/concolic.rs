@@ -4139,3 +4139,67 @@ fn unify_int_pair(lhs: &Val, rhs: &Val) -> Result<UnifiedIntPair, Control> {
 
     Ok((target, lv, lsym, rv, rsym))
 }
+
+fn combine_bv2(op: &str, bits: u32, a: Option<SymBv>, b: Option<SymBv>) -> Option<SymBv> {
+    let (x, y) = (a?, b?);
+    SymBv::expr(
+        bits,
+        format!("({op} {} {})", x.smt, y.smt),
+        x.is_const && y.is_const,
+    )
+}
+
+fn parse_int_literal(raw: &str) -> Option<(i128, Option<IntSpec>)> {
+    let clean = raw.replace('_', "");
+    let suffixes: &[(&str, IntSpec)] = &[
+        ("usize", IntSpec::Unsigned(64)),
+        ("isize", IntSpec::Signed(64)),
+        ("u64", IntSpec::Unsigned(64)),
+        ("u32", IntSpec::Unsigned(32)),
+        ("u16", IntSpec::Unsigned(16)),
+        ("u8", IntSpec::Unsigned(8)),
+        ("i64", IntSpec::Signed(64)),
+        ("i32", IntSpec::Signed(32)),
+        ("i16", IntSpec::Signed(16)),
+        ("i8", IntSpec::Signed(8)),
+    ];
+    let mut body = clean.as_str();
+    let mut suffix_spec = None;
+    for &(suf, spec) in suffixes {
+        if let Some(stripped) = body.strip_suffix(suf) {
+            if !stripped.is_empty() {
+                body = stripped;
+                suffix_spec = Some(spec);
+                break;
+            }
+        }
+    }
+    let val = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        u128::from_str_radix(hex, 16).ok()? as i128
+    } else if let Some(bin) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+        u128::from_str_radix(bin, 2).ok()? as i128
+    } else if let Some(oct) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+        u128::from_str_radix(oct, 8).ok()? as i128
+    } else {
+        body.parse::<i128>().ok()?
+    };
+    Some((val, suffix_spec))
+}
+
+fn smt_contains_ident(haystack: &str, ident: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(ident) {
+        let pos = start + rel;
+        let end = pos + ident.len();
+        let prev_ok =
+            pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+        let next_ok =
+            end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
