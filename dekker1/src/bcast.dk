@@ -182,7 +182,7 @@ region BcstVarScope[4_096] {
 
 // WorkKind: 0=fn body, 1=stmt chain, 2=single stmt, 3=single expr,
 //           4=pipeline waves, 5=switch-stmt arm chain, 6=switch-expr arm chain,
-//           7=range-for IV step
+//           7=range-for IV step, 8=theta cond expr, 9=range-for theta cond
 [Static]
 region BcstRegWork[4_096] {
     u32 RegionId;
@@ -1346,6 +1346,30 @@ u32 BcstScanDynTypeSlot(
             }
             aGuard = AddU32(aGuard, 1);
         }
+        if (curArg != u32.MaxValue && aGuard >= 32) {
+            u32 argOvfLine = tn.Line;
+            if (argOvfLine == 0) {
+                argOvfLine = 1;
+            }
+            if (diags.LiveCount < 4_096) {
+                EmitDiag(
+                    diags,
+                    text,
+                    "DK-E140",
+                    "bcast",
+                    argOvfLine,
+                    1,
+                    0,
+                    1,
+                    "BCAST TypeNode arg scan guard exceeded (max 32)",
+                    "",
+                    "",
+                );
+            }
+
+            totalErrs = AddU32(totalErrs, 1);
+            break;
+        }
     }
     if (sp > 0 && totalErrs == 0) {
         if (diags.LiveCount < 4_096) {
@@ -1394,6 +1418,10 @@ pub u32 BcastBuildDynTables(
         while (di < decls.LiveCount) {
             if (decls.TryGetAt(di, out var d)) {
                 if ((d.DeclFlags & 2) == 0 && BcstIsDeclInReachable(reachable, di)) {
+                    u32 dLine = d.Line;
+                    if (dLine == 0) {
+                        dLine = 1;
+                    }
                     if (d.RetTypeSlot != u32.MaxValue) {
                         totalErrs = AddU32(
                             totalErrs,
@@ -1445,6 +1473,25 @@ pub u32 BcastBuildDynTables(
                             break;
                         }
                         gGuard = AddU32(gGuard, 1);
+                    }
+                    if (curGen != u32.MaxValue && gGuard >= 64) {
+                        if (diags.LiveCount < 4_096) {
+                            EmitDiag(
+                                diags,
+                                text,
+                                "DK-E140",
+                                "bcast",
+                                dLine,
+                                1,
+                                0,
+                                1,
+                                "BCAST Dyn generic-arg scan guard exceeded (max 64)",
+                                "",
+                                "",
+                            );
+                        }
+
+                        totalErrs = AddU32(totalErrs, 1);
                     }
                     if (
                         d.Tag == DeclsTag.FnDecl
@@ -1537,6 +1584,25 @@ pub u32 BcastBuildDynTables(
                             curP = p.NextParam;
                             pGuard = AddU32(pGuard, 1);
                         }
+                        if (curP != u32.MaxValue && pGuard >= 256) {
+                            if (diags.LiveCount < 4_096) {
+                                EmitDiag(
+                                    diags,
+                                    text,
+                                    "DK-E140",
+                                    "bcast",
+                                    dLine,
+                                    1,
+                                    0,
+                                    1,
+                                    "BCAST Dyn parameter scan guard exceeded (max 256)",
+                                    "",
+                                    "",
+                                );
+                            }
+
+                            totalErrs = AddU32(totalErrs, 1);
+                        }
                     }
                     if (
                         d.Tag == DeclsTag.RegionDecl
@@ -1607,6 +1673,25 @@ pub u32 BcastBuildDynTables(
 
                             curM = m.NextMember;
                             mGuard = AddU32(mGuard, 1);
+                        }
+                        if (curM != u32.MaxValue && mGuard >= 1_024) {
+                            if (diags.LiveCount < 4_096) {
+                                EmitDiag(
+                                    diags,
+                                    text,
+                                    "DK-E140",
+                                    "bcast",
+                                    dLine,
+                                    1,
+                                    0,
+                                    1,
+                                    "BCAST Dyn member scan guard exceeded (max 1024)",
+                                    "",
+                                    "",
+                                );
+                            }
+
+                            totalErrs = AddU32(totalErrs, 1);
                         }
                     }
                 }
@@ -1773,7 +1858,10 @@ u32 BcstScanDynExprTree(
     BcstBodyExprPush(exprStk, 0, rootExprSlot);
     u32 esp = 1;
     u32 guard = 0;
-    while (esp > 0 && guard < 4_096) {
+    bool stackOverflow = false;
+    bool listOverflow = false;
+    u32 ovfLine = 1;
+    while (esp > 0 && guard < 4_096 && !stackOverflow && !listOverflow) {
         guard = AddU32(guard, 1);
         esp = SubU32(esp, 1);
         u32 eSlot = u32.MaxValue;
@@ -1785,6 +1873,9 @@ u32 BcstScanDynExprTree(
         }
         if (!exprs.TryGetAt(eSlot, out var e)) {
             continue;
+        }
+        if (e.Line != 0) {
+            ovfLine = e.Line;
         }
         if (e.TypeSlot != u32.MaxValue) {
             totalErrs = AddU32(
@@ -1810,183 +1901,304 @@ u32 BcstScanDynExprTree(
 
         switch (e.Tag) {
             case ExprsTag.Field: {
-                if (e.BaseExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.BaseExpr);
-                    esp = AddU32(esp, 1);
+                if (e.BaseExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.BaseExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.OptField: {
-                if (e.BaseExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.BaseExpr);
-                    esp = AddU32(esp, 1);
+                if (e.BaseExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.BaseExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.Call: {
-                if (e.CalleeExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.CalleeExpr);
-                    esp = AddU32(esp, 1);
+                if (e.CalleeExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.CalleeExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
                 u32 curA = e.ArgFirst;
                 u32 ag = 0;
-                while (curA != u32.MaxValue && ag < 128 && esp < 256) {
+                while (curA != u32.MaxValue && ag < 128 && !stackOverflow) {
                     if (!args.TryGetAt(curA, out var al)) {
                         break;
                     }
                     if (al.ExprSlot != u32.MaxValue) {
-                        BcstBodyExprPush(exprStk, esp, al.ExprSlot);
-                        esp = AddU32(esp, 1);
+                        if (esp < 256) {
+                            BcstBodyExprPush(exprStk, esp, al.ExprSlot);
+                            esp = AddU32(esp, 1);
+                        } else {
+                            stackOverflow = true;
+                            break;
+                        }
                     }
                     curA = al.NextArg;
                     ag = AddU32(ag, 1);
                 }
+                if (curA != u32.MaxValue && ag >= 128) {
+                    listOverflow = true;
+                }
             }
             case ExprsTag.NumericConversion: {
-                if (e.ConversionSource != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.ConversionSource);
-                    esp = AddU32(esp, 1);
+                if (e.ConversionSource != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.ConversionSource);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.Unary: {
-                if (e.RhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.RhsExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.Binary: {
-                if (e.LhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.LhsExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
-                if (e.RhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.RhsExpr != u32.MaxValue && !stackOverflow) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.IndexExpr: {
-                if (e.LhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.LhsExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
-                if (e.RhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.RhsExpr != u32.MaxValue && !stackOverflow) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.TryFallbackExpr: {
-                if (e.LhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.LhsExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
-                if (e.RhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.RhsExpr != u32.MaxValue && !stackOverflow) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.BitSliceExpr: {
-                if (e.LhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.LhsExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
-                if (e.RhsExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
-                    esp = AddU32(esp, 1);
+                if (e.RhsExpr != u32.MaxValue && !stackOverflow) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
-                if (e.InnerExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
-                    esp = AddU32(esp, 1);
+                if (e.InnerExpr != u32.MaxValue && !stackOverflow) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.OkVal: {
-                if (e.InnerExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
-                    esp = AddU32(esp, 1);
+                if (e.InnerExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.ErrVal: {
-                if (e.InnerExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
-                    esp = AddU32(esp, 1);
+                if (e.InnerExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.TryOp: {
-                if (e.InnerExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
-                    esp = AddU32(esp, 1);
+                if (e.InnerExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.MoveExpr: {
-                if (e.InnerExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
-                    esp = AddU32(esp, 1);
+                if (e.InnerExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.IsPat: {
-                if (e.ScrutineeExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
-                    esp = AddU32(esp, 1);
+                if (e.ScrutineeExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
             }
             case ExprsTag.StructLit: {
                 u32 curF = e.FieldFirst;
                 u32 fg = 0;
-                while (curF != u32.MaxValue && fg < 128 && esp < 256) {
+                while (curF != u32.MaxValue && fg < 128 && !stackOverflow) {
                     if (!args.TryGetAt(curF, out var fl)) {
                         break;
                     }
                     if (fl.ExprSlot != u32.MaxValue) {
-                        BcstBodyExprPush(exprStk, esp, fl.ExprSlot);
-                        esp = AddU32(esp, 1);
+                        if (esp < 256) {
+                            BcstBodyExprPush(exprStk, esp, fl.ExprSlot);
+                            esp = AddU32(esp, 1);
+                        } else {
+                            stackOverflow = true;
+                            break;
+                        }
                     }
                     curF = fl.NextArg;
                     fg = AddU32(fg, 1);
+                }
+                if (curF != u32.MaxValue && fg >= 128) {
+                    listOverflow = true;
                 }
             }
             case ExprsTag.AnonStructLit: {
                 u32 curF2 = e.FieldFirst;
                 u32 fg2 = 0;
-                while (curF2 != u32.MaxValue && fg2 < 128 && esp < 256) {
+                while (curF2 != u32.MaxValue && fg2 < 128 && !stackOverflow) {
                     if (!args.TryGetAt(curF2, out var fl2)) {
                         break;
                     }
                     if (fl2.ExprSlot != u32.MaxValue) {
-                        BcstBodyExprPush(exprStk, esp, fl2.ExprSlot);
-                        esp = AddU32(esp, 1);
+                        if (esp < 256) {
+                            BcstBodyExprPush(exprStk, esp, fl2.ExprSlot);
+                            esp = AddU32(esp, 1);
+                        } else {
+                            stackOverflow = true;
+                            break;
+                        }
                     }
                     curF2 = fl2.NextArg;
                     fg2 = AddU32(fg2, 1);
                 }
+                if (curF2 != u32.MaxValue && fg2 >= 128) {
+                    listOverflow = true;
+                }
             }
             case ExprsTag.SwitchExpr: {
-                if (e.ScrutineeExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
-                    esp = AddU32(esp, 1);
+                if (e.ScrutineeExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
                 u32 curArm = e.ArgFirst;
                 u32 armG = 0;
-                while (curArm != u32.MaxValue && armG < 128 && esp < 256) {
+                while (curArm != u32.MaxValue && armG < 128 && !stackOverflow) {
                     if (!arms.TryGetAt(curArm, out var swa)) {
                         break;
                     }
-                    if (swa.PatExpr != u32.MaxValue && esp < 256) {
-                        BcstBodyExprPush(exprStk, esp, swa.PatExpr);
-                        esp = AddU32(esp, 1);
+                    if (swa.PatExpr != u32.MaxValue) {
+                        if (esp < 256) {
+                            BcstBodyExprPush(exprStk, esp, swa.PatExpr);
+                            esp = AddU32(esp, 1);
+                        } else {
+                            stackOverflow = true;
+                            break;
+                        }
                     }
-                    if (swa.BodyFirst != u32.MaxValue && esp < 256) {
-                        BcstBodyExprPush(exprStk, esp, swa.BodyFirst);
-                        esp = AddU32(esp, 1);
+                    if (swa.BodyFirst != u32.MaxValue) {
+                        if (esp < 256) {
+                            BcstBodyExprPush(exprStk, esp, swa.BodyFirst);
+                            esp = AddU32(esp, 1);
+                        } else {
+                            stackOverflow = true;
+                            break;
+                        }
                     }
                     curArm = swa.NextArm;
                     armG = AddU32(armG, 1);
                 }
+                if (curArm != u32.MaxValue && armG >= 128) {
+                    listOverflow = true;
+                }
             }
             case ExprsTag.MatchExpr: {
-                if (e.ScrutineeExpr != u32.MaxValue && esp < 256) {
-                    BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
-                    esp = AddU32(esp, 1);
+                if (e.ScrutineeExpr != u32.MaxValue) {
+                    if (esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
+                        esp = AddU32(esp, 1);
+                    } else {
+                        stackOverflow = true;
+                    }
                 }
                 u32 curArm2 = e.ArgFirst;
                 u32 armG2 = 0;
-                while (curArm2 != u32.MaxValue && armG2 < 128 && esp < 256) {
+                while (curArm2 != u32.MaxValue && armG2 < 128 && !stackOverflow) {
                     if (!arms.TryGetAt(curArm2, out var ma)) {
                         break;
                     }
