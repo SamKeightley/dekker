@@ -10640,4 +10640,51 @@ pub void C23lEmitClassicHeader(
                         C23hPushByte(outBuf, 40);
                         u32 curP = fd.ParamFirst;
                         u32 pCount = 0;
+                        while (curP != u32.MaxValue && pCount < 128) {
+                            if (!params.TryGetAt(curP, out var p)) {
+                                break;
+                            }
+                            if (pCount > 0) {
+                                C23hPushStr(outBuf, ", ");
+                            }
+                            C23lEmitHeaderParamSig(
+                                decls,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                monoSpecs,
+                                env,
+                                envCur,
+                                text,
+                                p.Name,
+                                p.TypeName,
+                                p.TypeSlot,
+                                p.IsIn,
+                                p.ParamMode,
+                                outBuf,
+                            );
+
+                            pCount = AddU32(pCount, 1);
+                            curP = p.NextParam;
+                        }
+                        if (pCount == 0) {
+                            C23hPushStr(outBuf, "void");
+                        }
+                        C23hEmitLn(outBuf, ");");
+                    }
+                }
+            }
+        }
+        msI = AddU32(msI, 1);
+    }
+
+    // 11. Close extern "C" and header guard
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "#ifdef __cplusplus");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hPushStr(outBuf, "#endif /* DK_LIB_");
+    C23hPushStr(outBuf, guardName);
+    C23hEmitLn(outBuf, "_H */");
 }
