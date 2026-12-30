@@ -383,3 +383,383 @@ struct LoopCtx {
     exits: Vec<(BlockId, BTreeMap<String, SsaVar>)>,
     latch_incoming: Vec<(BlockId, BTreeMap<String, SsaVar>)>,
 }
+
+impl<'a> Lowerer<'a> {
+    fn new(
+        f: &'a FnDecl,
+        subject: &str,
+        self_ty: Option<&'a str>,
+        module: &'a Module,
+        dir: &'a DirModule,
+    ) -> Self {
+        let entry = SsaBlock {
+            id: BlockId(0),
+            phis: Vec::new(),
+            insts: Vec::new(),
+            term: SsaTerminator::Unreachable,
+            idom: None,
+        };
+        Self {
+            f,
+            subject: subject.to_string(),
+            self_ty,
+            module,
+            dir,
+            blocks: vec![entry],
+            current: BlockId(0),
+            versions: BTreeMap::new(),
+            sorts: BTreeMap::new(),
+            preds: vec![Vec::new()],
+            terminated: false,
+            inline_guards: Vec::new(),
+            param_vars: Vec::new(),
+            ghost_depth: if f.is_ghost { 1 } else { 0 },
+            loop_depth: 0,
+            loops: Vec::new(),
+            cursor_of: BTreeMap::new(),
+            defer_scopes: Vec::new(),
+            in_defer: 0,
+            col_meta: BTreeMap::new(),
+            expected_sort: None,
+        }
+    }
+
+    fn finish(self) -> SsaFnCfg {
+        SsaFnCfg {
+            subject: self.subject,
+            entry: BlockId(0),
+            blocks: self.blocks,
+            param_vars: self.param_vars,
+            ret_sort: sort_of_type(&self.f.ret_ty.name),
+            is_result_ty: self.f.ret_ty.error_ty.is_some(),
+        }
+    }
+
+    fn new_block(&mut self) -> BlockId {
+        let id = BlockId(self.blocks.len());
+        self.blocks.push(SsaBlock {
+            id,
+            phis: Vec::new(),
+            insts: Vec::new(),
+            term: SsaTerminator::Unreachable,
+            idom: None,
+        });
+        self.preds.push(Vec::new());
+        id
+    }
+
+    fn switch_to(&mut self, id: BlockId) {
+        self.current = id;
+        self.terminated = !matches!(self.blocks[id.0].term, SsaTerminator::Unreachable);
+    }
+
+    fn emit(&mut self, inst: SsaInst) {
+        if !self.terminated {
+            self.blocks[self.current.0].insts.push(inst);
+        }
+    }
+
+    fn terminate(&mut self, term: SsaTerminator) {
+        if self.terminated {
+            return;
+        }
+        match &term {
+            SsaTerminator::Goto(dst) => self.preds[dst.0].push(self.current),
+            SsaTerminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                self.preds[then_bb.0].push(self.current);
+                self.preds[else_bb.0].push(self.current);
+            }
+            _ => {}
+        }
+        self.blocks[self.current.0].term = term;
+        self.terminated = true;
+    }
+
+    fn fresh(&mut self, base: &str, sort: SsaSort) -> SsaVar {
+        let version = self.versions.get(base).map(|v| v.version + 1).unwrap_or(0);
+        let var = SsaVar {
+            base: base.to_string(),
+            version,
+            sort: sort.clone(),
+        };
+        self.versions.insert(base.to_string(), var.clone());
+        self.sorts.insert(base.to_string(), sort);
+        var
+    }
+
+    fn current_var(&self, name: &str) -> Option<SsaVar> {
+        self.versions.get(name).cloned()
+    }
+
+    fn bind_params(&mut self) -> Option<()> {
+        for p in &self.f.params {
+            let ty = dekker_dir::refinement::unwrap_alias_type_ref(&p.ty, &self.dir.type_aliases);
+            let sort = if p.name == "self" {
+                if let Some(name) = self.self_ty {
+                    SsaSort::Region(name.to_string())
+                } else {
+                    sort_of_type(&ty.name).unwrap_or(SsaSort::Opaque)
+                }
+            } else if self.dir.region_index.contains_key(&ty.name) {
+                SsaSort::Region(ty.name.clone())
+            } else {
+                sort_of_type(&ty.name).unwrap_or(SsaSort::Opaque)
+            };
+            let var = SsaVar {
+                base: p.name.clone(),
+                version: 0,
+                sort: sort.clone(),
+            };
+            self.versions.insert(p.name.clone(), var.clone());
+            self.sorts.insert(p.name.clone(), sort);
+            self.param_vars.push((p.name.clone(), var));
+        }
+        Some(())
+    }
+
+    fn emit_entry_assumes(&mut self) -> Option<()> {
+        let params = self.param_vars.clone();
+        for (name, var) in params {
+            if let Some((lo, hi)) = var.sort.int_bounds() {
+                self.emit(SsaInst::Assume {
+                    pred: and_expr(
+                        cmp(
+                            SsaBinOp::Le,
+                            SsaExpr::IntConst(lo),
+                            SsaExpr::Var(var.clone()),
+                        ),
+                        cmp(
+                            SsaBinOp::Le,
+                            SsaExpr::Var(var.clone()),
+                            SsaExpr::IntConst(hi),
+                        ),
+                    ),
+                    reason: format!("param_width:{name}"),
+                });
+            }
+            if matches!(var.sort, SsaSort::Span { .. }) {
+                self.emit(SsaInst::Assume {
+                    pred: cmp(
+                        SsaBinOp::Ge,
+                        SsaExpr::SpanLen(var.clone()),
+                        SsaExpr::IntConst(0),
+                    ),
+                    reason: format!("span_len:{name}"),
+                });
+            }
+            if let Some(param) = self.f.params.iter().find(|p| p.name == name) {
+                for pred in dekker_dir::refinement::effective_refinement_predicates(
+                    &param.ty,
+                    &self.dir.type_aliases,
+                ) {
+                    if let Some(ssa) = lower_refinement_pred(&pred, &var) {
+                        self.emit(SsaInst::Assume {
+                            pred: ssa,
+                            reason: format!("refinement:{name}"),
+                        });
+                    }
+                }
+            }
+        }
+        let used_names = collect_fn_idents(self.f, &self.module.arena);
+        for (name, value) in &self.dir.const_values {
+            if !used_names.contains(name) {
+                continue;
+            }
+            match value {
+                dekker_dir::comptime::ConstValue::Int(v) => {
+                    let var = self.fresh(name, SsaSort::UnboundedInt);
+                    self.emit(SsaInst::Assign {
+                        dst: var.clone(),
+                        val: SsaExpr::IntConst(*v),
+                    });
+                }
+                dekker_dir::comptime::ConstValue::Bool(v) => {
+                    let var = self.fresh(name, SsaSort::Bool);
+                    self.emit(SsaInst::Assign {
+                        dst: var.clone(),
+                        val: SsaExpr::BoolConst(*v),
+                    });
+                }
+            }
+        }
+        let mut used_regions = BTreeSet::new();
+        if let Some(self_ty) = self.self_ty {
+            used_regions.insert(self_ty.to_string());
+        }
+        for p in &self.f.params {
+            let ty = dekker_dir::refinement::unwrap_alias_type_ref(&p.ty, &self.dir.type_aliases);
+            if self.dir.region_index.contains_key(&ty.name) {
+                used_regions.insert(ty.name.clone());
+            }
+        }
+        for name in &used_names {
+            if self.dir.region_index.contains_key(name) {
+                used_regions.insert(name.clone());
+            }
+        }
+        for region in &self.dir.regions {
+            if region.is_resizable || !used_regions.contains(&region.name) {
+                continue;
+            }
+            self.emit(SsaInst::Assume {
+                pred: cmp(
+                    SsaBinOp::Eq,
+                    SsaExpr::RegionMetric {
+                        region: region.name.clone(),
+                        metric: "Capacity".into(),
+                    },
+                    SsaExpr::IntConst(i128::from(region.capacity)),
+                ),
+                reason: format!("capacity:{}", region.name),
+            });
+        }
+        for contract in &self.f.contracts {
+            if contract.kind == dekker_front::ast::ContractKind::Requires {
+                if let Some(eid) = contract.expr {
+                    self.ghost_depth += 1;
+                    let pred_opt = self.lower_expr(eid);
+                    self.ghost_depth -= 1;
+                    let pred = pred_opt?;
+                    self.emit(SsaInst::Assume {
+                        pred,
+                        reason: "requires".into(),
+                    });
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn lower_scoped_stmts(&mut self, stmts: &[StmtId]) -> Option<()> {
+        self.defer_scopes.push(Vec::new());
+        let res = self.lower_stmts(stmts);
+        let defers = self.defer_scopes.pop().unwrap_or_default();
+        res?;
+        if !self.terminated && self.in_defer == 0 {
+            for body in defers.into_iter().rev() {
+                if self.terminated {
+                    break;
+                }
+                self.in_defer += 1;
+                let dres = self.lower_stmts(&body);
+                self.in_defer -= 1;
+                dres?;
+            }
+        }
+        Some(())
+    }
+
+    fn run_defers_from(&mut self, min_depth: usize) -> Option<()> {
+        if self.in_defer > 0 || min_depth >= self.defer_scopes.len() {
+            return Some(());
+        }
+        let scopes = self.defer_scopes[min_depth..].to_vec();
+        for scope in scopes.into_iter().rev() {
+            for body in scope.into_iter().rev() {
+                if self.terminated {
+                    break;
+                }
+                self.in_defer += 1;
+                let res = self.lower_stmts(&body);
+                self.in_defer -= 1;
+                res?;
+            }
+        }
+        Some(())
+    }
+
+    fn lower_stmts(&mut self, stmts: &[StmtId]) -> Option<()> {
+        for &sid in stmts {
+            if self.terminated {
+                break;
+            }
+            self.lower_stmt(sid)?;
+        }
+        Some(())
+    }
+
+    fn lower_stmt(&mut self, sid: StmtId) -> Option<()> {
+        let stmt = self.module.arena.stmt(sid).clone();
+        let ghost_stmt = self.module.arena.ghost_stmts.contains(&sid);
+        if ghost_stmt {
+            self.ghost_depth += 1;
+        }
+        let result = self.lower_stmt_inner(sid, stmt);
+        if ghost_stmt {
+            self.ghost_depth -= 1;
+        }
+        result
+    }
+
+    fn lower_stmt_inner(&mut self, sid: StmtId, stmt: Stmt) -> Option<()> {
+        match stmt {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                let n = self.module.arena.text.resolve(name).to_string();
+                let declared_sort = ty.as_ref().and_then(|t| {
+                    let base =
+                        dekker_dir::refinement::unwrap_alias_type_ref(t, &self.dir.type_aliases);
+                    sort_of_type(&base.name)
+                });
+                let prev_expected = self.expected_sort.clone();
+                if matches!(declared_sort, Some(SsaSort::Int { .. })) {
+                    self.expected_sort = declared_sort.clone();
+                }
+                let val_opt = self.lower_expr(init);
+                self.expected_sort = prev_expected;
+                let val = val_opt?;
+                let sort = declared_sort
+                    .or_else(|| {
+                        self.dir
+                            .expr_types
+                            .get(&init)
+                            .and_then(|t| sort_of_type(&t.name))
+                    })
+                    .unwrap_or_else(|| match val.sort() {
+                        SsaSort::UnboundedInt => SsaSort::Opaque,
+                        other => other,
+                    });
+                let dst = self.fresh(&n, sort);
+                if matches!(dst.sort, SsaSort::Span { .. }) {
+                    if let SsaExpr::Var(src_v) = &val {
+                        if matches!(src_v.sort, SsaSort::Span { .. }) {
+                            self.emit(SsaInst::Assume {
+                                pred: cmp(
+                                    SsaBinOp::Eq,
+                                    SsaExpr::SpanLen(dst.clone()),
+                                    SsaExpr::SpanLen(src_v.clone()),
+                                ),
+                                reason: "span_alias_len".into(),
+                            });
+                        }
+                    }
+                }
+                self.emit(SsaInst::Assign { dst, val });
+            }
+            Stmt::Assign { target, op, value } => {
+                self.lower_assign(sid, target, op, value)?;
+            }
+            Stmt::ExprStmt(eid) => {
+                let _ = self.lower_expr(eid)?;
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if self.module.arena.comptime_if_stmts.contains(&sid) {
+                    let take_then = self
+                        .dir
+                        .comptime_branches
+                        .get(&sid)
+                        .copied()
+                        .unwrap_or(true);
+                    if take_then {
+                        self.lower_stmts(&then_body)?;
+                    } else {
+                        self.lower_stmts(&else_body)?;
+                    }
+                    return Some(());
+                }
