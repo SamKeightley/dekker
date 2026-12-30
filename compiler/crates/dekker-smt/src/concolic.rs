@@ -3001,3 +3001,383 @@ impl<'a> ConcolicInterp<'a> {
                                 "division"
                             } else {
                                 "remainder"
+                            },
+                            if op == BinaryOp::Div { "/" } else { "%" }
+                        ),
+                    }));
+                }
+                if signed && a == spec.min_i128() && b == -1 && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "arith_overflow".to_string(),
+                        message: format!("signed INT_MIN / -1 overflow (`{a} / -1`)"),
+                    }));
+                }
+                if let Some(y) = &sb {
+                    if !y.is_const {
+                        let zero = format_bv_const(bits, 0);
+                        self.record_safety_guard(site_id, format!("(not (= {} {zero}))", y.smt));
+                    }
+                }
+                if signed {
+                    if let (Some(x), Some(y)) = (&sa, &sb) {
+                        if !x.is_const || !y.is_const {
+                            let min_c = spec.format_smt_const(spec.min_i128());
+                            let neg1 = spec.format_smt_const(-1);
+                            self.record_safety_guard(
+                                site_id,
+                                format!("(not (and (= {} {min_c}) (= {} {neg1})))", x.smt, y.smt),
+                            );
+                        }
+                    }
+                }
+                let out_v = if b == 0 {
+                    0
+                } else if op == BinaryOp::Div {
+                    a.wrapping_div(b)
+                } else {
+                    a.wrapping_rem(b)
+                };
+                let smt_op = match (signed, op) {
+                    (false, BinaryOp::Div) => "bvudiv",
+                    (false, BinaryOp::Rem) => "bvurem",
+                    (true, BinaryOp::Div) => "bvsdiv",
+                    (true, BinaryOp::Rem) => "bvsrem",
+                    _ => unreachable!(),
+                };
+                let sym = combine_bv2(smt_op, bits, sa, sb);
+                Ok(Val::Int {
+                    spec,
+                    val: spec.wrap_i128(out_v),
+                    sym,
+                    is_untyped_lit: false,
+                })
+            }
+            BinaryOp::AddWrap => Ok(Val::Int {
+                spec,
+                val: spec.wrap_i128(a.wrapping_add(b)),
+                sym: combine_bv2("bvadd", bits, sa, sb),
+                is_untyped_lit: false,
+            }),
+            BinaryOp::SubWrap => Ok(Val::Int {
+                spec,
+                val: spec.wrap_i128(a.wrapping_sub(b)),
+                sym: combine_bv2("bvsub", bits, sa, sb),
+                is_untyped_lit: false,
+            }),
+            BinaryOp::MulWrap => Ok(Val::Int {
+                spec,
+                val: spec.wrap_i128(a.wrapping_mul(b)),
+                sym: combine_bv2("bvmul", bits, sa, sb),
+                is_untyped_lit: false,
+            }),
+            BinaryOp::AddSat => Ok(Val::Int {
+                spec,
+                val: spec.clamp_i128(a.saturating_add(b)),
+                sym: None,
+                is_untyped_lit: false,
+            }),
+            BinaryOp::SubSat => Ok(Val::Int {
+                spec,
+                val: spec.clamp_i128(a.saturating_sub(b)),
+                sym: None,
+                is_untyped_lit: false,
+            }),
+            BinaryOp::MulSat => Ok(Val::Int {
+                spec,
+                val: spec.clamp_i128(a.saturating_mul(b)),
+                sym: None,
+                is_untyped_lit: false,
+            }),
+            BinaryOp::BitAnd => Ok(Val::Int {
+                spec,
+                val: spec.decode_u64_bits(spec.to_u64_bits(a) & spec.to_u64_bits(b)),
+                sym: combine_bv2("bvand", bits, sa, sb),
+                is_untyped_lit: false,
+            }),
+            BinaryOp::BitOr => Ok(Val::Int {
+                spec,
+                val: spec.decode_u64_bits(spec.to_u64_bits(a) | spec.to_u64_bits(b)),
+                sym: combine_bv2("bvor", bits, sa, sb),
+                is_untyped_lit: false,
+            }),
+            BinaryOp::BitXor => Ok(Val::Int {
+                spec,
+                val: spec.decode_u64_bits(spec.to_u64_bits(a) ^ spec.to_u64_bits(b)),
+                sym: combine_bv2("bvxor", bits, sa, sb),
+                is_untyped_lit: false,
+            }),
+            BinaryOp::Shl | BinaryOp::Shr => {
+                if (b < 0 || b >= i128::from(bits)) && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "shift_overflow".to_string(),
+                        message: format!("shift count `{b}` out of range 0..{bits}"),
+                    }));
+                }
+                if let Some(y) = &sb {
+                    if !y.is_const {
+                        let w_const = format_bv_const(bits, u128::from(bits));
+                        let guard = if signed {
+                            let zero = format_bv_const(bits, 0);
+                            format!("(and (bvsge {} {zero}) (bvslt {} {w_const}))", y.smt, y.smt)
+                        } else {
+                            format!("(bvult {} {w_const})", y.smt)
+                        };
+                        self.record_safety_guard(site_id, guard);
+                    }
+                }
+                let sh = (b.clamp(0, i128::from(bits - 1))) as u32;
+                let out_v = if op == BinaryOp::Shl {
+                    spec.decode_u64_bits(spec.to_u64_bits(a).wrapping_shl(sh))
+                } else if signed {
+                    a >> sh
+                } else {
+                    spec.decode_u64_bits(spec.to_u64_bits(a).wrapping_shr(sh))
+                };
+                let smt_op = match (op, signed) {
+                    (BinaryOp::Shl, _) => "bvshl",
+                    (BinaryOp::Shr, false) => "bvlshr",
+                    (BinaryOp::Shr, true) => "bvashr",
+                    _ => unreachable!(),
+                };
+                Ok(Val::Int {
+                    spec,
+                    val: out_v,
+                    sym: combine_bv2(smt_op, bits, sa, sb),
+                    is_untyped_lit: false,
+                })
+            }
+            _ => Ok(Val::Unit),
+        }
+    }
+
+    fn eval_field(
+        &mut self,
+        eid: ExprId,
+        base: ExprId,
+        field: dekker_front::ast::SymId,
+        arena: &AstArena,
+    ) -> Result<Val, Control> {
+        let fname = arena.text.resolve(field);
+        if let Expr::Ident(bsym) = arena.expr(base) {
+            let bname = arena.text.resolve(*bsym);
+            if let Some(spec) = parse_int_spec(bname) {
+                if fname == "MaxValue" {
+                    return Ok(Val::from_int_const(spec, spec.max_i128(), false));
+                }
+                if fname == "MinValue" {
+                    return Ok(Val::from_int_const(spec, spec.min_i128(), false));
+                }
+            }
+            if let Some(&e_idx) = self.dir.enum_index.get(bname) {
+                let en = &self.module.enums[e_idx];
+                let mut next_val = 0i64;
+                for v in &en.variants {
+                    let cur = v.value.unwrap_or(next_val);
+                    if v.name == fname {
+                        return Ok(Val::from_int_const(
+                            IntSpec::Signed(32),
+                            i128::from(cur),
+                            false,
+                        ));
+                    }
+                    next_val = cur.saturating_add(1);
+                }
+            }
+        }
+        let bval = self.eval_expr_in(base, arena, None)?;
+        match bval {
+            Val::ByteSlice { bytes, sym_len, .. } if fname == "Len" || fname == "len" => {
+                let len_spec = if std::ptr::eq(arena, &self.module.arena) {
+                    self.expected_int_spec_for_expr(eid)
+                        .unwrap_or(if fname == "Len" {
+                            IntSpec::Unsigned(32)
+                        } else {
+                            IntSpec::Unsigned(64)
+                        })
+                } else if fname == "Len" {
+                    IntSpec::Unsigned(32)
+                } else {
+                    IntSpec::Unsigned(64)
+                };
+                let sym = sym_len.and_then(|s| s.coerce_width(len_spec.bits(), false));
+                Ok(Val::Int {
+                    spec: len_spec,
+                    val: bytes.len() as i128,
+                    sym,
+                    is_untyped_lit: false,
+                })
+            }
+            Val::Struct { fields, .. } => Ok(fields.get(fname).cloned().unwrap_or(Val::Unit)),
+            _ => Ok(Val::Unit),
+        }
+    }
+
+    fn eval_bit_or_slice_index(
+        &mut self,
+        eid: ExprId,
+        base: ExprId,
+        idx_eid: ExprId,
+        arena: &AstArena,
+    ) -> Result<Val, Control> {
+        let bval = self.eval_expr_in(base, arena, None)?;
+        let ival = self.eval_expr_in(idx_eid, arena, None)?;
+        match (bval, ival) {
+            (
+                Val::ByteSlice {
+                    origin,
+                    base_offset,
+                    bytes,
+                    sym_len,
+                },
+                Val::Int {
+                    spec: idx_spec,
+                    val: idx_v,
+                    sym: idx_sym,
+                    ..
+                },
+            ) => self.read_slice_int(
+                eid.0 as usize,
+                "slice_oob",
+                origin.as_deref(),
+                base_offset,
+                &bytes,
+                sym_len.as_ref(),
+                idx_spec,
+                idx_v,
+                idx_sym.as_ref(),
+                1,
+                false,
+                false,
+            ),
+            (
+                Val::Int {
+                    spec,
+                    val: base_v,
+                    sym: base_sym,
+                    ..
+                },
+                Val::Int {
+                    spec: idx_spec,
+                    val: bit_v,
+                    sym: bit_sym,
+                    ..
+                },
+            ) => {
+                let bits = spec.bits();
+                if (bit_v < 0 || bit_v >= i128::from(bits)) && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "bit_oob".to_string(),
+                        message: format!(
+                            "bit index `{bit_v}` out of bounds for {bits}-bit integer"
+                        ),
+                    }));
+                }
+                if let Some(bs) = &bit_sym {
+                    if !bs.is_const {
+                        let w_c = format_bv_const(idx_spec.bits(), u128::from(bits));
+                        let guard = if idx_spec.is_signed() {
+                            let z = format_bv_const(idx_spec.bits(), 0);
+                            format!("(and (bvsge {} {z}) (bvslt {} {w_c}))", bs.smt, bs.smt)
+                        } else {
+                            format!("(bvult {} {w_c})", bs.smt)
+                        };
+                        self.record_safety_guard(eid.0 as usize, guard);
+                    }
+                }
+                let b_idx = bit_v.clamp(0, i128::from(bits - 1)) as u32;
+                let res = ((spec.to_u64_bits(base_v) >> b_idx) & 1) != 0;
+                let sym = base_sym.and_then(|s| {
+                    if bit_sym.as_ref().is_none_or(|b| b.is_const) {
+                        SymBool::expr(
+                            format!("(= ((_ extract {b_idx} {b_idx}) {}) #b1)", s.smt),
+                            s.is_const,
+                        )
+                    } else {
+                        None
+                    }
+                });
+                Ok(Val::Bool { val: res, sym })
+            }
+            _ => Ok(Val::Unit),
+        }
+    }
+
+    fn eval_bit_slice(
+        &mut self,
+        eid: ExprId,
+        base: ExprId,
+        hi: ExprId,
+        lo: ExprId,
+        arena: &AstArena,
+    ) -> Result<Val, Control> {
+        let bval = self.eval_expr_in(base, arena, None)?;
+        let hi_v = self.eval_expr_in(hi, arena, None)?;
+        let lo_v = self.eval_expr_in(lo, arena, None)?;
+        let (
+            Val::Int {
+                spec,
+                val: base_v,
+                sym: base_sym,
+                ..
+            },
+            Val::Int { val: hi_n, .. },
+            Val::Int { val: lo_n, .. },
+        ) = (bval, hi_v, lo_v)
+        else {
+            return Ok(Val::Unit);
+        };
+        let bits = spec.bits();
+        if (lo_n < 0 || hi_n < lo_n || hi_n >= i128::from(bits)) && !self.symbolic_contract_mode {
+            return Err(Control::Trap(TrapEvent {
+                kind: "bit_oob".to_string(),
+                message: format!("bit slice `{hi_n}..{lo_n}` out of bounds for {bits}-bit integer"),
+            }));
+        }
+        let lo_u = lo_n.clamp(0, i128::from(bits - 1)) as u32;
+        let hi_u = hi_n.clamp(i128::from(lo_u), i128::from(bits - 1)) as u32;
+        let width = hi_u - lo_u + 1;
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let sliced = (spec.to_u64_bits(base_v) >> lo_u) & mask;
+        let sym = base_sym.and_then(|s| {
+            let ext = bits - width;
+            let smt = if ext > 0 {
+                format!(
+                    "((_ zero_extend {ext}) ((_ extract {hi_u} {lo_u}) {}))",
+                    s.smt
+                )
+            } else {
+                format!("((_ extract {hi_u} {lo_u}) {})", s.smt)
+            };
+            SymBv::expr(bits, smt, s.is_const)
+        });
+        let _ = eid;
+        Ok(Val::Int {
+            spec,
+            val: spec.decode_u64_bits(sliced),
+            sym,
+            is_untyped_lit: false,
+        })
+    }
+
+    fn eval_numeric_conversion(
+        &mut self,
+        eid: ExprId,
+        receiver: ExprId,
+        method: dekker_front::ast::SymId,
+        target: dekker_front::ast::SymId,
+        arena: &AstArena,
+    ) -> Result<Val, Control> {
+        let rv = self.eval_expr_in(receiver, arena, None)?;
+        let mname = arena.text.resolve(method);
+        let tname = arena.text.resolve(target);
+        let Some(target_spec) = parse_int_spec(tname) else {
+            return Ok(rv);
+        };
+        let Val::Int {
+            spec: src_spec,
+            val,
+            sym,
