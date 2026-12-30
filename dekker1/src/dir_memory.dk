@@ -3430,6 +3430,386 @@ void DmemCheckLeaksInScope(
                             "protocol",
                             exitLine,
                             "protocol handle `",
+                            loc.Name,
+                            "` dropped in non-terminal state at scope exit",
+                            "transition the protocol handle to a `[Terminal]` state or return/move it",
+                            "",
+                        );
+                    }
+                } else if (loc.AffineKind == 1) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E316",
+                        "affine",
+                        exitLine,
+                        "affine `OwnedId` handle `",
+                        loc.Name,
+                        "` dropped without `Release(move ...)` or `move`",
+                        "consume the handle with `r.Release(move id)` or transfer ownership via `move`",
+                        "",
+                    );
+                } else if (loc.AffineKind == 2) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E316",
+                        "affine",
+                        exitLine,
+                        "owned region island `",
+                        loc.Name,
+                        "` dropped without `.Drop()`, `move`, or `using var`",
+                        "call `.Drop()`, transfer with `move`, or declare with `using var`",
+                        "",
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemDeactivateScope(DmemLocals locals, DmemDeferStack defers, u32 targetDepth) {
+    u32 n = locals.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Active == 1 && loc.ScopeDepth == targetDepth) {
+                loc.Active = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 dn = defers.LiveCount;
+    u32 j = 0;
+    while (j < dn) {
+        if (defers.TryGetAt(j, out var df)) {
+            if (df.Active == 1 && df.ScopeDepth == targetDepth) {
+                df.Active = 0;
+            }
+        }
+        j = AddU32(j, 1);
+    }
+}
+
+// ============================================================================
+// Pass B: Compact() Validation
+// ============================================================================
+void DmemCheckCompactCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemRegDep regDeps,
+    in DmemProtoState protoStates,
+    DmemFnCtx fnCtx,
+    DmemLocals locals,
+    DmemBranchSnap snaps,
+    DmemDeferStack defers,
+    DmemSnapStack snapStack,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 recvLocalIdx,
+    TextId recvRegName,
+    u32 argFirst,
+    u32 line,
+    u32 depth,
+) {
+    TextId recvVarName = 0;
+    u32 recvReadOnly = 0;
+    u32 recvPhaseState = 0;
+    if (recvLocalIdx != u32.MaxValue) {
+        if (locals.TryGetAt(recvLocalIdx, out var rLoc)) {
+            recvVarName = rLoc.Name;
+            recvReadOnly = rLoc.IsReadOnly;
+            recvPhaseState = rLoc.PhaseState;
+        }
+    }
+    u32 rFlags = DmemRegFlags(regInfo, recvRegName);
+
+    // 1. Forbidden region kinds / modes
+    if ((rFlags & 2) != 0) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E319",
+            "frame",
+            line,
+            "cannot call `Compact()` on `[Frame]` region `",
+            recvRegName,
+            "`",
+            "use `FlipFrame()` to reset `[Frame]` regions instead of `Compact()`",
+            "",
+        );
+    } else if ((rFlags & 1) != 0) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E306",
+            "compact",
+            line,
+            "cannot call `Compact()` on `[Monotonic]` region `",
+            recvRegName,
+            "`",
+            "`[Monotonic]` regions never destroy slots and do not support `Compact()`",
+            "",
+        );
+    } else if (recvReadOnly == 1 || (rFlags & 64) != 0 || (rFlags & 8192) != 0) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E306",
+            "compact",
+            line,
+            "cannot call `Compact()` on read-only, `[Interned]`, or `[AppendDelta]` region `",
+            recvRegName,
+            "`",
+            "pass a mutable non-interned region to `Compact()`",
+            "",
+        );
+    } else if ((rFlags & 65536) != 0) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E322",
+            "layout",
+            line,
+            "cannot call `Compact()` on `[Compressed]` region `",
+            recvRegName,
+            "`",
+            "remove `[Compressed]` from columns in compacted regions",
+            "",
+        );
+    }
+
+    if (recvPhaseState == 1) {
+        DmemEmitSym(
+            ms,
+            diags,
+            text,
+            "DK-E321",
+            "phase",
+            line,
+            "cannot call `Compact()` on frozen region `",
+            recvVarName,
+            "`",
+            "call `Compact()` before `Freeze()`",
+            "",
+        );
+    }
+
+    // 2. Foreach and parallel context prohibitions
+    if (fnCtx.TryGetAt(0, out var ctx)) {
+        if (ctx.ForeachDepth > 0) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E503",
+                "compact",
+                line,
+                "cannot call `Compact()` on `",
+                recvRegName,
+                "` inside a `foreach` loop",
+                "move `Compact()` outside the `foreach` loop",
+                "",
+            );
+        }
+
+        if (ctx.ParallelDepth > 0) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E503",
+                "compact",
+                line,
+                "cannot call `Compact()` on `",
+                recvRegName,
+                "` inside a `parallel` block",
+                "run `Compact()` sequentially outside `parallel`",
+                "",
+            );
+        }
+    }
+
+    // 3. Check each dependent region argument: duplicates & read-only
+    using var seen = DmemCompactSeen.Init();
+    u32 curA = argFirst;
+    u32 steps = 0;
+    while (curA != u32.MaxValue && steps < 128) {
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+        var argVal = DmemCheckExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            al.ExprSlot,
+            AddU32(depth, 1),
+        );
+
+        TextId depVar = argVal.SourceVar;
+        TextId depReg = argVal.RegName;
+        if (depVar != 0) {
+            bool isDup = depVar == recvVarName;
+            u32 sIdx = 0;
+            while (sIdx < seen.LiveCount) {
+                if (seen.TryGetAt(sIdx, out var sv)) {
+                    if (sv.ArgVarName == depVar) {
+                        isDup = true;
+                        break;
+                    }
+                }
+                sIdx = AddU32(sIdx, 1);
+            }
+            if (isDup) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E503",
+                    "compact",
+                    line,
+                    "duplicate dependent region `",
+                    depVar,
+                    "` passed to `Compact()`",
+                    "pass each dependent region at most once to `Compact()`",
+                    "",
+                );
+            } else if (seen.LiveCount < 128) {
+                var cId = seen.Spawn();
+                if (seen.TryGet(cId, out var sv2)) {
+                    sv2.ArgVarName = depVar;
+                    sv2.ArgRegType = depReg;
+                }
+            }
+            if (argVal.LocalIdx != u32.MaxValue) {
+                if (locals.TryGetAt(argVal.LocalIdx, out var depLoc)) {
+                    if (depLoc.IsReadOnly == 1) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E306",
+                            "compact",
+                            line,
+                            "dependent region `",
+                            depVar,
+                            "` passed to `Compact()` is read-only (`in`)",
+                            "take the dependent region mutably (without `in`) to remap foreign keys",
+                            "",
+                        );
+                    }
+
+                    if (depLoc.PhaseState == 1) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E321",
+                            "phase",
+                            line,
+                            "dependent region `",
+                            depVar,
+                            "` passed to `Compact()` is frozen",
+                            "call `Compact()` before freezing the dependent region",
+                            "",
+                        );
+                    }
+                }
+            }
+
+            u32 depFlags = DmemRegFlags(regInfo, depReg);
+            if ((depFlags & (1 | 64 | 8192)) != 0) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "compact",
+                    line,
+                    "dependent region `",
+                    depVar,
+                    "` cannot be remapped by `Compact()`",
+                    "dependent regions must be mutable non-monotonic regions",
+                    "",
+                );
+            }
+        }
+
+        curA = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
+
+    // 4. Missing dependent region check (for every region in DmemRegDep targeting recvRegName)
+    u32 dIdx = 0;
+    while (dIdx < regDeps.LiveCount) {
+        if (regDeps.TryGetAt(dIdx, out var rd)) {
+            if (rd.TargetRegion == recvRegName) {
+                // Every active local of type rd.DepRegion must be passed
+                bool sawType = false;
+                u32 k = 0;
+                while (k < seen.LiveCount) {
+                    if (seen.TryGetAt(k, out var sv3)) {
+                        if (sv3.ArgRegType == rd.DepRegion) {
+                            sawType = true;
+                            break;
+                        }
+                    }
+                    k = AddU32(k, 1);
+                }
+                if (!sawType) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E503",
+                        "compact",
+                        line,
+                        "`Compact()` is missing required dependent region `",
+                        rd.DepRegion,
+                        "` holding `Id` references",
+                        "pass `ref depRegion` to `Compact(...)` so foreign keys are remapped",
+                        "",
+                    );
+                } else {
+                    // Verify every live local variable of type rd.DepRegion was passed
+                    u32 li = 0;
+                    while (li < locals.LiveCount) {
+                        if (locals.TryGetAt(li, out var dl)) {
+                            if (
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
