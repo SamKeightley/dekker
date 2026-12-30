@@ -770,6 +770,386 @@ DmemExprVal DmemEmptyExprVal() {
         SourceVar = 0,
         LocalIdx = u32.MaxValue,
         IsReadOnly = 0,
+        HandleFlags = 0,
+        AffineKind = 0,
+        ProtoName = 0,
+        ProtoState = 0,
+        SpanOwnerDepth = 0,
+        SpanOwnerVar = 0,
+        SpanInvalidated = 0,
+        WasMovedExpr = 0,
+    };
+}
+
+// Unwraps Opt/Res/Refined/TypeAlias wrappers to inspect the underlying TypeNode
+u32 DmemUnwrapTypeSlot(in Decls decls, in TypeNodes typeNodes, u32 typeSlot, u32 depth) {
+    if (typeSlot == u32.MaxValue || depth >= 16) {
+        return u32.MaxValue;
+    }
+    if (!typeNodes.TryGetAt(typeSlot, out var tn)) {
+        return u32.MaxValue;
+    }
+    if (tn.Kind == 1 || tn.Kind == 2 || tn.Kind == 6) {
+        if (tn.InnerSlot != u32.MaxValue) {
+            return DmemUnwrapTypeSlot(decls, typeNodes, tn.InnerSlot, AddU32(depth, 1));
+        }
+    }
+    if (tn.Kind == 0) {
+        u32 aDecl = DmemFindTypeAliasDecl(decls, tn.Name);
+        if (aDecl != u32.MaxValue) {
+            if (decls.TryGetAt(aDecl, out var ad)) {
+                if (ad.RetTypeSlot != u32.MaxValue) {
+                    return DmemUnwrapTypeSlot(decls, typeNodes, ad.RetTypeSlot, AddU32(depth, 1));
+                }
+            }
+        }
+    }
+    return typeSlot;
+}
+
+DmemTypeInfo DmemUnpackType(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    Text text,
+    u32 typeSlot,
+    TextId fallbackName,
+    u32 depth,
+) {
+    var info = DmemEmptyTypeInfo();
+    if (depth >= 16) {
+        return info;
+    }
+    if (typeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(typeSlot, out var tn)) {
+            if (tn.Kind == 1) {
+                var inner = DmemUnpackType(
+                    decls,
+                    typeNodes,
+                    regInfo,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+
+                inner.IsOpt = 1;
+                inner.HandleFlags = inner.HandleFlags | 2;
+                return inner;
+            }
+            if (tn.Kind == 2) {
+                var inner2 = DmemUnpackType(
+                    decls,
+                    typeNodes,
+                    regInfo,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+
+                inner2.IsRes = 1;
+                inner2.HandleFlags = inner2.HandleFlags | 4;
+                return inner2;
+            }
+            if (tn.Kind == 6) {
+                return DmemUnpackType(
+                    decls,
+                    typeNodes,
+                    regInfo,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+            }
+
+            if (tn.Kind == 11) {
+                info.VarKind = 3;
+                info.IsReadOnly = 0;
+                return info;
+            }
+            if (tn.Kind == 12) {
+                info.VarKind = 3;
+                info.IsReadOnly = 1;
+                return info;
+            }
+            if (tn.Kind == 13) {
+                info.VarKind = 1;
+                info.RegName = text.Intern("OwnedRegion");
+                info.AffineKind = 2;
+                return info;
+            }
+            if (tn.Kind == 14) {
+                info.VarKind = 5;
+                u32 arg0 = AstTypeArgAt(typeNodes, typeSlot, 0);
+                if (arg0 != u32.MaxValue) {
+                    var elemInfo = DmemUnpackType(
+                        decls,
+                        typeNodes,
+                        regInfo,
+                        text,
+                        arg0,
+                        0,
+                        AddU32(depth, 1),
+                    );
+
+                    info.RegName = elemInfo.RegName;
+                }
+                return info;
+            }
+            var tStr = text.Get(tn.Name);
+            if (StrEq(tStr, "Span")) {
+                info.VarKind = 3;
+                info.IsReadOnly = 0;
+                return info;
+            }
+            if (StrEq(tStr, "ReadOnlySpan")) {
+                info.VarKind = 3;
+                info.IsReadOnly = 1;
+                return info;
+            }
+            if (StrEq(tStr, "OwnedRegion")) {
+                info.VarKind = 1;
+                info.RegName = text.Intern("OwnedRegion");
+                info.AffineKind = 2;
+                return info;
+            }
+            if (StrEq(tStr, "Arena")) {
+                info.VarKind = 4;
+                return info;
+            }
+            if (StrEq(tStr, "ChunkPool") || StrEq(tStr, "SliceBuilder")) {
+                info.VarKind = 7;
+                u32 pArg = AstTypeArgAt(typeNodes, typeSlot, 0);
+                if (pArg != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(pArg, out var pa)) {
+                        info.RegName = pa.Name;
+                    }
+                }
+                return info;
+            }
+            if (StrEq(tStr, "Id") || StrEq(tStr, "ProvenId") || StrEq(tStr, "OwnedId")) {
+                u32 argCnt = AstTypeArgCount(typeNodes, typeSlot);
+                TextId targetReg = 0;
+                u32 a0 = AstTypeArgAt(typeNodes, typeSlot, 0);
+                if (a0 != u32.MaxValue) {
+                    u32 uA0 = DmemUnwrapTypeSlot(decls, typeNodes, a0, 0);
+                    if (uA0 != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(uA0, out var a0n)) {
+                            targetReg = a0n.Name;
+                        }
+                    }
+                }
+                info.VarKind = 2;
+                info.RegName = targetReg;
+                u32 rFlags = DmemRegFlags(regInfo, targetReg);
+                u32 hFlags = 0;
+                if ((rFlags & 2) != 0) {
+                    hFlags = hFlags | 64;
+                }
+                if (StrEq(tStr, "ProvenId")) {
+                    hFlags = hFlags | 1;
+                } else if (StrEq(tStr, "OwnedId")) {
+                    hFlags = hFlags | 1;
+                    if (argCnt >= 2) {
+                        u32 a1 = AstTypeArgAt(typeNodes, typeSlot, 1);
+                        if (a1 != u32.MaxValue) {
+                            if (typeNodes.TryGetAt(a1, out var a1n)) {
+                                var pStr = text.Get(a1n.Name);
+                                info.ProtoName = DmemInternDotPrefix(text, pStr);
+                                info.ProtoState = DmemInternDotSuffix(text, pStr);
+                            }
+                        }
+                        hFlags = hFlags | 16;
+                        info.AffineKind = 4;
+                    } else {
+                        hFlags = hFlags | 8;
+                        info.AffineKind = 1;
+                    }
+                }
+                info.HandleFlags = hFlags;
+                return info;
+            }
+            if (tn.Kind == 0) {
+                u32 aDecl = DmemFindTypeAliasDecl(decls, tn.Name);
+                if (aDecl != u32.MaxValue) {
+                    if (decls.TryGetAt(aDecl, out var ad)) {
+                        return DmemUnpackType(
+                            decls,
+                            typeNodes,
+                            regInfo,
+                            text,
+                            ad.RetTypeSlot,
+                            ad.TargetType,
+                            AddU32(depth, 1),
+                        );
+                    }
+                }
+
+                u32 rIdx = DmemFindRegInfo(regInfo, tn.Name);
+                if (rIdx != u32.MaxValue) {
+                    info.VarKind = 1;
+                    info.RegName = tn.Name;
+                    if (regInfo.TryGetAt(rIdx, out var ri)) {
+                        if ((ri.Flags & 32) != 0) {
+                            info.AffineKind = 3;
+                        } else if ((ri.Flags & 1048576) != 0) {
+                            info.AffineKind = 2;
+                        }
+                    }
+                    return info;
+                }
+            }
+        }
+    }
+    if (fallbackName != 0) {
+        var fStr = text.Get(fallbackName);
+        if (StrEq(fStr, "Span")) {
+            info.VarKind = 3;
+            return info;
+        }
+        if (StrEq(fStr, "ReadOnlySpan")) {
+            info.VarKind = 3;
+            info.IsReadOnly = 1;
+            return info;
+        }
+        if (StrEq(fStr, "Arena")) {
+            info.VarKind = 4;
+            return info;
+        }
+        u32 rIdx2 = DmemFindRegInfo(regInfo, fallbackName);
+        if (rIdx2 != u32.MaxValue) {
+            info.VarKind = 1;
+            info.RegName = fallbackName;
+            if (regInfo.TryGetAt(rIdx2, out var ri2)) {
+                if ((ri2.Flags & 32) != 0) {
+                    info.AffineKind = 3;
+                } else if ((ri2.Flags & 1048576) != 0) {
+                    info.AffineKind = 2;
+                }
+            }
+        }
+    }
+    return info;
+}
+
+bool DmemTypeContainsSpan(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 typeSlot,
+    TextId fallbackName,
+    u32 depth,
+) {
+    if (depth >= 16) {
+        return false;
+    }
+    if (typeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(typeSlot, out var tn)) {
+            if (tn.Kind == 11 || tn.Kind == 12) {
+                return true;
+            }
+            var tStr = text.Get(tn.Name);
+            if (StrEq(tStr, "Span") || StrEq(tStr, "ReadOnlySpan")) {
+                return true;
+            }
+            if (tn.Kind == 1 || tn.Kind == 6 || tn.Kind == 9) {
+                return DmemTypeContainsSpan(
+                    decls,
+                    typeNodes,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+            }
+
+            if (tn.Kind == 2) {
+                if (DmemTypeContainsSpan(
+                    decls,
+                    typeNodes,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
+                )) {
+                    return true;
+                }
+                return DmemTypeContainsSpan(
+                    decls,
+                    typeNodes,
+                    text,
+                    tn.ErrSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+            }
+
+            if (tn.Kind == 0) {
+                u32 aDecl = DmemFindTypeAliasDecl(decls, tn.Name);
+                if (aDecl != u32.MaxValue) {
+                    if (decls.TryGetAt(aDecl, out var ad)) {
+                        return DmemTypeContainsSpan(
+                            decls,
+                            typeNodes,
+                            text,
+                            ad.RetTypeSlot,
+                            ad.TargetType,
+                            AddU32(depth, 1),
+                        );
+                    }
+                }
+            }
+
+            return false;
+        }
+    }
+    if (fallbackName != 0) {
+        var fStr = text.Get(fallbackName);
+        if (StrEq(fStr, "Span") || StrEq(fStr, "ReadOnlySpan")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool DmemIsPointerFreeFixedType(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 typeSlot,
+    TextId fallbackName,
+    u32 depth,
+) {
+    if (depth >= 16) {
+        return true;
+    }
+    TextId baseSym = fallbackName;
+    if (typeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(typeSlot, out var tn)) {
+            if (tn.Kind == 1 || tn.Kind == 6) {
+                return DmemIsPointerFreeFixedType(
+                    decls,
+                    members,
+                    typeNodes,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+            }
+
+            if (tn.Kind == 2) {
+                bool okPart = DmemIsPointerFreeFixedType(
+                    decls,
+                    members,
+                    typeNodes,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
