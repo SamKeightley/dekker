@@ -8370,6 +8370,386 @@ bool DmemCheckStmtChain(
                     wInit.SourceVar,
                 );
 
+                bool wBodyExits = DmemCheckStmtChain(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.BodyFirst,
+                    AddU32(depth, 1),
+                );
+
+                if (!wBodyExits) {
+                    DmemRunScopeDefers(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        wDepth2,
+                        AddU32(depth, 1),
+                    );
+
+                    DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, wDepth2, s.Line);
+                }
+                DmemDeactivateScope(locals, defers, wDepth2);
+                u32 thenW = DmemSaveBranchSnap(locals, snaps);
+                u32 thenWEnd = snaps.LiveCount;
+                DmemRestoreBranchSnap(locals, snaps, preW, preWEnd);
+                bool wElseExits = false;
+                if (s.ElseFirst != u32.MaxValue) {
+                    wElseExits = DmemCheckStmtChain(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        s.ElseFirst,
+                        AddU32(depth, 1),
+                    );
+
+                    if (!wElseExits) {
+                        DmemRunScopeDefers(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            regInfo,
+                            regDeps,
+                            protoStates,
+                            fnCtx,
+                            locals,
+                            snaps,
+                            defers,
+                            snapStack,
+                            ms,
+                            text,
+                            diags,
+                            wDepth2,
+                            AddU32(depth, 1),
+                        );
+
+                        DmemCheckLeaksInScope(
+                            locals,
+                            protoStates,
+                            ms,
+                            text,
+                            diags,
+                            wDepth2,
+                            s.Line,
+                        );
+                    }
+
+                    DmemDeactivateScope(locals, defers, wDepth2);
+                }
+                if (fnCtx.TryGetAt(0, out var cwiPop)) {
+                    cwiPop.ScopeDepth = curDepth;
+                }
+                if (wBodyExits && wElseExits) {
+                    return true;
+                }
+                if (!wBodyExits && wElseExits) {
+                    DmemRestoreBranchSnap(locals, snaps, thenW, thenWEnd);
+                } else if (!wBodyExits && !wElseExits) {
+                    DmemMergeBranchSnap(locals, snaps, thenW, thenWEnd);
+                }
+            }
+            case StmtsTag.SnapshotStmt: {
+                var snapVal = DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.RegionExpr,
+                    AddU32(depth, 1),
+                );
+
+                if (snapVal.VarKind == 1) {
+                    u32 sf = DmemRegFlags(regInfo, snapVal.RegName);
+                    if ((sf & 128) == 0) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E303",
+                            "snapshot",
+                            s.Line,
+                            "`snapshot` requires `[Snapshot]` attribute on region `",
+                            snapVal.RegName,
+                            "`",
+                            "annotate the region declaration with `[Snapshot]`",
+                            "",
+                        );
+                    }
+
+                    bool alreadyNested = false;
+                    u32 si = 0;
+                    while (si < snapStack.LiveCount) {
+                        if (snapStack.TryGetAt(si, out var ss)) {
+                            if (
+                                ss.Active == 1
+                                && (ss.RegVar == snapVal.SourceVar || ss.RegType == snapVal.RegName)
+                            ) {
+                                alreadyNested = true;
+                                break;
+                            }
+                        }
+                        si = AddU32(si, 1);
+                    }
+                    if (alreadyNested) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E303",
+                            "snapshot",
+                            s.Line,
+                            "nested `snapshot` block on region `",
+                            snapVal.RegName,
+                            "` is forbidden",
+                            "avoid nesting `snapshot` blocks for the same region",
+                            "",
+                        );
+                    }
+                }
+
+                u32 pushSlot = u32.MaxValue;
+                if (snapStack.LiveCount < 64) {
+                    var snId = snapStack.Spawn();
+                    pushSlot = snId.Slot;
+                    if (snapStack.TryGet(snId, out var snRow)) {
+                        snRow.RegVar = snapVal.SourceVar;
+                        snRow.RegType = snapVal.RegName;
+                        snRow.Active = 1;
+                    }
+                }
+                u32 snDepth = AddU32(curDepth, 1);
+                if (fnCtx.TryGetAt(0, out var csnPush)) {
+                    csnPush.ScopeDepth = snDepth;
+                }
+                bool snExits = DmemCheckStmtChain(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.BodyFirst,
+                    AddU32(depth, 1),
+                );
+
+                if (!snExits) {
+                    DmemRunScopeDefers(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        snDepth,
+                        AddU32(depth, 1),
+                    );
+
+                    DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, snDepth, s.Line);
+                }
+                DmemDeactivateScope(locals, defers, snDepth);
+                if (pushSlot != u32.MaxValue) {
+                    if (snapStack.TryGetAt(pushSlot, out var snPop)) {
+                        snPop.Active = 0;
+                    }
+                }
+                if (fnCtx.TryGetAt(0, out var csnPop)) {
+                    csnPop.ScopeDepth = curDepth;
+                }
+            }
+            case StmtsTag.DeferStmt: {
+                if (defers.LiveCount < 256) {
+                    var dfId = defers.Spawn();
+                    if (defers.TryGet(dfId, out var df)) {
+                        df.ScopeDepth = curDepth;
+                        df.BodyFirst = s.BodyFirst;
+                        df.Line = s.Line;
+                        df.Active = 1;
+                    }
+                }
+            }
+            case StmtsTag.ReturnStmt: {
+                if (s.ValueExpr != u32.MaxValue) {
+                    var retVal = DmemCheckExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        s.ValueExpr,
+                        AddU32(depth, 1),
+                    );
+
+                    if (retVal.WasMovedExpr == 0 && retVal.LocalIdx != u32.MaxValue) {
+                        if (locals.TryGetAt(retVal.LocalIdx, out var rLoc)) {
+                            if (rLoc.AffineKind != 0) {
+                                rLoc.MoveState = 2;
+                            }
+                        }
+                    }
+                    if (retVal.VarKind == 3 && retVal.SpanOwnerDepth > 0) {
+                        DmemEmit(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E311",
+                            "span",
+                            s.Line,
+                            "cannot return `Span` borrowed from a local owner",
+                            "keep spans strictly within the lexical scope of their backing owner",
+                            "",
+                        );
+                    }
+                }
+
+                // Run defers and check leaks from curDepth down to 0
+                u32 dWalk = AddU32(curDepth, 1);
+                while (dWalk > 0) {
+                    dWalk = SubU32(dWalk, 1);
+                    DmemRunScopeDefers(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        dWalk,
+                        AddU32(depth, 1),
+                    );
+
+                    DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, dWalk, s.Line);
+                }
+                return true;
+            }
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
