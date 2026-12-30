@@ -7215,6 +7215,386 @@ pub void C23lPlanMonoAndSizeClass(
     if (!hasAnyGeneric) {
         return;
     }
+
+    using var work = C23lMonoWork.Init();
+    using var env = C23lTypeEnv.Init();
+    using var envCur = C23lCursor.Init();
+    using var locals = C23lLocalTy.Init();
+    using var localCur = C23lCursor.Init();
+    using var sLocals = C23lStrucLocal.Init();
+    using var sCur = C23lCursor.Init();
+    C23lCurInit(envCur);
+    C23lCurInit(localCur);
+    C23lCurInit(sCur);
+
+    // 1. Walk all concrete (non-generic) declarations in deterministic AST order
+    u32 dCount = decls.LiveCount;
+    u32 dIdx = 0;
+    while (dIdx < dCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if ((d.DeclFlags & 2) == 0 && !C23lIsGenericDecl(decls, typeNodes, dIdx)) {
+                if (
+                    d.Tag == DeclsTag.StructDecl
+                    || d.Tag == DeclsTag.RegionDecl
+                    || d.Tag == DeclsTag.ColumnsDecl
+                ) {
+                    u32 curM = d.MemberFirst;
+                    u32 mGuard = 0;
+                    while (curM != u32.MaxValue && mGuard < 512) {
+                        if (!members.TryGetAt(curM, out var m)) {
+                            break;
+                        }
+                        if (m.IsCase == 0 && m.IsInclude == 0 && (m.MemberFlags & 2) == 0) {
+                            C23lResolveTypeNodeConcrete(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                stmts,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                opts,
+                                monoSpecs,
+                                sizeClasses,
+                                work,
+                                env,
+                                envCur,
+                                sLocals,
+                                sCur,
+                                text,
+                                m.TypeSlot,
+                                text.Get(m.TypeName),
+                                0,
+                            );
+                        }
+
+                        curM = m.NextMember;
+                        mGuard = AddU32(mGuard, 1);
+                    }
+                } else if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0) {
+                    C23lCurSet(localCur, 0);
+                    C23lResolveTypeNodeConcrete(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        opts,
+                        monoSpecs,
+                        sizeClasses,
+                        work,
+                        env,
+                        envCur,
+                        sLocals,
+                        sCur,
+                        text,
+                        d.RetTypeSlot,
+                        text.Get(d.RetType),
+                        0,
+                    );
+
+                    u32 curP = d.ParamFirst;
+                    u32 pGuard = 0;
+                    while (curP != u32.MaxValue && pGuard < 128) {
+                        if (!params.TryGetAt(curP, out var p)) {
+                            break;
+                        }
+                        TextId pTy = C23lResolveTypeNodeConcrete(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            opts,
+                            monoSpecs,
+                            sizeClasses,
+                            work,
+                            env,
+                            envCur,
+                            sLocals,
+                            sCur,
+                            text,
+                            p.TypeSlot,
+                            text.Get(p.TypeName),
+                            0,
+                        );
+
+                        C23lPushLocalTy(locals, localCur, p.Name, pTy, p.TypeSlot);
+                        curP = p.NextParam;
+                        pGuard = AddU32(pGuard, 1);
+                    }
+                    C23lScanStmtListForMono(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        opts,
+                        monoSpecs,
+                        sizeClasses,
+                        work,
+                        env,
+                        envCur,
+                        locals,
+                        localCur,
+                        sLocals,
+                        sCur,
+                        text,
+                        d.BodyFirst,
+                        0,
+                        0,
+                    );
+                } else if (d.Tag == DeclsTag.PipelineDecl || d.Tag == DeclsTag.LatticeDecl) {
+                    C23lCurSet(localCur, 0);
+                    u32 curP = d.ParamFirst;
+                    u32 pGuard = 0;
+                    while (curP != u32.MaxValue && pGuard < 128) {
+                        if (!params.TryGetAt(curP, out var p)) {
+                            break;
+                        }
+                        TextId pTy = C23lResolveTypeNodeConcrete(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            opts,
+                            monoSpecs,
+                            sizeClasses,
+                            work,
+                            env,
+                            envCur,
+                            sLocals,
+                            sCur,
+                            text,
+                            p.TypeSlot,
+                            text.Get(p.TypeName),
+                            0,
+                        );
+
+                        C23lPushLocalTy(locals, localCur, p.Name, pTy, p.TypeSlot);
+                        curP = p.NextParam;
+                        pGuard = AddU32(pGuard, 1);
+                    }
+                    C23lScanStmtListForMono(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        opts,
+                        monoSpecs,
+                        sizeClasses,
+                        work,
+                        env,
+                        envCur,
+                        locals,
+                        localCur,
+                        sLocals,
+                        sCur,
+                        text,
+                        d.BodyFirst,
+                        0,
+                        0,
+                    );
+                } else if (d.Tag == DeclsTag.TypeAliasDecl || d.Tag == DeclsTag.ConstDecl) {
+                    C23lResolveTypeNodeConcrete(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        opts,
+                        monoSpecs,
+                        sizeClasses,
+                        work,
+                        env,
+                        envCur,
+                        sLocals,
+                        sCur,
+                        text,
+                        d.RetTypeSlot,
+                        text.Get(d.RetType),
+                        0,
+                    );
+                }
+            }
+        }
+
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // 2. Drain transitive worklist to fixed point (discovers e.g. Swap<u32, i32> -> Pair<i32, u32>)
+    u32 wIdx = 0;
+    while (wIdx < work.LiveCount && wIdx < 2_048) {
+        u32 monoIdx = u32.MaxValue;
+        u32 wDepth = 16;
+        if (work.TryGetAt(wIdx, out var wi)) {
+            monoIdx = wi.MonoIdx;
+            wDepth = wi.Depth;
+        }
+        if (monoIdx != u32.MaxValue && wDepth < 16) {
+            u32 mDecl = u32.MaxValue;
+            u32 mKind = 0;
+            TextId a0 = 0;
+            TextId a1 = 0;
+            TextId a2 = 0;
+            TextId a3 = 0;
+            if (monoSpecs.TryGetAt(monoIdx, out var ms)) {
+                mDecl = ms.DeclSlot;
+                mKind = ms.Kind;
+                a0 = ms.TypeArg0;
+                a1 = ms.TypeArg1;
+                a2 = ms.TypeArg2;
+                a3 = ms.TypeArg3;
+            }
+            if (mDecl != u32.MaxValue) {
+                C23lCurSet(envCur, 0);
+                C23lCurSet(localCur, 0);
+                u32 gpCount = C23lGenericParamCount(decls, typeNodes, mDecl);
+                u32 gk = 0;
+                while (gk < gpCount && gk < 4) {
+                    u32 gpS = C23lGenericParamAt(decls, typeNodes, mDecl, gk);
+                    if (gpS != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(gpS, out var gp)) {
+                            TextId vSym = 0;
+                            if (gk == 0) {
+                                vSym = a0;
+                            } else if (gk == 1) {
+                                vSym = a1;
+                            } else if (gk == 2) {
+                                vSym = a2;
+                            } else if (gk == 3) {
+                                vSym = a3;
+                            }
+                            u32 isC = 0;
+                            if ((gp.Flags & 32) != 0) {
+                                isC = 1;
+                            }
+                            C23lPushTypeEnv(env, envCur, gp.Name, vSym, isC);
+                        }
+                    }
+                    gk = AddU32(gk, 1);
+                }
+                if (decls.TryGetAt(mDecl, out var md)) {
+                    if (mKind == 1 || mKind == 2) {
+                        u32 curM = md.MemberFirst;
+                        u32 mGuard = 0;
+                        while (curM != u32.MaxValue && mGuard < 512) {
+                            if (!members.TryGetAt(curM, out var m)) {
+                                break;
+                            }
+                            if (m.IsCase == 0 && m.IsInclude == 0 && (m.MemberFlags & 2) == 0) {
+                                C23lResolveTypeNodeConcrete(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    opts,
+                                    monoSpecs,
+                                    sizeClasses,
+                                    work,
+                                    env,
+                                    envCur,
+                                    sLocals,
+                                    sCur,
+                                    text,
+                                    m.TypeSlot,
+                                    text.Get(m.TypeName),
+                                    AddU32(wDepth, 1),
+                                );
+                            }
+
+                            curM = m.NextMember;
+                            mGuard = AddU32(mGuard, 1);
+                        }
+                    } else if (mKind == 0 && md.Tag == DeclsTag.FnDecl && md.IsTodo == 0) {
+                        C23lResolveTypeNodeConcrete(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            opts,
+                            monoSpecs,
+                            sizeClasses,
+                            work,
+                            env,
+                            envCur,
+                            sLocals,
+                            sCur,
+                            text,
+                            md.RetTypeSlot,
+                            text.Get(md.RetType),
+                            AddU32(wDepth, 1),
+                        );
+
+                        u32 curP = md.ParamFirst;
+                        u32 pGuard = 0;
+                        while (curP != u32.MaxValue && pGuard < 128) {
+                            if (!params.TryGetAt(curP, out var p)) {
+                                break;
+                            }
+                            TextId pTy = C23lResolveTypeNodeConcrete(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                stmts,
 }
 
 pub void C23lEmitClassicHeader(
