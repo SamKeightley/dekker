@@ -12917,3 +12917,383 @@ void C23fHoistSwitchExpr(
                 } else {
                     C23hPushStr(outBuf, "(");
                     C23hPushStr(outBuf, scrTmp);
+                    C23hPushStr(outBuf, ") == (");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        arm.PatExpr,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 41);
+                }
+                C23hEmitLn(outBuf, ") {");
+            }
+            u32 armDepth = AddU32(depth, 1);
+            u32 armInd = AddU32(indent, 1);
+            if (arm.BindVar != 0 && !StrEq(text.Get(arm.BindVar), "_")) {
+                TextId bTy = 0;
+                if (arm.PatKind == 2) {
+                    bTy = scrInf.DkType;
+                } else if (arm.PatKind == 3) {
+                    bTy = scrInf.ErrType;
+                } else if (arm.PatKind == 4) {
+                    if (scrIsOptId) {
+                        bTy = text.Intern("Id");
+                    } else if (scrInf.DkType != 0) {
+                        bTy = C23fUnwrapOptTypeSym(aliases, text, scrInf.DkType);
+                    }
+                }
+                if (bTy != 0 && !StrEq(text.Get(bTy), "void")) {
+                    C23hEmitIndent(outBuf, armInd);
+                    C23fEmitCTypeSpec(
+                        decls,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        tenv,
+                        u32.MaxValue,
+                        bTy,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 32);
+                    C23hPushStr(outBuf, text.Get(arm.BindVar));
+                    C23hPushStr(outBuf, " = ");
+                    C23hPushStr(outBuf, scrTmp);
+                    if (arm.PatKind == 2) {
+                        C23hEmitLn(outBuf, ".ok;");
+                    } else if (arm.PatKind == 3) {
+                        C23hEmitLn(outBuf, ".err;");
+                    } else if (arm.PatKind == 4 && !scrIsOptId) {
+                        C23hEmitLn(outBuf, ".val;");
+                    } else {
+                        C23hEmitLn(outBuf, ";");
+                    }
+                    C23hEmitIndent(outBuf, armInd);
+                    C23hPushStr(outBuf, "(void)");
+                    C23hPushStr(outBuf, text.Get(arm.BindVar));
+                    C23hEmitLn(outBuf, ";");
+                    C23fPushVarFull(
+                        vars,
+                        arm.BindVar,
+                        1,
+                        bTy,
+                        u32.MaxValue,
+                        scrInf.RegionName,
+                        scrInf.RegionVar,
+                        0,
+                        0,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        armDepth,
+                    );
+                }
+            }
+
+            u32 armHoistMark = hoisted.LiveCount;
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                arm.BodyFirst,
+                resDkTy,
+                resTySlot,
+                armDepth,
+                armInd,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            C23hEmitIndent(outBuf, armInd);
+            if (!isVoid) {
+                C23hPushStr(outBuf, text.Get(tmpSwSym));
+                C23hPushStr(outBuf, " = ");
+            }
+            if (resErrTy != 0) {
+                C23fEmitResultValExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    arm.BodyFirst,
+                    resDkTy,
+                    resErrTy,
+                    text,
+                    outBuf,
+                );
+            } else {
+                C23fEmitExprAs(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    arm.BodyFirst,
+                    resDkTy,
+                    resTySlot,
+                    text,
+                    outBuf,
+                );
+            }
+
+            C23hEmitLn(outBuf, ";");
+            C23fEmitEphemArenaCleanup(hoisted, armHoistMark, armInd, text, outBuf);
+            C23fDeactivateVarsFrom(vars, armDepth);
+            armIdx = AddU32(armIdx, 1);
+            curArm = arm.NextArm;
+        }
+        if (armIdx > 0) {
+            if (!hasElse) {
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "} else {");
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                C23hEmitLn(outBuf, "fprintf(stderr, \"DEKKER UNREACHABLE SWITCH\\n\");");
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                C23hEmitLn(outBuf, "exit(1);");
+            }
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "}");
+        }
+    } else {
+        C23hEmitIndent(outBuf, indent);
+        C23hPushStr(outBuf, "switch (");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            sw.ScrutineeExpr,
+            text,
+            outBuf,
+        );
+
+        C23hEmitLn(outBuf, ") {");
+        u32 curArm2 = sw.ArgFirst;
+        bool hasDef = false;
+        while (curArm2 != u32.MaxValue) {
+            if (!arms.TryGetAt(curArm2, out var arm2)) {
+                break;
+            }
+            C23hEmitIndent(outBuf, AddU32(indent, 1));
+            if (arm2.PatKind == 0 && arm2.PatExpr == u32.MaxValue) {
+                hasDef = true;
+                C23hEmitLn(outBuf, "default: {");
+            } else {
+                C23hPushStr(outBuf, "case ");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    arm2.PatExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ": {");
+            }
+            u32 bInd = AddU32(indent, 2);
+            u32 aMark = hoisted.LiveCount;
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                arm2.BodyFirst,
+                resDkTy,
+                resTySlot,
+                AddU32(depth, 1),
+                bInd,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            C23hEmitIndent(outBuf, bInd);
+            if (!isVoid) {
+                C23hPushStr(outBuf, text.Get(tmpSwSym));
+                C23hPushStr(outBuf, " = ");
+            }
+            C23fEmitExprAs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                arm2.BodyFirst,
+                resDkTy,
+                resTySlot,
+                text,
+                outBuf,
+            );
+
+            C23hEmitLn(outBuf, ";");
+            C23fEmitEphemArenaCleanup(hoisted, aMark, bInd, text, outBuf);
+            C23hEmitIndent(outBuf, bInd);
+            C23hEmitLn(outBuf, "break;");
+            C23hEmitIndent(outBuf, AddU32(indent, 1));
+            C23hEmitLn(outBuf, "}");
+            curArm2 = arm2.NextArm;
+        }
+        if (!hasDef) {
+            C23hEmitIndent(outBuf, AddU32(indent, 1));
+            C23hEmitLn(
+                outBuf,
+                "default: { fprintf(stderr, \"DEKKER UNREACHABLE SWITCH\\n\"); exit(1); }",
+            );
+        }
+
+        C23hEmitIndent(outBuf, indent);
+        C23hEmitLn(outBuf, "}");
+    }
+    C23fPushHoisted(hoisted, swExprSlot, tmpSwSym, resDkTy, resTySlot, 0, 0);
+}
+
+void C23fHoistOptFieldExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 ofExprSlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
