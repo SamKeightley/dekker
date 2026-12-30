@@ -1946,6 +1946,386 @@ void DeffWalkExprEffects(
                 walkMode,
                 nextD,
             );
+
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.RhsExpr,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.BitSliceExpr: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.LhsExpr,
+                walkMode,
+                nextD,
+            );
+
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.RhsExpr,
+                walkMode,
+                nextD,
+            );
+
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.InnerExpr,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.NumericConversion: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.ConversionSource,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.OkVal: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.InnerExpr,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.ErrVal: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.InnerExpr,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.TryOp: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.InnerExpr,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.MoveExpr: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.InnerExpr,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.IsPat: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.ScrutineeExpr,
+                walkMode,
+                nextD,
+            );
+        }
+        case ExprsTag.StructLit: {
+            u32 curF = e.FieldFirst;
+            u32 fGuard = 0;
+            while (curF != u32.MaxValue && fGuard < 128) {
+                if (!args.TryGetAt(curF, out var fl)) {
+                    break;
+                }
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    fl.ExprSlot,
+                    walkMode,
+                    nextD,
+                );
+
+                curF = fl.NextArg;
+                fGuard = AddU32(fGuard, 1);
+            }
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 curAF = e.FieldFirst;
+            u32 afGuard = 0;
+            while (curAF != u32.MaxValue && afGuard < 128) {
+                if (!args.TryGetAt(curAF, out var fl)) {
+                    break;
+                }
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    fl.ExprSlot,
+                    walkMode,
+                    nextD,
+                );
+
+                curAF = fl.NextArg;
+                afGuard = AddU32(afGuard, 1);
+            }
+        }
+        case ExprsTag.InterpStr: {
+            u32 curI = e.ArgFirst;
+            u32 iGuard = 0;
+            while (curI != u32.MaxValue && iGuard < 128) {
+                if (!args.TryGetAt(curI, out var il)) {
+                    break;
+                }
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    cols,
+                    fnEffects,
+                    declToFn,
+                    edges,
+                    scope,
+                    st,
+                    text,
+                    callerFnIdx,
+                    il.ExprSlot,
+                    walkMode,
+                    nextD,
+                );
+
+                curI = il.NextArg;
+                iGuard = AddU32(iGuard, 1);
+            }
+        }
+        case ExprsTag.MorphExpr: {
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.BaseExpr,
+                walkMode,
+                nextD,
+            );
+
+            u32 curM = e.ArgFirst;
+            u32 mGuard = 0;
+            while (curM != u32.MaxValue && mGuard < 128) {
+                if (!args.TryGetAt(curM, out var ml)) {
+                    break;
+                }
+                DeffWalkExprEffects(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
