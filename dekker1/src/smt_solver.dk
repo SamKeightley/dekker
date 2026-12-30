@@ -11411,6 +11411,386 @@ SmtcSolveRes SsolSolveLia(
         );
 
         if (checkOk != 1) {
+            return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+        }
+
+        // Emit verified concrete model for declared constants
+        u32 declTotal = 0;
+        dIdx = meta.DeclStart;
+        while (dIdx < decls.LiveCount) {
+            if (decls.TryGetAt(dIdx, out var dd)) {
+                if (dd.Kind == 0) {
+                    declTotal = AddU32(declTotal, 1);
+                }
+            }
+            dIdx = AddU32(dIdx, 1);
+        }
+        u32 mStart = SsolModelReserveStart(modelOut, declTotal);
+        u32 mCount = 0;
+        TextId trueSym = text.Intern("true");
+        TextId falseSym = text.Intern("false");
+        using var numBuf = Arena.Scratch(1.KB);
+        dIdx = meta.DeclStart;
+        while (dIdx < decls.LiveCount) {
+            u32 dk = 99;
+            TextId dn = 0;
+            u32 drk = 0;
+            if (decls.TryGetAt(dIdx, out var dd2)) {
+                dk = dd2.Kind;
+                dn = dd2.Name;
+                drk = dd2.RetSortKind;
+            }
+            if (dk == 0) {
+                if (drk == 1) {
+                    u32 vi = SsolLiaFindIntVar(liaVars, totalIntVars, dn);
+                    SmtcI128 iv = SmtcI128Zero();
+                    if (vi != u32.MaxValue) {
+                        if (liaVars.TryGetAt(vi, out var lv)) {
+                            iv = SsolNorm128(lv.ValNeg, lv.ValHi, lv.ValLo);
+                        }
+                    }
+                    numBuf.Reset();
+                    SmtcFmtDecInt(iv, numBuf);
+                    u32 isU = 0;
+                    u64 uVal = 0;
+                    if (iv.Neg == 0 && iv.Hi == 0) {
+                        isU = 1;
+                        uVal = iv.Lo;
+                    }
+                    SsolModelWriteAt(
+                        modelOut,
+                        AddU32(mStart, mCount),
+                        dn,
+                        text.Intern(numBuf.AsStr()),
+                        0,
+                        SsolI128ToClampedI64(iv),
+                        isU,
+                        uVal,
+                    );
+
+                    mCount = AddU32(mCount, 1);
+                } else if (drk == 0) {
+                    u32 bi2 = SsolLiaFindBoolVar(liaBools, liaBools.LiveCount, dn);
+                    u32 bv = 0;
+                    if (bi2 != u32.MaxValue) {
+                        if (liaBools.TryGetAt(bi2, out var lb)) {
+                            bv = lb.BoolVal;
+                        }
+                    }
+                    TextId bSym = falseSym;
+                    i64 bi64 = 0;
+                    if (bv != 0) {
+                        bSym = trueSym;
+                        bi64 = 1;
+                    }
+                    SsolModelWriteAt(modelOut, AddU32(mStart, mCount), dn, bSym, 1, bi64, 0, 0);
+                    mCount = AddU32(mCount, 1);
+                }
+            }
+            dIdx = AddU32(dIdx, 1);
+        }
+        return SmtcSolveRes { Answer = 1, ModelStart = mStart, ModelCount = mCount };
+    }
+    return SmtcSolveRes { Answer = 2, ModelStart = 0, ModelCount = 0 };
+}
+
+// ============================================================================
+// Section H: QF_BV 1..=128-Bit Tseitin Bit-Blaster & Concrete Soundness Check
+// ============================================================================
+SsolBvVec SsolBvInvalid() {
+    return SsolBvVec { Valid = 0, Start = 0, Width = 0 };
+}
+
+u32 SsolBvBitAt(in SsolBvBits bits, SsolBvVec v, u32 idx) {
+    if (bits.TryGetAt(AddU32(v.Start, idx), out var b)) {
+        return b.Lit;
+    }
+    return 4_294_967_293;
+}
+
+SsolBvVec SsolBvAllocConst128(SsolBvBits bits, u32 width, u64 hi, u64 lo) {
+    if (width == 0 || width > 128 || width > SubU32(131_072, bits.LiveCount)) {
+        return SsolBvInvalid();
+    }
+    u32 start = bits.LiveCount;
+    u32 i = 0;
+    while (i < width) {
+        u64 bit = 0;
+        if (i < 64) {
+            bit = (lo >> (i.ClampTo<u64>() & 63)) & 1;
+        } else {
+            u64 sh = (i -% 64).ClampTo<u64>() & 63;
+            bit = (hi >> sh) & 1;
+        }
+        var bid = bits.Spawn();
+        if (bits.TryGet(bid, out var be)) {
+            if (bit != 0) {
+                be.Lit = 4_294_967_294;
+            } else {
+                be.Lit = 4_294_967_295;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return SsolBvVec { Valid = 1, Start = start, Width = width };
+}
+
+SsolBvVec SsolBvAllocRepeatLit(SsolBvBits bits, u32 width, u32 lit) {
+    if (width == 0 || width > 128 || width > SubU32(131_072, bits.LiveCount)) {
+        return SsolBvInvalid();
+    }
+    u32 start = bits.LiveCount;
+    u32 i = 0;
+    while (i < width) {
+        var bid = bits.Spawn();
+        if (bits.TryGet(bid, out var be)) {
+            be.Lit = lit;
+        }
+        i = AddU32(i, 1);
+    }
+    return SsolBvVec { Valid = 1, Start = start, Width = width };
+}
+
+bool SsolBvSameSlice(in SsolBvBits bits, SsolBvVec a, SsolBvVec b) {
+    if (a.Width != b.Width) {
+        return false;
+    }
+    if (a.Start == b.Start) {
+        return true;
+    }
+    u32 i = 0;
+    while (i < a.Width) {
+        if (SsolBvBitAt(bits, a, i) != SsolBvBitAt(bits, b, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+SsolBvVal SsolBvTryConstVal(in SsolBvBits bits, SsolBvVec a) {
+    u64 lo = 0;
+    u64 hi = 0;
+    u64 one = 1;
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 lit = SsolBvBitAt(bits, a, i);
+        if (lit != 4_294_967_294 && lit != 4_294_967_295) {
+            return SsolBvVal { Valid = 0, Width = a.Width, Lo = 0, Hi = 0 };
+        }
+        if (lit == 4_294_967_294) {
+            if (i < 64) {
+                lo = lo | (one << (i.ClampTo<u64>() & 63));
+            } else {
+                u64 sh = (i -% 64).ClampTo<u64>() & 63;
+                hi = hi | (one << sh);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return SsolBvVal { Valid = 1, Width = a.Width, Lo = lo, Hi = hi };
+}
+
+SsolBvVec SsolBvParseAtomLit(SsolBvBits bits, str s) {
+    u32 len = StrLen(s);
+    if (len < 3 || StrByteAt(s, 0) != 35) {
+        return SsolBvInvalid();
+    }
+    u8 pfx = StrByteAt(s, 1);
+    if (pfx == 98 || pfx == 66) {
+        // #b...
+        u32 w = SubU32(len, 2);
+        if (w == 0 || w > 128 || w > SubU32(131_072, bits.LiveCount)) {
+            return SsolBvInvalid();
+        }
+        u32 i = 0;
+        while (i < w) {
+            u8 ch = StrByteAt(s, AddU32(2, i));
+            if (ch != 48 && ch != 49) {
+                return SsolBvInvalid();
+            }
+            i = AddU32(i, 1);
+        }
+        u32 start = bits.LiveCount;
+        i = 0;
+        while (i < w) {
+            u8 ch2 = StrByteAt(s, SubU32(SubU32(len, 1), i));
+            var bid = bits.Spawn();
+            if (bits.TryGet(bid, out var be)) {
+                if (ch2 == 49) {
+                    be.Lit = 4_294_967_294;
+                } else {
+                    be.Lit = 4_294_967_295;
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        return SsolBvVec { Valid = 1, Start = start, Width = w };
+    }
+    if (pfx == 120 || pfx == 88) {
+        // #x...
+        u32 digs = SubU32(len, 2);
+        if (digs == 0 || digs > 32) {
+            return SsolBvInvalid();
+        }
+        u32 w = digs *% 4;
+        if (w > SubU32(131_072, bits.LiveCount)) {
+            return SsolBvInvalid();
+        }
+        u32 i = 0;
+        while (i < digs) {
+            u8 ch = StrByteAt(s, AddU32(2, i));
+            bool okH = (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 102) || (ch >= 65 && ch <= 70);
+            if (!okH) {
+                return SsolBvInvalid();
+            }
+            i = AddU32(i, 1);
+        }
+        u32 start = bits.LiveCount;
+        i = 0;
+        while (i < digs) {
+            u8 ch2 = StrByteAt(s, SubU32(SubU32(len, 1), i));
+            u32 nib = 0;
+            if (ch2 >= 48 && ch2 <= 57) {
+                nib = (ch2 -% 48).ClampTo<u32>();
+            } else if (ch2 >= 97 && ch2 <= 102) {
+                nib = (ch2 -% 87).ClampTo<u32>();
+            } else {
+                nib = (ch2 -% 55).ClampTo<u32>();
+            }
+            u32 b = 0;
+            while (b < 4) {
+                var bid = bits.Spawn();
+                if (bits.TryGet(bid, out var be)) {
+                    if (((nib >> b) & 1) != 0) {
+                        be.Lit = 4_294_967_294;
+                    } else {
+                        be.Lit = 4_294_967_295;
+                    }
+                }
+                b = AddU32(b, 1);
+            }
+            i = AddU32(i, 1);
+        }
+        return SsolBvVec { Valid = 1, Start = start, Width = w };
+    }
+    return SsolBvInvalid();
+}
+
+SsolBvVal SsolBvParseIndexedConstVal(in SsolSexps sexps, in Text text, u32 listIdx) {
+    if (SsolSexpListLen(sexps, listIdx) != 3) {
+        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+    }
+    TextId s0 = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, listIdx, 0));
+    TextId s1 = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, listIdx, 1));
+    TextId s2 = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, listIdx, 2));
+    if (s0 == 0 || s1 == 0 || s2 == 0 || !StrEq(text.Get(s0), "_")) {
+        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+    }
+    str bvStr = text.Get(s1);
+    u32 bLen = StrLen(bvStr);
+    if (bLen < 3 || StrByteAt(bvStr, 0) != 98 || StrByteAt(bvStr, 1) != 118) {
+        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+    }
+    SsolI128Res wRes = SsolParseDecU128Strict(text.Get(s2));
+    if (wRes.Valid == 0 || wRes.Val.Hi != 0 || wRes.Val.Lo < 1 || wRes.Val.Lo > 128) {
+        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+    }
+    u32 w = wRes.Val.Lo.ClampTo<u32>();
+    using var digBuf = Arena.Scratch(1.KB);
+    u32 i = 2;
+    while (i < bLen) {
+        SmtcPushByte(digBuf, StrByteAt(bvStr, i));
+        i = AddU32(i, 1);
+    }
+    SsolI128Res nRes = SsolParseDecU128Strict(digBuf.AsStr());
+    if (nRes.Valid == 0) {
+        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+    }
+
+    // Check value fits in `w` bits
+    if (w < 64) {
+        u64 one = 1;
+        u64 lim = one << (w.ClampTo<u64>() & 63);
+        if (nRes.Val.Hi != 0 || nRes.Val.Lo >= lim) {
+            return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+        }
+    } else if (w == 64) {
+        if (nRes.Val.Hi != 0) {
+            return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+        }
+    } else if (w < 128) {
+        u64 one2 = 1;
+        u64 sh = (w -% 64).ClampTo<u64>() & 63;
+        if (nRes.Val.Hi >= (one2 << sh)) {
+            return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+        }
+    }
+    return SsolBvVal { Valid = 1, Width = w, Lo = nRes.Val.Lo, Hi = nRes.Val.Hi };
+}
+
+SsolBvVec SsolBvOpNot(SsolBvBits bits, SsolBvVec a) {
+    if (a.Valid == 0 || a.Width > SubU32(131_072, bits.LiveCount)) {
+        return SsolBvInvalid();
+    }
+    u32 start = bits.LiveCount;
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 lit = SsolLitNeg(SsolBvBitAt(bits, a, i));
+        var bid = bits.Spawn();
+        if (bits.TryGet(bid, out var be)) {
+            be.Lit = lit;
+        }
+        i = AddU32(i, 1);
+    }
+    return SsolBvVec { Valid = 1, Start = start, Width = a.Width };
+}
+
+// opK: 0=and, 1=or, 2=xor
+SsolBvVec SsolBvOpBitwise(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolBvBits bits,
+    SsolBvVec a,
+    SsolBvVec b,
+    u32 opK,
+) {
+    if (
+        a.Valid == 0
+        || b.Valid == 0
+        || a.Width != b.Width
+        || a.Width > SubU32(131_072, bits.LiveCount)
+    ) {
+        return SsolBvInvalid();
+    }
+    u32 start = bits.LiveCount;
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 la = SsolBvBitAt(bits, a, i);
+        u32 lb = SsolBvBitAt(bits, b, i);
+        u32 lo = 4_294_967_293;
+        if (opK == 0) {
+            lo = SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, la, lb);
+        } else if (opK == 1) {
+            lo = SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, la, lb);
+        } else {
+            lo = SsolTseitinXor(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, la, lb);
+        }
+        if (lo == 4_294_967_293) {
+            return SsolBvInvalid();
+        }
+        var bid = bits.Spawn();
+        if (bits.TryGet(bid, out var be)) {
+            be.Lit = lo;
+        }
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
