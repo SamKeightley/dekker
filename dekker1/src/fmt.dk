@@ -12217,6 +12217,386 @@ pub bool FmtConvertCleanToClassic(
     u32 di = 0;
     while (di < dCount) {
         if (decls.TryGetAt(di, out var d)) {
+            if (
+                d.Tag != DeclsTag.ModuleHeaderDecl
+                && d.Tag != DeclsTag.UsingDecl
+                && d.Tag != DeclsTag.Policy
+            ) {
+                if (rawBuf.UsedBytes > 0) {
+                    rawBuf.AppendByte(10);
+                }
+                bool isPub = FmtCleanAstIsExported(exps, expCount, d.DeclFlags, d.Name, text);
+                switch (d.Tag) {
+                    case DeclsTag.TypeAliasDecl: {
+                        if (isPub) {
+                            rawBuf.AppendStr("pub ");
+                        }
+                        rawBuf.AppendStr("type ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        rawBuf.AppendStr(" = ");
+                        FmtRenderClassicTypeNode(
+                            typeNodes,
+                            text,
+                            d.RetTypeSlot,
+                            d.RetType,
+                            false,
+                            scratch,
+                            rawBuf,
+                            0,
+                        );
+
+                        rawBuf.AppendStr(";\n");
+                    }
+                    case DeclsTag.ConstDecl: {
+                        if (isPub) {
+                            rawBuf.AppendStr("pub ");
+                        }
+                        rawBuf.AppendStr("const ");
+                        FmtRenderClassicTypeNode(
+                            typeNodes,
+                            text,
+                            d.RetTypeSlot,
+                            d.RetType,
+                            false,
+                            scratch,
+                            rawBuf,
+                            0,
+                        );
+
+                        rawBuf.AppendByte(32);
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        rawBuf.AppendStr(" = ");
+                        FmtRenderClassicAstExpr(
+                            d.BodyFirst,
+                            decls,
+                            args,
+                            exprs,
+                            typeNodes,
+                            text,
+                            scratch,
+                            rawBuf,
+                            0,
+                        );
+
+                        rawBuf.AppendStr(";\n");
+                    }
+                    case DeclsTag.StateDecl: {
+                        if (isPub) {
+                            rawBuf.AppendStr("pub ");
+                        }
+                        rawBuf.AppendStr("enum ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        rawBuf.AppendStr(" {\n");
+                        u32 curS = d.MemberFirst;
+                        while (curS != u32.MaxValue) {
+                            if (!members.TryGetAt(curS, out var sm)) {
+                                break;
+                            }
+                            rawBuf.AppendStr("    ");
+                            rawBuf.AppendStr(text.Get(sm.Name));
+                            rawBuf.AppendStr(",\n");
+                            curS = sm.NextMember;
+                        }
+                        rawBuf.AppendStr("}\n");
+                    }
+                    case DeclsTag.VariantDecl: {
+                        if (isPub) {
+                            rawBuf.AppendStr("pub ");
+                        }
+                        rawBuf.AppendStr("enum ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        FmtRenderClassicGenParamsNode(
+                            typeNodes,
+                            text,
+                            d.GenericFirst,
+                            scratch,
+                            rawBuf,
+                        );
+
+                        rawBuf.AppendStr(" {\n");
+                        u32 curV = d.MemberFirst;
+                        while (curV != u32.MaxValue) {
+                            if (!members.TryGetAt(curV, out var vm)) {
+                                break;
+                            }
+                            rawBuf.AppendStr("    ");
+                            rawBuf.AppendStr(text.Get(vm.Name));
+                            if (vm.TypeSlot != u32.MaxValue) {
+                                rawBuf.AppendByte(40);
+                                u32 curPay = vm.TypeSlot;
+                                u32 payIdx = 0;
+                                while (curPay != u32.MaxValue) {
+                                    if (!typeNodes.TryGetAt(curPay, out var pt)) {
+                                        break;
+                                    }
+                                    if (payIdx > 0) {
+                                        rawBuf.AppendStr(", ");
+                                    }
+                                    FmtRenderClassicTypeNode(
+                                        typeNodes,
+                                        text,
+                                        curPay,
+                                        0,
+                                        false,
+                                        scratch,
+                                        rawBuf,
+                                        0,
+                                    );
+
+                                    payIdx = AddU32(payIdx, 1);
+                                    curPay = pt.NextType;
+                                }
+                                rawBuf.AppendByte(41);
+                            }
+                            rawBuf.AppendStr(",\n");
+                            curV = vm.NextMember;
+                        }
+                        rawBuf.AppendStr("}\n");
+                    }
+                    case DeclsTag.SchemaDecl: {
+                        var baseTgt = text.Get(d.TargetType);
+                        if (StrLen(baseTgt) > 0) {
+                            rawBuf.AppendStr("// schema ");
+                            rawBuf.AppendStr(text.Get(d.Name));
+                            rawBuf.AppendStr(" := ");
+                            rawBuf.AppendStr(baseTgt);
+                            rawBuf.AppendStr(" pick [");
+                            u32 curPk = d.MemberFirst;
+                            u32 pkIdx = 0;
+                            while (curPk != u32.MaxValue) {
+                                if (!members.TryGetAt(curPk, out var pm)) {
+                                    break;
+                                }
+                                if (pkIdx > 0) {
+                                    rawBuf.AppendStr(", ");
+                                }
+                                rawBuf.AppendStr(text.Get(pm.Name));
+                                pkIdx = AddU32(pkIdx, 1);
+                                curPk = pm.NextMember;
+                            }
+                            rawBuf.AppendStr("]\n");
+                            if (isPub) {
+                                rawBuf.AppendStr("pub ");
+                            }
+                            rawBuf.AppendStr("struct ");
+                            rawBuf.AppendStr(text.Get(d.Name));
+                            FmtRenderClassicGenParamsNode(
+                                typeNodes,
+                                text,
+                                d.GenericFirst,
+                                scratch,
+                                rawBuf,
+                            );
+
+                            rawBuf.AppendStr(" {\n");
+
+                            // Resolve picked fields from base SchemaDecl
+                            u32 baseMemFirst = u32.MaxValue;
+                            u32 bi = 0;
+                            while (bi < dCount) {
+                                if (decls.TryGetAt(bi, out var bd)) {
+                                    if (
+                                        bd.Tag == DeclsTag.SchemaDecl
+                                        && StrEq(text.Get(bd.Name), baseTgt)
+                                    ) {
+                                        baseMemFirst = bd.MemberFirst;
+                                        break;
+                                    }
+                                }
+                                bi = AddU32(bi, 1);
+                            }
+                            u32 curPk2 = d.MemberFirst;
+                            while (curPk2 != u32.MaxValue) {
+                                if (!members.TryGetAt(curPk2, out var pm2)) {
+                                    break;
+                                }
+                                var pfName = text.Get(pm2.Name);
+                                u32 curBm = baseMemFirst;
+                                while (curBm != u32.MaxValue) {
+                                    if (!members.TryGetAt(curBm, out var bm)) {
+                                        break;
+                                    }
+                                    if (StrEq(text.Get(bm.Name), pfName)) {
+                                        rawBuf.AppendStr("    ");
+                                        FmtRenderClassicTypeNode(
+                                            typeNodes,
+                                            text,
+                                            bm.TypeSlot,
+                                            bm.TypeName,
+                                            false,
+                                            scratch,
+                                            rawBuf,
+                                            0,
+                                        );
+
+                                        rawBuf.AppendByte(32);
+                                        rawBuf.AppendStr(pfName);
+                                        rawBuf.AppendStr(";\n");
+                                        break;
+                                    }
+                                    curBm = bm.NextMember;
+                                }
+                                curPk2 = pm2.NextMember;
+                            }
+                            rawBuf.AppendStr("}\n");
+                        } else {
+                            if (isPub) {
+                                rawBuf.AppendStr("pub ");
+                            }
+                            rawBuf.AppendStr("struct ");
+                            rawBuf.AppendStr(text.Get(d.Name));
+                            FmtRenderClassicGenParamsNode(
+                                typeNodes,
+                                text,
+                                d.GenericFirst,
+                                scratch,
+                                rawBuf,
+                            );
+
+                            rawBuf.AppendStr(" {\n");
+                            u32 curF = d.MemberFirst;
+                            while (curF != u32.MaxValue) {
+                                if (!members.TryGetAt(curF, out var fm)) {
+                                    break;
+                                }
+                                u32 sinceSlot = AstFindMemberAttr(attrs, text, curF, "since");
+                                if (sinceSlot != u32.MaxValue) {
+                                    rawBuf.AppendStr("    // @since(");
+                                    rawBuf.AppendStr(AstAttrRaw(attrs, text, sinceSlot));
+                                    rawBuf.AppendStr(")\n");
+                                }
+                                rawBuf.AppendStr("    ");
+                                FmtRenderClassicTypeNode(
+                                    typeNodes,
+                                    text,
+                                    fm.TypeSlot,
+                                    fm.TypeName,
+                                    false,
+                                    scratch,
+                                    rawBuf,
+                                    0,
+                                );
+
+                                rawBuf.AppendByte(32);
+                                rawBuf.AppendStr(text.Get(fm.Name));
+                                if (fm.HasVal != 0 && fm.ExprSlot != u32.MaxValue) {
+                                    rawBuf.AppendStr("; // default = ");
+                                    FmtRenderClassicAstExpr(
+                                        fm.ExprSlot,
+                                        decls,
+                                        args,
+                                        exprs,
+                                        typeNodes,
+                                        text,
+                                        scratch,
+                                        rawBuf,
+                                        0,
+                                    );
+
+                                    rawBuf.AppendByte(10);
+                                } else {
+                                    rawBuf.AppendStr(";\n");
+                                }
+                                curF = fm.NextMember;
+                            }
+                            u32 ci = 0;
+                            while (ci < contracts.LiveCount) {
+                                if (contracts.TryGetAt(ci, out var ct)) {
+                                    if (ct.OwnerKind == 0 && ct.OwnerSlot == di && ct.Kind == 2) {
+                                        rawBuf.AppendStr("    // invariant: ");
+                                        if (ct.ExprSlot != u32.MaxValue) {
+                                            FmtRenderClassicAstExpr(
+                                                ct.ExprSlot,
+                                                decls,
+                                                args,
+                                                exprs,
+                                                typeNodes,
+                                                text,
+                                                scratch,
+                                                rawBuf,
+                                                0,
+                                            );
+                                        } else {
+                                            rawBuf.AppendStr(text.Get(ct.RawText));
+                                        }
+                                        rawBuf.AppendByte(10);
+                                    }
+                                }
+                                ci = AddU32(ci, 1);
+                            }
+                            rawBuf.AppendStr("}\n");
+                        }
+                    }
+                    case DeclsTag.InterfaceDecl: {
+                        if (isPub) {
+                            rawBuf.AppendStr("pub ");
+                        }
+                        rawBuf.AppendStr("interface ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        rawBuf.AppendStr(" {\n");
+                        u32 curOp = d.MemberFirst;
+                        while (curOp != u32.MaxValue) {
+                            if (!members.TryGetAt(curOp, out var om)) {
+                                break;
+                            }
+                            rawBuf.AppendStr("    ");
+                            FmtRenderClassicTypeNode(
+                                typeNodes,
+                                text,
+                                om.TypeSlot,
+                                om.TypeName,
+                                false,
+                                scratch,
+                                rawBuf,
+                                0,
+                            );
+
+                            rawBuf.AppendByte(32);
+                            rawBuf.AppendStr(text.Get(om.Name));
+                            rawBuf.AppendStr("();\n");
+                            curOp = om.NextMember;
+                        }
+                        rawBuf.AppendStr("}\n");
+                    }
+                    case DeclsTag.FnDecl: {
+                        // Collect Classic attributes including `[Capability(...)]`
+                        u32 attrMark = scratch.Mark();
+                        u32 attrCnt = 0;
+                        u32 capCnt = 0;
+                        u32 ai = 0;
+                        while (ai < attrs.LiveCount) {
+                            if (attrs.TryGetAt(ai, out var a)) {
+                                if (a.OwnerKind == 1 && a.OwnerSlot == di) {
+                                    var an = text.Get(a.Name);
+                                    if (StrEq(an, "using")) {
+                                        var cv = text.Get(a.ArgsRaw);
+                                        if (StrLen(cv) > 0 && capCnt < 256) {
+                                            if (capCnt < caps.LiveCount) {
+                                                if (caps.TryGetAt(capCnt, out var ec)) {
+                                                    ec.Name = a.ArgsRaw;
+                                                }
+                                                capCnt = AddU32(capCnt, 1);
+                                            } else if (caps.LiveCount < 256) {
+                                                var cid = caps.Spawn();
+                                                if (caps.TryGet(cid, out var nc)) {
+                                                    nc.Name = a.ArgsRaw;
+                                                }
+                                                capCnt = AddU32(capCnt, 1);
+                                            }
+                                        }
+                                    } else if (
+                                        !StrEq(an, "profile")
+                                        && !FmtStrStartsWithPrefix(an, "__bck_", scratch)
+                                    ) {
+                                        if (attrCnt > 0) {
+                                            scratch.AppendStr(", ");
+                                        }
+                                        if (StrEq(an, "max_scratch")) {
+                                            scratch.AppendStr("MaxScratch(");
+                                            scratch.AppendStr(text.Get(a.ArgsRaw));
+                                            scratch.AppendByte(41);
+                                        } else if (StrEq(an, "isr")) {
+                                            scratch.AppendStr("Isr(");
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
