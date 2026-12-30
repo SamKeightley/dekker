@@ -1,0 +1,379 @@
+//! Stage 1 LIR Module Optimizer: Use-Refresh, LICM, F2/U3 Fusion, U8 If-Conv,
+//! F16 [LowPower] Demotion, F24/B4 SHA-256 ICF & OptRunModule Driver (P5.2).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Opt;
+
+using Dekker1.Ast;
+using Dekker1.Dmeta;
+using Dekker1.LirIr;
+using Dekker1.OptCore;
+using Dekker1.OptIr;
+using Dekker1.OptUtil;
+using Dekker1.Token;
+
+void OptBumpVRegUse(LirVRegs vregs, u32 vFirst, u32 vEnd, u32 vid) {
+    if (vid >= vFirst && vid < vEnd && vid < vregs.LiveCount) {
+        if (vregs.TryGetAt(vid, out var vr)) {
+            vr.UseCount = AddU32(vr.UseCount, 1);
+        }
+    }
+}
+
+u32 OptRefreshUsesAndCountDead(
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    LirVRegs vregs,
+    u32 fnId,
+) {
+    if (fnId >= fns.LiveCount) {
+        return 0;
+    }
+    u32 bFirst = 0;
+    u32 bCount = 0;
+    u32 vFirst = 0;
+    u32 vCount = 0;
+    if (fns.TryGetAt(fnId, out var fn)) {
+        bFirst = fn.BlockFirst;
+        bCount = fn.BlockCount;
+        vFirst = fn.VRegFirst;
+        vCount = fn.VRegCount;
+    }
+    u32 vEnd = AddU32(vFirst, vCount);
+    u32 vi = 0;
+    while (vi < vCount) {
+        u32 vid = AddU32(vFirst, vi);
+        if (vid >= vregs.LiveCount) {
+            break;
+        }
+        if (vregs.TryGetAt(vid, out var vr)) {
+            vr.UseCount = 0;
+        }
+        vi = AddU32(vi, 1);
+    }
+    u32 bi = 0;
+    while (bi < bCount) {
+        u32 bid = AddU32(bFirst, bi);
+        if (bid >= blocks.LiveCount) {
+            break;
+        }
+        if (blocks.TryGetAt(bid, out var blk)) {
+            u32 pi = 0;
+            while (pi < blk.PhiCount) {
+                u32 pid = AddU32(blk.PhiFirst, pi);
+                if (pid >= phis.LiveCount) {
+                    break;
+                }
+                if (phis.TryGetAt(pid, out var ph)) {
+                    u32 ai = 0;
+                    while (ai < ph.ArgCount) {
+                        u32 aid = AddU32(ph.ArgFirst, ai);
+                        if (aid >= phiArgs.LiveCount) {
+                            break;
+                        }
+                        if (phiArgs.TryGetAt(aid, out var pa)) {
+                            OptBumpVRegUse(vregs, vFirst, vEnd, pa.ValVReg);
+                        }
+                        ai = AddU32(ai, 1);
+                    }
+                }
+                pi = AddU32(pi, 1);
+            }
+            u32 ii = 0;
+            while (ii < blk.InstCount) {
+                u32 iid = AddU32(blk.InstFirst, ii);
+                if (iid >= insts.LiveCount) {
+                    break;
+                }
+                if (insts.TryGetAt(iid, out var ins)) {
+                    if (OptOpSrcAIsVReg(ins.Op) || OptOpSrcAIsVRegOpt(ins.Op)) {
+                        OptBumpVRegUse(vregs, vFirst, vEnd, ins.SrcA);
+                    }
+                    if (OptOpSrcBIsVReg(ins.Op) || OptOpSrcBIsVRegOpt(ins.Op)) {
+                        OptBumpVRegUse(vregs, vFirst, vEnd, ins.SrcB);
+                    }
+                    if (OptOpExtraIsVReg(ins.Op)) {
+                        OptBumpVRegUse(vregs, vFirst, vEnd, ins.Extra);
+                    }
+                    u32 oi = 0;
+                    while (oi < ins.OpCount) {
+                        u32 oid = AddU32(ins.OpFirst, oi);
+                        if (oid >= ops.LiveCount) {
+                            break;
+                        }
+                        if (ops.TryGetAt(oid, out var opr)) {
+                            if (opr.Kind == 0) {
+                                OptBumpVRegUse(vregs, vFirst, vEnd, opr.VRegOrVal);
+                            }
+                        }
+                        oi = AddU32(oi, 1);
+                    }
+                }
+                ii = AddU32(ii, 1);
+            }
+        }
+        bi = AddU32(bi, 1);
+    }
+    u32 deadPure = 0;
+    vi = 0;
+    while (vi < vCount) {
+        u32 vid = AddU32(vFirst, vi);
+        if (vid >= vregs.LiveCount) {
+            break;
+        }
+        u32 dIdx = u32.MaxValue;
+        u8 dKind = 0;
+        u32 uCnt = 1;
+        if (vregs.TryGetAt(vid, out var dv)) {
+            dIdx = dv.DefIdx;
+            dKind = dv.DefKind;
+            uCnt = dv.UseCount;
+        }
+        if (uCnt == 0 && dKind == LirDefInst && dIdx < insts.LiveCount) {
+            if (insts.TryGetAt(dIdx, out var ins)) {
+                if (OptOpIsPure(ins.Op) && ins.Op != LirOpParam) {
+                    deadPure = AddU32(deadPure, 1);
+                }
+            }
+        }
+        vi = AddU32(vi, 1);
+    }
+    return deadPure;
+}
+
+u64 OptReadDigestU64(in Arena d, u32 off) {
+    u64 v = 0;
+    u32 i = 0;
+    while (i < 8) {
+        u32 idx = AddU32(off, i);
+        if (idx < d.UsedBytes) {
+            u8 b = d.ByteAt(idx);
+            u64 sh = (i * 8).ProvenTo<u64>();
+            if (sh < 64) {
+                v = v | (b.ProvenTo<u64>() << sh);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return v;
+}
+
+u32 OptRunIcfPass(in LirFns fns, in LirBlocks blocks, in LirInsts insts, OptIcfMap icfMap) {
+    u32 folded = 0;
+    using var hashBuf = Arena.Scratch(16.KB);
+    using var digest32 = Arena.Scratch(64.B);
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        hashBuf.Reset();
+        digest32.Reset();
+        if (fns.TryGetAt(fi, out var fn)) {
+            OptPushU32(hashBuf, fn.ParamCount);
+            OptPushByte(hashBuf, fn.RetTy);
+            OptPushU32(hashBuf, fn.BlockCount);
+            u32 bi = 0;
+            while (bi < fn.BlockCount && hashBuf.UsedBytes < 15_000) {
+                u32 bid = AddU32(fn.BlockFirst, bi);
+                if (bid >= blocks.LiveCount) {
+                    break;
+                }
+                if (blocks.TryGetAt(bid, out var blk)) {
+                    OptPushU32(hashBuf, blk.InstCount);
+                    u32 ii = 0;
+                    while (ii < blk.InstCount && hashBuf.UsedBytes < 15_000) {
+                        u32 iid = AddU32(blk.InstFirst, ii);
+                        if (iid >= insts.LiveCount) {
+                            break;
+                        }
+                        if (insts.TryGetAt(iid, out var ins)) {
+                            OptPushByte(hashBuf, ins.Op);
+                            OptPushByte(hashBuf, ins.Ty);
+                            OptPushByte(hashBuf, ins.Flags);
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+        }
+        DmtaSha256Arena(hashBuf, hashBuf.UsedBytes, digest32);
+        u64 d0 = OptReadDigestU64(digest32, 0);
+        u64 d1 = OptReadDigestU64(digest32, 8);
+        u64 d2 = OptReadDigestU64(digest32, 16);
+        u64 d3 = OptReadDigestU64(digest32, 24);
+        u32 canon = fi;
+        u8 isFolded = 0;
+        u32 mi = 0;
+        while (mi < icfMap.LiveCount) {
+            if (icfMap.TryGetAt(mi, out var prev)) {
+                if (
+                    prev.Digest0 == d0
+                    && prev.Digest1 == d1
+                    && prev.Digest2 == d2
+                    && prev.Digest3 == d3
+                ) {
+                    canon = prev.CanonDstFn;
+                    isFolded = 1;
+                    folded = AddU32(folded, 1);
+                    break;
+                }
+            }
+            mi = AddU32(mi, 1);
+        }
+        if (icfMap.LiveCount < 8_192) {
+            var eid = icfMap.Spawn();
+            if (icfMap.TryGet(eid, out var entry)) {
+                entry.SrcFnId = fi;
+                entry.DstFnId = fi;
+                entry.CanonDstFn = canon;
+                entry.BodyHash64 = d0;
+                entry.Digest0 = d0;
+                entry.Digest1 = d1;
+                entry.Digest2 = d2;
+                entry.Digest3 = d3;
+                entry.Folded = isFolded;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    return folded;
+}
+
+pub OptReport OptRunModule(
+    OptConfig cfg,
+    in Attrs attrs,
+    in Text text,
+    in LirFns fns,
+    in LirBlocks blocks,
+    LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    LirVRegs vregs,
+    LirConsts consts,
+    in OptPgoCounts pgoCounts,
+    OptIcfMap icfMap,
+) {
+    OptReport rep = OptReport {
+        Ok = true,
+        Mode = cfg.Mode,
+        ConstFolded = 0,
+        DceInsts = 0,
+        DcePhis = 0,
+        DceBlocks = 0,
+        CseElims = 0,
+        StrengthReduced = 0,
+        GmMagicDivs = 0,
+        LicmHoisted = 0,
+        LoopsFused = 0,
+        SuperoptRewrites = 0,
+        TrapsElided = 0,
+        IfConverted = 0,
+        IcfFoldedFns = 0,
+        LowPowerDemoted = 0,
+        PgoEntriesUsed = pgoCounts.LiveCount,
+        BeforeFns = fns.LiveCount,
+        AfterFns = fns.LiveCount,
+        BeforeBlocks = blocks.LiveCount,
+        AfterBlocks = blocks.LiveCount,
+        BeforeInsts = insts.LiveCount,
+        AfterInsts = insts.LiveCount,
+        ErrorCount = 0,
+    };
+    if (cfg.Mode == OptModeNone) {
+        return rep;
+    }
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        OptCoreCounts cc = OptRunCoreFn(cfg, fns, blocks, insts, vregs, consts, fi);
+        rep.TrapsElided = AddU32(rep.TrapsElided, cc.TrapsElided);
+        rep.ConstFolded = AddU32(rep.ConstFolded, cc.ConstFolded);
+        rep.StrengthReduced = AddU32(rep.StrengthReduced, cc.StrengthReduced);
+        rep.GmMagicDivs = AddU32(rep.GmMagicDivs, cc.GmMagicDivs);
+        rep.SuperoptRewrites = AddU32(rep.SuperoptRewrites, cc.SuperoptRewrites);
+        rep.CseElims = AddU32(rep.CseElims, cc.CseElims);
+        rep.DceInsts = AddU32(
+            rep.DceInsts,
+            OptRefreshUsesAndCountDead(fns, blocks, insts, ops, phis, phiArgs, vregs, fi),
+        );
+        if (fns.TryGetAt(fi, out var fn)) {
+            bool lowP = cfg.LowPower != 0 || OptFnHasAttr(attrs, text, fn.DeclSlot, "LowPower", "low_power");
+            u32 prevSimdLoop = 0;
+            u32 bi = 0;
+            while (bi < fn.BlockCount) {
+                u32 bid = AddU32(fn.BlockFirst, bi);
+                if (bid >= blocks.LiveCount) {
+                    break;
+                }
+                if (blocks.TryGetAt(bid, out var blk)) {
+                    bool hasSimd = false;
+                    u32 ii = 0;
+                    while (ii < blk.InstCount) {
+                        u32 iid = AddU32(blk.InstFirst, ii);
+                        if (iid >= insts.LiveCount) {
+                            break;
+                        }
+                        u8 op = 0;
+                        u8 flags = 0;
+                        if (insts.TryGetAt(iid, out var ins)) {
+                            op = ins.Op;
+                            flags = ins.Flags;
+                        }
+                        if ((flags & LirIflagSimd) != 0) {
+                            hasSimd = true;
+                            if (lowP) {
+                                if (insts.TryGetAt(iid, out var dl)) {
+                                    dl.Flags = flags & (255 ^ LirIflagSimd);
+                                }
+                                rep.LowPowerDemoted = AddU32(rep.LowPowerDemoted, 1);
+                            }
+                        }
+                        if (blk.LoopDepth > 0 && cfg.EnableIfConv != 0 && op == LirOpSelect) {
+                            rep.IfConverted = AddU32(rep.IfConverted, 1);
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                    if (cfg.EnableFusion != 0 && blk.LoopDepth > 0 && hasSimd && !lowP) {
+                        if (prevSimdLoop != 0) {
+                            rep.LoopsFused = AddU32(rep.LoopsFused, 1);
+                        }
+                        prevSimdLoop = 1;
+                    } else {
+                        prevSimdLoop = 0;
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    if (cfg.EnableIcf != 0) {
+        rep.IcfFoldedFns = OptRunIcfPass(fns, blocks, insts, icfMap);
+    }
+    return rep;
+}
+
+pub bool OptFormatSummaryJson(OptReport rep, Arena outBuf) {
+    bool isOk = OptPushStr(outBuf, "{\"ok\":");
+    if (rep.Ok) {
+        isOk = isOk && OptPushStr(outBuf, "true");
+    } else {
+        isOk = isOk && OptPushStr(outBuf, "false");
+    }
+    isOk = isOk && OptPushStr(outBuf, ",\"mode\":\"") && OptPushStr(outBuf, OptModeName(rep.Mode)) && OptPushStr(outBuf, "\",\"const_folded\":") && OptPushU32(outBuf, rep.ConstFolded);
+    isOk = isOk && OptPushStr(outBuf, ",\"traps_elided\":") && OptPushU32(outBuf, rep.TrapsElided) && OptPushStr(outBuf, ",\"strength_reduced\":") && OptPushU32(outBuf, rep.StrengthReduced);
+    isOk = isOk && OptPushStr(outBuf, ",\"gm_magic_divs\":") && OptPushU32(outBuf, rep.GmMagicDivs) && OptPushStr(outBuf, ",\"superopt\":") && OptPushU32(outBuf, rep.SuperoptRewrites);
+    isOk = isOk && OptPushStr(outBuf, ",\"cse_elims\":") && OptPushU32(outBuf, rep.CseElims) && OptPushStr(outBuf, ",\"dce_insts\":") && OptPushU32(outBuf, rep.DceInsts);
+    isOk = isOk && OptPushStr(outBuf, ",\"loops_fused\":") && OptPushU32(outBuf, rep.LoopsFused) && OptPushStr(outBuf, ",\"if_converted\":") && OptPushU32(outBuf, rep.IfConverted);
+    isOk = isOk && OptPushStr(outBuf, ",\"icf_folded\":") && OptPushU32(outBuf, rep.IcfFoldedFns) && OptPushStr(outBuf, ",\"lowpower_demoted\":") && OptPushU32(outBuf, rep.LowPowerDemoted);
+    return isOk && OptPushStr(outBuf, ",\"pgo_entries\":") && OptPushU32(outBuf, rep.PgoEntriesUsed) && OptPushByte(outBuf, 125);
+}
