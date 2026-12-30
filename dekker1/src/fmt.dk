@@ -7277,6 +7277,386 @@ void FmtCleanStmtFromCast(
                 mutCount,
                 scratch,
                 rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case 8: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("for ");
+            rawBuf.AppendStr(text.Get(s.Sym));
+            rawBuf.AppendStr(" in ");
+            FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
+            rawBuf.AppendStr("..");
+            FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
+            rawBuf.AppendStr(" {\n");
+            FmtCleanStmtListFromCast(
+                s.BodyFirst,
+                inner,
+                types,
+                meta,
+                stmts,
+                exprs,
+                eaux,
+                text,
+                muts,
+                mutCount,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case 13: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("for ");
+            rawBuf.AppendStr(text.Get(s.Sym));
+            rawBuf.AppendStr(" in ");
+            FmtCleanExprFromCast(s.A, exprs, eaux, meta, text, scratch, rawBuf, 0);
+            rawBuf.AppendStr(" {\n");
+            FmtCleanStmtListFromCast(
+                s.BodyFirst,
+                inner,
+                types,
+                meta,
+                stmts,
+                exprs,
+                eaux,
+                text,
+                muts,
+                mutCount,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case 7: {
+            if (s.A != u32.MaxValue) {
+                FmtCleanStmtFromCast(
+                    s.A,
+                    indentSpaces,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    muts,
+                    mutCount,
+                    scratch,
+                    rawBuf,
+                    nd,
+                );
+            }
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("while ");
+            if (s.B != u32.MaxValue) {
+                FmtCleanExprFromCast(s.B, exprs, eaux, meta, text, scratch, rawBuf, 0);
+            } else {
+                rawBuf.AppendStr("true");
+            }
+            rawBuf.AppendStr(" {\n");
+            FmtCleanStmtListFromCast(
+                s.BodyFirst,
+                inner,
+                types,
+                meta,
+                stmts,
+                exprs,
+                eaux,
+                text,
+                muts,
+                mutCount,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            if (s.C != u32.MaxValue) {
+                FmtCleanStmtFromCast(
+                    s.C,
+                    inner,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    muts,
+                    mutCount,
+                    scratch,
+                    rawBuf,
+                    nd,
+                );
+            }
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case 9: {
+            FmtCleanStmtListFromCast(
+                s.BodyFirst,
+                indentSpaces,
+                types,
+                meta,
+                stmts,
+                exprs,
+                eaux,
+                text,
+                muts,
+                mutCount,
+                scratch,
+                rawBuf,
+                nd,
+            );
+        }
+        case 12: {
+            FmtCleanStmtListFromCast(
+                s.BodyFirst,
+                indentSpaces,
+                types,
+                meta,
+                stmts,
+                exprs,
+                eaux,
+                text,
+                muts,
+                mutCount,
+                scratch,
+                rawBuf,
+                nd,
+            );
+        }
+        case 14: {
+            FmtCleanStmtListFromCast(
+                s.BodyFirst,
+                indentSpaces,
+                types,
+                meta,
+                stmts,
+                exprs,
+                eaux,
+                text,
+                muts,
+                mutCount,
+                scratch,
+                rawBuf,
+                nd,
+            );
+        }
+        case 10: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("break\n");
+        }
+        case 11: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("continue\n");
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void FmtCleanStmtListFromCast(
+    u32 firstStmt,
+    u32 indentSpaces,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    in FmtMutLocals muts,
+    u32 mutCount,
+    Arena scratch,
+    Arena rawBuf,
+    u32 depth,
+) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        FmtCleanStmtFromCast(
+            cur,
+            indentSpaces,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            text,
+            muts,
+            mutCount,
+            scratch,
+            rawBuf,
+            depth,
+        );
+
+        cur = s.NextStmt;
+    }
+}
+
+void FmtCleanRenderRegionCols(
+    u32 memFirst,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    u32 cur = memFirst;
+    while (cur != u32.MaxValue) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.Kind == 2) {
+            var schemaName = text.Get(m.Name);
+            u32 di = 0;
+            while (di < decls.LiveCount) {
+                if (decls.TryGetAt(di, out var cd)) {
+                    if (cd.Kind == 6 && StrEq(text.Get(cd.Name), schemaName)) {
+                        FmtCleanRenderRegionCols(
+                            cd.MemberFirst,
+                            decls,
+                            members,
+                            types,
+                            meta,
+                            exprs,
+                            eaux,
+                            text,
+                            scratch,
+                            rawBuf,
+                        );
+
+                        break;
+                    }
+                }
+                di = AddU32(di, 1);
+            }
+        } else if ((m.Flags & 1) == 0) {
+            rawBuf.AppendStr("    ");
+            rawBuf.AppendStr(text.Get(m.Name));
+            rawBuf.AppendStr(" : ");
+            FmtCleanTypeFromCast(types, text, m.TySlot, 0, scratch, rawBuf, 0);
+            if ((m.Flags & 2) != 0 && m.ExprSlot != u32.MaxValue) {
+                rawBuf.AppendStr(" := ");
+                FmtCleanExprFromCast(m.ExprSlot, exprs, eaux, meta, text, scratch, rawBuf, 0);
+            }
+            rawBuf.AppendByte(10);
+        }
+        cur = m.NextMember;
+    }
+}
+
+u32 FmtCleanRenderVariantCaseFields(
+    u32 memFirst,
+    u32 fieldIdx,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastTypes types,
+    in Text text,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    u32 idx = fieldIdx;
+    u32 cur = memFirst;
+    while (cur != u32.MaxValue) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.Kind == 2) {
+            var schemaName = text.Get(m.Name);
+            u32 di = 0;
+            while (di < decls.LiveCount) {
+                if (decls.TryGetAt(di, out var cd)) {
+                    if (cd.Kind == 6 && StrEq(text.Get(cd.Name), schemaName)) {
+                        idx = FmtCleanRenderVariantCaseFields(
+                            cd.MemberFirst,
+                            idx,
+                            decls,
+                            members,
+                            types,
+                            text,
+                            scratch,
+                            rawBuf,
+                        );
+
+                        break;
+                    }
+                }
+                di = AddU32(di, 1);
+            }
+        } else {
+            if (idx > 0) {
+                rawBuf.AppendStr(", ");
+            }
+            rawBuf.AppendStr(text.Get(m.Name));
+            rawBuf.AppendStr(" : ");
+            FmtCleanTypeFromCast(types, text, m.TySlot, 0, scratch, rawBuf, 0);
+            idx = AddU32(idx, 1);
+        }
+        cur = m.NextMember;
+    }
+    return idx;
+}
+
+void FmtCleanFnFromCast(
+    u32 declSlot,
+    str overridePrefix,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in Text text,
+    FmtMutLocals muts,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    if (declSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(declSlot, out var f)) {
+        return;
+    }
+
+    // Emit Clean fn attributes
+    bool sawHot = false;
+    bool sawTail = false;
+    bool sawIsr = false;
+    bool sawScratch = false;
+    u32 curA = f.AttrFirst;
+    while (curA != u32.MaxValue) {
+        if (!attrs.TryGetAt(curA, out var a)) {
+            break;
+        }
+        var aname = text.Get(a.Name);
+        if (
+            !FmtStrStartsWithPrefix(aname, "__bck_", scratch)
+            && !FmtStrEqAsciiIgnoreCase(aname, "capability", scratch)
+            && !FmtStrEqAsciiIgnoreCase(aname, "profile", scratch)
+        ) {
+            if (
+                FmtStrEqAsciiIgnoreCase(aname, "hot", scratch)
+                || FmtStrEqAsciiIgnoreCase(aname, "vectorize", scratch)
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
