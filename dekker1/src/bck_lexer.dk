@@ -1600,144 +1600,10 @@ pub LexStats LexBckArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics 
             continue;
         }
 
-        // Hard trap: bare `=` -> DK-E150 (E_BARE_EQ)
-        if (ch == 61) {
-            pos = AddU32(pos, 1);
-            col = AddU32(col, 1);
-            BckLexEmitDiag(
-                ls,
-                diags,
-                text,
-                "DK-E150",
-                "E_BARE_EQ",
-                "lex",
-                startLine,
-                startCol,
-                start,
-                pos,
-                "bare `=` is forbidden in Clean C-Brace (`.bck`) syntax; use `:=` to bind, `<-` to assign, or `==` to compare",
-                "use `:=` to bind, `<-` to assign, and `==` to compare; bare `=` is forbidden in Clean C-Brace (`.bck`) syntax",
-                "replace `=` with `:=`, `<-`, or `==`",
-            );
-
-            var eqSym = text.InternSlice(src, start, 1);
-            if (!BckLexPushToken(
-                ls,
-                tokens,
-                diags,
-                text,
-                TokenKind.Assign,
-                eqSym,
-                text.Get(eqSym),
-                start,
-                1,
-                startLine,
-                startCol,
-            )) {
-                break;
-            }
-
-            continue;
-        }
-
-        // Single-character punctuation & operators (exact Stage 0 `bck_lexer.rs` set)
-        TokenKind oneKind = TokenKind.Unknown;
-        switch (ch) {
-            case 40: {
-                oneKind = TokenKind.LParen;
-            }
-            case 41: {
-                oneKind = TokenKind.RParen;
-            }
-            case 91: {
-                oneKind = TokenKind.LBracket;
-            }
-            case 93: {
-                oneKind = TokenKind.RBracket;
-            }
-            case 123: {
-                oneKind = TokenKind.LBrace;
-            }
-            case 125: {
-                oneKind = TokenKind.RBrace;
-            }
-            case 44: {
-                oneKind = TokenKind.Comma;
-            }
-            case 46: {
-                oneKind = TokenKind.Dot;
-            }
-            case 58: {
-                oneKind = TokenKind.Colon;
-            }
-            case 64: {
-                oneKind = TokenKind.At;
-            }
-            case 63: {
-                oneKind = TokenKind.Question;
-            }
-            case 43: {
-                oneKind = TokenKind.Plus;
-            }
-            case 45: {
-                oneKind = TokenKind.Minus;
-            }
-            case 42: {
-                oneKind = TokenKind.Star;
-            }
-            case 47: {
-                oneKind = TokenKind.Slash;
-            }
-            case 37: {
-                oneKind = TokenKind.Percent;
-            }
-            case 94: {
-                oneKind = TokenKind.Caret;
-            }
-            case 60: {
-                oneKind = TokenKind.LAngle;
-            }
-            case 62: {
-                oneKind = TokenKind.RAngle;
-            }
-            case 33: {
-                oneKind = TokenKind.Bang;
-            }
-            case 124: {
-                oneKind = TokenKind.Pipe;
-            }
-            default: {
-                oneKind = TokenKind.Unknown;
-            }
-        }
-        if (oneKind != TokenKind.Unknown) {
-            pos = AddU32(pos, 1);
-            col = AddU32(col, 1);
-            BckLexAdjustDelims(ls, oneKind);
-            var oneSym = text.InternSlice(src, start, 1);
-            if (!BckLexPushToken(
-                ls,
-                tokens,
-                diags,
-                text,
-                oneKind,
-                oneSym,
-                text.Get(oneSym),
-                start,
-                1,
-                startLine,
-                startCol,
-            )) {
-                break;
-            }
-
-            continue;
-        }
-
         // Unexpected character
         pos = AddU32(pos, 1);
         if (ch >= 128) {
-            pos = BckLexSkipUtf8Cont(src, srcLen, pos);
+            pos = BckLexSkipUtf8Cont(srcBuf, srcLen, pos);
         }
         col = AddU32(col, 1);
         BckLexEmitDiag(
@@ -1765,7 +1631,7 @@ pub LexStats LexBckArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics 
         }
     }
     if (needSynthNl) {
-        if (BckLexEmitRawToken(tokens, TokenKind.Newline, nlSym, pos, 0, line, col)) {
+        if (BckLexEmitRawToken(tokens, TokenKind.Newline, pcache.Newline, pos, 0, line, col)) {
             if (ls.TryGetAt(0, out var stEnd2)) {
                 stEnd2.TokCount = AddU32(stEnd2.TokCount, 1);
             }
@@ -1773,7 +1639,6 @@ pub LexStats LexBckArena(in Arena srcBuf, Text text, Tokens tokens, Diagnostics 
             BckLexReportOverflow(ls, diags, text, pos, 0, line, col);
         }
     }
-    var eofSym = text.Intern("");
-    BckLexEmitRawToken(tokens, TokenKind.Eof, eofSym, pos, 0, line, col);
+    BckLexEmitRawToken(tokens, TokenKind.Eof, pcache.Empty, pos, 0, line, col);
     return BckLexFinishStats(ls);
 }
