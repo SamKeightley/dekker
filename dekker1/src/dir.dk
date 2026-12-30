@@ -61,6 +61,7 @@ region DirFnCtx[16] {
     TextId HasSchema;
     TextId ImplTarget;
     u32 GenericFirst;
+    u32 LocalCount;
 }
 
 struct DirAliasRes {
@@ -1381,17 +1382,41 @@ void PopScope(DirFnCtx ctx, DirLocals locals) {
 }
 
 void BindLocal(DirLocals locals, DirFnCtx ctx, TextId name, DirTy ty, u32 isIn, u32 mutableRegion) {
-    var id = locals.Spawn();
-    if (locals.TryGet(id, out var loc)) {
-        loc.Name = name;
-        loc.TypeKind = ty.Kind;
-        loc.TypeName = ty.Name;
-        loc.ErrName = ty.ErrName;
-        loc.InnerKind = ty.InnerKind;
-        loc.IsIn = isIn;
-        loc.MutableRegion = mutableRegion;
-        loc.Depth = CtxScopeDepth(ctx);
-        loc.Active = 1;
+    u32 pos = 0;
+    if (ctx.TryGetAt(0, out var stRead)) {
+        pos = stRead.LocalCount;
+    }
+    if (pos >= 32_768) {
+        return;
+    }
+    if (pos < locals.LiveCount) {
+        if (locals.TryGetAt(pos, out var reused)) {
+            reused.Name = name;
+            reused.TypeKind = ty.Kind;
+            reused.TypeName = ty.Name;
+            reused.ErrName = ty.ErrName;
+            reused.InnerKind = ty.InnerKind;
+            reused.IsIn = isIn;
+            reused.MutableRegion = mutableRegion;
+            reused.Depth = CtxScopeDepth(ctx);
+            reused.Active = 1;
+        }
+    } else if (locals.LiveCount < 32_768) {
+        var id = locals.Spawn();
+        if (locals.TryGet(id, out var loc)) {
+            loc.Name = name;
+            loc.TypeKind = ty.Kind;
+            loc.TypeName = ty.Name;
+            loc.ErrName = ty.ErrName;
+            loc.InnerKind = ty.InnerKind;
+            loc.IsIn = isIn;
+            loc.MutableRegion = mutableRegion;
+            loc.Depth = CtxScopeDepth(ctx);
+            loc.Active = 1;
+        }
+    }
+    if (ctx.TryGetAt(0, out var stUpd)) {
+        stUpd.LocalCount = AddU32(pos, 1);
     }
 }
 
@@ -1422,8 +1447,14 @@ DirTy LocalTyAt(in DirLocals locals, u32 localIdx) {
     return MakeUnknownTy();
 }
 
-void ClearLocals(DirLocals locals) {
+void ClearLocals(DirFnCtx ctx, DirLocals locals) {
     u32 n = locals.LiveCount;
+    if (ctx.TryGetAt(0, out var st)) {
+        if (st.LocalCount < n) {
+            n = st.LocalCount;
+        }
+        st.LocalCount = 0;
+    }
     u32 i = 0;
     while (i < n) {
         if (locals.TryGetAt(i, out var loc)) {
@@ -4990,7 +5021,7 @@ void CheckFnBodyTypes(
     if (!decls.TryGetAt(declSlot, out var d)) {
         return;
     }
-    ClearLocals(locals);
+    ClearLocals(ctx, locals);
     DirTy retTy = MakeTy(1, 0);
     if (d.Tag == DeclsTag.FnDecl) {
         CheckUnknownTypeSym(
@@ -5466,6 +5497,7 @@ pub DirSummary AnalyzeModuleDirFull(
         ctxInit.HasSchema = 0;
         ctxInit.ImplTarget = 0;
         ctxInit.GenericFirst = u32.MaxValue;
+        ctxInit.LocalCount = 0;
     }
     TypeCheckModule(
         decls,
