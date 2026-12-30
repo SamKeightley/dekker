@@ -1145,58 +1145,355 @@ DocRange DocLookupBoundDoc(in DocItemStarts starts, in DocExtBlocks extBlocks, u
             if (sr.StartOff == startOff) {
                 if (sr.BlockIdx != u32.MaxValue) {
                     if (extBlocks.TryGetAt(sr.BlockIdx, out var blk)) {
+                        return DocRange { Off = blk.TextOff, Len = blk.TextLen };
+                    }
+                }
+                return DocRange { Off = 0, Len = 0 };
+            }
+            if (sr.StartOff > startOff) {
+                break;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return DocRange { Off = 0, Len = 0 };
+}
+
+// ============================================================================
+// Section 3: LinkIndex, XSS-Safe Href, Markdown-to-HTML, Search Index Helpers
+// ============================================================================
+void DocLinkInsert(DocLinks links, str name, str anchor, Text text) {
+    TextId lowSym = DocInternLowerStr(name, text);
+    u32 count = links.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (links.TryGetAt(i, out var lk)) {
+            if (lk.LowerName == lowSym) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (count >= 4_096) {
+        return;
+    }
+    var nid = links.Spawn();
+    if (links.TryGet(nid, out var nr)) {
+        nr.LowerName = lowSym;
+        nr.AnchorSym = text.Intern(anchor);
+    }
+}
+
+TextId DocLinkResolveRange(in DocLinks links, in Arena buf, u32 start, u32 end, Text text) {
+    u32 segStart = start;
+    u32 i = start;
+    while (i < end) {
+        if (buf.ByteAt(i) == 46) {
+            segStart = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    TextId keySym = DocInternLowerRange(buf, segStart, end, text);
+    u32 count = links.LiveCount;
+    u32 k = 0;
+    while (k < count) {
+        if (links.TryGetAt(k, out var lk)) {
+            if (lk.LowerName == keySym) {
+                return lk.AnchorSym;
+            }
+        }
+        k = AddU32(k, 1);
     }
     return 0;
 }
 
-void DocAppendByte(Arena outBuf, u8 b) {
-    outBuf.AppendByte(b);
+// Exact match to doc.rs::is_safe_doc_href
+bool DocIsSafeHref(in Arena buf, u32 start, u32 end) {
+    if (end <= start || end > buf.UsedBytes) {
+        return false;
+    }
+    u32 s = start;
+    while (s < end && DocIsAsciiSpace(buf.ByteAt(s))) {
+        s = AddU32(s, 1);
+    }
+    u32 e = end;
+    while (e > s && DocIsAsciiSpace(buf.ByteAt(SubU32(e, 1)))) {
+        e = SubU32(e, 1);
+    }
+    if (s >= e) {
+        return false;
+    }
+    u32 c = s;
+    while (c < e) {
+        u8 b = buf.ByteAt(c);
+        if (b < 32 || b == 127) {
+            return false;
+        }
+        if (b == 194 && AddU32(c, 1) < e) {
+            u8 b2 = buf.ByteAt(AddU32(c, 1));
+            if (b2 >= 128 && b2 <= 159) {
+                return false;
+            }
+        }
+        c = AddU32(c, 1);
+    }
+    if (buf.ByteAt(s) == 35) {
+        return true;
+    }
+    if (
+        DocArenaStartsWithCi(buf, s, e, "http://")
+        || DocArenaStartsWithCi(buf, s, e, "https://")
+        || DocArenaStartsWithCi(buf, s, e, "mailto:")
+    ) {
+        return true;
+    }
+    if (
+        (AddU32(s, 1) < e && buf.ByteAt(s) == 47 && buf.ByteAt(AddU32(s, 1)) == 47)
+        || buf.ByteAt(s) == 92
+    ) {
+        return false;
+    }
+    u32 p = s;
+    while (p < e) {
+        u8 ch = buf.ByteAt(p);
+        if (ch == 58) {
+            return false;
+        }
+        if (ch == 47 || ch == 63 || ch == 35) {
+            return true;
+        }
+        p = AddU32(p, 1);
+    }
+    return true;
 }
 
-void DocAppendSlice(Arena outBuf, str src, u32 start, u32 len) {
-    u32 srcLen = StrLen(src);
-    u32 i = 0;
-    while (i < len) {
-        if (start >= srcLen) {
-            break;
+void DocRenderInlineMd(
+    in Arena buf,
+    u32 start,
+    u32 end,
+    in DocLinks links,
+    Text text,
+    Arena outBuf,
+) {
+    if (end <= start || end > buf.UsedBytes) {
+        return;
+    }
+    using var hrefBuf = Arena.Scratch(4.KB);
+    u32 i = start;
+    while (i < end) {
+        u8 b = buf.ByteAt(i);
+        if (b == 91) {
+            u32 close = AddU32(i, 1);
+            while (close < end && buf.ByteAt(close) != 93) {
+                close = AddU32(close, 1);
+            }
+            if (close < end && close > AddU32(i, 1)) {
+                u32 labStart = AddU32(i, 1);
+                u32 labEnd = close;
+                bool matchedLink = false;
+                u32 nextPos = AddU32(close, 1);
+                hrefBuf.Reset();
+                if (AddU32(close, 1) < end && buf.ByteAt(AddU32(close, 1)) == 40) {
+                    u32 rp = AddU32(close, 2);
+                    while (rp < end && buf.ByteAt(rp) != 41) {
+                        rp = AddU32(rp, 1);
+                    }
+                    if (rp < end) {
+                        matchedLink = true;
+                        nextPos = AddU32(rp, 1);
+                        u32 hStart = AddU32(close, 2);
+                        if (hStart < rp && buf.ByteAt(hStart) == 35) {
+                            TextId resA = DocLinkResolveRange(links, buf, labStart, labEnd, text);
+                            if (resA != 0) {
+                                DocBufPushByte(hrefBuf, 35);
+                                DocBufPushStr(hrefBuf, text.Get(resA));
+                            } else {
+                                DocBufPushRange(hrefBuf, buf, hStart, rp);
+                            }
+                        } else {
+                            DocBufPushRange(hrefBuf, buf, hStart, rp);
+                        }
+                    }
+                } else {
+                    matchedLink = true;
+                    nextPos = AddU32(close, 1);
+                    TextId resA2 = DocLinkResolveRange(links, buf, labStart, labEnd, text);
+                    DocBufPushByte(hrefBuf, 35);
+                    if (resA2 != 0) {
+                        DocBufPushStr(hrefBuf, text.Get(resA2));
+                    } else {
+                        u32 segS = labStart;
+                        u32 si = labStart;
+                        while (si < labEnd) {
+                            if (buf.ByteAt(si) == 46) {
+                                segS = AddU32(si, 1);
+                            }
+                            si = AddU32(si, 1);
+                        }
+                        DocAppendSlugRange(hrefBuf, buf, segS, labEnd);
+                    }
+                }
+                if (matchedLink) {
+                    if (DocIsSafeHref(hrefBuf, 0, hrefBuf.UsedBytes)) {
+                        u32 hs = 0;
+                        u32 he = hrefBuf.UsedBytes;
+                        while (hs < he && DocIsAsciiSpace(hrefBuf.ByteAt(hs))) {
+                            hs = AddU32(hs, 1);
+                        }
+                        while (he > hs && DocIsAsciiSpace(hrefBuf.ByteAt(SubU32(he, 1)))) {
+                            he = SubU32(he, 1);
+                        }
+                        DocBufPushStr(outBuf, "<a href=\"");
+                        DocAppendHtmlEscRange(outBuf, hrefBuf, hs, he);
+                        DocBufPushStr(outBuf, "\"><code>");
+                        DocAppendHtmlEscRange(outBuf, buf, labStart, labEnd);
+                        DocBufPushStr(outBuf, "</code></a>");
+                    } else {
+                        DocBufPushStr(outBuf, "<code>");
+                        DocAppendHtmlEscRange(outBuf, buf, labStart, labEnd);
+                        DocBufPushStr(outBuf, "</code>");
+                    }
+                    i = nextPos;
+                    continue;
+                }
+            }
         }
-        if (i >= SubU32(srcLen, start)) {
-            break;
+        if (b == 96) {
+            u32 cEnd = AddU32(i, 1);
+            while (cEnd < end && buf.ByteAt(cEnd) != 96) {
+                cEnd = AddU32(cEnd, 1);
+            }
+            if (cEnd < end) {
+                DocBufPushStr(outBuf, "<code>");
+                DocAppendHtmlEscRange(outBuf, buf, AddU32(i, 1), cEnd);
+                DocBufPushStr(outBuf, "</code>");
+                i = AddU32(cEnd, 1);
+                continue;
+            }
         }
-        outBuf.AppendByte(StrByteAt(src, AddU32(start, i)));
-        if (i < u32.MaxValue) {
-            i += 1;
+        if (b == 42 && AddU32(i, 1) < end && buf.ByteAt(AddU32(i, 1)) == 42) {
+            u32 bEnd = u32.MaxValue;
+            u32 j = AddU32(i, 2);
+            while (AddU32(j, 1) < end) {
+                if (buf.ByteAt(j) == 42 && buf.ByteAt(AddU32(j, 1)) == 42) {
+                    bEnd = j;
+                    break;
+                }
+                j = AddU32(j, 1);
+            }
+            if (bEnd != u32.MaxValue) {
+                DocBufPushStr(outBuf, "<strong>");
+                DocAppendHtmlEscRange(outBuf, buf, AddU32(i, 2), bEnd);
+                DocBufPushStr(outBuf, "</strong>");
+                i = AddU32(bEnd, 2);
+                continue;
+            }
+        }
+        DocAppendHtmlEscByte(outBuf, b);
+        i = AddU32(i, 1);
+    }
+}
+
+// Returns 1=Examples, 2=Errors, 3=Returns, 4=Panics, 5=Traps, 6=Safety, 0=none
+u32 DocRustdocSectionKind(in Arena buf, u32 lineStart, u32 lineEnd) {
+    u32 s = lineStart;
+    u32 e = lineEnd;
+    while (s < e && DocIsAsciiSpace(buf.ByteAt(s))) {
+        s = AddU32(s, 1);
+    }
+    while (e > s && DocIsAsciiSpace(buf.ByteAt(SubU32(e, 1)))) {
+        e = SubU32(e, 1);
+    }
+    if (!DocArenaStartsWithStr(buf, s, e, "# ")) {
+        return 0;
+    }
+    s = AddU32(s, 2);
+    while (s < e && DocIsAsciiSpace(buf.ByteAt(s))) {
+        s = AddU32(s, 1);
+    }
+    if (DocArenaEqStr(buf, s, e, "Examples")) {
+        return 1;
+    }
+    if (DocArenaEqStr(buf, s, e, "Errors")) {
+        return 2;
+    }
+    if (DocArenaEqStr(buf, s, e, "Returns")) {
+        return 3;
+    }
+    if (DocArenaEqStr(buf, s, e, "Panics")) {
+        return 4;
+    }
+    if (DocArenaEqStr(buf, s, e, "Traps")) {
+        return 5;
+    }
+    if (DocArenaEqStr(buf, s, e, "Safety")) {
+        return 6;
+    }
+    return 0;
+}
+
+str DocRustdocSectionName(u32 kind) {
+    switch (kind) {
+        case 1: {
+            return "Examples";
+        }
+        case 2: {
+            return "Errors";
+        }
+        case 3: {
+            return "Returns";
+        }
+        case 4: {
+            return "Panics";
+        }
+        case 5: {
+            return "Traps";
+        }
+        default: {
+            return "Safety";
         }
     }
 }
 
-void DocAppendHtmlEscapedSlice(Arena outBuf, str src, u32 start, u32 len) {
-    u32 srcLen = StrLen(src);
-    u32 i = 0;
-    while (i < len) {
-        if (start >= srcLen || i >= SubU32(srcLen, start)) {
-            break;
+str DocRustdocSectionSlug(u32 kind) {
+    switch (kind) {
+        case 1: {
+            return "examples";
         }
-        u8 b = StrByteAt(src, AddU32(start, i));
-        if (b == 38) {
-            outBuf.AppendStr("&amp;");
-        } else if (b == 60) {
-            outBuf.AppendStr("&lt;");
-        } else if (b == 62) {
-            outBuf.AppendStr("&gt;");
-        } else if (b == 34) {
-            outBuf.AppendStr("&quot;");
-        } else {
-            outBuf.AppendByte(b);
+        case 2: {
+            return "errors";
         }
-        if (i < u32.MaxValue) {
-            i += 1;
+        case 3: {
+            return "returns";
+        }
+        case 4: {
+            return "panics";
+        }
+        case 5: {
+            return "traps";
+        }
+        default: {
+            return "safety";
         }
     }
 }
 
-void DocAppendHtmlEscaped(Arena outBuf, str text) {
-    DocAppendHtmlEscapedSlice(outBuf, text, 0, StrLen(text));
+void DocFlushPara(Arena paraBuf, in DocLinks links, Text text, Arena outBuf) {
+    if (paraBuf.UsedBytes == 0) {
+        return;
+    }
+    u32 ps = 0;
+    u32 pe = paraBuf.UsedBytes;
+    while (ps < pe && DocIsAsciiSpace(paraBuf.ByteAt(ps))) {
+        ps = AddU32(ps, 1);
+    }
+    while (pe > ps && DocIsAsciiSpace(paraBuf.ByteAt(SubU32(pe, 1)))) {
+        pe = SubU32(pe, 1);
+    }
+    DocBufPushStr(outBuf, "<p>");
+    DocRenderInlineMd(paraBuf, ps, pe, links, text, outBuf);
+    DocBufPushStr(outBuf, "</p>\n");
+    paraBuf.Reset();
 }
 
 void DocAppendSlug(Arena outBuf, str name) {
