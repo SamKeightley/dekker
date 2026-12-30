@@ -9937,6 +9937,386 @@ bool FmtAstTypeIsUnit(in TypeNodes typeNodes, in Text text, u32 tySlot, TextId f
 pub bool FmtFormatCleanBck(
     in Arena srcBuf,
     in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    TextId nsSym,
+    TextId profileSym,
+    in Text text,
+    Arena outBuf,
+) {
+    if (srcBuf.UsedBytes == 0 && decls.LiveCount == 0) {
+        outBuf.Reset();
+        outBuf.AppendByte(10);
+        return true;
+    }
+    using var rawBuf = Arena.Scratch(4.MB);
+    using var scratch = Arena.Scratch(2.MB);
+    using var caps = FmtCapList.Init();
+
+    // 1. `@profile(...)`
+    var profStr = text.Get(profileSym);
+    if (StrLen(profStr) == 0) {
+        u32 pAttr = AstFindOwnerAttr(attrs, text, 0, 0, "profile");
+        if (pAttr != u32.MaxValue) {
+            profStr = AstAttrRaw(attrs, text, pAttr);
+        }
+    }
+    if (StrLen(profStr) > 0) {
+        rawBuf.AppendStr("@profile(");
+        rawBuf.AppendStr(profStr);
+        rawBuf.AppendStr(")\n");
+    }
+
+    // 2. `module <ns> exports [...] [using [...]]`
+    u32 modDeclSlot = u32.MaxValue;
+    u32 modExpFirst = u32.MaxValue;
+    TextId modNsSym = nsSym;
+    u32 dCount = decls.LiveCount;
+    u32 mi = 0;
+    while (mi < dCount) {
+        if (decls.TryGetAt(mi, out var md)) {
+            if (md.Tag == DeclsTag.ModuleHeaderDecl) {
+                modDeclSlot = mi;
+                modExpFirst = md.MemberFirst;
+                if (StrLen(text.Get(md.Target)) > 0) {
+                    modNsSym = md.Target;
+                } else if (StrLen(text.Get(md.Name)) > 0) {
+                    modNsSym = md.Name;
+                }
+                break;
+            }
+        }
+        mi = AddU32(mi, 1);
+    }
+    var modNsStr = text.Get(modNsSym);
+    if (modDeclSlot != u32.MaxValue || StrLen(modNsStr) > 0) {
+        rawBuf.AppendStr("module ");
+        if (StrLen(modNsStr) > 0) {
+            rawBuf.AppendStr(modNsStr);
+        } else {
+            rawBuf.AppendStr("app");
+        }
+        rawBuf.AppendStr(" exports [");
+        u32 curExp = modExpFirst;
+        u32 eIdx = 0;
+        while (curExp != u32.MaxValue) {
+            if (!members.TryGetAt(curExp, out var em)) {
+                break;
+            }
+            if (eIdx > 0) {
+                rawBuf.AppendStr(", ");
+            }
+            rawBuf.AppendStr(text.Get(em.Name));
+            eIdx = AddU32(eIdx, 1);
+            curExp = em.NextMember;
+        }
+        rawBuf.AppendByte(93);
+        FmtEmitCleanAstUsingCaps(attrs, text, 0, 0, caps, rawBuf);
+        rawBuf.AppendByte(10);
+    }
+
+    // 3. `import <path>`
+    bool anyImport = false;
+    u32 ui = 0;
+    while (ui < dCount) {
+        if (decls.TryGetAt(ui, out var ud)) {
+            if (ud.Tag == DeclsTag.UsingDecl) {
+                if (!anyImport && rawBuf.UsedBytes > 0) {
+                    rawBuf.AppendByte(10);
+                }
+                anyImport = true;
+                rawBuf.AppendStr("import ");
+                if (StrLen(text.Get(ud.Target)) > 0) {
+                    rawBuf.AppendStr(text.Get(ud.Target));
+                } else {
+                    rawBuf.AppendStr(text.Get(ud.Name));
+                }
+                rawBuf.AppendByte(10);
+            }
+        }
+        ui = AddU32(ui, 1);
+    }
+
+    // 4. Top-level declarations
+    bool prevCompact = false;
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (
+                d.Tag != DeclsTag.ModuleHeaderDecl
+                && d.Tag != DeclsTag.UsingDecl
+                && d.Tag != DeclsTag.Policy
+            ) {
+                bool isCompact = d.Tag == DeclsTag.ConstDecl || d.Tag == DeclsTag.TypeAliasDecl;
+                if (rawBuf.UsedBytes > 0 && !(isCompact && prevCompact)) {
+                    rawBuf.AppendByte(10);
+                }
+                switch (d.Tag) {
+                    case DeclsTag.TypeAliasDecl: {
+                        rawBuf.AppendStr("type ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        rawBuf.AppendStr(" := ");
+                        FmtRenderCleanTypeNode(
+                            typeNodes,
+                            text,
+                            d.RetTypeSlot,
+                            d.RetType,
+                            false,
+                            scratch,
+                            rawBuf,
+                            0,
+                        );
+
+                        rawBuf.AppendByte(10);
+                    }
+                    case DeclsTag.ConstDecl: {
+                        rawBuf.AppendStr("const ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        rawBuf.AppendStr(" : ");
+                        FmtRenderCleanTypeNode(
+                            typeNodes,
+                            text,
+                            d.RetTypeSlot,
+                            d.RetType,
+                            false,
+                            scratch,
+                            rawBuf,
+                            0,
+                        );
+
+                        rawBuf.AppendStr(" := ");
+                        FmtRenderCleanAstExpr(
+                            d.BodyFirst,
+                            args,
+                            exprs,
+                            typeNodes,
+                            text,
+                            scratch,
+                            rawBuf,
+                            0,
+                        );
+
+                        rawBuf.AppendByte(10);
+                    }
+                    case DeclsTag.StateDecl: {
+                        rawBuf.AppendStr("state ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        rawBuf.AppendStr(" { ");
+                        u32 curS = d.MemberFirst;
+                        u32 sIdx = 0;
+                        while (curS != u32.MaxValue) {
+                            if (!members.TryGetAt(curS, out var sm)) {
+                                break;
+                            }
+                            if (sIdx > 0) {
+                                rawBuf.AppendStr(" | ");
+                            }
+                            rawBuf.AppendStr(text.Get(sm.Name));
+                            sIdx = AddU32(sIdx, 1);
+                            curS = sm.NextMember;
+                        }
+                        rawBuf.AppendStr(" }\n");
+                    }
+                    case DeclsTag.SchemaDecl: {
+                        FmtEmitCleanAstOwnerAttrs(attrs, text, 1, di, 0, false, scratch, rawBuf);
+                        var baseTgt = text.Get(d.TargetType);
+                        if (StrLen(baseTgt) > 0) {
+                            rawBuf.AppendStr("schema ");
+                            rawBuf.AppendStr(text.Get(d.Name));
+                            FmtRenderCleanGenParamsNode(
+                                typeNodes,
+                                text,
+                                d.GenericFirst,
+                                scratch,
+                                rawBuf,
+                            );
+
+                            rawBuf.AppendStr(" := ");
+                            rawBuf.AppendStr(baseTgt);
+                            rawBuf.AppendStr(" pick [");
+                            u32 curPk = d.MemberFirst;
+                            u32 pkIdx = 0;
+                            while (curPk != u32.MaxValue) {
+                                if (!members.TryGetAt(curPk, out var pm)) {
+                                    break;
+                                }
+                                if (pkIdx > 0) {
+                                    rawBuf.AppendStr(", ");
+                                }
+                                rawBuf.AppendStr(text.Get(pm.Name));
+                                pkIdx = AddU32(pkIdx, 1);
+                                curPk = pm.NextMember;
+                            }
+                            rawBuf.AppendStr("]\n");
+                        } else {
+                            rawBuf.AppendStr("schema ");
+                            rawBuf.AppendStr(text.Get(d.Name));
+                            FmtRenderCleanGenParamsNode(
+                                typeNodes,
+                                text,
+                                d.GenericFirst,
+                                scratch,
+                                rawBuf,
+                            );
+
+                            rawBuf.AppendStr(" {\n");
+                            u32 curF = d.MemberFirst;
+                            while (curF != u32.MaxValue) {
+                                if (!members.TryGetAt(curF, out var fm)) {
+                                    break;
+                                }
+                                FmtEmitCleanAstOwnerAttrs(
+                                    attrs,
+                                    text,
+                                    2,
+                                    curF,
+                                    4,
+                                    false,
+                                    scratch,
+                                    rawBuf,
+                                );
+
+                                rawBuf.AppendStr("    ");
+                                rawBuf.AppendStr(text.Get(fm.Name));
+                                rawBuf.AppendStr(" : ");
+                                FmtRenderCleanTypeNode(
+                                    typeNodes,
+                                    text,
+                                    fm.TypeSlot,
+                                    fm.TypeName,
+                                    false,
+                                    scratch,
+                                    rawBuf,
+                                    0,
+                                );
+
+                                if (fm.HasVal != 0 && fm.ExprSlot != u32.MaxValue) {
+                                    rawBuf.AppendStr(" := ");
+                                    FmtRenderCleanAstExpr(
+                                        fm.ExprSlot,
+                                        args,
+                                        exprs,
+                                        typeNodes,
+                                        text,
+                                        scratch,
+                                        rawBuf,
+                                        0,
+                                    );
+                                }
+
+                                rawBuf.AppendByte(10);
+                                curF = fm.NextMember;
+                            }
+                            u32 ci = 0;
+                            while (ci < contracts.LiveCount) {
+                                if (contracts.TryGetAt(ci, out var ct)) {
+                                    if (ct.OwnerKind == 0 && ct.OwnerSlot == di && ct.Kind == 2) {
+                                        rawBuf.AppendStr("    invariant ");
+                                        if (ct.ExprSlot != u32.MaxValue) {
+                                            FmtRenderCleanAstExpr(
+                                                ct.ExprSlot,
+                                                args,
+                                                exprs,
+                                                typeNodes,
+                                                text,
+                                                scratch,
+                                                rawBuf,
+                                                0,
+                                            );
+                                        } else {
+                                            rawBuf.AppendStr(text.Get(ct.RawText));
+                                        }
+                                        rawBuf.AppendByte(10);
+                                    }
+                                }
+                                ci = AddU32(ci, 1);
+                            }
+                            rawBuf.AppendStr("}\n");
+                        }
+                    }
+                    case DeclsTag.VariantDecl: {
+                        FmtEmitCleanAstOwnerAttrs(attrs, text, 1, di, 0, false, scratch, rawBuf);
+                        rawBuf.AppendStr("variant ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        FmtRenderCleanGenParamsNode(
+                            typeNodes,
+                            text,
+                            d.GenericFirst,
+                            scratch,
+                            rawBuf,
+                        );
+
+                        rawBuf.AppendStr(" {\n");
+                        u32 curV = d.MemberFirst;
+                        while (curV != u32.MaxValue) {
+                            if (!members.TryGetAt(curV, out var vm)) {
+                                break;
+                            }
+                            rawBuf.AppendStr("    ");
+                            rawBuf.AppendStr(text.Get(vm.Name));
+                            if (vm.TypeSlot != u32.MaxValue) {
+                                rawBuf.AppendByte(40);
+                                u32 curPay = vm.TypeSlot;
+                                u32 payIdx = 0;
+                                while (curPay != u32.MaxValue) {
+                                    if (!typeNodes.TryGetAt(curPay, out var pt)) {
+                                        break;
+                                    }
+                                    if (payIdx > 0) {
+                                        rawBuf.AppendStr(", ");
+                                    }
+                                    FmtRenderCleanTypeNode(
+                                        typeNodes,
+                                        text,
+                                        curPay,
+                                        0,
+                                        false,
+                                        scratch,
+                                        rawBuf,
+                                        0,
+                                    );
+
+                                    payIdx = AddU32(payIdx, 1);
+                                    curPay = pt.NextType;
+                                }
+                                rawBuf.AppendByte(41);
+                            }
+                            rawBuf.AppendByte(10);
+                            curV = vm.NextMember;
+                        }
+                        rawBuf.AppendStr("}\n");
+                    }
+                    case DeclsTag.InterfaceDecl: {
+                        FmtEmitCleanAstOwnerAttrs(attrs, text, 1, di, 0, false, scratch, rawBuf);
+                        rawBuf.AppendStr("effect ");
+                        rawBuf.AppendStr(text.Get(d.Name));
+                        FmtRenderCleanGenParamsNode(
+                            typeNodes,
+                            text,
+                            d.GenericFirst,
+                            scratch,
+                            rawBuf,
+                        );
+
+                        rawBuf.AppendStr(" {\n");
+                        u32 curOp = d.MemberFirst;
+                        while (curOp != u32.MaxValue) {
+                            if (!members.TryGetAt(curOp, out var om)) {
+                                break;
+                            }
+                            rawBuf.AppendStr("    ");
+                            FmtEmitCleanAstOwnerAttrs(
+                                attrs,
+                                text,
+                                2,
+                                curOp,
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
