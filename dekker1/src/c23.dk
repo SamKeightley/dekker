@@ -27357,3 +27357,383 @@ void C23fEmitStmt(
                 hoisted,
                 tenv,
                 st,
+                s.BodyFirst,
+                AddU32(depth, 1),
+                AddU32(indent, 1),
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "}");
+        }
+        case StmtsTag.ReturnStmt: {
+            C23fEmitReturnStmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.BreakStmt: {
+            u32 ld = C23fCurrentLoopDepth(loops);
+            C23fEmitCleanupAll(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                ld,
+                indent,
+                false,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "break;");
+        }
+        case StmtsTag.ContinueStmt: {
+            u32 ld2 = C23fCurrentLoopDepth(loops);
+            C23fEmitCleanupAll(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                ld2,
+                indent,
+                false,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "continue;");
+        }
+        case StmtsTag.ExprStmt: {
+            // Intercept `<r>.Rollback();` inside `snapshot (r)`
+            if (exprs.TryGetAt(s.ExprSlot, out var ee)) {
+                if (ee.Tag == ExprsTag.Call) {
+                    if (ee.ArgCount == 0) {
+                        if (exprs.TryGetAt(ee.CalleeExpr, out var ce)) {
+                            if (ce.Tag == ExprsTag.Field) {
+                                if (StrEq(text.Get(ce.FieldName), "Rollback")) {
+                                    if (exprs.TryGetAt(ce.BaseExpr, out var rb)) {
+                                        if (rb.Tag == ExprsTag.Ident) {
+                                            TextId snSym = C23fFindActiveSnapshot(snaps, rb.Sym);
+                                            if (snSym != 0) {
+                                                C23hEmitIndent(outBuf, indent);
+                                                C23hPushStr(
+                                                    outBuf,
+                                                    "dk_assert(dk_region_snapshot_restore(&",
+                                                );
+
+                                                C23hPushStr(outBuf, text.Get(snSym));
+                                                C23hEmitLn(
+                                                    outBuf,
+                                                    "), \"snapshot rollback failed\");",
+                                                );
+
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            u32 hMark = hoisted.LiveCount;
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                s.ExprSlot,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            if (C23fFindHoisted(hoisted, s.ExprSlot) == u32.MaxValue) {
+                C23hEmitIndent(outBuf, indent);
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.ExprSlot,
+                    text,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ";");
+            }
+            C23fEmitEphemArenaCleanup(hoisted, hMark, indent, text, outBuf);
+        }
+        default: {
+        }
+    }
+}
+
+void C23fEmitStmtList(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 firstStmt,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        u32 nextS = s.NextStmt;
+        C23fEmitStmt(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            defers,
+            loops,
+            snaps,
+            hoisted,
+            tenv,
+            st,
+            cur,
+            depth,
+            indent,
+            text,
+            trampBuf,
+            outBuf,
+        );
+
+        cur = nextS;
+    }
+}
+
+// ============================================================================
+// Parameter Signature Emission & Function Binding Helpers
+// ============================================================================
+void C23fEmitParamAndBind(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    C23fVars vars,
+    u32 pSlot,
+    bool doBind,
+    TextId hasSchemaParam,
+    TextId hasSchemaConcreteReg,
+    Text text,
+    Arena outBuf,
+) {
+    if (!params.TryGetAt(pSlot, out var p)) {
+        return;
+    }
+    str pName = text.Get(p.Name);
+    TextId rawTySym = p.TypeName;
+    if (hasSchemaParam != 0 && rawTySym == hasSchemaParam) {
+        rawTySym = hasSchemaConcreteReg;
+    }
+    TextId subTySym = C23fSubstSym(tenv, rawTySym);
+    str tyStr = text.Get(subTySym);
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, p.TypeSlot);
+    bool isConst = (p.ParamMode == 1);
+    u32 isCFlag = 0;
+    if (isConst) {
+        isCFlag = 1;
+    }
+
+    // 1. Built-in handle/resource pointer params (`Text`, `Arena`, `ChunkPool`, `SliceBuilder`, `Channel`)
+    if (StrEq(tyStr, "Text")) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkTextPool * restrict ");
+        } else {
+            C23hPushStr(outBuf, "DkTextPool * restrict ");
+        }
+        C23hPushStr(outBuf, pName);
+        if (doBind) {
+            C23fPushVarFull(
+                vars,
+                p.Name,
+                5,
+                subTySym,
+                p.TypeSlot,
+                0,
+                0,
+                1,
+                isCFlag,
+                0,
+                0,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        return;
+    }
+    if (StrEq(tyStr, "Arena")) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkScratchArena * restrict ");
+        } else {
+            C23hPushStr(outBuf, "DkScratchArena * restrict ");
+        }
+        C23hPushStr(outBuf, pName);
+        if (doBind) {
+            C23fPushVarFull(
+                vars,
+                p.Name,
+                7,
+                subTySym,
+                p.TypeSlot,
+                0,
+                0,
+                1,
+                isCFlag,
+                0,
+                0,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+            );
+        }
+
+        return;
+    }
+    if (StrEq(tyStr, "ChunkPool")) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkChunkPool * restrict ");
+        } else {
