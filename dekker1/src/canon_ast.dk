@@ -1,0 +1,364 @@
+//! Stage 1 lossless canonical Classic `.dk` AST, source scanner, and expression formatter.
+//!
+//! Shared Wave 0 foundation for `Dekker1.Fmt` and `Dekker1.Doc`:
+//! - O(1) `Arena.ByteAt` raw-source comment, string/char, and blank-line scanners (`scan.rs` parity)
+//! - Lossless Classic `.dk` parser preserving `Expr::Grouped`, `enum : BackingTy`,
+//!   negative `i64` discriminants, `using X as Y`, `interface` params/effects/contracts,
+//!   arbitrary `Query` stages, `lattice(...)` args, exact `StartOff`/`EndOff` byte spans,
+//!   and Stage-0-exact post-order `CastStmts` allocation for `dekker-ast-v2` `ast_sha256`
+//! - Exact `TypeRef::format_dekker`, `format_expr`, `format_expr_canonical`,
+//!   `canonicalize_fragment`, `escape_str`, `escape_interp_str`, and `format_grouped_u32`
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.CanonAst;
+
+using Dekker1.Token;
+
+// Module summary returned by CastParseClassic
+pub struct CastModule {
+    bool Ok;
+    bool HasPolicy;
+    u32 PolicyStartOff;
+    u32 PolicyArgFirst;
+    bool HasNamespace;
+    u32 NamespaceStartOff;
+    TextId NamespaceSym;
+    u32 UsingCount;
+    u32 ItemCount;
+}
+
+// Helper return structs (passed by value, <= 16 bytes)
+struct CastSymSpan {
+    bool Ok;
+    TextId Sym;
+    u32 StartOff;
+    u32 EndOff;
+}
+
+struct CastBinOpInfo {
+    bool Found;
+    u32 Op;
+    u32 Prec;
+    u32 TokCount;
+}
+
+// CommentKind: 1=//! ModuleDoc, 2=/// OuterDoc (excl ////), 3=// Line, 4=/* */ Block
+[Static]
+pub region CastComments[8_192] {
+    u32 StartOff;
+    u32 EndOff;
+    u32 Kind;
+}
+
+// Attribute nodes (`[Attr(k = v, ...)]`); StartOff matches Stage 0 Attr.span.start (name token)
+[Static]
+pub region CastAttrs[32_768] {
+    TextId Name;
+    u32 StartOff;
+    u32 EndOff;
+    u32 ArgFirst;
+    u32 NextAttr;
+}
+
+// Key/value or positional arguments for CastAttrs and LatticeColSpec
+[Static]
+pub region CastAttrArgs[32_768] {
+    u32 HasKey;
+    TextId Key;
+    TextId Value;
+    u32 NextArg;
+}
+
+// Lossless TypeRef nodes (`Name<Unit>? where Refinement ! ErrType` and `fn(P1, P2) -> Ret`)
+[Static]
+pub region CastTypes[65_536] {
+    TextId Name;
+    TextId Unit;
+    u32 HasUnit;
+    u32 Optional;
+    TextId Refinement;
+    u32 HasRefinement;
+    u32 ErrTypeSlot;
+    u32 StartOff;
+    u32 EndOff;
+    u32 NextType;
+}
+
+// Metadata linked-list nodes:
+// Kind: 0=Param (Mode: 0=Default,1=In,2=Ref,3=Out,4=Move; TySlot; Name),
+//       1=GenType (Name), 2=GenConst (Name; TySlot or u32.MaxValue),
+//       3=WherePred (Mode: 1=has,0=iface; Name=param; AuxSym=target),
+//       4=EffectClause (Mode: 0=Reads,1=Writes,2=MutatesLayout; TySlot=targets IdentItem head),
+//       5=ReduceClause (Mode: 0=+,1=*,2=min,3=max,4=&,5=|; Name=acc),
+//       6=IdentItem (Name=text item for effect targets, phase stages, generic type_args)
+[Static]
+pub region CastMeta[65_536] {
+    u32 Kind;
+    u32 Mode;
+    u32 TySlot;
+    TextId Name;
+    TextId AuxSym;
+    u32 StartOff;
+    u32 EndOff;
+    u32 NextNode;
+}
+
+// Contract clauses (Kind: 0=requires, 1=ensures, 2=invariant, 3=decreases)
+[Static]
+pub region CastContracts[8_192] {
+    u32 Kind;
+    u32 ExprSlot;
+    u32 ExtraFirst;
+    TextId RawText;
+    u32 StartOff;
+    u32 EndOff;
+    u32 NextContract;
+}
+
+// Top-level declarations (and ImplMethod chained via NextDecl from Implement.BodyFirst):
+// Kind: 0=Using (Name=path, AuxSym=alias, Flags&1=hasAlias)
+//       1=Unit (Name, AuxSym=expr, Flags&1=hasExpr)
+//       2=TypeAlias (Name, RetTySlot=base_ty)
+//       3=Const (Name, RetTySlot=ty, BodyFirst=init expr)
+//       4=Enum (Name, AuxSym=backing_ty, Flags&1=hasBacking, MemberFirst=EnumVariant list)
+//       5=Struct (Name, Flags&1=isWire, GenFirst, MemberFirst=StructField list)
+//       6=Columns (Name, MemberFirst=ColumnDecl list)
+//       7=Interface (Name, MemberFirst=InterfaceMethod list)
+//       8=Protocol (Name, MemberFirst=ProtocolState list)
+//       9=Phase (Name, ParamFirst=stages IdentItem list)
+//       10=Region (Name, Flags: 1=isVariant,2=hasCapConst,4=hasPhase; CapVal;
+//                  AuxSym=capConst, AuxSym2=phaseName, AuxSym3=phaseStage;
+//                  GenFirst, MemberFirst=RegionMember list, BodyFirst=VariantCase list)
+//       11=Implement (Name=iface, AuxSym=target_ty, BodyFirst=ImplMethod NextDecl list)
+//       12=Fn (Name, Flags: 1=isGhost,2=isTodo; RetTySlot, GenFirst, ParamFirst, WhereFirst,
+//              EffFirst, ContractFirst, BodyFirst=Stmt list, RetTyStartOff)
+//       13=Lattice (same layout as Fn; StartOff=lattice kw, RetTyStartOff=ret_ty.span.start)
+//       14=Pipeline (Name, ParamFirst, BodyFirst=steps Stmt list)
+//       15=Migrate (Name=from, AuxSym=to, MemberFirst=MigrateClause list, ContractFirst)
+//       16=Claim (Name=unescaped description, MemberFirst=ClaimVerify list)
+//       17=ImplMethod (same layout as Fn; linked via NextDecl)
+[Static]
+pub region CastDecls[16_384] {
+    u32 Kind;
+    TextId Name;
+    u32 IsPub;
+    u32 Flags;
+    TextId AuxSym;
+    TextId AuxSym2;
+    TextId AuxSym3;
+    u32 CapVal;
+    u32 RetTySlot;
+    u32 AttrFirst;
+    u32 GenFirst;
+    u32 ParamFirst;
+    u32 WhereFirst;
+    u32 EffFirst;
+    u32 ContractFirst;
+    u32 MemberFirst;
+    u32 BodyFirst;
+    u32 StartOff;
+    u32 EndOff;
+    u32 RetTyStartOff;
+    u32 NextDecl;
+}
+
+// Declaration members:
+// Kind: 0=EnumVariant (Name, Flags&1=hasVal, I64Val)
+//       1=StructField (Name, TySlot, AttrFirst)
+//       2=RegionInclude (Name=schema)
+//       3=ColumnDecl (Name, TySlot, AttrFirst, Flags: 1=ghost,2=derived,4=lattice;
+//                     AuxSym=latKind, SubFirst=latArgs CastAttrArgs, ExprSlot=derivedExpr)
+//       4=VariantCase (Name, SubFirst=RegionMember list)
+//       5=InterfaceMethod (Name, TySlot=retTy, AttrFirst, SubFirst=params CastMeta,
+//                          ExprSlot=effects CastMeta, ContractFirst=contracts)
+//       6=ProtocolState (Name, AttrFirst, SubFirst=ProtocolTransition list)
+//       7=ProtocolTransition (Name=event, AuxSym=target)
+//       8=MigrateKeep (Name=col)
+//       9=MigrateRename (Name=from, AuxSym=to)
+//       10=MigrateDrop (Name=col)
+//       11=MigrateAdd (Name=col, ExprSlot=expr)
+//       12=MigrateTransform (Name=from, AuxSym=to, ExprSlot=expr)
+//       13=ClaimVerify (Name=kind, AuxSym=argsRaw)
+[Static]
+pub region CastMembers[65_536] {
+    u32 Kind;
+    TextId Name;
+    TextId AuxSym;
+    u32 TySlot;
+    u32 AttrFirst;
+    u32 SubFirst;
+    u32 ExprSlot;
+    u32 ContractFirst;
+    u32 Flags;
+    i64 I64Val;
+    u32 StartOff;
+    u32 EndOff;
+    u32 NextMember;
+}
+
+// Statements (POST-ORDER allocated to match Stage 0 AstArena::alloc_stmt StmtId 1:1):
+// Kind: 0=VarDecl (Flags: 1=using,2=const,4=ghost; TySlot or u32.MaxValue; Sym=name; A=init)
+//       1=Assign (Flags&4=ghost; Op: 0=,1+=,2-=,3*=,4/=; A=target; B=value)
+//       2=ExprStmt (Flags&4=ghost; A=expr)
+//       3=If (Flags&1=comptime; A=cond; BodyFirst=then; ElseFirst=else)
+//       4=With (Sym=var; A=init; BodyFirst=body; ElseFirst=else)
+//       5=Switch (A=scrutinee; AuxFirst=SwitchArm list)
+//       6=While (A=cond; BodyFirst=body; ContractFirst=loop_contracts)
+//       7=For (A=init StmtSlot|Max, B=cond ExprSlot|Max, C=step StmtSlot|Max, BodyFirst, ContractFirst)
+//       8=ForRange (Sym=var; A=start; B=end; BodyFirst; ContractFirst)
+//       9=Defer (BodyFirst)
+//       10=Break
+//       11=Continue
+//       12=Parallel (BodyFirst)
+//       13=Foreach (Flags&1=parallel; Sym=var; A=region; AuxFirst=ReduceClause list; BodyFirst; ContractFirst)
+//       14=Snapshot (A=region; BodyFirst)
+//       15=GhostBlock (BodyFirst)
+//       16=Return (A=expr or u32.MaxValue)
+[Static]
+pub region CastStmts[262_144] {
+    u32 Kind;
+    u32 Flags;
+    TextId Sym;
+    u32 Op;
+    u32 TySlot;
+    u32 A;
+    u32 B;
+    u32 C;
+    u32 BodyFirst;
+    u32 ElseFirst;
+    u32 AuxFirst;
+    u32 ContractFirst;
+    u32 StartOff;
+    u32 EndOff;
+    u32 NextStmt;
+}
+
+// Expressions (all 29 Stage 0 Expr kinds):
+// Kind: 0=IntLit (Sym), 1=FloatLit (Sym), 2=StrLit (Sym=unescaped), 3=InterpStr (A=InterpPart list),
+//       4=CharLit (Sym=raw, Op=byteVal), 5=BoolLit (Op=0|1), 6=NoneLit, 7=Ident (Sym),
+//       8=GenericInst (Sym=name, A=type_args IdentItem list), 9=Field (A=base, Sym=field),
+//       10=OptionalField (A=base, Sym=field), 11=NumericConversion (A=recv, Sym=method, Sym2=target),
+//       12=BitIndex (A=base, B=bit), 13=BitSlice (A=base, B=hi, C=lo), 14=Grouped (A=inner),
+//       15=Unary (Op: 0=-,1=!; A=rhs), 16=Binary (Op: 0..26; A=lhs, B=rhs),
+//       17=Call (A=callee, B=args ExprNode list),
+//       18=StructLit (Flags: 1=hasTy,2=hasRest; Sym=ty, A=type_args IdentItem list, B=fields Aux list),
+//       19=Switch (A=scrutinee, B=SwitchArm list), 20=Try (A=inner), 21=OutVar (Sym),
+//       22=Ref (A=inner), 23=Move (A=inner),
+//       24=IsPattern (A=scrutinee, Op: 0=ok,1=err,2=some; Flags&1=hasBind; Sym=binding),
+//       25=Query (A=source, B=QueryStage list),
+//       26=Lambda (Flags&1=isBlock; A=LambdaParam list; B=expr or body Stmt list),
+//       27=OkVal (Flags&1=hasVal; A=val), 28=ErrVal (A=val)
+// BinaryOp: 0=+, 1=-, 2=*, 3=/, 4=%, 5=+%, 6=-%, 7=*%, 8=+|, 9=-|, 10=*|,
+//           11===, 12=!=, 13=<, 14=<=, 15=>, 16=>=, 17=&&, 18=||, 19=&, 20=|,
+//           21=^, 22=<<, 23=>>, 24=??, 25==>
+[Static]
+pub region CastExprs[524_288] {
+    u32 Kind;
+    u32 Op;
+    TextId Sym;
+    TextId Sym2;
+    u32 Flags;
+    u32 A;
+    u32 B;
+    u32 C;
+    u32 StartOff;
+    u32 EndOff;
+}
+
+// Auxiliary expression linked-list nodes:
+// AuxKind: 0=FieldOrLamParam (StructLit: Sym1=field, Expr1=val; LambdaParam: Sym1=name, TyOrPatKind=ty|Max)
+//          1=SwitchArm (TyOrPatKind: 0=Expr,1=Ok,2=Err,3=Some,4=None,5=Default; Flags&1=hasBind;
+//                       Sym1=bind; Expr1=patExpr; Expr2=valExpr; BodyFirst=stmtList)
+//          2=QueryStage (Sym1=op, Sym2=p1, Sym3=p2; Flags: 1=zeroArg,2=hasP2,4=hasRhs;
+//                        Expr1=rhsRegion, Expr2=lambdaBody)
+//          3=InterpPart (Flags&1=0 Literal(Sym1) | 1 Expr(Expr1))
+//          4=ExprNode (Expr1=exprSlot for Call.args and Contract.extra_exprs)
+[Static]
+pub region CastExprAux[262_144] {
+    u32 AuxKind;
+    TextId Sym1;
+    TextId Sym2;
+    TextId Sym3;
+    u32 TyOrPatKind;
+    u32 Expr1;
+    u32 Expr2;
+    u32 BodyFirst;
+    u32 Flags;
+    u32 StartOff;
+    u32 EndOff;
+    u32 NextAux;
+}
+
+// Private parser cursor state
+[Static]
+region CastState[4] {
+    u32 Pos;
+    u32 TokenCount;
+    u32 InContract;
+    u32 Depth;
+    u32 Failed;
+    u32 PendingRAngle;
+    u32 AngleDepth;
+}
+
+// Private fragment tokenizer slab for CastCanonicalizeFragment
+[Static]
+region CastFragToks[4_096] {
+    u32 Start;
+    u32 Len;
+    u32 GenericAngle;
+}
+
+// Private sub-lexer slab for `{expr}` chunks inside `$"..."` interpolated strings
+[Static]
+region CastSubToks[512] {
+    TokenKind Kind;
+    TextId Lexeme;
+    u32 Offset;
+    u32 Len;
+}
+
+// ============================================================================
+// Part 1: O(1) Arena.ByteAt Raw-Source Scanners (scan.rs & fmt.rs parity)
+// ============================================================================
+pub u32 CastSkipBom(in Arena srcBuf) {
+    if (
+        srcBuf.UsedBytes >= 3
+        && srcBuf.ByteAt(0) == 239
+        && srcBuf.ByteAt(1) == 187
+        && srcBuf.ByteAt(2) == 191
+    ) {
+        return 3;
+    }
+    return 0;
+}
+
+pub u32 CastAdvanceQuoted(in Arena srcBuf, u32 len, u32 pos, u8 quote) {
+    u32 cur = AddU32(pos, 1);
+    while (cur < len) {
+        u8 b = srcBuf.ByteAt(cur);
+        if (b == 92 && AddU32(cur, 1) < len) {
+            cur = AddU32(cur, 2);
+        } else if (b == quote) {
+            cur = AddU32(cur, 1);
+            break;
+        } else {
+            cur = AddU32(cur, 1);
+        }
+    }
+    return cur;
+}
+
+pub u32 CastAdvanceLineComment(in Arena srcBuf, u32 len, u32 pos) {
+    u32 cur = AddU32(pos, 2);
+    while (cur < len && srcBuf.ByteAt(cur) != 10) {
+        cur = AddU32(cur, 1);
+    }
+    return cur;
+}
