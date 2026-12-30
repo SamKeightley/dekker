@@ -1925,6 +1925,386 @@ u32 LirlLookupMappedFn(in LirlMaps maps, u32 bFnIdx) {
         if (maps.TryGetAt(bFnIdx, out var fm)) {
             return fm.LirFnIdx;
         }
+    }
+    return u32.MaxValue;
+}
+
+u32 LirlLookupMappedCol(in LirlMaps maps, u32 bColIdx) {
+    if (bColIdx != u32.MaxValue && bColIdx < maps.LiveCount) {
+        if (maps.TryGetAt(bColIdx, out var cm)) {
+            return cm.LirColIdx;
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 LirlLookupMappedDyn(in LirlMaps maps, u32 bDynIdx) {
+    if (bDynIdx != u32.MaxValue && bDynIdx < maps.LiveCount) {
+        if (maps.TryGetAt(bDynIdx, out var dm)) {
+            return dm.LirDynIdx;
+        }
+    }
+    return u32.MaxValue;
+}
+
+void LirlPassDynTables(
+    in BcastDynTables bDynTables,
+    in BcastDynImpls bDynImpls,
+    LirlState st,
+    LirlMaps maps,
+    LirDynTables lDynTables,
+    LirDynImpls lDynImpls,
+) {
+    u32 dtCnt = bDynTables.LiveCount;
+    if (!LirlEnsureMapsCap(maps, dtCnt)) {
+        LirlMarkFail(st, 3, 0);
+        return;
+    }
+    u32 ti = 0;
+    while (ti < dtCnt) {
+        u32 mappedTable = u32.MaxValue;
+        if (bDynTables.TryGetAt(ti, out var dt)) {
+            if (dt.Valid != 0 && dt.ImplCount > 0) {
+                u32 liveImpls = 0;
+                u32 ii = 0;
+                while (ii < bDynImpls.LiveCount) {
+                    if (bDynImpls.TryGetAt(ii, out var imp0)) {
+                        if (imp0.TableId == ti) {
+                            if (LirlLookupMappedFn(maps, imp0.TargetBcastFn) != u32.MaxValue) {
+                                liveImpls = AddU32(liveImpls, 1);
+                            }
+                        }
+                    }
+                    ii = AddU32(ii, 1);
+                }
+                if (liveImpls > 0) {
+                    if (
+                        lDynTables.LiveCount >= 256
+                        || AddU32(lDynImpls.LiveCount, liveImpls) > 2_048
+                    ) {
+                        LirlMarkFail(st, 3, 0);
+                        return;
+                    }
+                    u32 ltId = lDynTables.LiveCount;
+                    u32 impFirst = lDynImpls.LiveCount;
+                    ii = 0;
+                    while (ii < bDynImpls.LiveCount) {
+                        if (bDynImpls.TryGetAt(ii, out var imp)) {
+                            if (imp.TableId == ti) {
+                                u32 tFn = LirlLookupMappedFn(maps, imp.TargetBcastFn);
+                                if (tFn != u32.MaxValue) {
+                                    var lid = lDynImpls.Spawn();
+                                    if (lDynImpls.TryGet(lid, out var lImp)) {
+                                        lImp.TableId = ltId;
+                                        lImp.ImplTag = imp.ImplTag;
+                                        lImp.ImplRegSlot = imp.ImplRegSlot;
+                                        lImp.ImplRegName = imp.ImplRegName;
+                                        lImp.MethodIdx = imp.MethodIdx;
+                                        lImp.MethodName = imp.MethodName;
+                                        lImp.TargetLirFn = tFn;
+                                    }
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                    u32 mCnt = dt.MethodCount;
+                    if (mCnt == 0) {
+                        mCnt = 1;
+                    }
+                    var ltid = lDynTables.Spawn();
+                    if (lDynTables.TryGet(ltid, out var ldt)) {
+                        ldt.ProtoDeclSlot = dt.ProtoDeclSlot;
+                        ldt.ProtoName = dt.ProtoName;
+                        ldt.BrandSym = dt.BrandSym;
+                        ldt.BrandId = dt.BrandId;
+                        ldt.ImplFirst = impFirst;
+                        ldt.ImplCount = liveImpls;
+                        ldt.MethodCount = mCnt;
+                        ldt.IsBckLink = dt.IsBckLink;
+                    }
+                    mappedTable = ltid.Slot;
+                }
+            }
+        }
+        if (maps.TryGetAt(ti, out var dm)) {
+            dm.LirDynIdx = mappedTable;
+        }
+        ti = AddU32(ti, 1);
+    }
+}
+
+// ============================================================================
+// Section 4: Region Ownership, Loop Scans & Sibling Opcode Lowering Helpers
+// ============================================================================
+void LirlStampFnRegionOwners(
+    in BcastRegions bRegions,
+    in BcastNodes nodes,
+    in LirlState st,
+    LirlNodeMap nodeMap,
+    u32 bFnIdx,
+) {
+    u32 gen = 0;
+    if (st.TryGetAt(0, out var s)) {
+        gen = s.CurFnGen;
+    }
+    u32 regCnt = bRegions.LiveCount;
+    u32 nodeCnt = nodes.LiveCount;
+    u32 ri = 0;
+    while (ri < regCnt) {
+        if (bRegions.TryGetAt(ri, out var reg)) {
+            if (reg.OwnerFn == bFnIdx) {
+                u32 depth = 1;
+                u32 par = reg.ParentRegion;
+                u32 dGuard = 0;
+                while (par != u32.MaxValue && par < regCnt && dGuard < 512) {
+                    depth = AddU32(depth, 1);
+                    if (bRegions.TryGetAt(par, out var pr)) {
+                        if (pr.ParentRegion == par) {
+                            break;
+                        }
+                        par = pr.ParentRegion;
+                    } else {
+                        break;
+                    }
+                    dGuard = AddU32(dGuard, 1);
+                }
+                if (ri < nodeMap.LiveCount) {
+                    if (nodeMap.TryGetAt(ri, out var rd)) {
+                        rd.RegDepthGen = gen;
+                        rd.RegDepth = depth;
+                    }
+                }
+                u32 ni = 0;
+                while (ni < reg.NodeCount) {
+                    u32 nid = AddU32(reg.NodeFirst, ni);
+                    if (nid >= nodeCnt || nid >= nodeMap.LiveCount) {
+                        break;
+                    }
+                    if (nodeMap.TryGetAt(nid, out var nm)) {
+                        if (nm.OwnerGen != gen || depth >= nm.OwnerDepth) {
+                            nm.OwnerGen = gen;
+                            nm.OwnerReg = ri;
+                            nm.OwnerDepth = depth;
+                        }
+                    }
+                    ni = AddU32(ni, 1);
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+}
+
+bool LirlNodeOwnedByReg(in LirlState st, in LirlNodeMap nodeMap, u32 nid, u32 regId) {
+    u32 gen = 0;
+    if (st.TryGetAt(0, out var s)) {
+        gen = s.CurFnGen;
+    }
+    if (nid < nodeMap.LiveCount) {
+        if (nodeMap.TryGetAt(nid, out var nm)) {
+            if (nm.OwnerGen == gen) {
+                return nm.OwnerReg == regId;
+            }
+        }
+    }
+    return true;
+}
+
+bool LirlRegionIsDescendant(in BcastRegions bRegions, u32 candReg, u32 rootReg) {
+    if (rootReg == u32.MaxValue || candReg == u32.MaxValue) {
+        return false;
+    }
+    u32 cur = candReg;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && cur < bRegions.LiveCount && guard < 512) {
+        if (cur == rootReg) {
+            return true;
+        }
+        if (bRegions.TryGetAt(cur, out var r)) {
+            if (r.ParentRegion == cur) {
+                return false;
+            }
+            cur = r.ParentRegion;
+        } else {
+            return false;
+        }
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+bool LirlLoopHasS0Scratch(
+    in BcastRegions bRegions,
+    in BcastNodes nodes,
+    u32 bFnIdx,
+    u32 bodyReg,
+    u32 stepReg,
+) {
+    u32 regCnt = bRegions.LiveCount;
+    u32 nodeCnt = nodes.LiveCount;
+    u32 ri = 0;
+    while (ri < regCnt) {
+        if (bRegions.TryGetAt(ri, out var reg)) {
+            if (
+                reg.OwnerFn == bFnIdx
+                && (LirlRegionIsDescendant(bRegions, ri, bodyReg) || LirlRegionIsDescendant(bRegions, ri, stepReg))
+            ) {
+                if (reg.Stratum == BcastStratumS0 && reg.NodeCount > 0) {
+                    return true;
+                }
+                u32 ni = 0;
+                while (ni < reg.NodeCount) {
+                    u32 nid = AddU32(reg.NodeFirst, ni);
+                    if (nid >= nodeCnt) {
+                        break;
+                    }
+                    var n16 = BcastReadNode16(nodes, nid);
+                    if (n16.Opcode == BcastOpStratum && n16.InB == 0) {
+                        return true;
+                    }
+                    if (BcastFlagStratum(n16.Flags) == BcastStratumS0) {
+                        if (
+                            (n16.Opcode == BcastOpOp && n16.InC == 8)
+                            || n16.Opcode == BcastOpDpsWrite
+                            || n16.Opcode == BcastOpPack
+                        ) {
+                            return true;
+                        }
+                    }
+                    ni = AddU32(ni, 1);
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    return false;
+}
+
+bool LirlLoopModifiesSym(
+    in BcastRegions bRegions,
+    in BcastNodes nodes,
+    u32 bFnIdx,
+    u32 bodyReg,
+    u32 stepReg,
+    u32 nameSym,
+) {
+    if (nameSym == 0) {
+        return false;
+    }
+    u32 regCnt = bRegions.LiveCount;
+    u32 nodeCnt = nodes.LiveCount;
+    u32 ri = 0;
+    while (ri < regCnt) {
+        if (bRegions.TryGetAt(ri, out var reg)) {
+            if (
+                reg.OwnerFn == bFnIdx
+                && (LirlRegionIsDescendant(bRegions, ri, bodyReg) || LirlRegionIsDescendant(bRegions, ri, stepReg))
+            ) {
+                u32 ni = 0;
+                while (ni < reg.NodeCount) {
+                    u32 nid = AddU32(reg.NodeFirst, ni);
+                    if (nid >= nodeCnt) {
+                        break;
+                    }
+                    var n16 = BcastReadNode16(nodes, nid);
+                    if (
+                        n16.Opcode == BcastOpOp
+                        && (n16.InC == 7 || n16.InC == 11)
+                        && n16.InB == nameSym
+                    ) {
+                        return true;
+                    }
+                    ni = AddU32(ni, 1);
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    return false;
+}
+
+void LirlAppendLoopEdgePhis(
+    LirlState st,
+    LirlStPhis stPhis,
+    LirlAux aux,
+    u32 lpStart,
+    u32 lpEnd,
+    u8 targetKind,
+    u32 predLocalBlk,
+) {
+    u32 i = lpStart;
+    while (i < lpEnd) {
+        u32 vi = u32.MaxValue;
+        u32 phiIdx = u32.MaxValue;
+        if (stPhis.TryGetAt(i, out var lp)) {
+            vi = lp.LpVarIdx;
+            if (targetKind == 0) {
+                phiIdx = lp.LpHeaderPhi;
+            } else if (targetKind == 1) {
+                phiIdx = lp.LpStepPhi;
+            } else {
+                phiIdx = lp.LpExitPhi;
+            }
+        }
+        if (vi != u32.MaxValue && phiIdx != u32.MaxValue) {
+            u32 curV = u32.MaxValue;
+            if (aux.TryGetAt(vi, out var vv)) {
+                curV = vv.VarCurVReg;
+            }
+            if (curV != u32.MaxValue) {
+                LirlAddStPhiArg(st, stPhis, aux, phiIdx, predLocalBlk, curV);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void LirlBindLoopPhiVars(
+    in LirlStPhis stPhis,
+    LirlAux aux,
+    u32 lpStart,
+    u32 lpEnd,
+    u8 whichKind,
+    u32 defBlk,
+) {
+    u32 i = lpStart;
+    while (i < lpEnd) {
+        u32 vi = u32.MaxValue;
+        u32 vReg = u32.MaxValue;
+        if (stPhis.TryGetAt(i, out var lp)) {
+            vi = lp.LpVarIdx;
+            if (whichKind == 0) {
+                vReg = lp.LpHeaderVReg;
+            } else if (whichKind == 1) {
+                vReg = lp.LpStepVReg;
+            } else {
+                vReg = lp.LpExitVReg;
+            }
+        }
+        if (vi != u32.MaxValue && vReg != u32.MaxValue) {
+            if (aux.TryGetAt(vi, out var vv)) {
+                vv.VarCurVReg = vReg;
+                vv.VarDefBlk = defBlk;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void LirlPushLoopPhis(
+    in BcastRegions bRegions,
+    in BcastNodes nodes,
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirlStPhis stPhis,
+    LirlAux aux,
+    u32 bFnIdx,
+    u32 bodyReg,
+    u32 stepReg,
+    u32 preheaderBlk,
+    u32 headerBlk,
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
