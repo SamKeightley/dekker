@@ -1462,3 +1462,354 @@ fn build_path_flip_smt(
     script.push_str("(check-sat)\n");
     script
 }
+
+fn decode_model_to_seed(
+    params: &[FuzzParam],
+    model: &BTreeMap<String, String>,
+    parent: Option<&Seed>,
+    max_slice_len: usize,
+) -> Option<Seed> {
+    let mut values = BTreeMap::new();
+    for p in params {
+        let val = match &p.spec {
+            ParamSpec::Int(spec) => {
+                if let Some(raw_str) = model.get(&p.smt_sym) {
+                    let bits = parse_smt_model_u64(raw_str)?;
+                    SeedVal::Int(*spec, spec.decode_u64_bits(bits))
+                } else if let Some(prev) = parent.and_then(|s| s.values.get(&p.name)) {
+                    prev.clone()
+                } else {
+                    SeedVal::Int(*spec, 0)
+                }
+            }
+            ParamSpec::Bool => {
+                if let Some(raw_str) = model.get(&p.smt_sym) {
+                    SeedVal::Bool(raw_str.trim() == "true")
+                } else if let Some(prev) = parent.and_then(|s| s.values.get(&p.name)) {
+                    prev.clone()
+                } else {
+                    SeedVal::Bool(false)
+                }
+            }
+            ParamSpec::ByteSlice => {
+                let len_sym = format!("len_{}", p.smt_sym);
+                let prev_bytes = parent.and_then(|s| match s.values.get(&p.name) {
+                    Some(SeedVal::Bytes(b)) => Some(b.as_slice()),
+                    _ => None,
+                });
+                let len = if let Some(raw_len) = model.get(&len_sym) {
+                    (parse_smt_model_u64(raw_len)? as usize).min(max_slice_len)
+                } else {
+                    prev_bytes.map(|b| b.len()).unwrap_or(0).min(max_slice_len)
+                };
+                let mut bytes = vec![0u8; len];
+                if let Some(pb) = prev_bytes {
+                    let copy_n = pb.len().min(len);
+                    bytes[..copy_n].copy_from_slice(&pb[..copy_n]);
+                }
+                let prefix = format!("byte_{}_", p.smt_sym);
+                for (mkey, mval) in model {
+                    if let Some(idx_str) = mkey.strip_prefix(&prefix) {
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            if idx < len {
+                                if let Some(b) = parse_smt_model_u64(mval) {
+                                    bytes[idx] = (b & 0xFF) as u8;
+                                }
+                            }
+                        }
+                    }
+                }
+                SeedVal::Bytes(bytes)
+            }
+            ParamSpec::WireStruct { name, fields } => {
+                let mut fmap = BTreeMap::new();
+                let prev_fields = parent.and_then(|s| match s.values.get(&p.name) {
+                    Some(SeedVal::WireStruct { fields, .. }) => Some(fields),
+                    _ => None,
+                });
+                for (fnm, fspec) in fields {
+                    let fsym = format!("wf_{}_{}", p.smt_sym, sanitize_smt_ident(fnm));
+                    let fv = match fspec {
+                        ParamFieldSpec::Bool => {
+                            if let Some(raw_str) = model.get(&fsym) {
+                                SeedVal::Bool(raw_str.trim() == "true")
+                            } else if let Some(pv) = prev_fields.and_then(|m| m.get(fnm)) {
+                                pv.clone()
+                            } else {
+                                SeedVal::Bool(false)
+                            }
+                        }
+                        ParamFieldSpec::Int(spec) => {
+                            if let Some(raw_str) = model.get(&fsym) {
+                                let bits = parse_smt_model_u64(raw_str)?;
+                                SeedVal::Int(*spec, spec.decode_u64_bits(bits))
+                            } else if let Some(pv) = prev_fields.and_then(|m| m.get(fnm)) {
+                                pv.clone()
+                            } else {
+                                SeedVal::Int(*spec, 0)
+                            }
+                        }
+                    };
+                    fmap.insert(fnm.clone(), fv);
+                }
+                SeedVal::WireStruct {
+                    name: name.clone(),
+                    fields: fmap,
+                }
+            }
+        };
+        values.insert(p.name.clone(), val);
+    }
+    Some(Seed { values })
+}
+
+fn parse_smt_model_u64(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Some(bin) = s.strip_prefix("#b").or_else(|| s.strip_prefix("#B")) {
+        return u64::from_str_radix(bin, 2).ok();
+    }
+    if let Some(hex) = s.strip_prefix("#x").or_else(|| s.strip_prefix("#X")) {
+        return u64::from_str_radix(hex, 16).ok();
+    }
+    if let Some(inner) = s.strip_prefix("(-").and_then(|x| x.strip_suffix(')')) {
+        let mag = inner.trim().parse::<u64>().ok()?;
+        return Some(mag.wrapping_neg());
+    }
+    s.parse::<u64>().ok()
+}
+
+// ---------------------------------------------------------------------------
+// Symbolic & Concrete Contract (`requires` / refinements) Evaluation
+// ---------------------------------------------------------------------------
+
+fn build_initial_env(params: &[FuzzParam], seed: &Seed) -> BTreeMap<String, Val> {
+    let mut env = BTreeMap::new();
+    for p in params {
+        let val = match (&p.spec, seed.values.get(&p.name)) {
+            (ParamSpec::Int(spec), Some(SeedVal::Int(_, v))) => Val::Int {
+                spec: *spec,
+                val: *v,
+                sym: Some(SymBv::var(spec.bits(), p.smt_sym.clone())),
+                is_untyped_lit: false,
+            },
+            (ParamSpec::Bool, Some(SeedVal::Bool(b))) => Val::Bool {
+                val: *b,
+                sym: Some(SymBool::var(p.smt_sym.clone())),
+            },
+            (ParamSpec::ByteSlice, Some(SeedVal::Bytes(bs))) => Val::ByteSlice {
+                origin: Some(p.smt_sym.clone()),
+                base_offset: 0,
+                bytes: bs.clone(),
+                sym_len: Some(SymBv::var(64, format!("len_{}", p.smt_sym))),
+            },
+            (
+                ParamSpec::WireStruct { fields, .. },
+                Some(SeedVal::WireStruct {
+                    fields: seed_fields,
+                    ..
+                }),
+            ) => {
+                let mut fvals = BTreeMap::new();
+                for (fnm, fspec) in fields {
+                    let fsym = format!("wf_{}_{}", p.smt_sym, sanitize_smt_ident(fnm));
+                    let fval = match (fspec, seed_fields.get(fnm)) {
+                        (ParamFieldSpec::Bool, Some(SeedVal::Bool(b))) => Val::Bool {
+                            val: *b,
+                            sym: Some(SymBool::var(fsym)),
+                        },
+                        (ParamFieldSpec::Int(spec), Some(SeedVal::Int(_, v))) => Val::Int {
+                            spec: *spec,
+                            val: *v,
+                            sym: Some(SymBv::var(spec.bits(), fsym)),
+                            is_untyped_lit: false,
+                        },
+                        (ParamFieldSpec::Bool, _) => Val::Bool {
+                            val: false,
+                            sym: Some(SymBool::var(fsym)),
+                        },
+                        (ParamFieldSpec::Int(spec), _) => Val::Int {
+                            spec: *spec,
+                            val: 0,
+                            sym: Some(SymBv::var(spec.bits(), fsym)),
+                            is_untyped_lit: false,
+                        },
+                    };
+                    fvals.insert(fnm.clone(), fval);
+                }
+                Val::Struct { fields: fvals }
+            }
+            (ParamSpec::Int(spec), _) => Val::Int {
+                spec: *spec,
+                val: 0,
+                sym: Some(SymBv::var(spec.bits(), p.smt_sym.clone())),
+                is_untyped_lit: false,
+            },
+            (ParamSpec::Bool, _) => Val::Bool {
+                val: false,
+                sym: Some(SymBool::var(p.smt_sym.clone())),
+            },
+            (ParamSpec::ByteSlice, _) => Val::ByteSlice {
+                origin: Some(p.smt_sym.clone()),
+                base_offset: 0,
+                bytes: Vec::new(),
+                sym_len: Some(SymBv::var(64, format!("len_{}", p.smt_sym))),
+            },
+            (ParamSpec::WireStruct { .. }, _) => Val::Struct {
+                fields: BTreeMap::new(),
+            },
+        };
+        env.insert(p.name.clone(), val);
+    }
+    env
+}
+
+fn build_zero_seed(params: &[FuzzParam]) -> Seed {
+    let mut values = BTreeMap::new();
+    for p in params {
+        let v = match &p.spec {
+            ParamSpec::Int(spec) => SeedVal::Int(*spec, 0),
+            ParamSpec::Bool => SeedVal::Bool(false),
+            ParamSpec::ByteSlice => SeedVal::Bytes(Vec::new()),
+            ParamSpec::WireStruct { name, fields } => {
+                let mut fmap = BTreeMap::new();
+                for (fnm, fspec) in fields {
+                    let fv = match fspec {
+                        ParamFieldSpec::Bool => SeedVal::Bool(false),
+                        ParamFieldSpec::Int(spec) => SeedVal::Int(*spec, 0),
+                    };
+                    fmap.insert(fnm.clone(), fv);
+                }
+                SeedVal::WireStruct {
+                    name: name.clone(),
+                    fields: fmap,
+                }
+            }
+        };
+        values.insert(p.name.clone(), v);
+    }
+    Seed { values }
+}
+
+fn collect_symbolic_requires(
+    func: &FnDecl,
+    params: &[FuzzParam],
+    module: &Module,
+    dir: &DirModule,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let zero_seed = build_zero_seed(params);
+    let init_env = build_initial_env(params, &zero_seed);
+
+    for clause in &func.contracts {
+        if clause.kind != ContractKind::Requires {
+            continue;
+        }
+        let Some(eid) = clause.expr else {
+            continue;
+        };
+        if let Some(sb) = eval_symbolic_bool_only(eid, &module.arena, &init_env, module, dir) {
+            if !sb.is_const {
+                out.push(sb.smt);
+            }
+        }
+    }
+
+    for p in params {
+        let pdecl = &func.params[p.index];
+        for pred in effective_refinement_predicates(&pdecl.ty, &dir.type_aliases) {
+            let mut diags = DiagnosticBag::new();
+            if let Some((mini_arena, eid)) = parse_standalone_expr(&pred, &mut diags) {
+                if !diags.has_errors() {
+                    let mut ref_env = init_env.clone();
+                    if let Some(pv) = init_env.get(&p.name) {
+                        ref_env.insert("self".to_string(), pv.clone());
+                        ref_env.insert("value".to_string(), pv.clone());
+                    }
+                    if let Some(sb) =
+                        eval_symbolic_bool_only(eid, &mini_arena, &ref_env, module, dir)
+                    {
+                        if !sb.is_const {
+                            out.push(sb.smt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn eval_symbolic_bool_only(
+    eid: ExprId,
+    arena: &AstArena,
+    env: &BTreeMap<String, Val>,
+    module: &Module,
+    dir: &DirModule,
+) -> Option<SymBool> {
+    let mut interp = ConcolicInterp::new(module, dir, env.clone(), env.clone(), 512, true);
+    match interp.eval_expr_in(eid, arena, None) {
+        Ok(Val::Bool { sym, .. }) => sym,
+        _ => None,
+    }
+}
+
+fn seed_satisfies_requires(
+    seed: &Seed,
+    func: &FnDecl,
+    params: &[FuzzParam],
+    module: &Module,
+    dir: &DirModule,
+) -> bool {
+    let init_env = build_initial_env(params, seed);
+
+    for clause in &func.contracts {
+        if clause.kind != ContractKind::Requires {
+            continue;
+        }
+        let Some(eid) = clause.expr else {
+            continue;
+        };
+        let mut interp =
+            ConcolicInterp::new(module, dir, init_env.clone(), init_env.clone(), 512, false);
+        match interp.eval_expr_in(eid, &module.arena, None) {
+            Ok(Val::Bool { val: true, .. }) => {}
+            _ => return false,
+        }
+    }
+
+    for p in params {
+        let pdecl = &func.params[p.index];
+        for pred in effective_refinement_predicates(&pdecl.ty, &dir.type_aliases) {
+            let mut diags = DiagnosticBag::new();
+            let Some((mini_arena, eid)) = parse_standalone_expr(&pred, &mut diags) else {
+                continue;
+            };
+            if diags.has_errors() {
+                continue;
+            }
+            let mut ref_env = init_env.clone();
+            if let Some(pv) = init_env.get(&p.name) {
+                ref_env.insert("self".to_string(), pv.clone());
+                ref_env.insert("value".to_string(), pv.clone());
+            }
+            let mut interp = ConcolicInterp::new(module, dir, ref_env.clone(), ref_env, 512, false);
+            match interp.eval_expr_in(eid, &mini_arena, None) {
+                Ok(Val::Bool { val: true, .. }) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Bounded Concolic AST Interpreter
+// ---------------------------------------------------------------------------
+
+struct ExecResult {
+    trace: Vec<PathCond>,
+    sym_byte_decls: BTreeSet<String>,
+    trap: Option<TrapEvent>,
+}
