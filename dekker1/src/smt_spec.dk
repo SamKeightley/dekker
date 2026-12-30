@@ -9878,6 +9878,386 @@ bool SspcFnCallsSelfOrCycle(
     u32 cur = fd.BodyFirst;
     u32 guard = 0;
     while (cur != u32.MaxValue && guard < 512) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        u32 eCheck = u32.MaxValue;
+        if (s.Tag == StmtsTag.VarDecl) {
+            eCheck = s.InitExpr;
+        } else if (s.Tag == StmtsTag.Assign || s.Tag == StmtsTag.ReturnStmt) {
+            eCheck = s.ValueExpr;
+        } else if (s.Tag == StmtsTag.ExprStmt) {
+            eCheck = s.ExprSlot;
+        }
+        if (eCheck != u32.MaxValue) {
+            if (exprs.TryGetAt(eCheck, out var e)) {
+                if (e.Tag == ExprsTag.Call) {
+                    if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                        if (ce.Tag == ExprsTag.Ident) {
+                            if (ce.Sym == rootName) {
+                                return true;
+                            }
+                            u32 calleeIdx = SspcFindFreeFnByName(decls, ce.Sym);
+                            if (calleeIdx != u32.MaxValue && calleeIdx != curFnDecl) {
+                                if (SspcFnCallsSelfOrCycle(
+                                    decls,
+                                    args,
+                                    stmts,
+                                    exprs,
+                                    rootFnDecl,
+                                    calleeIdx,
+                                    AddU32(depth, 1),
+                                )) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+void SspcEmitEquivFail(
+    u32 claimDeclIdx,
+    TextId subjSym,
+    str descStr,
+    u32 status,
+    str reasonStr,
+    Text text,
+    SmtcObligations obs,
+) {
+    using var smt = Arena.Scratch(1.KB);
+    SmtcPushStr(smt, "; Dekker Equivalence Claim: ");
+    SspcPushSanitizedComment(smt, descStr);
+    SmtcPushStr(smt, "\n; ");
+    SspcPushSanitizedComment(smt, reasonStr);
+    SmtcPushStr(
+        smt,
+        "\n(set-logic QF_BV)\n(declare-const equiv_ok Bool)\n(assert (= equiv_ok false))\n(assert (not equiv_ok))\n(check-sat)\n",
+    );
+
+    SspcAddDirectObligation(
+        smt,
+        subjSym,
+        "claim_equivalence",
+        descStr,
+        status,
+        reasonStr,
+        u32.MaxValue,
+        u32.MaxValue,
+        claimDeclIdx,
+        u32.MaxValue,
+        text,
+        obs,
+    );
+}
+
+SspcEqBool SspcEqEvalFnRequires(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SspcEqMeta meta,
+    SspcEqLocals locals,
+    SspcEqRetLocals retLocals,
+    SspcEqCols cols,
+    SspcEqCursors cursors,
+    SspcEqHandles handles,
+    SspcEqSnapLocals snapLocals,
+    SspcEqSnapCols snapCols,
+    SspcEqSnapRets snapRets,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    u32 fnDeclIdx,
+) {
+    SspcEqBool acc = SspcEqBoolConst(text, 1);
+    SspcEqExecState reqSt = SspcEqExecState {
+        Valid = 1,
+        IsUnsupported = 0,
+        ErrMsg = 0,
+        Returned = SspcEqBoolConst(text, 0),
+        Broken = SspcEqBoolConst(text, 0),
+        Continued = SspcEqBoolConst(text, 0),
+        Trapped = SspcEqBoolConst(text, 0),
+        HasRetVal = 0,
+        RetVal = SspcEqValErr(0, 0),
+    };
+
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var c)) {
+            if (c.OwnerKind == 0 && c.OwnerSlot == fnDeclIdx && c.Kind == 0) {
+                SspcEqExprRes er = SspcEqEvalExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    c.ExprSlot,
+                    reqSt,
+                    1,
+                    0,
+                    0,
+                );
+
+                if (er.Val.Valid == 0 || er.Val.Kind != 1) {
+                    return SspcEqBoolErr(
+                        1,
+                        text.Intern("could not encode requires clause in equivalence"),
+                    );
+                }
+
+                SspcEqBool cb = SspcEqBool {
+                    Valid = 1,
+                    IsUnsupported = 0,
+                    SmtExpr = er.Val.SmtExpr,
+                    HasConst = er.Val.HasConst,
+                    ConstVal = er.Val.ConstVal.ClampTo<u32>(),
+                    ErrMsg = 0,
+                };
+
+                acc = SspcEqMkAnd(meta, declBuf, assertBuf, text, acc, cb);
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+    return acc;
+}
+
+void SspcVerifyEquivalencePair(
+    u32 claimDeclIdx,
+    str descStr,
+    str refName,
+    str optName,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var subjBuf = Arena.Scratch(256);
+    SmtcPushStr(subjBuf, refName);
+    SmtcPushStr(subjBuf, "==");
+    SmtcPushStr(subjBuf, optName);
+    TextId subjSym = text.Intern(subjBuf.AsStr());
+
+    u32 refDeclIdx = SspcFindFreeFnByName(decls, text.Intern(refName));
+    if (refDeclIdx == u32.MaxValue) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            2,
+            "reference function not found",
+            text,
+            obs,
+        );
+
+        return;
+    }
+    u32 optDeclIdx = SspcFindFreeFnByName(decls, text.Intern(optName));
+    if (optDeclIdx == u32.MaxValue) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            2,
+            "optimized function not found",
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    u32 refTodo = 0;
+    u32 optTodo = 0;
+    u32 refParamCount = 0;
+    u32 optParamCount = 0;
+    u32 refParamFirst = u32.MaxValue;
+    u32 optParamFirst = u32.MaxValue;
+    u32 refBodyFirst = u32.MaxValue;
+    u32 optBodyFirst = u32.MaxValue;
+    TextId refRetTyName = 0;
+    u32 refRetTySlot = u32.MaxValue;
+    TextId optRetTyName = 0;
+    u32 optRetTySlot = u32.MaxValue;
+    TextId refRetErr = 0;
+    TextId optRetErr = 0;
+
+    if (decls.TryGetAt(refDeclIdx, out var rfd)) {
+        refTodo = rfd.IsTodo;
+        refParamCount = rfd.ParamCount;
+        refParamFirst = rfd.ParamFirst;
+        refBodyFirst = rfd.BodyFirst;
+        refRetTyName = rfd.RetType;
+        refRetTySlot = rfd.RetTypeSlot;
+        refRetErr = rfd.RetErrType;
+    }
+    if (decls.TryGetAt(optDeclIdx, out var ofd)) {
+        optTodo = ofd.IsTodo;
+        optParamCount = ofd.ParamCount;
+        optParamFirst = ofd.ParamFirst;
+        optBodyFirst = ofd.BodyFirst;
+        optRetTyName = ofd.RetType;
+        optRetTySlot = ofd.RetTypeSlot;
+        optRetErr = ofd.RetErrType;
+    }
+
+    if (refTodo == 1 || optTodo == 1) {
+        SspcEmitEquivFail(claimDeclIdx, subjSym, descStr, 3, "unimplemented todo body", text, obs);
+        return;
+    }
+    if (refParamCount != optParamCount) {
+        SspcEmitEquivFail(claimDeclIdx, subjSym, descStr, 2, "parameter arity mismatch", text, obs);
+        return;
+    }
+    if (
+        refRetErr != optRetErr
+        || !SspcEqTypesMatch(decls, typeNodes, text, refRetTyName, refRetTySlot, optRetTyName, optRetTySlot)
+    ) {
+        SspcEmitEquivFail(claimDeclIdx, subjSym, descStr, 2, "return type mismatch", text, obs);
+        return;
+    }
+    if (
+        SspcFnHasAmbientCaps(decls, attrs, text, refDeclIdx)
+        || SspcFnHasAmbientCaps(decls, attrs, text, optDeclIdx)
+    ) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            2,
+            "equivalence requires zero ambient capabilities",
+            text,
+            obs,
+        );
+
+        return;
+    }
+    if (
+        SspcFnCallsSelfOrCycle(decls, args, stmts, exprs, refDeclIdx, refDeclIdx, 0)
+        || SspcFnCallsSelfOrCycle(decls, args, stmts, exprs, optDeclIdx, optDeclIdx, 0)
+    ) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            2,
+            "recursive functions are forbidden in verify equivalence",
+            text,
+            obs,
+        );
+
+        return;
+    }
+
+    // Validate parameter types & modes match
+    u32 rpCur = refParamFirst;
+    u32 opCur = optParamFirst;
+    u32 pGuard = 0;
+    while (rpCur != u32.MaxValue && opCur != u32.MaxValue && pGuard < 32) {
+        if (!params.TryGetAt(rpCur, out var rp)) {
+            break;
+        }
+        if (!params.TryGetAt(opCur, out var op)) {
+            break;
+        }
+        if (!SspcEqTypesMatch(
+            decls,
+            typeNodes,
+            text,
+            rp.TypeName,
+            rp.TypeSlot,
+            op.TypeName,
+            op.TypeSlot,
+        )) {
+            SspcEmitEquivFail(
+                claimDeclIdx,
+                subjSym,
+                descStr,
+                2,
+                "parameter type mismatch",
+                text,
+                obs,
+            );
+
+            return;
+        }
+        u32 rMode = rp.ParamMode;
+        u32 oMode = op.ParamMode;
+        if (rMode == 0) {
+            rMode = 1;
+        }
+        if (oMode == 0) {
+            oMode = 1;
+        }
+        if (rMode != oMode) {
+            SspcEmitEquivFail(
+                claimDeclIdx,
+                subjSym,
+                descStr,
+                2,
+                "parameter mode mismatch",
+                text,
+                obs,
+            );
+
+            return;
+        }
+        rpCur = rp.NextParam;
+        opCur = op.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
+    SspcEqVal retTy = SspcEqClassifyType(decls, typeNodes, text, refRetTyName, refRetTySlot);
+    if (retTy.Valid == 0) {
+        SspcEmitEquivFail(
+            claimDeclIdx,
+            subjSym,
+            descStr,
+            3,
+            "unsupported return type in equivalence",
+            text,
+            obs,
+        );
+
+        return;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
