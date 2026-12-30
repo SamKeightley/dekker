@@ -4951,6 +4951,386 @@ u32 SsolUfElabForm(
                 units,
                 buf,
                 locals,
+                expSet,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinXor(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                acc,
+                rhs,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "ite") && listLen == 4) {
+        u32 c = SsolUfElabForm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        u32 t = SsolUfElabForm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 2),
+            AddU32(recDepth, 1),
+        );
+
+        u32 e = SsolUfElabForm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 3),
+            AddU32(recDepth, 1),
+        );
+
+        return SsolTseitinIte(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, c, t, e);
+    }
+    if (StrEq(op, "=") && listLen >= 3) {
+        u32 firstT = SsolUfElabTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        if (firstT != u32.MaxValue) {
+            TextId fSort = SsolUfTermSort(terms, firstT);
+            u32 acc = 4_294_967_294;
+            u32 i = 2;
+            while (i < listLen) {
+                u32 nextT = SsolUfElabTerm(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    terms,
+                    termArgs,
+                    ufAtoms,
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    locals,
+                    expSet,
+                    localLen,
+                    expLen,
+                    curDepth,
+                    SsolSexpChildAt(sexps, sexpIdx, i),
+                    AddU32(recDepth, 1),
+                );
+
+                if (nextT == u32.MaxValue || SsolUfTermSort(terms, nextT) != fSort) {
+                    return 4_294_967_293;
+                }
+                u32 eqAtom = SsolUfInternAtom(ufAtoms, st, vars, heap, wh, trail, 0, firstT, nextT);
+                acc = SsolTseitinAnd(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    acc,
+                    eqAtom,
+                );
+
+                if (acc == 4_294_967_293) {
+                    return 4_294_967_293;
+                }
+                i = AddU32(i, 1);
+            }
+            return acc;
+        }
+        u32 firstF = SsolUfElabForm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            terms,
+            termArgs,
+            ufAtoms,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        u32 accB = 4_294_967_294;
+        u32 ib = 2;
+        while (ib < listLen) {
+            u32 nextF = SsolUfElabForm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                terms,
+                termArgs,
+                ufAtoms,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, ib),
+                AddU32(recDepth, 1),
+            );
+
+            u32 eqB = SsolLitNeg(SsolTseitinXor(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, firstF, nextF));
+
+            accB = SsolTseitinAnd(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                accB,
+                eqB,
+            );
+
+            if (accB == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            ib = AddU32(ib, 1);
+        }
+        return accB;
+    }
+    if (StrEq(op, "distinct") && listLen >= 3) {
+        u32 acc = 4_294_967_294;
+        u32 i = 1;
+        while (i < listLen) {
+            u32 ti = SsolUfElabTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                terms,
+                termArgs,
+                ufAtoms,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            if (ti == u32.MaxValue) {
+                return 4_294_967_293;
+            }
+            TextId sI = SsolUfTermSort(terms, ti);
+            u32 j = AddU32(i, 1);
+            while (j < listLen) {
+                u32 tj = SsolUfElabTerm(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    terms,
+                    termArgs,
+                    ufAtoms,
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    locals,
+                    expSet,
+                    localLen,
+                    expLen,
+                    curDepth,
+                    SsolSexpChildAt(sexps, sexpIdx, j),
+                    AddU32(recDepth, 1),
+                );
+
+                if (tj == u32.MaxValue || SsolUfTermSort(terms, tj) != sI) {
+                    return 4_294_967_293;
+                }
+                u32 eqA = SsolUfInternAtom(ufAtoms, st, vars, heap, wh, trail, 0, ti, tj);
+                acc = SsolTseitinAnd(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    acc,
+                    SsolLitNeg(eqA),
+                );
+
+                if (acc == 4_294_967_293) {
+                    return 4_294_967_293;
+                }
+                j = AddU32(j, 1);
+            }
+            i = AddU32(i, 1);
+        }
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
