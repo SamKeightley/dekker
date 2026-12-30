@@ -5710,6 +5710,386 @@ void DtypCheckRefinementOnTypeSlot(
     }
     if (tn.Kind == 6 && tn.RefExprSlot != u32.MaxValue) {
         u32 useLine = tn.Line;
+        if (useLine == 0) {
+            useLine = line;
+        }
+        DtypTy baseTy = DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            tn.InnerSlot,
+            tn.Name,
+            useLine,
+            0,
+        );
+
+        if (baseTy.Kind == 1 || baseTy.Kind == 16) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                useLine,
+                "refinement predicate requires a non-optional scalar or enum base type",
+                "attach `where <pred>` only to a non-optional scalar or enum type",
+                "use a scalar or enum base type for the refinement",
+            );
+
+            return;
+        }
+        DtypPushScope(st);
+        TextId selfSym = text.Intern("self");
+        TextId itSym = text.Intern("it");
+        DtypBindLocal(locals, st, selfSym, baseTy, 0);
+        if (DtypFindLocalIdx(locals, itSym) == u32.MaxValue) {
+            DtypBindLocal(locals, st, itSym, baseTy, 0);
+        }
+        u32 prevInC = 0;
+        u32 prevGhost = 0;
+        if (st.TryGetAt(0, out var curSt)) {
+            prevInC = curSt.InContract;
+            prevGhost = curSt.GhostDepth;
+            curSt.InContract = 1;
+            curSt.GhostDepth = AddU32(curSt.GhostDepth, 1);
+        }
+        DtypTy predTy = DtypCheckExpr(
+            tn.RefExprSlot,
+            DtypBoolTy(),
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        if (st.TryGetAt(0, out var restSt)) {
+            restSt.InContract = prevInC;
+            restSt.GhostDepth = prevGhost;
+        }
+        DtypPopScope(st, locals, lvals);
+        if (predTy.Kind != 2 && predTy.Kind != 0) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                useLine,
+                "refinement predicate `where ...` must evaluate to `bool`",
+                "use a boolean comparison or predicate over `self`",
+                "change the refinement predicate to a `bool` expression",
+            );
+        }
+    }
+
+    if (tn.ErrSlot != u32.MaxValue) {
+        DtypCheckRefinementOnTypeSlot(
+            tn.ErrSlot,
+            line,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+    }
+}
+
+void DtypCheckOwnerContracts(
+    u32 ownerKind,
+    u32 ownerSlot,
+    DtypTy retTy,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    u32 i = 0;
+    while (i < contracts.LiveCount) {
+        if (contracts.TryGetAt(i, out var c)) {
+            if (c.OwnerKind == ownerKind && c.OwnerSlot == ownerSlot && c.Kind <= 3) {
+                DtypPushScope(st);
+                u32 prevInC = 0;
+                u32 prevGhost = 0;
+                if (st.TryGetAt(0, out var curSt)) {
+                    prevInC = curSt.InContract;
+                    prevGhost = curSt.GhostDepth;
+                    curSt.InContract = 1;
+                    curSt.GhostDepth = AddU32(curSt.GhostDepth, 1);
+                }
+                if (c.Kind == 1) {
+                    TextId resSym = text.Intern("result");
+                    DtypBindLocal(locals, st, resSym, retTy, 0);
+                }
+                DtypTy cTy = DtypCheckExpr(
+                    c.ExprSlot,
+                    DtypUnknownTy(),
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                if (st.TryGetAt(0, out var restSt)) {
+                    restSt.InContract = prevInC;
+                    restSt.GhostDepth = prevGhost;
+                }
+                DtypPopScope(st, locals, lvals);
+                if (c.Kind <= 2) {
+                    if (cTy.Kind != 2 && cTy.Kind != 0) {
+                        DtypEmitErr(
+                            st,
+                            diags,
+                            text,
+                            "DK-E326",
+                            "contract",
+                            c.Line,
+                            "contract predicate (`requires`/`ensures`/`invariant`) must evaluate to `bool`",
+                            "ensure every contract predicate has type `bool`",
+                            "change the contract expression to evaluate to `bool`",
+                        );
+                    }
+                } else if (c.Kind == 3) {
+                    if (cTy.Kind != 3 && cTy.Kind != 19 && cTy.Kind != 0) {
+                        DtypEmitErr(
+                            st,
+                            diags,
+                            text,
+                            "DK-E326",
+                            "contract",
+                            c.Line,
+                            "`decreases` termination measure must evaluate to an integer",
+                            "provide an integer expression in `decreases(...)`",
+                            "use an integer termination measure",
+                        );
+                    }
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 12. Expression Type Checker
+// ---------------------------------------------------------------------------
+DtypTy DtypLookupTypeMaxMinField(str baseStr, str fieldStr) {
+    if (!StrEq(fieldStr, "MaxValue") && !StrEq(fieldStr, "MinValue")) {
+        return DtypUnknownTy();
+    }
+    if (StrEq(baseStr, "u8") || StrEq(baseStr, "byte")) {
+        return DtypIntTy(0, 8);
+    }
+    if (StrEq(baseStr, "u16")) {
+        return DtypIntTy(0, 16);
+    }
+    if (StrEq(baseStr, "u32") || StrEq(baseStr, "usize")) {
+        return DtypIntTy(0, 32);
+    }
+    if (StrEq(baseStr, "u64")) {
+        return DtypIntTy(0, 64);
+    }
+    if (StrEq(baseStr, "i8")) {
+        return DtypIntTy(1, 8);
+    }
+    if (StrEq(baseStr, "i16")) {
+        return DtypIntTy(1, 16);
+    }
+    if (StrEq(baseStr, "i32") || StrEq(baseStr, "isize")) {
+        return DtypIntTy(1, 32);
+    }
+    if (StrEq(baseStr, "i64")) {
+        return DtypIntTy(1, 64);
+    }
+    return DtypUnknownTy();
+}
+
+DtypTy DtypCheckFieldAccess(
+    DtypTy baseTy,
+    u32 baseExprSlot,
+    TextId fieldSym,
+    u32 line,
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in DtypConsts consts,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    str fStr = text.Get(fieldSym);
+
+    // Size suffixes on integer literals (`16.KB`, `4.MB`, etc.)
+    if (baseTy.Kind == 19) {
+        if (StrEq(fStr, "KB") || StrEq(fStr, "MB") || StrEq(fStr, "GB") || StrEq(fStr, "B")) {
+            return DtypIntLitTy(0);
+        }
+    }
+
+    // `u32.MaxValue` / `i64.MinValue` / Enum.Variant / WireStruct.WireSize / Module.Const
+    if (baseExprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(baseExprSlot, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str bStr = text.Get(be.Sym);
+                DtypTy limTy = DtypLookupTypeMaxMinField(bStr, fStr);
+                if (limTy.Kind != 0) {
+                    return limTy;
+                }
+                if (
+                    StrEq(fStr, "WireSize")
+                    && DtypFindStructDecl(decls, text, be.Sym) != u32.MaxValue
+                ) {
+                    return DtypIntTy(0, 32);
+                }
+                if (DtypFindEnumDecl(decls, text, be.Sym) != u32.MaxValue) {
+                    return DtypMakeTy(12, 0, 0, be.Sym);
+                }
+                if (DtypFindVariantRegionByTag(decls, text, be.Sym) != u32.MaxValue) {
+                    return DtypMakeTy(12, 0, 0, be.Sym);
+                }
+            }
+        }
+    }
+
+    // Qualified access when base is Unknown (e.g. `PubQualified.BaseOffset`, `PubQualified.Store`)
+    if (baseTy.Kind == 0) {
+        u32 cIdx = DtypFindConstIdx(consts, text, fieldSym);
+        if (cIdx != u32.MaxValue) {
+            if (consts.TryGetAt(cIdx, out var cv)) {
+                return DtypResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    cv.TypeSlot,
+                    cv.TypeName,
+                    line,
+                    0,
+                );
+            }
+        }
+
+        if (DtypFindRegionDecl(decls, text, fieldSym) != u32.MaxValue) {
+            return DtypMakeTy(14, 0, 0, fieldSym);
+        }
+        if (DtypFindStructDecl(decls, text, fieldSym) != u32.MaxValue) {
+            return DtypMakeTy(13, 0, 0, fieldSym);
+        }
+        if (DtypFindEnumDecl(decls, text, fieldSym) != u32.MaxValue) {
+            return DtypMakeTy(12, 0, 0, fieldSym);
+        }
+        return DtypUnknownTy();
+    }
+
+    // Arena properties
+    if (baseTy.Kind == 8) {
+        if (StrEq(fStr, "UsedBytes") || StrEq(fStr, "Len") || StrEq(fStr, "Capacity")) {
+            return DtypIntTy(0, 32);
+        }
+        return DtypUnknownTy();
+    }
+
+    // Text properties
+    if (baseTy.Kind == 7) {
+        if (StrEq(fStr, "Count")) {
+            return DtypIntTy(0, 32);
+        }
+        return DtypUnknownTy();
+    }
+
+    // Handle `.Slot`
+    if (baseTy.Kind == 10) {
+        if (StrEq(fStr, "Slot")) {
+            return DtypIntTy(0, 32);
+        }
+        return DtypUnknownTy();
+    }
+
+    // SliceRange / ChunkRange / SliceBuilder / Span `.Offset` / `.Len`
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
