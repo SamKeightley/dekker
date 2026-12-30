@@ -10271,6 +10271,386 @@ bool SsolSimTryGomoryCut(SsolSimState st, SsolSimVars sv, SsolSimMat mat, SsolSi
     }
     if (nVars >= 256 || cutCnt >= 64) {
         return false;
+    }
+    u32 row = 0;
+    while (row < nOrig) {
+        u32 isB = 0;
+        u32 isI = 0;
+        if (sv.TryGetAt(row, out var vr)) {
+            isB = vr.IsBasic;
+            isI = vr.IsInt;
+        }
+        SsolRat bRow = SsolSimGetBeta(sv, row);
+        if (isB != 0 && isI != 0 && !(bRow.DenHi == 0 && bRow.DenLo == 1)) {
+            SsolI128Res fl0 = SsolRatFloor(bRow);
+            if (fl0.Valid == 0) {
+                row = AddU32(row, 1);
+                continue;
+            }
+            SsolRat f0 = SsolRatSub(bRow, SsolRatInt(fl0.Val));
+            if (f0.Valid == 0 || SsolIsZero128(f0.Num)) {
+                row = AddU32(row, 1);
+                continue;
+            }
+            bool validCut = true;
+            u32 termCnt = 0;
+            SsolRat rhs = f0;
+            SsolSimCoreRes prov = SsolSimCoreRes {
+                Answer = 0,
+                Mask0 = 0,
+                Mask1 = 0,
+                Many = 0,
+                BranchMask = 0,
+            };
+
+            // Clear candidate new row `nVars`
+            u32 clr = 0;
+            while (clr < nVars) {
+                SsolSimSetMat(mat, nVars, clr, SsolRatZero());
+                clr = AddU32(clr, 1);
+            }
+            u32 j = 0;
+            while (j < nVars) {
+                SsolRat aij = SsolSimGetMat(mat, row, j);
+                if (!SsolIsZero128(aij.Num)) {
+                    u32 jB = 0;
+                    u32 jI = 0;
+                    if (sv.TryGetAt(j, out var vj)) {
+                        jB = vj.IsBasic;
+                        jI = vj.IsInt;
+                    }
+                    if (jB != 0 || jI == 0) {
+                        validCut = false;
+                        break;
+                    }
+                    SsolRat bj = SsolSimGetBeta(sv, j);
+                    if (aij.DenHi == 0 && aij.DenLo == 1) {
+                        if (!(bj.DenHi == 0 && bj.DenLo == 1)) {
+                            validCut = false;
+                            break;
+                        }
+                    } else {
+                        SsolSimBoundSnap lo = SsolSimGetLower(sv, j);
+                        SsolSimBoundSnap hi = SsolSimGetUpper(sv, j);
+                        bool atLo = lo.Has != 0 && SsolRatCmp(bj, SsolSnapToRat(lo)) == 1;
+                        bool atHi = hi.Has != 0 && SsolRatCmp(bj, SsolSnapToRat(hi)) == 1;
+                        if (atLo && lo.DenHi == 0 && lo.DenLo == 1 && lo.Cid != u32.MaxValue) {
+                            SsolRat barA = SsolRatNeg(aij);
+                            SsolI128Res flA = SsolRatFloor(barA);
+                            if (flA.Valid == 0) {
+                                validCut = false;
+                                break;
+                            }
+                            SsolRat g = SsolRatSub(barA, SsolRatInt(flA.Val));
+                            if (g.Valid == 0) {
+                                validCut = false;
+                                break;
+                            }
+                            prov = SsolSimAddCoreId(prov, cutProv, lo.Cid);
+                            if (!SsolIsZero128(g.Num)) {
+                                rhs = SsolRatAdd(rhs, SsolRatMul(g, SsolSnapToRat(lo)));
+                                if (rhs.Valid == 0) {
+                                    validCut = false;
+                                    break;
+                                }
+                                SsolSimSetMat(mat, nVars, j, g);
+                                termCnt = AddU32(termCnt, 1);
+                            }
+                        } else if (
+                            atHi
+                            && hi.DenHi == 0
+                            && hi.DenLo == 1
+                            && hi.Cid != u32.MaxValue
+                        ) {
+                            SsolI128Res flA = SsolRatFloor(aij);
+                            if (flA.Valid == 0) {
+                                validCut = false;
+                                break;
+                            }
+                            SsolRat g = SsolRatSub(aij, SsolRatInt(flA.Val));
+                            if (g.Valid == 0) {
+                                validCut = false;
+                                break;
+                            }
+                            prov = SsolSimAddCoreId(prov, cutProv, hi.Cid);
+                            if (!SsolIsZero128(g.Num)) {
+                                rhs = SsolRatSub(rhs, SsolRatMul(g, SsolSnapToRat(hi)));
+                                if (rhs.Valid == 0) {
+                                    validCut = false;
+                                    break;
+                                }
+                                SsolSimSetMat(mat, nVars, j, SsolRatNeg(g));
+                                termCnt = AddU32(termCnt, 1);
+                            }
+                        } else {
+                            validCut = false;
+                            break;
+                        }
+                    }
+                }
+                j = AddU32(j, 1);
+            }
+            if (validCut && termCnt > 0 && sv.LiveCount < 256 && cutProv.LiveCount < 64) {
+                var cpid = cutProv.Spawn();
+                if (cutProv.TryGet(cpid, out var cp)) {
+                    cp.Mask0 = prov.Mask0;
+                    cp.Mask1 = prov.Mask1;
+                    cp.Many = prov.Many;
+                    cp.BranchMask = prov.BranchMask;
+                }
+                u32 cutId = AddU32(1_000_000, cutCnt);
+                var nvid = sv.Spawn();
+                if (sv.TryGet(nvid, out var nv)) {
+                    nv.GlobalVar = u32.MaxValue;
+                    nv.IsBasic = 1;
+                    nv.IsInt = 0;
+                    nv.BNeg = 0;
+                    nv.BHi = 0;
+                    nv.BLo = 0;
+                    nv.BDenHi = 0;
+                    nv.BDenLo = 1;
+                    nv.HasLo = 1;
+                    nv.LoNeg = rhs.Num.Neg;
+                    nv.LoHi = rhs.Num.Hi;
+                    nv.LoLo = rhs.Num.Lo;
+                    nv.LoDenHi = rhs.DenHi;
+                    nv.LoDenLo = rhs.DenLo;
+                    nv.LoId = cutId;
+                    nv.HasHi = 0;
+                    nv.HiNeg = 0;
+                    nv.HiHi = 0;
+                    nv.HiLo = 0;
+                    nv.HiDenHi = 0;
+                    nv.HiDenLo = 1;
+                    nv.HiId = u32.MaxValue;
+                }
+                if (st.TryGetAt(0, out var su)) {
+                    su.NumVars = AddU32(nVars, 1);
+                    su.CutCount = AddU32(cutCnt, 1);
+                }
+                return SsolSimRecomputeBasic(st, sv, mat);
+            }
+        }
+        row = AddU32(row, 1);
+    }
+    return false;
+}
+
+SsolSimCoreRes SsolSimAssertLiveUpper(
+    SsolSimState st,
+    SsolSimVars sv,
+    SsolSimMat mat,
+    in SsolSimCutProv cutProv,
+    u32 idx,
+    SsolRat val,
+    u32 cid,
+) {
+    SsolSimCoreRes r = SsolSimAssertUpper(sv, cutProv, idx, val, cid);
+    if (r.Answer != 1) {
+        return r;
+    }
+    u32 isB = 0;
+    if (sv.TryGetAt(idx, out var vi)) {
+        isB = vi.IsBasic;
+    }
+    if (isB == 0 && SsolSimAboveHi(sv, idx)) {
+        if (!SsolSimUpdateNonBasic(st, sv, mat, idx, val)) {
+            return SsolSimCoreRes { Answer = 2, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+        }
+    }
+    return SsolSimCheck(st, sv, mat, cutProv);
+}
+
+SsolSimCoreRes SsolSimAssertLiveLower(
+    SsolSimState st,
+    SsolSimVars sv,
+    SsolSimMat mat,
+    in SsolSimCutProv cutProv,
+    u32 idx,
+    SsolRat val,
+    u32 cid,
+) {
+    SsolSimCoreRes r = SsolSimAssertLower(sv, cutProv, idx, val, cid);
+    if (r.Answer != 1) {
+        return r;
+    }
+    u32 isB = 0;
+    if (sv.TryGetAt(idx, out var vi)) {
+        isB = vi.IsBasic;
+    }
+    if (isB == 0 && SsolSimBelowLo(sv, idx)) {
+        if (!SsolSimUpdateNonBasic(st, sv, mat, idx, val)) {
+            return SsolSimCoreRes { Answer = 2, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+        }
+    }
+    return SsolSimCheck(st, sv, mat, cutProv);
+}
+
+SsolSimCoreRes SsolSimBnb(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaCons cons,
+    u32 conCount,
+    SsolLiaVars liaVars,
+    u32 totalLiaVars,
+    SsolSimState st,
+    SsolSimVars sv,
+    SsolSimMat mat,
+    SsolSimCutProv cutProv,
+    u32 depth,
+) {
+    u32 nOrig = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        nOrig = s0.NumOrigVars;
+    }
+
+    // Apply up to 8 Gomory cuts at root depth 0 before branching
+    if (depth == 0) {
+        u32 cuts = 0;
+        while (cuts < 8) {
+            u32 fracProbe = u32.MaxValue;
+            u32 fi = 0;
+            while (fi < nOrig) {
+                SsolRat b = SsolSimGetBeta(sv, fi);
+                if (!(b.DenHi == 0 && b.DenLo == 1)) {
+                    fracProbe = fi;
+                    break;
+                }
+                fi = AddU32(fi, 1);
+            }
+            if (fracProbe == u32.MaxValue) {
+                break;
+            }
+            if (!SsolSimTryGomoryCut(st, sv, mat, cutProv)) {
+                break;
+            }
+            SsolSimCoreRes cr = SsolSimCheck(st, sv, mat, cutProv);
+            if (cr.Answer != 1) {
+                return cr;
+            }
+            cuts = AddU32(cuts, 1);
+        }
+    }
+
+    // Find first fractional original variable
+    u32 fracIdx = u32.MaxValue;
+    SsolRat fracVal = SsolRatZero();
+    u32 i = 0;
+    while (i < nOrig) {
+        SsolRat b = SsolSimGetBeta(sv, i);
+        if (!(b.DenHi == 0 && b.DenLo == 1)) {
+            fracIdx = i;
+            fracVal = b;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    if (fracIdx == u32.MaxValue) {
+        // Integer solution! Verify against all active constraints
+        u32 zi = 0;
+        while (zi < totalLiaVars) {
+            if (liaVars.TryGetAt(zi, out var lv)) {
+                lv.ValNeg = 0;
+                lv.ValHi = 0;
+                lv.ValLo = 0;
+            }
+            zi = AddU32(zi, 1);
+        }
+        i = 0;
+        while (i < nOrig) {
+            u32 gv = u32.MaxValue;
+            if (sv.TryGetAt(i, out var vi)) {
+                gv = vi.GlobalVar;
+            }
+            SsolRat bv = SsolSimGetBeta(sv, i);
+            if (gv != u32.MaxValue) {
+                if (liaVars.TryGetAt(gv, out var lv2)) {
+                    lv2.ValNeg = bv.Num.Neg;
+                    lv2.ValHi = bv.Num.Hi;
+                    lv2.ValLo = bv.Num.Lo;
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        if (SsolVerifyLiaCons(linExprs, linTerms, cons, conCount, liaVars)) {
+            return SsolSimCoreRes { Answer = 1, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+        }
+        return SsolSimCoreRes { Answer = 2, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+    }
+
+    if (depth >= 30) {
+        return SsolSimCoreRes { Answer = 2, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+    }
+    if (st.TryGetAt(0, out var sf)) {
+        if (sf.FuelLeft == 0) {
+            sf.FuelHit = 1;
+            return SsolSimCoreRes { Answer = 3, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+        }
+        sf.FuelLeft = SubU32(sf.FuelLeft, 1);
+    }
+
+    SsolI128Res fl = SsolRatFloor(fracVal);
+    SsolI128Res cl = SsolRatCeil(fracVal);
+    if (fl.Valid == 0 || cl.Valid == 0) {
+        return SsolSimCoreRes { Answer = 2, Mask0 = 0, Mask1 = 0, Many = 0, BranchMask = 0 };
+    }
+    u32 bBitLo = depth *% 2;
+    u32 bBitHi = AddU32(bBitLo, 1);
+    u32 bIdLo = AddU32(2_000_000, bBitLo);
+    u32 bIdHi = AddU32(2_000_000, bBitHi);
+    u64 one = 1;
+    u64 loMask = one << (bBitLo.ClampTo<u64>() & 63);
+    u64 hiMask = one << (bBitHi.ClampTo<u64>() & 63);
+
+    // Left branch: x_idx <= floor(beta)
+    SsolSimBoundSnap savedHi = SsolSimGetUpper(sv, fracIdx);
+    SsolSimCoreRes leftRes = SsolSimAssertLiveUpper(
+        st,
+        sv,
+        mat,
+        cutProv,
+        fracIdx,
+        SsolRatInt(fl.Val),
+        bIdLo,
+    );
+
+    if (leftRes.Answer == 1) {
+        leftRes = SsolSimBnb(
+            linExprs,
+            linTerms,
+            cons,
+            conCount,
+            liaVars,
+            totalLiaVars,
+            st,
+            sv,
+            mat,
+            cutProv,
+            AddU32(depth, 1),
+        );
+    }
+
+    SsolSimSetUpper(sv, fracIdx, savedHi);
+    if (leftRes.Answer != 0) {
+        return leftRes;
+    }
+    if ((leftRes.BranchMask & loMask) == 0) {
+        return leftRes;
+    }
+
+    // Right branch: x_idx >= ceil(beta)
+    SsolSimBoundSnap savedLo = SsolSimGetLower(sv, fracIdx);
+    SsolSimCoreRes rightRes = SsolSimAssertLiveLower(
+        st,
+        sv,
+        mat,
+        cutProv,
+        fracIdx,
+        SsolRatInt(cl.Val),
+        bIdHi,
+    );
+
+    if (rightRes.Answer == 1) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
