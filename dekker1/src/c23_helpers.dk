@@ -3298,6 +3298,386 @@ pub void C23hEmitCType(
         C23hPushStr(outBuf, "uint32_t");
         return;
     }
+    using var cleanBuf = Arena.Scratch(1.KB);
+    C23hPushSlice(cleanBuf, rawTy, sIdx, eIdx);
+    str trimmed = cleanBuf.AsStr();
+
+    // 1. Result type `T ! E`
+    u32 bangPos = C23hFindTopLevelBang(trimmed);
+    if (bangPos != u32.MaxValue) {
+        using var okBuf = Arena.Scratch(1.KB);
+        using var errBuf = Arena.Scratch(1.KB);
+        C23hPushSlice(okBuf, trimmed, 0, bangPos);
+        C23hPushSlice(errBuf, trimmed, AddU32(bangPos, 1), StrLen(trimmed));
+        C23hPushStr(outBuf, "DkRes_");
+        C23hMangleTypeAtom(aliases, text, okBuf.AsStr(), outBuf);
+        C23hPushByte(outBuf, 95);
+        C23hMangleTypeAtom(aliases, text, errBuf.AsStr(), outBuf);
+        return;
+    }
+
+    // 2. Resolve aliases & strip numeric unit suffixes
+    using var resBuf = Arena.Scratch(1.KB);
+    C23hResolveAliasToArena(aliases, text, trimmed, resBuf);
+    str s = resBuf.AsStr();
+
+    // 3. Optional type `T?`
+    if (C23hEndsWithByte(s, 63)) {
+        u32 optLen = StrLen(s);
+        using var innerBuf = Arena.Scratch(1.KB);
+        C23hPushSlice(innerBuf, s, 0, SubU32(optLen, 1));
+        str inner = innerBuf.AsStr();
+        if (C23hIsIdBaseStr(inner)) {
+            C23hPushStr(outBuf, "DkId");
+            return;
+        }
+        C23hPushStr(outBuf, "DkOpt_");
+        C23hMangleTypeAtom(aliases, text, inner, outBuf);
+        return;
+    }
+
+    // 4. Span<T> / ReadOnlySpan<T>
+    if (C23hStartsWithGeneric(s, "Span")) {
+        C23hEmitSpanGenericType(aliases, text, s, 4, false, outBuf);
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "ReadOnlySpan")) {
+        C23hEmitSpanGenericType(aliases, text, s, 12, true, outBuf);
+        return;
+    }
+
+    // 5. Primitives
+    if (StrEq(s, "void")) {
+        C23hPushStr(outBuf, "void");
+        return;
+    }
+    if (StrEq(s, "bool")) {
+        C23hPushStr(outBuf, "bool");
+        return;
+    }
+    if (StrEq(s, "byte") || StrEq(s, "u8")) {
+        C23hPushStr(outBuf, "uint8_t");
+        return;
+    }
+    if (StrEq(s, "i8")) {
+        C23hPushStr(outBuf, "int8_t");
+        return;
+    }
+    if (StrEq(s, "u16")) {
+        C23hPushStr(outBuf, "uint16_t");
+        return;
+    }
+    if (StrEq(s, "i16")) {
+        C23hPushStr(outBuf, "int16_t");
+        return;
+    }
+    if (StrEq(s, "u32")) {
+        C23hPushStr(outBuf, "uint32_t");
+        return;
+    }
+    if (StrEq(s, "i32")) {
+        C23hPushStr(outBuf, "int32_t");
+        return;
+    }
+    if (StrEq(s, "u64")) {
+        C23hPushStr(outBuf, "uint64_t");
+        return;
+    }
+    if (StrEq(s, "i64")) {
+        C23hPushStr(outBuf, "int64_t");
+        return;
+    }
+    if (StrEq(s, "usize")) {
+        C23hPushStr(outBuf, "size_t");
+        return;
+    }
+    if (StrEq(s, "isize")) {
+        C23hPushStr(outBuf, "ptrdiff_t");
+        return;
+    }
+    if (StrEq(s, "f32")) {
+        C23hPushStr(outBuf, "float");
+        return;
+    }
+    if (StrEq(s, "f64")) {
+        C23hPushStr(outBuf, "double");
+        return;
+    }
+    if (StrEq(s, "str")) {
+        C23hPushStr(outBuf, "const char *");
+        return;
+    }
+
+    // 6. Builtin runtime handle / container types
+    if (C23hIsIdBaseStr(s)) {
+        C23hPushStr(outBuf, "DkId");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "OwnedRegion")) {
+        C23hPushStr(outBuf, "DkRegion");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "ChunkPool")) {
+        C23hPushStr(outBuf, "DkChunkPool");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "ChunkRange")) {
+        C23hPushStr(outBuf, "DkChunkRange");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "SliceBuilder")) {
+        C23hPushStr(outBuf, "DkSliceBuilder");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "Channel")) {
+        C23hPushStr(outBuf, "DkIdChannel");
+        return;
+    }
+    if (StrEq(s, "Arena")) {
+        C23hPushStr(outBuf, "DkScratchArena");
+        return;
+    }
+    if (StrEq(s, "Text")) {
+        C23hPushStr(outBuf, "DkTextPool");
+        return;
+    }
+    if (StrEq(s, "TextId")) {
+        C23hPushStr(outBuf, "DkTextId");
+        return;
+    }
+    if (C23hStartsWithGeneric(s, "SliceRange")) {
+        C23hPushStr(outBuf, "DkSliceRange");
+        return;
+    }
+
+    // 7. Declared structs, enums, variants, schemas, `<Region>Tag`, and regions (incl. qualified names)
+    using var tailBuf = Arena.Scratch(1.KB);
+    C23hStripLastDotSegment(s, tailBuf);
+    str tail = tailBuf.AsStr();
+    u32 declKind = C23hFindDeclaredNamedKind(decls, text, tail);
+    if (declKind == 1) {
+        C23hPushStr(outBuf, tail);
+        return;
+    }
+    if (declKind == 2) {
+        C23hPushStr(outBuf, "DkRegion");
+        return;
+    }
+    C23hPushStr(outBuf, "uint32_t");
+}
+
+pub void C23hEmitCTypeFromNode(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in Text text,
+    u32 typeSlot,
+    str fallbackTy,
+    Arena outBuf,
+) {
+    u32 slotIdx = C23hUnwrapRefinedTypeSlot(typeNodes, typeSlot);
+    if (slotIdx == u32.MaxValue) {
+        C23hEmitCType(decls, aliases, text, fallbackTy, outBuf);
+        return;
+    }
+    if (!typeNodes.TryGetAt(slotIdx, out var tn)) {
+        C23hEmitCType(decls, aliases, text, fallbackTy, outBuf);
+        return;
+    }
+    if (tn.Kind == 11 || tn.Kind == 12) {
+        // Span<T> / ReadOnlySpan<T>
+        if (tn.Kind == 12) {
+            C23hPushStr(outBuf, "DkRoSpan_");
+        } else {
+            C23hPushStr(outBuf, "DkSpan_");
+        }
+        if (tn.ArgFirst != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.ArgFirst, out var argTn)) {
+                C23hMangleTypeAtom(aliases, text, text.Get(argTn.Name), outBuf);
+                return;
+            }
+        }
+        C23hPushStr(outBuf, "u8");
+        return;
+    }
+    if (tn.Kind == 13) {
+        C23hPushStr(outBuf, "DkRegion");
+        return;
+    }
+    if (tn.Kind == 14) {
+        C23hPushStr(outBuf, "DkIdChannel");
+        return;
+    }
+    if (tn.Kind == 2 && tn.InnerSlot != u32.MaxValue && tn.ErrSlot != u32.MaxValue) {
+        // T ! E
+        u32 okSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.InnerSlot);
+        u32 errSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.ErrSlot);
+        str okName = text.Get(tn.Name);
+        str errName = "u32";
+        if (okSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(okSlot, out var okTn)) {
+                okName = text.Get(okTn.Name);
+            }
+        }
+        if (errSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(errSlot, out var errTn)) {
+                errName = text.Get(errTn.Name);
+            }
+        }
+        C23hPushStr(outBuf, "DkRes_");
+        C23hMangleTypeAtom(aliases, text, okName, outBuf);
+        C23hPushByte(outBuf, 95);
+        C23hMangleTypeAtom(aliases, text, errName, outBuf);
+        return;
+    }
+    if (tn.Kind == 1 && tn.InnerSlot != u32.MaxValue) {
+        u32 inSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.InnerSlot);
+        if (inSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(inSlot, out var inTn)) {
+                str inName = text.Get(inTn.Name);
+                using var resInBuf = Arena.Scratch(1.KB);
+                C23hResolveAliasToArena(aliases, text, inName, resInBuf);
+                str resolvedIn = resInBuf.AsStr();
+                if (C23hIsIdBaseStr(resolvedIn)) {
+                    C23hPushStr(outBuf, "DkId");
+                    return;
+                }
+                C23hPushStr(outBuf, "DkOpt_");
+                C23hMangleTypeAtom(aliases, text, resolvedIn, outBuf);
+                return;
+            }
+        }
+    }
+    if (tn.Kind == 5) {
+        // Unit-qualified numeric `f32<m>`
+        C23hEmitCType(decls, aliases, text, text.Get(tn.Name), outBuf);
+        return;
+    }
+    str nodeName = text.Get(tn.Name);
+    if (StrLen(nodeName) > 0) {
+        C23hEmitCType(decls, aliases, text, nodeName, outBuf);
+        return;
+    }
+    C23hEmitCType(decls, aliases, text, fallbackTy, outBuf);
+}
+
+pub bool C23hHasRegionAttr(in Attrs attrs, in Text text, u32 declSlot, str attrName) {
+    return AstFindDeclAttr(attrs, text, declSlot, attrName) != u32.MaxValue;
+}
+
+pub bool C23hHasMemberAttr(in Attrs attrs, in Text text, u32 memberSlot, str attrName) {
+    return AstFindMemberAttr(attrs, text, memberSlot, attrName) != u32.MaxValue;
+}
+
+pub str C23hGetDeclAttrArgs(in Attrs attrs, in Text text, u32 declSlot, str attrName) {
+    u32 aSlot = AstFindDeclAttr(attrs, text, declSlot, attrName);
+    return AstAttrRaw(attrs, text, aSlot);
+}
+
+pub str C23hGetMemberAttrArgs(in Attrs attrs, in Text text, u32 memberSlot, str attrName) {
+    u32 aSlot = AstFindMemberAttr(attrs, text, memberSlot, attrName);
+    return AstAttrRaw(attrs, text, aSlot);
+}
+
+bool C23hRegionHasCascadeCol(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in Text text,
+    u32 regDeclSlot,
+) {
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return false;
+    }
+    u32 curM = rd.MemberFirst;
+    u32 steps = 0;
+    while (curM != u32.MaxValue && steps < 512) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 dIdx = 0;
+            while (dIdx < decls.LiveCount) {
+                if (decls.TryGetAt(dIdx, out var sd)) {
+                    if (sd.Tag == DeclsTag.ColumnsDecl && sd.Name == m.Name) {
+                        u32 curS = sd.MemberFirst;
+                        u32 sSteps = 0;
+                        while (curS != u32.MaxValue && sSteps < 256) {
+                            if (C23hHasMemberAttr(attrs, text, curS, "CascadeFrom")) {
+                                return true;
+                            }
+                            if (members.TryGetAt(curS, out var sm)) {
+                                curS = sm.NextMember;
+                            } else {
+                                break;
+                            }
+                            sSteps = AddU32(sSteps, 1);
+                        }
+                    }
+                }
+                dIdx = AddU32(dIdx, 1);
+            }
+        } else if (m.IsCase == 0) {
+            if (C23hHasMemberAttr(attrs, text, curM, "CascadeFrom")) {
+                return true;
+            }
+        }
+        curM = m.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool C23hIsDestructiveMethod(str mName) {
+    if (StrEq(mName, "Destroy") || StrEq(mName, "Compact")) {
+        return true;
+    }
+    return StrEq(mName, "Release") || StrEq(mName, "SweepOrphans");
+}
+
+bool C23hIsAnyDeclaredRegion(in Decls decls, in Text text, str name) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl && C23hStrEqOrTail(text.Get(d.Name), name)) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+TextId C23hExtractInitRegionSym(in Exprs exprs, in Text text, u32 initExpr) {
+    if (initExpr == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(initExpr, out var ie)) {
+        return 0;
+    }
+    if (ie.Tag != ExprsTag.Call || ie.CalleeExpr == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(ie.CalleeExpr, out var ce)) {
+        return 0;
+    }
+    if (ce.Tag != ExprsTag.Field || ce.BaseExpr == u32.MaxValue) {
+        return 0;
+    }
+    str mStr = text.Get(ce.FieldName);
+    if (
+        !StrEq(mStr, "Init")
+        && !StrEq(mStr, "InitEager")
+        && !StrEq(mStr, "OpenPersistent")
+        && !StrEq(mStr, "OpenShared")
+    ) {
+        return 0;
+    }
+    if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Ident) {
+            return be.Sym;
+        }
+        if (be.Tag == ExprsTag.Field) {
 }
 
 pub u32 C23hParseInterpExprSnippet(
