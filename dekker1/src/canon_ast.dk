@@ -2364,3 +2364,292 @@ u32 CastParseEffectClauses(
     }
     return head;
 }
+
+u32 CastParseContractClauses(
+    CastState st,
+    in Arena srcBuf,
+    in Tokens tokens,
+    Text text,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+    bool loopOnly,
+    Arena scratch,
+) {
+    u32 head = u32.MaxValue;
+    u32 tail = u32.MaxValue;
+    while (!CastIsEof(st, tokens)) {
+        u32 kind = 99;
+        if (!loopOnly && CastIsKw(st, tokens, text, "requires")) {
+            kind = 0;
+        } else if (!loopOnly && CastIsKw(st, tokens, text, "ensures")) {
+            kind = 1;
+        } else if (CastIsKw(st, tokens, text, "invariant")) {
+            kind = 2;
+        } else if (
+            CastIsKw(st, tokens, text, "decreases")
+            && CastPeekKindRel(st, tokens, 1) == TokenKind.LParen
+        ) {
+            kind = 3;
+        } else {
+            break;
+        }
+        u32 so = CastPeekStart(st, tokens);
+        u32 eo = CastPeekEnd(st, tokens);
+        CastAdvance(st);
+        u32 exprSlot = u32.MaxValue;
+        u32 extraHead = u32.MaxValue;
+        u32 extraTail = u32.MaxValue;
+        TextId rawSym = text.Intern("");
+        if (CastExpectKind(st, tokens, TokenKind.LParen)) {
+            u32 prevC = CastSetInContract(st, 1);
+            u32 firstExpr = CastParseExpr(
+                st,
+                srcBuf,
+                tokens,
+                text,
+                types,
+                meta,
+                contracts,
+                stmts,
+                exprs,
+                eaux,
+                0,
+                scratch,
+            );
+
+            if (firstExpr != u32.MaxValue) {
+                exprSlot = firstExpr;
+                if (kind == 3) {
+                    while (CastEatKind(st, tokens, TokenKind.Comma)) {
+                        if (CastPeekKind(st, tokens) == TokenKind.RParen || CastIsEof(st, tokens)) {
+                            break;
+                        }
+                        u32 nx = CastParseExpr(
+                            st,
+                            srcBuf,
+                            tokens,
+                            text,
+                            types,
+                            meta,
+                            contracts,
+                            stmts,
+                            exprs,
+                            eaux,
+                            0,
+                            scratch,
+                        );
+
+                        if (nx == u32.MaxValue) {
+                            break;
+                        }
+                        u32 ax = CastAllocAux(st, eaux, 4, 0, 0);
+                        if (ax != u32.MaxValue) {
+                            if (eaux.TryGetAt(ax, out var axr)) {
+                                axr.Expr1 = nx;
+                            }
+                            if (extraHead == u32.MaxValue) {
+                                extraHead = ax;
+                            } else if (eaux.TryGetAt(extraTail, out var pax)) {
+                                pax.NextAux = ax;
+                            }
+                            extraTail = ax;
+                        }
+                    }
+                }
+                u32 cMark = scratch.Mark();
+                CastFormatExprCanonical(exprs, eaux, meta, text, firstExpr, scratch);
+                u32 curEx = extraHead;
+                while (curEx != u32.MaxValue) {
+                    if (eaux.TryGetAt(curEx, out var exn)) {
+                        scratch.AppendStr(", ");
+                        CastFormatExprCanonical(exprs, eaux, meta, text, exn.Expr1, scratch);
+                        curEx = exn.NextAux;
+                    } else {
+                        break;
+                    }
+                }
+                rawSym = CastInternMark(scratch, cMark, text);
+            }
+            u32 restoreC = CastSetInContract(st, prevC);
+            if (restoreC > 1) {
+                CastMarkFail(st);
+            }
+            if (CastPeekKind(st, tokens) != TokenKind.RParen) {
+                CastMarkFail(st);
+                rawSym = CastCollectTokensUntil(st, tokens, TokenKind.RParen, text, scratch);
+                exprSlot = u32.MaxValue;
+                extraHead = u32.MaxValue;
+            }
+            CastExpectKind(st, tokens, TokenKind.RParen);
+        }
+        u32 cslot = CastAllocContract(st, contracts, kind, exprSlot, extraHead, rawSym, so, eo);
+        if (cslot != u32.MaxValue) {
+            if (head == u32.MaxValue) {
+                head = cslot;
+            } else if (contracts.TryGetAt(tail, out var pc)) {
+                pc.NextContract = cslot;
+            }
+            tail = cslot;
+        }
+    }
+    return head;
+}
+
+bool CastIsNumericConversion(str m) {
+    return StrEq(m, "ClampTo") || StrEq(m, "TryTo") || StrEq(m, "ProvenTo");
+}
+
+CastBinOpInfo CastPeekBinOp(in CastState st, in Tokens tokens) {
+    var k = CastPeekKind(st, tokens);
+    if (k == TokenKind.FatArrow && CastInContract(st)) {
+        return CastBinOpInfo { Found = true, Op = 25, Prec = 1, TokCount = 1 };
+    }
+    switch (k) {
+        case TokenKind.Coalesce: {
+            return CastBinOpInfo { Found = true, Op = 24, Prec = 2, TokCount = 1 };
+        }
+        case TokenKind.OrOr: {
+            return CastBinOpInfo { Found = true, Op = 18, Prec = 3, TokCount = 1 };
+        }
+        case TokenKind.AndAnd: {
+            return CastBinOpInfo { Found = true, Op = 17, Prec = 4, TokCount = 1 };
+        }
+        case TokenKind.Pipe: {
+            return CastBinOpInfo { Found = true, Op = 20, Prec = 5, TokCount = 1 };
+        }
+        case TokenKind.Caret: {
+            return CastBinOpInfo { Found = true, Op = 21, Prec = 6, TokCount = 1 };
+        }
+        case TokenKind.Amp: {
+            return CastBinOpInfo { Found = true, Op = 19, Prec = 7, TokCount = 1 };
+        }
+        case TokenKind.EqEq: {
+            return CastBinOpInfo { Found = true, Op = 11, Prec = 8, TokCount = 1 };
+        }
+        case TokenKind.NotEq: {
+            return CastBinOpInfo { Found = true, Op = 12, Prec = 8, TokCount = 1 };
+        }
+        case TokenKind.Shl: {
+            return CastBinOpInfo { Found = true, Op = 22, Prec = 10, TokCount = 1 };
+        }
+        case TokenKind.Shr: {
+            return CastBinOpInfo { Found = true, Op = 23, Prec = 10, TokCount = 1 };
+        }
+        case TokenKind.LAngle: {
+            if (CastPeekKindRel(st, tokens, 1) == TokenKind.LAngle) {
+                return CastBinOpInfo { Found = true, Op = 22, Prec = 10, TokCount = 2 };
+            }
+            return CastBinOpInfo { Found = true, Op = 13, Prec = 9, TokCount = 1 };
+        }
+        case TokenKind.Le: {
+            return CastBinOpInfo { Found = true, Op = 14, Prec = 9, TokCount = 1 };
+        }
+        case TokenKind.RAngle: {
+            if (CastPeekKindRel(st, tokens, 1) == TokenKind.RAngle) {
+                return CastBinOpInfo { Found = true, Op = 23, Prec = 10, TokCount = 2 };
+            }
+            return CastBinOpInfo { Found = true, Op = 15, Prec = 9, TokCount = 1 };
+        }
+        case TokenKind.Ge: {
+            return CastBinOpInfo { Found = true, Op = 16, Prec = 9, TokCount = 1 };
+        }
+        case TokenKind.Plus: {
+            return CastBinOpInfo { Found = true, Op = 0, Prec = 11, TokCount = 1 };
+        }
+        case TokenKind.Minus: {
+            return CastBinOpInfo { Found = true, Op = 1, Prec = 11, TokCount = 1 };
+        }
+        case TokenKind.WrapAdd: {
+            return CastBinOpInfo { Found = true, Op = 5, Prec = 11, TokCount = 1 };
+        }
+        case TokenKind.WrapSub: {
+            return CastBinOpInfo { Found = true, Op = 6, Prec = 11, TokCount = 1 };
+        }
+        case TokenKind.SatAdd: {
+            return CastBinOpInfo { Found = true, Op = 8, Prec = 11, TokCount = 1 };
+        }
+        case TokenKind.SatSub: {
+            return CastBinOpInfo { Found = true, Op = 9, Prec = 11, TokCount = 1 };
+        }
+        case TokenKind.Star: {
+            return CastBinOpInfo { Found = true, Op = 2, Prec = 12, TokCount = 1 };
+        }
+        case TokenKind.Slash: {
+            return CastBinOpInfo { Found = true, Op = 3, Prec = 12, TokCount = 1 };
+        }
+        case TokenKind.Percent: {
+            return CastBinOpInfo { Found = true, Op = 4, Prec = 12, TokCount = 1 };
+        }
+        case TokenKind.WrapMul: {
+            return CastBinOpInfo { Found = true, Op = 7, Prec = 12, TokCount = 1 };
+        }
+        case TokenKind.SatMul: {
+            return CastBinOpInfo { Found = true, Op = 10, Prec = 12, TokCount = 1 };
+        }
+        default: {
+            return CastBinOpInfo { Found = false, Op = 0, Prec = 0, TokCount = 0 };
+        }
+    }
+}
+
+bool CastLooksLikeStructLitAt(in CastState st, in Tokens tokens, in Text text, u32 relOff) {
+    if (CastPeekKindRel(st, tokens, relOff) != TokenKind.LBrace) {
+        return false;
+    }
+    var k1 = CastPeekKindRel(st, tokens, AddU32(relOff, 1));
+    if (k1 == TokenKind.RBrace || k1 == TokenKind.DotDot) {
+        return true;
+    }
+    return CastIsIdentRel(st, tokens, text, AddU32(relOff, 1)) && CastPeekKindRel(st, tokens, AddU32(relOff, 2)) == TokenKind.Assign;
+}
+
+bool CastLooksLikeLambdaParams(in CastState st, in Tokens tokens) {
+    if (CastPeekKind(st, tokens) != TokenKind.LParen) {
+        return false;
+    }
+    u32 depth = 1;
+    u32 off = 1;
+    while (depth > 0) {
+        if (off >= 128) {
+            return false;
+        }
+        var k = CastPeekKindRel(st, tokens, off);
+        if (k == TokenKind.LParen) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RParen) {
+            depth = SubU32(depth, 1);
+        } else if (k == TokenKind.Eof || k == TokenKind.Semi || k == TokenKind.LBrace) {
+            return false;
+        }
+        off = AddU32(off, 1);
+    }
+    return CastPeekKindRel(st, tokens, off) == TokenKind.FatArrow;
+}
+
+bool CastLooksLikeSnapshotStmt(in CastState st, in Tokens tokens) {
+    if (CastPeekKindRel(st, tokens, 1) != TokenKind.LParen) {
+        return false;
+    }
+    u32 depth = 0;
+    u32 off = 1;
+    while (off < 512) {
+        var k = CastPeekKindRel(st, tokens, off);
+        if (k == TokenKind.LParen) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RParen) {
+            depth = SubU32(depth, 1);
+            if (depth == 0) {
+                return CastPeekKindRel(st, tokens, AddU32(off, 1)) == TokenKind.LBrace;
+            }
+        } else if (k == TokenKind.Eof || k == TokenKind.Semi) {
+            return false;
+        }
+        off = AddU32(off, 1);
+    }
+    return false;
+}
+
