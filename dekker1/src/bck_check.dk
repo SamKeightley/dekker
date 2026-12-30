@@ -1160,6 +1160,386 @@ u32 BchkIntKindFromName(str nameStr) {
     if (StrEq(nameStr, "isize")) {
         return 10;
     }
+    return 0;
+}
+
+str BchkIntKindName(u32 subKind) {
+    if (subKind == 1) {
+        return "u8";
+    }
+    if (subKind == 2) {
+        return "u16";
+    }
+    if (subKind == 3) {
+        return "u32";
+    }
+    if (subKind == 4) {
+        return "u64";
+    }
+    if (subKind == 5) {
+        return "usize";
+    }
+    if (subKind == 6) {
+        return "i8";
+    }
+    if (subKind == 7) {
+        return "i16";
+    }
+    if (subKind == 8) {
+        return "i32";
+    }
+    if (subKind == 9) {
+        return "i64";
+    }
+    if (subKind == 10) {
+        return "isize";
+    }
+    return "i64";
+}
+
+bool BchkIntCanWiden(u32 srcKind, u32 dstKind) {
+    if (srcKind == dstKind) {
+        return true;
+    }
+    if (srcKind == 1) {
+        return dstKind == 2 || dstKind == 3 || dstKind == 4 || dstKind == 5;
+    }
+    if (srcKind == 2) {
+        return dstKind == 3 || dstKind == 4 || dstKind == 5;
+    }
+    if (srcKind == 3) {
+        return dstKind == 4 || dstKind == 5;
+    }
+    return false;
+}
+
+u32 BchkIntCommon(u32 aKind, u32 bKind) {
+    if (BchkIntCanWiden(aKind, bKind)) {
+        return bKind;
+    }
+    if (BchkIntCanWiden(bKind, aKind)) {
+        return aKind;
+    }
+    return 0;
+}
+
+bool BchkTyIsNumeric(in BchkTypePool tyPool, u32 tyIdx) {
+    if (tyPool.TryGetAt(tyIdx, out var t)) {
+        return t.Kind == 3 || t.Kind == 4 || t.Kind == 6 || t.Kind == 7;
+    }
+    return false;
+}
+
+u32 BchkTyKind(in BchkTypePool tyPool, u32 tyIdx) {
+    if (tyPool.TryGetAt(tyIdx, out var t)) {
+        return t.Kind;
+    }
+    return 0;
+}
+
+u32 BchkTyUnit(in BchkTypePool tyPool, u32 tyIdx) {
+    if (tyPool.TryGetAt(tyIdx, out var t)) {
+        return t.UnitId;
+    }
+    return 0;
+}
+
+u32 BchkTyInner(in BchkTypePool tyPool, u32 tyIdx) {
+    if (tyPool.TryGetAt(tyIdx, out var t)) {
+        return t.InnerIdx;
+    }
+    return 0;
+}
+
+u32 BchkTySecret(in BchkTypePool tyPool, u32 tyIdx) {
+    if (tyPool.TryGetAt(tyIdx, out var t)) {
+        return t.IsSecret;
+    }
+    return 0;
+}
+
+u32 BchkTyCap(in BchkTypePool tyPool, u32 tyIdx) {
+    if (tyPool.TryGetAt(tyIdx, out var t)) {
+        return t.CapQual;
+    }
+    return 0;
+}
+
+u32 BchkFindState(in BchkStates states, in Text text, str stName) {
+    if (StrLen(stName) == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = 0;
+    while (idx < states.LiveCount) {
+        if (states.TryGetAt(idx, out var s)) {
+            if (StrEq(text.Get(s.StateName), stName)) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BchkFindSchema(in BchkSchemas schemas, in Text text, str nameStr) {
+    if (StrLen(nameStr) == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = 0;
+    while (idx < schemas.LiveCount) {
+        if (schemas.TryGetAt(idx, out var sc)) {
+            if (StrEq(text.Get(sc.Name), nameStr)) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BchkFindSchemaField(
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in Text text,
+    u32 scIdx,
+    str fName,
+) {
+    if (scIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 cur = u32.MaxValue;
+    if (schemas.TryGetAt(scIdx, out var sc)) {
+        cur = sc.FieldFirst;
+    }
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1024) {
+        if (sfields.TryGetAt(cur, out var sf)) {
+            if (StrEq(text.Get(sf.Name), fName)) {
+                return cur;
+            }
+            cur = sf.NextField;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BchkFindVariant(in BchkVariants variants, in Text text, str nameStr) {
+    if (StrLen(nameStr) == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = 0;
+    while (idx < variants.LiveCount) {
+        if (variants.TryGetAt(idx, out var v)) {
+            if (StrEq(text.Get(v.Name), nameStr)) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BchkFindVariantArmIn(
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in Text text,
+    u32 vIdx,
+    str armStr,
+) {
+    if (vIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 cur = u32.MaxValue;
+    if (variants.TryGetAt(vIdx, out var v)) {
+        cur = v.ArmFirst;
+    }
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1024) {
+        if (varms.TryGetAt(cur, out var a)) {
+            if (StrEq(text.Get(a.ArmName), armStr)) {
+                return cur;
+            }
+            cur = a.NextArm;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BchkFindUnqualifiedArm(in BchkVariantArms varms, in Text text, str armStr) {
+    u32 found = u32.MaxValue;
+    u32 idx = 0;
+    while (idx < varms.LiveCount) {
+        if (varms.TryGetAt(idx, out var a)) {
+            if (StrEq(text.Get(a.ArmName), armStr)) {
+                found = idx;
+                break;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return found;
+}
+
+u32 BchkFindConst(in BchkConsts consts, in Text text, str nameStr) {
+    u32 idx = 0;
+    while (idx < consts.LiveCount) {
+        if (consts.TryGetAt(idx, out var c)) {
+            if (StrEq(text.Get(c.Name), nameStr)) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BchkFindAlias(in BchkAliases aliases, in Text text, str nameStr) {
+    u32 idx = 0;
+    while (idx < aliases.LiveCount) {
+        if (aliases.TryGetAt(idx, out var a)) {
+            if (StrEq(text.Get(a.Name), nameStr)) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BchkFindFn(in BchkFns fns, in Text text, str nameStr) {
+    u32 idx = 0;
+    while (idx < fns.LiveCount) {
+        if (fns.TryGetAt(idx, out var f)) {
+            if (StrEq(text.Get(f.Name), nameStr)) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool BchkIsEffectName(in BchkEffects effects, in Text text, str nameStr) {
+    u32 idx = 0;
+    while (idx < effects.LiveCount) {
+        if (effects.TryGetAt(idx, out var e)) {
+            if (StrEq(text.Get(e.Name), nameStr)) {
+                return true;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return false;
+}
+
+bool BchkIsBuiltinCapNs(str nameStr) {
+    if (
+        StrEq(nameStr, "Console")
+        || StrEq(nameStr, "Clock")
+        || StrEq(nameStr, "Net")
+        || StrEq(nameStr, "Fs")
+        || StrEq(nameStr, "Env")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(nameStr, "UnsafeHw")
+        || StrEq(nameStr, "Store")
+        || StrEq(nameStr, "Telemetry")
+        || StrEq(nameStr, "Rng")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool BchkIsHostedCap(str nameStr) {
+    if (
+        StrEq(nameStr, "Console")
+        || StrEq(nameStr, "Fs")
+        || StrEq(nameStr, "Net")
+        || StrEq(nameStr, "Clock")
+        || StrEq(nameStr, "Env")
+        || StrEq(nameStr, "Store")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool BchkIsScriptForbiddenCap(str nameStr) {
+    return StrEq(nameStr, "Fs") || StrEq(nameStr, "Net") || StrEq(nameStr, "Clock");
+}
+
+bool BchkHasCapForOwner(in BchkFnCaps caps, in Text text, u32 ownerFnSlot, str capStr) {
+    u32 idx = 0;
+    while (idx < caps.LiveCount) {
+        if (caps.TryGetAt(idx, out var c)) {
+            if (c.OwnerFnSlot == ownerFnSlot && StrEq(text.Get(c.CapName), capStr)) {
+                return true;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return false;
+}
+
+// =========================================================================
+// Type Formatting (for `--hole-json`)
+// =========================================================================
+void BchkFormatTypeStr(
+    in BchkTypePool tyPool,
+    in BchkUnits units,
+    in Text text,
+    u32 tyIdx,
+    Arena outBuf,
+    u32 depth,
+) {
+    if (tyIdx == 0 || depth >= 16) {
+        outBuf.AppendStr("unknown");
+        return;
+    }
+    if (!tyPool.TryGetAt(tyIdx, out var t)) {
+        outBuf.AppendStr("unknown");
+        return;
+    }
+    if (t.IsSecret == 1) {
+        outBuf.AppendStr("secret ");
+    }
+    if (t.CapQual == 1) {
+        outBuf.AppendStr("iso ");
+    } else if (t.CapQual == 2) {
+        outBuf.AppendStr("mut ");
+    }
+    if (t.Kind == 1) {
+        outBuf.AppendStr("unit");
+    } else if (t.Kind == 2) {
+        outBuf.AppendStr("bool");
+    } else if (t.Kind == 3) {
+        outBuf.AppendStr(BchkIntKindName(t.SubKind));
+        if (t.UnitId != 0 && BchkUnitCount(units, t.UnitId) > 0) {
+            outBuf.AppendByte(91);
+            BchkFormatUnitDim(units, text, t.UnitId, outBuf);
+            outBuf.AppendByte(93);
+        }
+    } else if (t.Kind == 4) {
+        if (t.SubKind == 64) {
+            outBuf.AppendStr("f64");
+        } else {
+            outBuf.AppendStr("f32");
+        }
+        if (t.UnitId != 0 && BchkUnitCount(units, t.UnitId) > 0) {
+            outBuf.AppendByte(91);
+            BchkFormatUnitDim(units, text, t.UnitId, outBuf);
+            outBuf.AppendByte(93);
+        }
+    } else if (t.Kind == 5) {
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
