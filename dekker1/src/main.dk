@@ -3301,43 +3301,142 @@ bool AppValidateClassicSource(in Arena cleanSrc, str filePath, bool runDir) {
     return true;
 }
 
-[Capability(Fs)]
-bool WriteDocFile(str outPath, str content) {
-    if (WriteOutputFile(outPath, content)) {
-        return true;
-    }
-    u32 n = StrLen(outPath);
-    if (n >= 4084) {
+// Frame-isolated Classic `.dk` canonical formatter (`Cast*` slabs isolated from `Dekker1.Ast`)
+bool AppFormatClassicChecked(in Arena cleanSrc, Arena outBuf) {
+    using var text = Text.Init(8_388_608);
+    using var tokens = Tokens.Init();
+    using var diags = Diagnostics.Init();
+    using var cmts = CastComments.Init();
+    using var cAttrs = CastAttrs.Init();
+    using var cAargs = CastAttrArgs.Init();
+    using var cTypes = CastTypes.Init();
+    using var cMeta = CastMeta.Init();
+    using var cContracts = CastContracts.Init();
+    using var cDecls = CastDecls.Init();
+    using var cMembers = CastMembers.Init();
+    using var cStmts = CastStmts.Init();
+    using var cExprs = CastExprs.Init();
+    using var cEaux = CastExprAux.Init();
+
+    var lexStats = LexArena(cleanSrc, text, tokens, diags);
+    if (lexStats.UnknownCount > 0 || DiagErrorCount(diags) > 0) {
         return false;
     }
-    using var alt = Arena.Scratch(4.KB);
-    alt.AppendStr(outPath);
-    if (n > 0) {
-        u8 last = StrByteAt(outPath, SubU32(n, 1));
-        if (last != 47 && last != 92) {
-            alt.AppendByte(92);
-        }
+    if (!CastExtractComments(cleanSrc, cmts)) {
+        return false;
     }
-    if (WantsHtml(outPath)) {
-        alt.AppendStr("index.html");
-    } else {
-        alt.AppendStr("index.md");
+    var cmod = CastParseClassic(
+        cleanSrc,
+        tokens,
+        lexStats.TokenCount,
+        text,
+        cAttrs,
+        cAargs,
+        cTypes,
+        cMeta,
+        cContracts,
+        cDecls,
+        cMembers,
+        cStmts,
+        cExprs,
+        cEaux,
+    );
+
+    if (!cmod.Ok) {
+        return false;
     }
-    return WriteOutputFile(alt.AsStr(), content);
+    return FmtFormatClassic(
+        cleanSrc,
+        cmod,
+        cmts,
+        cAttrs,
+        cAargs,
+        cTypes,
+        cMeta,
+        cContracts,
+        cDecls,
+        cMembers,
+        cStmts,
+        cExprs,
+        cEaux,
+        text,
+        outBuf,
+    );
 }
 
-[Capability(Fs)]
-i32 RunDoc(str filePath, str outPath) {
-    if (PathEndsWithBck(filePath)) {
-        PrintStr("[ERROR] Stage 1 .bck doc is not yet implemented");
-        return 1;
+// Frame-isolated Classic `.dk` -> Clean `.bck` converter
+bool AppConvertClassicToCleanChecked(in Arena cleanSrc, Arena outBuf) {
+    using var text = Text.Init(8_388_608);
+    using var tokens = Tokens.Init();
+    using var diags = Diagnostics.Init();
+    using var cAttrs = CastAttrs.Init();
+    using var cAargs = CastAttrArgs.Init();
+    using var cTypes = CastTypes.Init();
+    using var cMeta = CastMeta.Init();
+    using var cContracts = CastContracts.Init();
+    using var cDecls = CastDecls.Init();
+    using var cMembers = CastMembers.Init();
+    using var cStmts = CastStmts.Init();
+    using var cExprs = CastExprs.Init();
+    using var cEaux = CastExprAux.Init();
+
+    var lexStats = LexArena(cleanSrc, text, tokens, diags);
+    if (lexStats.UnknownCount > 0 || DiagErrorCount(diags) > 0) {
+        return false;
     }
-    using var srcBuf = Arena.Scratch(2.MB);
-    if (!ReadSourceFile(filePath, srcBuf)) {
-        PrintStr("[ERROR] Failed to read source file");
-        return 1;
+    var cmod = CastParseClassic(
+        cleanSrc,
+        tokens,
+        lexStats.TokenCount,
+        text,
+        cAttrs,
+        cAargs,
+        cTypes,
+        cMeta,
+        cContracts,
+        cDecls,
+        cMembers,
+        cStmts,
+        cExprs,
+        cEaux,
+    );
+
+    if (!cmod.Ok) {
+        return false;
     }
-    using var text = Text.Init(262_144);
+    return FmtConvertClassicToClean(
+        cmod,
+        cAttrs,
+        cAargs,
+        cTypes,
+        cMeta,
+        cContracts,
+        cDecls,
+        cMembers,
+        cStmts,
+        cExprs,
+        cEaux,
+        text,
+        outBuf,
+    );
+}
+
+// Frame-isolated Clean `.bck` formatter or Clean -> Classic converter (convertStyle: 0=clean, 1=classic)
+bool AppProcessBckFmt(in Arena rawSrc, str filePath, bool heal, u32 convertStyle, Arena outBuf) {
+    using var workSrc = Arena.Scratch(4.MB);
+    if (heal) {
+        if (!FmtHealBck(rawSrc, workSrc)) {
+            PrintStr("[ERROR] Failed to heal .bck source");
+            return false;
+        }
+    } else {
+        AppNormalizeCrlf(rawSrc, workSrc);
+    }
+    if (AppBufTruncated(workSrc)) {
+        PrintStr("[ERROR] Source exceeds 4 MB formatter buffer");
+        return false;
+    }
+    using var text = Text.Init(4_194_304);
     using var tokens = Tokens.Init();
     using var params = Params.Init();
     using var members = Members.Init();
@@ -3346,9 +3445,13 @@ i32 RunDoc(str filePath, str outPath) {
     using var decls = Decls.Init();
     using var stmts = Stmts.Init();
     using var exprs = Exprs.Init();
-    using var docDiags = Diagnostics.Init();
-    var lexStats = LexArena(srcBuf, text, tokens, docDiags);
-    var ast = ParseTokensWithDiagnostics(
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var diags = Diagnostics.Init();
+
+    var lexStats = LexBckArena(workSrc, text, tokens, diags);
+    var ast = ParseBckTokensFull(
         tokens,
         lexStats.TokenCount,
         text,
@@ -3359,7 +3462,10 @@ i32 RunDoc(str filePath, str outPath) {
         decls,
         stmts,
         exprs,
-        docDiags,
+        attrs,
+        typeNodes,
+        contracts,
+        diags,
     );
 
     if (FrontEndFailed(lexStats.UnknownCount, ast.ErrorCount)) {
