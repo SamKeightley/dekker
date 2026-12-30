@@ -254,3 +254,251 @@ fn read_unguarded(buf : Slice[u8]) -> u32 {
     );
 }
 
+#[test]
+fn tier0_dominator_scope_polarity_dynamic_offset_and_u8_max_soundness() {
+    // 1. Non-dominating branch must NOT leak `verified_min` after join,
+    //    and unverified Check must NOT upgrade `verified_min`.
+    let non_dom = r#"
+@profile(systems)
+module wire.nondom exports [leak_after_if, unverified_chain, wrong_polarity, dynamic_off]
+
+fn leak_after_if(buf : Slice[u8], flag : bool) -> u64 {
+    if flag {
+        if buf.len >= 64 {
+            let ok := buf.u64_le(0)
+            return ok
+        }
+    }
+    return buf.u64_le(56)
+}
+
+fn unverified_chain(buf : Slice[u8]) -> u32 {
+    let a := buf.u64_le(0)
+    if a == 0 {
+        return 0
+    }
+    return buf.u32_le(0)
+}
+
+fn wrong_polarity(buf : Slice[u8]) -> u32 {
+    if buf.len < 16 {
+        return buf.u32_le(0)
+    }
+    return 0
+}
+
+fn dynamic_off(buf : Slice[u8], off : usize) -> u32 ! u32 {
+    must buf.len >= 16 else fail 1
+    return buf.u32_le(off)
+}
+"#;
+    for (fn_name, needle) in [
+        ("leak_after_if", "56"),
+        ("unverified_chain", "u32_le"),
+        ("wrong_polarity", "u32_le"),
+        ("dynamic_off", "off"),
+    ] {
+        let cfg = lower_bck_fn(non_dom, fn_name);
+        let tier0 = analyze_tier0_bounds(&cfg);
+        let mut target_locs = Vec::new();
+        for block in &cfg.blocks {
+            for (idx, inst) in block.insts.iter().enumerate() {
+                if let SsaInst::Check(s) = inst {
+                    if matches!(s.kind, SafetyCheckKind::WireBounds { .. })
+                        && s.source_expr.contains(needle)
+                    {
+                        target_locs.push(((block.id, idx), s.source_expr.clone()));
+                    }
+                }
+            }
+        }
+        assert!(
+            !target_locs.is_empty(),
+            "{fn_name} should have WireBounds site matching `{needle}`"
+        );
+        for (loc, expr) in target_locs {
+            assert!(
+                !tier0.discharged.contains_key(&loc),
+                "{fn_name} WireBounds `{expr}` at {loc:?} must NOT be discharged in Tier-0: {:?}",
+                tier0.discharged
+            );
+        }
+    }
+
+    // 2. Direct SSA CFG soundness checks: signed index without `idx >= 0` and
+    //    `u8` `a <= 500 - b` / `a <= 1000 / b` must NOT discharge in Tier-0.
+    use dekker_smt::ssa_cfg::{
+        BlockId, SsaBinOp, SsaBlock, SsaCheckSite, SsaExpr, SsaFnCfg, SsaSort, SsaTerminator,
+        SsaVar, UnsignedArithOp,
+    };
+
+    let span_v = SsaVar {
+        base: "s".into(),
+        version: 0,
+        sort: SsaSort::Span { elem_bytes: 1 },
+    };
+    let idx_v = SsaVar {
+        base: "idx".into(),
+        version: 0,
+        sort: SsaSort::Int {
+            signed: true,
+            bits: 32,
+        },
+    };
+    let signed_idx_cfg = SsaFnCfg {
+        subject: "SignedIdxNoLowerBound".into(),
+        entry: BlockId(0),
+        blocks: vec![SsaBlock {
+            id: BlockId(0),
+            phis: vec![],
+            insts: vec![
+                SsaInst::Assume {
+                    pred: SsaExpr::Binary {
+                        op: SsaBinOp::Ge,
+                        lhs: Box::new(SsaExpr::SpanLen(span_v.clone())),
+                        rhs: Box::new(SsaExpr::IntConst(4)),
+                        sort: SsaSort::Bool,
+                    },
+                    reason: "requires".into(),
+                },
+                SsaInst::Assume {
+                    pred: SsaExpr::Binary {
+                        op: SsaBinOp::Lt,
+                        lhs: Box::new(SsaExpr::Var(idx_v.clone())),
+                        rhs: Box::new(SsaExpr::IntConst(4)),
+                        sort: SsaSort::Bool,
+                    },
+                    reason: "if_then".into(),
+                },
+                SsaInst::Check(SsaCheckSite {
+                    kind: SafetyCheckKind::SliceBounds { is_subslice: false },
+                    lhs: SsaExpr::Var(idx_v),
+                    rhs: Some(SsaExpr::SpanLen(span_v)),
+                    extra: None,
+                    inline_guard: vec![],
+                    source_expr: "s[idx]".into(),
+                    expr_id: None,
+                    stmt_id: None,
+                }),
+            ],
+            term: SsaTerminator::Return {
+                val: None,
+                is_ok: None,
+            },
+            idom: None,
+        }],
+        param_vars: vec![],
+        ret_sort: None,
+        is_result_ty: false,
+    };
+    let idx_tier0 = analyze_tier0_bounds(&signed_idx_cfg);
+    assert!(
+        idx_tier0.discharged.is_empty(),
+        "signed index without `idx >= 0` must NOT discharge in Tier-0: {:?}",
+        idx_tier0.discharged
+    );
+
+    let a_u8 = SsaVar {
+        base: "a".into(),
+        version: 0,
+        sort: SsaSort::Int {
+            signed: false,
+            bits: 8,
+        },
+    };
+    let b_u8 = SsaVar {
+        base: "b".into(),
+        version: 0,
+        sort: SsaSort::Int {
+            signed: false,
+            bits: 8,
+        },
+    };
+    let oversized_u8_cfg = SsaFnCfg {
+        subject: "OversizedMinuendAndDivOnU8".into(),
+        entry: BlockId(0),
+        blocks: vec![SsaBlock {
+            id: BlockId(0),
+            phis: vec![],
+            insts: vec![
+                SsaInst::Assume {
+                    pred: SsaExpr::Binary {
+                        op: SsaBinOp::Le,
+                        lhs: Box::new(SsaExpr::Var(a_u8.clone())),
+                        rhs: Box::new(SsaExpr::Binary {
+                            op: SsaBinOp::Sub,
+                            lhs: Box::new(SsaExpr::IntConst(500)),
+                            rhs: Box::new(SsaExpr::Var(b_u8.clone())),
+                            sort: SsaSort::UnboundedInt,
+                        }),
+                        sort: SsaSort::Bool,
+                    },
+                    reason: "requires".into(),
+                },
+                SsaInst::Assume {
+                    pred: SsaExpr::Binary {
+                        op: SsaBinOp::Gt,
+                        lhs: Box::new(SsaExpr::Var(b_u8.clone())),
+                        rhs: Box::new(SsaExpr::IntConst(0)),
+                        sort: SsaSort::Bool,
+                    },
+                    reason: "requires".into(),
+                },
+                SsaInst::Assume {
+                    pred: SsaExpr::Binary {
+                        op: SsaBinOp::Le,
+                        lhs: Box::new(SsaExpr::Var(a_u8.clone())),
+                        rhs: Box::new(SsaExpr::Binary {
+                            op: SsaBinOp::Div,
+                            lhs: Box::new(SsaExpr::IntConst(1000)),
+                            rhs: Box::new(SsaExpr::Var(b_u8.clone())),
+                            sort: SsaSort::UnboundedInt,
+                        }),
+                        sort: SsaSort::Bool,
+                    },
+                    reason: "requires".into(),
+                },
+                SsaInst::Check(SsaCheckSite {
+                    kind: SafetyCheckKind::UnsignedOverflow {
+                        op: UnsignedArithOp::Add,
+                        bits: 8,
+                    },
+                    lhs: SsaExpr::Var(a_u8.clone()),
+                    rhs: Some(SsaExpr::Var(b_u8.clone())),
+                    extra: None,
+                    inline_guard: vec![],
+                    source_expr: "a + b".into(),
+                    expr_id: None,
+                    stmt_id: None,
+                }),
+                SsaInst::Check(SsaCheckSite {
+                    kind: SafetyCheckKind::UnsignedOverflow {
+                        op: UnsignedArithOp::Mul,
+                        bits: 8,
+                    },
+                    lhs: SsaExpr::Var(a_u8),
+                    rhs: Some(SsaExpr::Var(b_u8)),
+                    extra: None,
+                    inline_guard: vec![],
+                    source_expr: "a * b".into(),
+                    expr_id: None,
+                    stmt_id: None,
+                }),
+            ],
+            term: SsaTerminator::Return {
+                val: None,
+                is_ok: None,
+            },
+            idom: None,
+        }],
+        param_vars: vec![],
+        ret_sort: None,
+        is_result_ty: false,
+    };
+    let u8_tier0 = analyze_tier0_bounds(&oversized_u8_cfg);
+    assert!(
+        u8_tier0.discharged.is_empty(),
+        "`a <= 500 - b` and `a <= 1000 / b` on u8 must NOT discharge `a + b <= 255` or `a * b <= 255`: {:?}",
+        u8_tier0.discharged
+    );
+}
