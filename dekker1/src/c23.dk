@@ -29637,3 +29637,383 @@ pub void EmitC23ModuleFull(
         stmts,
         exprs,
         attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        opts,
+        text,
+        outBuf,
+    );
+
+    C23mEmitMigrations(decls, members, attrs, typeNodes, aliases, opts, text, outBuf);
+    C23mEmitCrdtMerges(
+        decls,
+        params,
+        members,
+        args,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        aliases,
+        opts,
+        text,
+        outBuf,
+    );
+
+    // 8. Forward Prototypes (concrete fns, `where P : has Schema`, mono/size-class fns, pipelines)
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && dIdx != mainSlot && (d.DeclFlags & 2) == 0) {
+                if (d.GenericFirst == u32.MaxValue && d.HasSchema == 0) {
+                    if (C23fIsDeclLive(reachable, dIdx, enablePrune)) {
+                        using var fNameBuf = Arena.Scratch(256);
+                        C23fEmitFnNameBuf(decls, st, dIdx, text, fNameBuf);
+                        bool isExt = (isLib && (d.DeclFlags & 1) != 0);
+                        C23fEmitFnSignature(
+                            decls,
+                            params,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            emptyEnv,
+                            st,
+                            dummyVars,
+                            dIdx,
+                            fNameBuf.AsStr(),
+                            isExt,
+                            false,
+                            0,
+                            0,
+                            text,
+                            outBuf,
+                        );
+
+                        C23hEmitLn(outBuf, ";");
+                    }
+                } else if (d.HasSchema != 0 && d.TypeParam != 0) {
+                    u32 rIdx = 0;
+                    while (rIdx < decls.LiveCount) {
+                        if (decls.TryGetAt(rIdx, out var rd)) {
+                            if (
+                                rd.Tag == DeclsTag.RegionDecl
+                                && rd.GenericFirst == u32.MaxValue
+                                && C23fRegionHasSchema(decls, members, rIdx, d.HasSchema)
+                            ) {
+                                using var hsName = Arena.Scratch(256);
+                                C23hPushStr(hsName, "dk_");
+                                C23hPushStr(hsName, text.Get(d.Name));
+                                C23hPushByte(hsName, 95);
+                                C23hPushStr(hsName, text.Get(rd.Name));
+                                C23fEmitFnSignature(
+                                    decls,
+                                    params,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    monoSpecs,
+                                    emptyEnv,
+                                    st,
+                                    dummyVars,
+                                    dIdx,
+                                    hsName.AsStr(),
+                                    false,
+                                    false,
+                                    d.TypeParam,
+                                    rd.Name,
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hEmitLn(outBuf, ";");
+                            }
+                        }
+                        rIdx = AddU32(rIdx, 1);
+                    }
+                }
+            } else if (d.Tag == DeclsTag.PipelineDecl && (d.DeclFlags & 2) == 0) {
+                if (C23fIsDeclLive(reachable, dIdx, enablePrune)) {
+                    bool isExtP = (isLib && (d.DeclFlags & 1) != 0);
+                    C23fEmitPipelineDecl(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        fnEffects,
+                        waves,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        opts,
+                        emptyEnv,
+                        st,
+                        dIdx,
+                        true,
+                        isExtP,
+                        text,
+                        outBuf,
+                    );
+                }
+            }
+        }
+
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // Forward prototypes for monomorphized & size-class generic functions
+    u32 mIdx = 0;
+    while (mIdx < monoSpecs.LiveCount) {
+        if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+            if (ms.Kind == 0 && ms.DeclSlot != u32.MaxValue) {
+                using var fnEnv = C23fTypeEnv.Init();
+                C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, mIdx, fnEnv);
+                if (C23fIsFirstInSizeClass(monoSpecs, mIdx)) {
+                    using var cFnBuf = Arena.Scratch(256);
+                    if (ms.CanonicalCName != 0) {
+                        C23hPushStr(cFnBuf, text.Get(ms.CanonicalCName));
+                    } else {
+                        C23hPushStr(cFnBuf, "dk_");
+                        C23hPushStr(cFnBuf, text.Get(ms.SpecName));
+                    }
+                    C23fEmitFnSignature(
+                        decls,
+                        params,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        fnEnv,
+                        st,
+                        dummyVars,
+                        ms.DeclSlot,
+                        cFnBuf.AsStr(),
+                        false,
+                        false,
+                        0,
+                        0,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hEmitLn(outBuf, ";");
+                } else {
+                    using var wFnBuf = Arena.Scratch(256);
+                    C23hPushStr(wFnBuf, "dk_");
+                    C23hPushStr(wFnBuf, text.Get(ms.SpecName));
+                    C23fEmitFnSignature(
+                        decls,
+                        params,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        fnEnv,
+                        st,
+                        dummyVars,
+                        ms.DeclSlot,
+                        wFnBuf.AsStr(),
+                        false,
+                        false,
+                        0,
+                        0,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hEmitLn(outBuf, ";");
+                }
+            }
+        }
+        mIdx = AddU32(mIdx, 1);
+    }
+    C23hEmitLn(outBuf, "");
+
+    // 9. Function Bodies (concrete fns, `where P : has Schema`, mono/size-class fns, pipelines)
+    dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d2)) {
+            if (d2.Tag == DeclsTag.FnDecl && dIdx != mainSlot && (d2.DeclFlags & 2) == 0) {
+                if (d2.GenericFirst == u32.MaxValue && d2.HasSchema == 0) {
+                    if (C23fIsDeclLive(reachable, dIdx, enablePrune)) {
+                        using var fNameBuf2 = Arena.Scratch(256);
+                        C23fEmitFnNameBuf(decls, st, dIdx, text, fNameBuf2);
+                        bool isExt2 = (isLib && (d2.DeclFlags & 1) != 0);
+                        C23fEmitFnImpl(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            reachCols,
+                            monoSpecs,
+                            provenElide,
+                            emptyEnv,
+                            st,
+                            dIdx,
+                            fNameBuf2.AsStr(),
+                            isExt2,
+                            0,
+                            0,
+                            text,
+                            outBuf,
+                        );
+                    }
+                } else if (d2.HasSchema != 0 && d2.TypeParam != 0) {
+                    u32 rIdx2 = 0;
+                    while (rIdx2 < decls.LiveCount) {
+                        if (decls.TryGetAt(rIdx2, out var rd2)) {
+                            if (
+                                rd2.Tag == DeclsTag.RegionDecl
+                                && rd2.GenericFirst == u32.MaxValue
+                                && C23fRegionHasSchema(decls, members, rIdx2, d2.HasSchema)
+                            ) {
+                                using var hsName2 = Arena.Scratch(256);
+                                C23hPushStr(hsName2, "dk_");
+                                C23hPushStr(hsName2, text.Get(d2.Name));
+                                C23hPushByte(hsName2, 95);
+                                C23hPushStr(hsName2, text.Get(rd2.Name));
+                                C23fEmitFnImpl(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    emptyEnv,
+                                    st,
+                                    dIdx,
+                                    hsName2.AsStr(),
+                                    false,
+                                    d2.TypeParam,
+                                    rd2.Name,
+                                    text,
+                                    outBuf,
+                                );
+                            }
+                        }
+
+                        rIdx2 = AddU32(rIdx2, 1);
+                    }
+                }
+            } else if (d2.Tag == DeclsTag.PipelineDecl && (d2.DeclFlags & 2) == 0) {
+                if (C23fIsDeclLive(reachable, dIdx, enablePrune)) {
+                    bool isExtP2 = (isLib && (d2.DeclFlags & 1) != 0);
+                    C23fEmitPipelineDecl(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        fnEffects,
+                        waves,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        opts,
+                        emptyEnv,
+                        st,
+                        dIdx,
+                        false,
+                        isExtP2,
+                        text,
+                        outBuf,
+                    );
+                }
+            }
+        }
+
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // Bodies for monomorphized & size-class generic functions
+    mIdx = 0;
+    while (mIdx < monoSpecs.LiveCount) {
+        if (monoSpecs.TryGetAt(mIdx, out var ms2)) {
+            if (ms2.Kind == 0 && ms2.DeclSlot != u32.MaxValue) {
+                if (C23fIsFirstInSizeClass(monoSpecs, mIdx)) {
+                    using var fnEnv2 = C23fTypeEnv.Init();
+                    C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, mIdx, fnEnv2);
+                    using var cFnBuf2 = Arena.Scratch(256);
+                    if (ms2.CanonicalCName != 0) {
+                        C23hPushStr(cFnBuf2, text.Get(ms2.CanonicalCName));
+                    } else {
+                        C23hPushStr(cFnBuf2, "dk_");
+                        C23hPushStr(cFnBuf2, text.Get(ms2.SpecName));
+                    }
+                    C23fEmitFnImpl(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        fnEnv2,
+                        st,
+                        ms2.DeclSlot,
+                        cFnBuf2.AsStr(),
+                        false,
+                        0,
+                        0,
+                        text,
+                        outBuf,
+                    );
+                } else {
+                    u32 canIdx = C23fFindFirstInSizeClass(monoSpecs, ms2.SizeClassId);
+                    if (canIdx != u32.MaxValue) {
+                        C23fEmitSizeClassWrapper(
+                            decls,
+                            params,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            st,
+                            mIdx,
+                            canIdx,
+                            text,
+                            outBuf,
+                        );
+                    }
+                }
+            }
+        }
+
+        mIdx = AddU32(mIdx, 1);
+    }
+
+    // 10. Entrypoint (`dk_Main` + `int main(int argc, char **argv)`) when NOT in LibraryMode
+    if (!isLib && mainSlot != u32.MaxValue) {
+        using var mainName = Arena.Scratch(128);
