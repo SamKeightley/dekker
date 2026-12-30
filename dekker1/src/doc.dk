@@ -1775,7 +1775,385 @@ void DocRenderDocHtml(
     }
 }
 
-bool DocPathEndsWith(str path, str suffix) {
+void DocAppendSearchBlurb(in Arena buf, DocRange range, Arena outBuf) {
+    if (range.Len == 0) {
+        return;
+    }
+    u32 docEnd = AddU32(range.Off, range.Len);
+    if (docEnd > buf.UsedBytes) {
+        docEnd = buf.UsedBytes;
+    }
+    bool wroteAny = false;
+    u32 pos = range.Off;
+    while (pos < docEnd) {
+        u32 lStart = pos;
+        while (pos < docEnd && buf.ByteAt(pos) != 10) {
+            pos = AddU32(pos, 1);
+        }
+        u32 lEnd = pos;
+        if (pos < docEnd && buf.ByteAt(pos) == 10) {
+            pos = AddU32(pos, 1);
+        }
+        if (lEnd > lStart && buf.ByteAt(SubU32(lEnd, 1)) == 13) {
+            lEnd = SubU32(lEnd, 1);
+        }
+        u32 ts = lStart;
+        u32 te = lEnd;
+        while (ts < te && DocIsAsciiSpace(buf.ByteAt(ts))) {
+            ts = AddU32(ts, 1);
+        }
+        while (te > ts && DocIsAsciiSpace(buf.ByteAt(SubU32(te, 1)))) {
+            te = SubU32(te, 1);
+        }
+        if (ts < te && buf.ByteAt(ts) != 35) {
+            DocBufPushRange(outBuf, buf, ts, te);
+            wroteAny = true;
+            break;
+        }
+    }
+    bool inSec = false;
+    pos = range.Off;
+    while (pos < docEnd) {
+        u32 lStart2 = pos;
+        while (pos < docEnd && buf.ByteAt(pos) != 10) {
+            pos = AddU32(pos, 1);
+        }
+        u32 lEnd2 = pos;
+        if (pos < docEnd && buf.ByteAt(pos) == 10) {
+            pos = AddU32(pos, 1);
+        }
+        if (lEnd2 > lStart2 && buf.ByteAt(SubU32(lEnd2, 1)) == 13) {
+            lEnd2 = SubU32(lEnd2, 1);
+        }
+        if (DocRustdocSectionKind(buf, lStart2, lEnd2) != 0) {
+            inSec = true;
+            u32 hs = lStart2;
+            u32 he = lEnd2;
+            while (hs < he && DocIsAsciiSpace(buf.ByteAt(hs))) {
+                hs = AddU32(hs, 1);
+            }
+            while (hs < he && buf.ByteAt(hs) == 35) {
+                hs = AddU32(hs, 1);
+            }
+            while (hs < he && DocIsAsciiSpace(buf.ByteAt(hs))) {
+                hs = AddU32(hs, 1);
+            }
+            while (he > hs && DocIsAsciiSpace(buf.ByteAt(SubU32(he, 1)))) {
+                he = SubU32(he, 1);
+            }
+            if (hs < he) {
+                if (wroteAny) {
+                    DocBufPushByte(outBuf, 32);
+                }
+                DocBufPushRange(outBuf, buf, hs, he);
+                wroteAny = true;
+            }
+            continue;
+        }
+        if (inSec) {
+            u32 ts2 = lStart2;
+            u32 te2 = lEnd2;
+            while (ts2 < te2 && DocIsAsciiSpace(buf.ByteAt(ts2))) {
+                ts2 = AddU32(ts2, 1);
+            }
+            while (te2 > ts2 && DocIsAsciiSpace(buf.ByteAt(SubU32(te2, 1)))) {
+                te2 = SubU32(te2, 1);
+            }
+            if (ts2 < te2 && !DocArenaStartsWithStr(buf, ts2, te2, "```")) {
+                if (wroteAny) {
+                    DocBufPushByte(outBuf, 32);
+                }
+                DocBufPushRange(outBuf, buf, ts2, te2);
+                wroteAny = true;
+            }
+        }
+    }
+}
+
+u32 DocEmitSearchEntry(
+    Arena searchBuf,
+    u32 itemCount,
+    str name,
+    str kind,
+    str nsStr,
+    str anchor,
+    in Arena docTextBuf,
+    DocRange docRange,
+) {
+    if (itemCount > 0) {
+        DocBufPushStr(searchBuf, ",\n");
+    }
+    using var blurb = Arena.Scratch(4.KB);
+    DocAppendSearchBlurb(docTextBuf, docRange, blurb);
+    DocBufPushStr(searchBuf, "  {\"name\":\"");
+    DocAppendJsonEscStr(searchBuf, name);
+    DocBufPushStr(searchBuf, "\",\"kind\":\"");
+    DocAppendJsonEscStr(searchBuf, kind);
+    DocBufPushStr(searchBuf, "\",\"namespace\":\"");
+    DocAppendJsonEscStr(searchBuf, nsStr);
+    DocBufPushStr(searchBuf, "\",\"anchor\":\"");
+    DocAppendJsonEscStr(searchBuf, anchor);
+    DocBufPushStr(searchBuf, "\",\"summary\":\"");
+    DocAppendJsonEscRange(searchBuf, blurb, 0, blurb.UsedBytes);
+    DocBufPushStr(searchBuf, "\"}");
+    return AddU32(itemCount, 1);
+}
+
+// ============================================================================
+// Section 4A: Classic DocDir — Policy, Consts, Types, Regions & Silicon Layout
+// ============================================================================
+void DocStrSetInsertSorted(DocForbidCaps tbl, TextId sym, in Text text) {
+    var s = text.Get(sym);
+    u32 count = tbl.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (tbl.TryGetAt(i, out var cur)) {
+            u32 cmp = DocStrCmp(text.Get(cur.Name), s);
+            if (cmp == 1) {
+                return;
+            }
+            if (cmp == 2) {
+                break;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (count >= 256) {
+        return;
+    }
+    var nid = tbl.Spawn();
+    if (tbl.TryGet(nid, out var nr)) {
+        nr.Name = sym;
+    }
+    u32 j = count;
+    while (j > i) {
+        u32 prevIdx = SubU32(j, 1);
+        TextId prevSym = 0;
+        if (tbl.TryGetAt(prevIdx, out var pr)) {
+            prevSym = pr.Name;
+        }
+        if (tbl.TryGetAt(j, out var jr)) {
+            jr.Name = prevSym;
+        }
+        j = prevIdx;
+    }
+    if (tbl.TryGetAt(i, out var ins)) {
+        ins.Name = sym;
+    }
+}
+
+DocPolicy DocParsePolicy(
+    CastModule cmod,
+    in CastAttrArgs aargs,
+    Text text,
+    DocForbidCaps forbidCaps,
+) {
+    DocPolicy pol = DocPolicy {
+        EnvSym = text.Intern("Std.Env.Sys"),
+        Deterministic = 0,
+        ConstantTime = 0,
+        NoDynamicGrowth = 0,
+        HasMaxStack = 0,
+        MaxStackBytes = 0,
+        HasMaxMem = 0,
+        MaxMemBytes = 0,
+        HasMaxSolverMs = 0,
+        MaxSolverMs = 0,
+    };
+    if (!cmod.HasPolicy) {
+        return pol;
+    }
+    u32 cur = cmod.PolicyArgFirst;
+    while (cur != u32.MaxValue) {
+        if (!aargs.TryGetAt(cur, out var arg)) {
+            break;
+        }
+        if (arg.HasKey != 0) {
+            var k = text.Get(arg.Key);
+            var v = text.Get(arg.Value);
+            if (StrEq(k, "Environment")) {
+                pol.EnvSym = arg.Value;
+            } else if (StrEq(k, "Deterministic")) {
+                if (StrEq(v, "true")) {
+                    pol.Deterministic = 1;
+                } else {
+                    pol.Deterministic = 0;
+                }
+            } else if (StrEq(k, "ConstantTime")) {
+                if (StrEq(v, "true")) {
+                    pol.ConstantTime = 1;
+                } else {
+                    pol.ConstantTime = 0;
+                }
+            } else if (StrEq(k, "NoDynamicGrowth")) {
+                if (StrEq(v, "true")) {
+                    pol.NoDynamicGrowth = 1;
+                } else {
+                    pol.NoDynamicGrowth = 0;
+                }
+            } else if (StrEq(k, "MaxStackBytes")) {
+                u32 stVal = DocParseDecU32(v);
+                if (stVal != u32.MaxValue) {
+                    pol.HasMaxStack = 1;
+                    pol.MaxStackBytes = stVal;
+                } else {
+                    pol.HasMaxStack = 0;
+                }
+            } else if (StrEq(k, "MaxMemoryBytes")) {
+                u64 mVal = DocParseU64Strict(v);
+                if (mVal != u64.MaxValue) {
+                    pol.HasMaxMem = 1;
+                    pol.MaxMemBytes = mVal;
+                } else {
+                    pol.HasMaxMem = 0;
+                }
+            } else if (StrEq(k, "MaxSolverMs")) {
+                u32 msVal = DocParseDecU32(v);
+                if (msVal != u32.MaxValue) {
+                    pol.HasMaxSolverMs = 1;
+                    pol.MaxSolverMs = msVal;
+                } else {
+                    pol.HasMaxSolverMs = 0;
+                }
+            } else if (StrEq(k, "ForbidCapabilities")) {
+                using var fb = Arena.Scratch(4.KB);
+                DocBufPushStr(fb, v);
+                u32 s = 0;
+                u32 e = fb.UsedBytes;
+                while (s < e && DocIsAsciiSpace(fb.ByteAt(s))) {
+                    s = AddU32(s, 1);
+                }
+                while (e > s && DocIsAsciiSpace(fb.ByteAt(SubU32(e, 1)))) {
+                    e = SubU32(e, 1);
+                }
+                if (s < e && fb.ByteAt(s) == 91) {
+                    s = AddU32(s, 1);
+                }
+                if (e > s && fb.ByteAt(SubU32(e, 1)) == 93) {
+                    e = SubU32(e, 1);
+                }
+                u32 pos = s;
+                while (pos < e) {
+                    u32 itemStart = pos;
+                    while (pos < e && fb.ByteAt(pos) != 44) {
+                        pos = AddU32(pos, 1);
+                    }
+                    u32 itemEnd = pos;
+                    if (pos < e && fb.ByteAt(pos) == 44) {
+                        pos = AddU32(pos, 1);
+                    }
+                    while (itemStart < itemEnd && DocIsAsciiSpace(fb.ByteAt(itemStart))) {
+                        itemStart = AddU32(itemStart, 1);
+                    }
+                    while (itemEnd > itemStart && DocIsAsciiSpace(fb.ByteAt(SubU32(itemEnd, 1)))) {
+                        itemEnd = SubU32(itemEnd, 1);
+                    }
+                    if (DocArenaStartsWithStr(fb, itemStart, itemEnd, "Capability.")) {
+                        itemStart = AddU32(itemStart, 11);
+                    }
+                    if (itemStart < itemEnd) {
+                        TextId capSym = DocInternRange(fb, itemStart, itemEnd, text);
+                        DocStrSetInsertSorted(forbidCaps, capSym, text);
+                    }
+                }
+            }
+        }
+        cur = arg.NextArg;
+    }
+    return pol;
+}
+
+DocEvalRes DocLookupConst(in DocConsts consts, TextId nameSym) {
+    u32 count = consts.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (consts.TryGetAt(i, out var c)) {
+            if (c.Name == nameSym) {
+                return DocEvalRes { Ok = true, Kind = c.Kind, Val = c.Val };
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+}
+
+DocEvalRes DocEvalConstExpr(
+    in CastExprs exprs,
+    in DocConsts consts,
+    in Text text,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 32) {
+        return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+    }
+    if (e.Kind == 0) {
+        u64 u = DocParseU64Strict(text.Get(e.Sym));
+        if (u == u64.MaxValue || u > 9_223_372_036_854_775_807) {
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        return DocEvalRes { Ok = true, Kind = 0, Val = u.ClampTo<i64>() };
+    }
+    if (e.Kind == 5) {
+        i64 bv = 0;
+        if (e.Op != 0) {
+            bv = 1;
+        }
+        return DocEvalRes { Ok = true, Kind = 1, Val = bv };
+    }
+    if (e.Kind == 7) {
+        return DocLookupConst(consts, e.Sym);
+    }
+    if (e.Kind == 14) {
+        return DocEvalConstExpr(exprs, consts, text, e.A, AddU32(depth, 1));
+    }
+    if (e.Kind == 15) {
+        var r = DocEvalConstExpr(exprs, consts, text, e.A, AddU32(depth, 1));
+        if (!r.Ok) {
+            return r;
+        }
+        if (e.Op == 0 && r.Kind == 0) {
+            if (r.Val < -9_223_372_036_854_775_807) {
+                return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+            }
+            return DocEvalRes { Ok = true, Kind = 0, Val = -r.Val };
+        }
+        if (e.Op == 1 && r.Kind == 1) {
+            i64 nb = 1;
+            if (r.Val != 0) {
+                nb = 0;
+            }
+            return DocEvalRes { Ok = true, Kind = 1, Val = nb };
+        }
+        return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+    }
+    if (e.Kind == 16) {
+        var lv = DocEvalConstExpr(exprs, consts, text, e.A, AddU32(depth, 1));
+        var rv = DocEvalConstExpr(exprs, consts, text, e.B, AddU32(depth, 1));
+        if (!lv.Ok || !rv.Ok || lv.Kind != rv.Kind) {
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (lv.Kind == 1) {
+            bool a = lv.Val != 0;
+            bool b = rv.Val != 0;
+            bool res = false;
+            if (e.Op == 11) {
+                res = a == b;
+            } else if (e.Op == 12) {
+                res = a != b;
+            } else if (e.Op == 17) {
+                res = a && b;
+            } else if (e.Op == 18) {
+                res = a || b;
+            } else if (e.Op == 25) {
+                res = !a || b;
+            } else {
+                return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+            }
+            i64 outB = 0;
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
