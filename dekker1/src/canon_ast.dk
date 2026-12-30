@@ -7127,3 +7127,363 @@ void CastParseTopDecl(
     CastMarkFail(st);
     CastAdvance(st);
 }
+
+pub CastModule CastParseClassic(
+    in Arena srcBuf,
+    in Tokens tokens,
+    u32 tokenCount,
+    Text text,
+    CastAttrs attrs,
+    CastAttrArgs aargs,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastDecls decls,
+    CastMembers members,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+) {
+    using var st = CastState.Init();
+    using var scratch = Arena.Scratch(256.KB);
+    CastInitState(st, tokenCount);
+
+    bool hasPolicy = false;
+    u32 policyStartOff = 0;
+    u32 policyArgFirst = u32.MaxValue;
+    bool hasNs = false;
+    u32 nsStartOff = 0;
+    TextId nsSym = text.Intern("");
+
+    // 1. Optional leading `[ModulePolicy(...)]` (or top-level item attrs when namespace omitted)
+    if (CastPeekKind(st, tokens) == TokenKind.LBracket) {
+        u32 leadAttrs = CastParseAttrLists(st, tokens, text, attrs, aargs, scratch);
+        u32 leftHead = u32.MaxValue;
+        u32 leftTail = u32.MaxValue;
+        u32 cur = leadAttrs;
+        while (cur != u32.MaxValue) {
+            u32 nextA = u32.MaxValue;
+            bool isPol = false;
+            u32 pSo = 0;
+            u32 pArg = u32.MaxValue;
+            if (attrs.TryGetAt(cur, out var a)) {
+                nextA = a.NextAttr;
+                if (StrEq(text.Get(a.Name), "ModulePolicy")) {
+                    isPol = true;
+                    pSo = a.StartOff;
+                    pArg = a.ArgFirst;
+                }
+            } else {
+                break;
+            }
+            if (isPol) {
+                hasPolicy = true;
+                policyStartOff = pSo;
+                policyArgFirst = pArg;
+            } else {
+                if (attrs.TryGetAt(cur, out var al)) {
+                    al.NextAttr = u32.MaxValue;
+                }
+                if (leftHead == u32.MaxValue) {
+                    leftHead = cur;
+                } else if (attrs.TryGetAt(leftTail, out var pl)) {
+                    pl.NextAttr = cur;
+                }
+                leftTail = cur;
+            }
+            cur = nextA;
+        }
+        if (leftHead != u32.MaxValue) {
+            if (!CastIsKw(st, tokens, text, "namespace")) {
+                CastParseTopDecl(
+                    st,
+                    srcBuf,
+                    tokens,
+                    text,
+                    attrs,
+                    aargs,
+                    types,
+                    meta,
+                    contracts,
+                    decls,
+                    members,
+                    stmts,
+                    exprs,
+                    eaux,
+                    leftHead,
+                    scratch,
+                );
+            } else {
+                CastMarkFail(st);
+            }
+        }
+    }
+
+    // 2. Optional explicit `namespace Qual.Ident;`
+    if (CastIsKw(st, tokens, text, "namespace")) {
+        nsStartOff = CastPeekStart(st, tokens);
+        CastAdvance(st);
+        var qns = CastParseQualIdent(st, tokens, text, scratch);
+        if (qns.Ok) {
+            nsSym = qns.Sym;
+        }
+        CastExpectKind(st, tokens, TokenKind.Semi);
+        hasNs = true;
+    }
+
+    // 3. Top-level declarations
+    while (!CastIsEof(st, tokens) && !CastHasFailed(st)) {
+        u32 itAttrs = u32.MaxValue;
+        if (CastPeekKind(st, tokens) == TokenKind.LBracket) {
+            itAttrs = CastParseAttrLists(st, tokens, text, attrs, aargs, scratch);
+        }
+        if (CastIsEof(st, tokens) || CastHasFailed(st)) {
+            break;
+        }
+        u32 beforePos = CastGetPos(st);
+        CastParseTopDecl(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            attrs,
+            aargs,
+            types,
+            meta,
+            contracts,
+            decls,
+            members,
+            stmts,
+            exprs,
+            eaux,
+            itAttrs,
+            scratch,
+        );
+
+        if (CastGetPos(st) == beforePos) {
+            CastMarkFail(st);
+            break;
+        }
+    }
+
+    // Count usings, items, and check implicit App namespace when Main is present
+    u32 usingCount = 0;
+    u32 itemCount = 0;
+    bool hasMain = false;
+    u32 dCount = decls.LiveCount;
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var dr)) {
+            if (dr.Kind == 0) {
+                usingCount = AddU32(usingCount, 1);
+            } else if (dr.Kind != 17) {
+                itemCount = AddU32(itemCount, 1);
+                if (dr.Kind == 12 && StrEq(text.Get(dr.Name), "Main")) {
+                    hasMain = true;
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    if (!hasNs && hasMain) {
+        nsSym = text.Intern("App");
+    }
+
+    return CastModule {
+        Ok = !CastHasFailed(st),
+        HasPolicy = hasPolicy,
+        PolicyStartOff = policyStartOff,
+        PolicyArgFirst = policyArgFirst,
+        HasNamespace = hasNs,
+        NamespaceStartOff = nsStartOff,
+        NamespaceSym = nsSym,
+        UsingCount = usingCount,
+        ItemCount = itemCount,
+    };
+}
+
+// ============================================================================
+// Part 5: Shared Canonical Formatters (fmt.rs & ast.rs 1:1 Parity)
+// ============================================================================
+pub u32 CastDeclStart(in CastAttrs attrs, u32 attrFirst, u32 fallbackStart) {
+    if (attrs.TryGetAt(attrFirst, out var a)) {
+        return SubU32(a.StartOff, 1);
+    }
+    return fallbackStart;
+}
+
+pub void CastEscapeStr(str s, Arena outBuf) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b == 34) {
+            outBuf.AppendStr("\\\"");
+        } else if (b == 92) {
+            outBuf.AppendStr("\\\\");
+        } else if (b == 10) {
+            outBuf.AppendStr("\\n");
+        } else if (b == 13) {
+            outBuf.AppendStr("\\r");
+        } else if (b == 9) {
+            outBuf.AppendStr("\\t");
+        } else {
+            outBuf.AppendByte(b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub void CastEscapeInterpStr(str s, Arena outBuf) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b == 123) {
+            outBuf.AppendStr("{{");
+        } else if (b == 125) {
+            outBuf.AppendStr("}}");
+        } else if (b == 34) {
+            outBuf.AppendStr("\\\"");
+        } else if (b == 92) {
+            outBuf.AppendStr("\\\\");
+        } else if (b == 10) {
+            outBuf.AppendStr("\\n");
+        } else if (b == 13) {
+            outBuf.AppendStr("\\r");
+        } else if (b == 9) {
+            outBuf.AppendStr("\\t");
+        } else {
+            outBuf.AppendByte(b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub void CastFormatGroupedU32(u32 val, Arena outBuf) {
+    using var tmp = Arena.Scratch(32);
+    tmp.AppendU64(val.ClampTo<u64>());
+    u32 len = tmp.UsedBytes;
+    if (len < 4) {
+        u32 j = 0;
+        while (j < len) {
+            outBuf.AppendByte(tmp.ByteAt(j));
+            j = AddU32(j, 1);
+        }
+        return;
+    }
+    u32 i = 0;
+    while (i < len) {
+        u32 rem = SubU32(len, i);
+        if (i > 0 && (rem % 3) == 0) {
+            outBuf.AppendByte(95);
+        }
+        outBuf.AppendByte(tmp.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+}
+
+// Exact match to TypeRef::format_dekker()
+pub void CastFormatTypeRef(in CastTypes types, in Text text, u32 tySlot, Arena outBuf) {
+    if (tySlot == u32.MaxValue) {
+        return;
+    }
+    if (!types.TryGetAt(tySlot, out var t)) {
+        return;
+    }
+    var nameStr = text.Get(t.Name);
+    if (StrEq(nameStr, "fn") && t.HasUnit != 0) {
+        outBuf.AppendStr("fn");
+        outBuf.AppendStr(text.Get(t.Unit));
+    } else {
+        outBuf.AppendStr(nameStr);
+        if (t.HasUnit != 0) {
+            outBuf.AppendByte(60);
+            outBuf.AppendStr(text.Get(t.Unit));
+            outBuf.AppendByte(62);
+        }
+    }
+    if (t.Optional != 0) {
+        outBuf.AppendByte(63);
+    }
+    if (t.HasRefinement != 0) {
+        outBuf.AppendStr(" where ");
+        outBuf.AppendStr(text.Get(t.Refinement));
+    }
+    if (t.ErrTypeSlot != u32.MaxValue) {
+        outBuf.AppendStr(" ! ");
+        CastFormatTypeRef(types, text, t.ErrTypeSlot, outBuf);
+    }
+}
+
+pub void CastFormatGenericParams(
+    in CastMeta meta,
+    in CastTypes types,
+    in Text text,
+    u32 genFirst,
+    Arena outBuf,
+) {
+    if (genFirst == u32.MaxValue) {
+        return;
+    }
+    outBuf.AppendByte(60);
+    u32 cur = genFirst;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (meta.TryGetAt(cur, out var g)) {
+            if (idx > 0) {
+                outBuf.AppendStr(", ");
+            }
+            if (g.Kind == 2) {
+                outBuf.AppendStr("const ");
+                if (g.TySlot != u32.MaxValue) {
+                    CastFormatTypeRef(types, text, g.TySlot, outBuf);
+                    outBuf.AppendByte(32);
+                }
+                outBuf.AppendStr(text.Get(g.Name));
+            } else {
+                outBuf.AppendStr(text.Get(g.Name));
+            }
+            idx = AddU32(idx, 1);
+            cur = g.NextNode;
+        } else {
+            break;
+        }
+    }
+    outBuf.AppendByte(62);
+}
+
+pub void CastFormatLatticeSpec(
+    in CastAttrArgs aargs,
+    in Text text,
+    TextId latKind,
+    u32 argsFirst,
+    bool trailingSpace,
+    bool canonArgs,
+    Arena outBuf,
+) {
+    outBuf.AppendStr("lattice(");
+    outBuf.AppendStr(text.Get(latKind));
+    u32 cur = argsFirst;
+    while (cur != u32.MaxValue) {
+        if (aargs.TryGetAt(cur, out var a)) {
+            outBuf.AppendStr(", ");
+            if (a.HasKey != 0) {
+                outBuf.AppendStr(text.Get(a.Key));
+                outBuf.AppendStr(" = ");
+            }
+            if (canonArgs) {
+                CastCanonicalizeFragment(text.Get(a.Value), outBuf);
+            } else {
+                outBuf.AppendStr(text.Get(a.Value));
+            }
+            cur = a.NextArg;
+        } else {
+            break;
+        }
+    }
+    outBuf.AppendByte(41);
+    if (trailingSpace) {
+        outBuf.AppendByte(32);
+    }
+}
