@@ -230,6 +230,386 @@ pub void C23hEmitIndent(Arena outBuf, u32 level) {
     }
 }
 
+u32 C23hHexDigitVal(u8 ch) {
+    if (ch >= 48 && ch <= 57) {
+        return (ch - 48).ProvenTo<u32>();
+    }
+    if (ch >= 65 && ch <= 70) {
+        return (ch - 55).ProvenTo<u32>();
+    }
+    if (ch >= 97 && ch <= 102) {
+        return (ch - 87).ProvenTo<u32>();
+    }
+    return 255;
+}
+
+u8 C23hHexUpperByte(u32 nibble) {
+    u32 n = nibble & 15;
+    if (n < 10) {
+        return (n + 48).ProvenTo<u8>();
+    }
+    return (n + 55).ProvenTo<u8>();
+}
+
+C23hIntParse C23hParseIntLiteral(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return C23hIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    u32 base = 10;
+    u32 pos = 0;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 120 || p == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p == 98 || p == 66) {
+            base = 2;
+            pos = 2;
+        }
+    }
+    u64 acc = 0;
+    u32 sawDigit = 0;
+    u32 overflow = 0;
+    u64 b64 = base.ProvenTo<u64>();
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 60) {
+            break;
+        }
+        if (ch != 95) {
+            u64 d = 0;
+            bool good = false;
+            if (ch >= 48 && ch <= 57) {
+                d = (ch - 48).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 65 && ch <= 70) {
+                d = (ch - 55).ProvenTo<u64>();
+                good = true;
+            } else if (base == 16 && ch >= 97 && ch <= 102) {
+                d = (ch - 87).ProvenTo<u64>();
+                good = true;
+            }
+            if (!good || d >= b64) {
+                return C23hIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+            }
+            sawDigit = 1;
+            if (overflow == 0) {
+                if (acc <= (u64.MaxValue - d) / b64) {
+                    acc = acc * b64 + d;
+                } else {
+                    overflow = 1;
+                }
+            }
+        }
+        pos = AddU32(pos, 1);
+    }
+    if (sawDigit == 0) {
+        return C23hIntParse { Valid = 0, OverflowU64 = 0, Mag = 0 };
+    }
+    return C23hIntParse { Valid = 1, OverflowU64 = overflow, Mag = acc };
+}
+
+pub void C23hEmitCleanNum(Arena outBuf, str raw) {
+    u32 len = StrLen(raw);
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 98 || p == 66) {
+            // Convert binary literal (0b...) to strict C11 decimal (no GNU/C23 0b extension warning)
+            var parsed = C23hParseIntLiteral(raw);
+            if (parsed.Valid == 1 && parsed.OverflowU64 == 0) {
+                C23hPushU64(outBuf, parsed.Mag);
+                if (parsed.Mag > 9223372036854775807) {
+                    C23hPushStr(outBuf, "ULL");
+                }
+                return;
+            }
+        }
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 60) {
+            break;
+        }
+        if (b != 95) {
+            C23hPushByte(outBuf, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub u32 C23hParseCharByte(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 1) {
+        return StrByteAt(raw, 0).ProvenTo<u32>();
+    }
+    if (len < 3) {
+        return u32.MaxValue;
+    }
+    if (StrByteAt(raw, 0) != 39 || StrByteAt(raw, SubU32(len, 1)) != 39) {
+        return u32.MaxValue;
+    }
+    u8 c1 = StrByteAt(raw, 1);
+    if (c1 != 92) {
+        if (len == 3) {
+            return c1.ProvenTo<u32>();
+        }
+        return u32.MaxValue;
+    }
+    if (len < 4) {
+        return u32.MaxValue;
+    }
+    u8 esc = StrByteAt(raw, 2);
+    if (esc == 110 && len == 4) {
+        return 10;
+    }
+    if (esc == 114 && len == 4) {
+        return 13;
+    }
+    if (esc == 116 && len == 4) {
+        return 9;
+    }
+    if (esc == 48 && len == 4) {
+        return 0;
+    }
+    if ((esc == 92 || esc == 39 || esc == 34) && len == 4) {
+        return esc.ProvenTo<u32>();
+    }
+    if (esc == 120 && len == 6) {
+        u32 hi = C23hHexDigitVal(StrByteAt(raw, 3));
+        u32 lo = C23hHexDigitVal(StrByteAt(raw, 4));
+        if (hi < 16 && lo < 16) {
+            return AddU32(hi * 16, lo);
+        }
+    }
+    return u32.MaxValue;
+}
+
+pub void C23hEmitEscapedChar(Arena outBuf, str raw) {
+    u32 byteVal = C23hParseCharByte(raw);
+    if (byteVal > 255) {
+        C23hPushStr(outBuf, "((uint8_t)0x00u)");
+        return;
+    }
+    C23hPushStr(outBuf, "((uint8_t)0x");
+    C23hPushByte(outBuf, C23hHexUpperByte((byteVal / 16) & 15));
+    C23hPushByte(outBuf, C23hHexUpperByte(byteVal & 15));
+    C23hPushStr(outBuf, "u)");
+}
+
+pub void C23hEmitEscapedStrSlice(Arena outBuf, str raw, u32 startIdx, u32 endIdx) {
+    u32 sLen = StrLen(raw);
+    u32 stop = endIdx;
+    if (stop > sLen) {
+        stop = sLen;
+    }
+    u32 i = startIdx;
+    u8 prev = 0;
+    while (i < stop) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 34) {
+            C23hPushStr(outBuf, "\\\"");
+        } else if (b == 92) {
+            C23hPushStr(outBuf, "\\\\");
+        } else if (b == 10) {
+            C23hPushStr(outBuf, "\\n");
+        } else if (b == 13) {
+            C23hPushStr(outBuf, "\\r");
+        } else if (b == 9) {
+            C23hPushStr(outBuf, "\\t");
+        } else if (b == 63 && prev == 63) {
+            // Break C11 trigraph sequences (`??=`, `??/`, etc.)
+            C23hPushStr(outBuf, "\\?");
+        } else if (b < 32 || b >= 127) {
+            u32 v = b.ProvenTo<u32>();
+            u8 d0 = (((v / 64) & 7) + 48).ProvenTo<u8>();
+            u8 d1 = (((v / 8) & 7) + 48).ProvenTo<u8>();
+            u8 d2 = ((v & 7) + 48).ProvenTo<u8>();
+            C23hPushByte(outBuf, 92);
+            C23hPushByte(outBuf, d0);
+            C23hPushByte(outBuf, d1);
+            C23hPushByte(outBuf, d2);
+        } else {
+            C23hPushByte(outBuf, b);
+        }
+        prev = b;
+        i = AddU32(i, 1);
+    }
+}
+
+pub void C23hEmitEscapedStrInner(Arena outBuf, str raw) {
+    C23hEmitEscapedStrSlice(outBuf, raw, 0, StrLen(raw));
+}
+
+pub void C23hEmitEscapedStr(Arena outBuf, str raw) {
+    C23hPushByte(outBuf, 34);
+    C23hEmitEscapedStrSlice(outBuf, raw, 0, StrLen(raw));
+    C23hPushByte(outBuf, 34);
+}
+
+bool C23hSliceMatchesPrefixDot(str name, str nsStr, u32 nsOff, u32 nsLen) {
+    u32 segLen = SubU32(nsLen, nsOff);
+    u32 nameLen = StrLen(name);
+    if (segLen == 0 || nameLen <= AddU32(segLen, 1)) {
+        return false;
+    }
+    if (StrByteAt(name, segLen) != 46) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < segLen) {
+        if (StrByteAt(name, i) != StrByteAt(nsStr, AddU32(nsOff, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub void C23hStripNsPrefix(in Text text, TextId nsSym, str name, Arena outBuf) {
+    u32 nameLen = StrLen(name);
+    if (nsSym != 0) {
+        str nsStr = text.Get(nsSym);
+        u32 nsLen = StrLen(nsStr);
+        if (nsLen > 0) {
+            u32 off = 0;
+            while (off < nsLen) {
+                if (C23hSliceMatchesPrefixDot(name, nsStr, off, nsLen)) {
+                    u32 skip = AddU32(SubU32(nsLen, off), 1);
+                    C23hPushSlice(outBuf, name, skip, nameLen);
+                    return;
+                }
+                while (off < nsLen && StrByteAt(nsStr, off) != 46) {
+                    off = AddU32(off, 1);
+                }
+                if (off < nsLen && StrByteAt(nsStr, off) == 46) {
+                    off = AddU32(off, 1);
+                }
+            }
+        }
+    }
+    C23hPushStr(outBuf, name);
+}
+
+u32 C23hLastDotPos(str name) {
+    u32 len = StrLen(name);
+    u32 lastDot = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(name, i);
+        if (b == 60) {
+            break;
+        }
+        if (b == 46) {
+            lastDot = i;
+        }
+        i = AddU32(i, 1);
+    }
+    return lastDot;
+}
+
+pub void C23hStripLastDotSegment(str name, Arena outBuf) {
+    u32 len = StrLen(name);
+    u32 lastDot = C23hLastDotPos(name);
+    if (lastDot == u32.MaxValue || AddU32(lastDot, 1) >= len) {
+        C23hPushStr(outBuf, name);
+        return;
+    }
+    C23hPushSlice(outBuf, name, AddU32(lastDot, 1), len);
+}
+
+bool C23hSliceEqLit(str s, u32 startIdx, u32 endIdx, str lit) {
+    u32 litLen = StrLen(lit);
+    if (SubU32(endIdx, startIdx) != litLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < litLen) {
+        if (StrByteAt(s, AddU32(startIdx, i)) != StrByteAt(lit, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool C23hIsNumericBaseSlice(str s, u32 startIdx, u32 endIdx) {
+    if (C23hSliceEqLit(s, startIdx, endIdx, "u8") || C23hSliceEqLit(s, startIdx, endIdx, "u16")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "u32") || C23hSliceEqLit(s, startIdx, endIdx, "u64")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "i8") || C23hSliceEqLit(s, startIdx, endIdx, "i16")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "i32") || C23hSliceEqLit(s, startIdx, endIdx, "i64")) {
+        return true;
+    }
+    if (C23hSliceEqLit(s, startIdx, endIdx, "f32") || C23hSliceEqLit(s, startIdx, endIdx, "f64")) {
+        return true;
+    }
+    if (
+        C23hSliceEqLit(s, startIdx, endIdx, "usize")
+        || C23hSliceEqLit(s, startIdx, endIdx, "isize")
+        || C23hSliceEqLit(s, startIdx, endIdx, "byte")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+pub void C23hStripUnitSuffix(str ty, Arena outBuf) {
+    u32 len = StrLen(ty);
+    u32 ltPos = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(ty, i) == 60) {
+            ltPos = i;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    if (ltPos == u32.MaxValue) {
+        C23hPushStr(outBuf, ty);
+        return;
+    }
+    if (!C23hIsNumericBaseSlice(ty, 0, ltPos)) {
+        C23hPushStr(outBuf, ty);
+        return;
+    }
+    C23hPushSlice(outBuf, ty, 0, ltPos);
+
+    // Preserve trailing `?` if present after closing `>`
+    u32 gtPos = u32.MaxValue;
+    u32 j = AddU32(ltPos, 1);
+    while (j < len) {
+        if (StrByteAt(ty, j) == 62) {
+            gtPos = j;
+        }
+        j = AddU32(j, 1);
+    }
+    if (gtPos != u32.MaxValue && AddU32(gtPos, 1) < len) {
+        C23hPushSlice(outBuf, ty, AddU32(gtPos, 1), len);
+    }
+}
+
+// ============================================================================
+// 2. Comptime Const Evaluator
+// ============================================================================
+C23hEvalRes C23hEvalNone() {
+    return C23hEvalRes { Valid = 0, Kind = 0, IntVal = 0, BoolVal = 0 };
+}
+
+C23hEvalRes C23hEvalInt(i64 v) {
+    return C23hEvalRes { Valid = 1, Kind = 1, IntVal = v, BoolVal = 0 };
+}
+
+C23hEvalRes C23hEvalChar(i64 v) {
+    }
+}
+
 pub void C23hEvalConsts(
     in Decls decls,
     in Stmts stmts,
