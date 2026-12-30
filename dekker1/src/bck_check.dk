@@ -6860,6 +6860,386 @@ BchkVal BchkCheckExpr(
                     "DK-E920",
                     "E_SECRET_BRANCH",
                     line,
+                    "`?>` propagation cannot branch on `secret` data",
+                    "never branch on `secret` data",
+                    "remove `?>` on secret value",
+                );
+            }
+
+            return BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.RhsExpr,
+                expTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.Call: {
+            return BchkCheckCallExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.CalleeExpr,
+                e.ArgFirst,
+                expTy,
+                line,
+                depth,
+            );
+        }
+        case ExprsTag.MatchExpr: {
+            BchkCheckSwitchStmt(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.ScrutineeExpr,
+                e.ArgFirst,
+                e.ArgCount,
+                line,
+                depth,
+            );
+
+            return BchkMakeRval(expTy, 0);
+        }
+        case ExprsTag.SwitchExpr: {
+            BchkCheckSwitchStmt(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.ScrutineeExpr,
+                e.ArgFirst,
+                e.ArgCount,
+                line,
+                depth,
+            );
+
+            return BchkMakeRval(expTy, 0);
+        }
+        case ExprsTag.InterpStr: {
+            u32 isSec = 0;
+            u32 curA = e.ArgFirst;
+            u32 guard = 0;
+            while (curA != u32.MaxValue && guard < 64) {
+                if (args.TryGetAt(curA, out var al)) {
+                    BchkVal pv = BchkCheckExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        ctx,
+                        uCur,
+                        units,
+                        tyPool,
+                        states,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        consts,
+                        aliases,
+                        fns,
+                        fnParams,
+                        callEdges,
+                        fnCaps,
+                        effects,
+                        locals,
+                        moveSnap,
+                        borrowBuf,
+                        armCov,
+                        bindBuf,
+                        holes,
+                        text,
+                        diags,
+                        al.ExprSlot,
+                        0,
+                        AddU32(depth, 1),
+                    );
+
+                    if (pv.IsSecret == 1) {
+                        isSec = 1;
+                    }
+                    curA = al.NextArg;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+            u32 sTy = BchkAddType(tyPool, 5, 0, text.Intern("Text"), 0, 0, 0, 0, 0, 0, isSec);
+            return BchkMakeRval(sTy, isSec);
+        }
+        case ExprsTag.OkVal: {
+            return BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.InnerExpr,
+                expTy,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.ErrVal: {
+            return BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.InnerExpr,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.LambdaExpr: {
+            return BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.InnerExpr,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.StructLit: {
+            u32 curF = e.FieldFirst;
+            u32 guard = 0;
+            while (curF != u32.MaxValue && guard < 64) {
+                if (args.TryGetAt(curF, out var al)) {
+                    BchkCheckExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        ctx,
+                        uCur,
+                        units,
+                        tyPool,
+                        states,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        consts,
+                        aliases,
+                        fns,
+                        fnParams,
+                        callEdges,
+                        fnCaps,
+                        effects,
+                        locals,
+                        moveSnap,
+                        borrowBuf,
+                        armCov,
+                        bindBuf,
+                        holes,
+                        text,
+                        diags,
+                        al.ExprSlot,
+                        0,
+                        AddU32(depth, 1),
+                    );
+
+                    curF = al.NextArg;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+            u32 sTy = BchkAddType(tyPool, 17, 0, e.TypeName, 0, 0, 0, 0, 0, 0, 0);
+            return BchkMakeRval(sTy, 0);
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 curF = e.FieldFirst;
+            u32 guard = 0;
+            while (curF != u32.MaxValue && guard < 64) {
+                if (args.TryGetAt(curF, out var al)) {
+                    BchkCheckExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
