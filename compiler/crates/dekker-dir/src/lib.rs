@@ -8465,6 +8465,386 @@ pub fn canonical_proof_interface_sha256(module: &Module, dir: &DirModule) -> Str
             None => canonical.push_str("phase=0;"),
         }
         push_region_members_full(&mut canonical, &module.arena, &reg.members);
+        let _ = write!(canonical, "cases[{}](", reg.cases.len());
+        for c in &reg.cases {
+            push_len_str(&mut canonical, &c.name);
+            push_region_members_full(&mut canonical, &module.arena, &c.members);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for region in &dir.regions {
+        let _ = write!(
+            canonical,
+            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:pf={}:oi={}:sn={}:in={}:ad={}:dcap={:?}:casc={}:res={}:rmax={:?}:tmr={}:gpu={}:scr={}:pers={}:shm={}:shc={}:shash={}:gm={:?}:mpk={}:mte={}:cc={}:ccs={}:pl2={}:tcm={}:hp={}:aosoa={:?}:rep={}:shape={:?}:pord={:?}:",
+            u8::from(region.is_variant),
+            region.capacity,
+            u8::from(region.is_static),
+            u8::from(region.is_monotonic),
+            u8::from(region.is_explicit_monotonic),
+            u8::from(region.is_inferred_monotonic),
+            u8::from(region.is_frame),
+            u8::from(region.is_strict_epoch),
+            u8::from(region.is_page_flip),
+            u8::from(region.is_owned_island),
+            u8::from(region.is_snapshot),
+            u8::from(region.is_interned),
+            u8::from(region.is_append_delta),
+            region.delta_capacity,
+            u8::from(region.has_cascade_cols),
+            u8::from(region.is_resizable),
+            region.resizable_max_capacity,
+            u8::from(region.is_tmr),
+            u8::from(region.is_gpu),
+            u8::from(region.is_scrambled),
+            u8::from(region.is_persistent),
+            u8::from(region.is_shared_mem),
+            u8::from(region.is_shared_cap),
+            region.schema_hash_u64,
+            region.guard_mode,
+            u8::from(region.is_mpk),
+            u8::from(region.is_mte),
+            u8::from(region.is_cache_colored),
+            region.cache_color_stride,
+            u8::from(region.is_pin_l2),
+            u8::from(region.is_tcm),
+            u8::from(region.is_huge_pages),
+            region.aosoa_tile_width,
+            u8::from(region.is_replicated),
+            region.tensor_shape,
+            region.phase_order,
+        );
+        push_len_str(&mut canonical, &region.name);
+        push_opt_str(&mut canonical, region.phase_decl.as_deref());
+        push_opt_str(&mut canonical, region.phase_stage.as_deref());
+        push_opt_str(&mut canonical, region.scrub_period.as_deref());
+        let _ = write!(canonical, "vcases[{}](", region.variant_cases.len());
+        for vc in &region.variant_cases {
+            push_len_str(&mut canonical, vc);
+        }
+        let _ = write!(canonical, ")fwg[{}](", region.fused_word_groups.len());
+        for fg in &region.fused_word_groups {
+            push_len_str(&mut canonical, &fg.name);
+            let _ = write!(
+                canonical,
+                "{}:{}:[{}](",
+                fg.phys_col_idx,
+                fg.total_bits,
+                fg.members.len()
+            );
+            for m in &fg.members {
+                push_len_str(&mut canonical, m);
+            }
+            canonical.push(')');
+        }
+        let _ = write!(canonical, ")cols[{}](", region.columns.len());
+        for col in &region.columns {
+            push_len_str(&mut canonical, &col.name);
+            push_type_ref(&mut canonical, &col.ty);
+            let _ = write!(
+                canonical,
+                "phys={:?}:ghost={}:tmr={}:align={}:cold={}:bp={}:pb={:?}:cm={:?}:aosoa={:?}:scr={}:pl2={}:tcm={}:mpk={}:diff={}:",
+                col.physical_index,
+                u8::from(col.is_ghost),
+                u8::from(col.is_tmr),
+                col.align,
+                u8::from(col.is_cold),
+                u8::from(col.is_bitpacked),
+                col.packed_bits,
+                col.compress_mode,
+                col.aosoa_tile,
+                u8::from(col.is_scratch),
+                u8::from(col.is_pin_l2),
+                u8::from(col.is_tcm),
+                u8::from(col.is_mpk_protected),
+                u8::from(col.is_diff),
+            );
+            match col.derived_expr {
+                Some(eid) => {
+                    canonical.push_str("der=1:");
+                    if (eid.0 as usize) < module.arena.exprs.len() {
+                        push_expr(&mut canonical, &module.arena, eid);
+                    } else {
+                        let _ = write!(canonical, "#{};", eid.0);
+                    }
+                }
+                None => canonical.push_str("der=0;"),
+            }
+            if let Some(fg) = &col.fuse_group {
+                canonical.push_str("fg=1:");
+                push_len_str(&mut canonical, &fg.group);
+                let _ = write!(
+                    canonical,
+                    "{}:{}:{};",
+                    fg.word_phys_idx, fg.bit_offset, fg.bit_width
+                );
+            } else {
+                canonical.push_str("fg=0;");
+            }
+            push_lattice_spec(&mut canonical, &col.lattice_spec);
+            push_opt_str(&mut canonical, col.from_schema.as_deref());
+            push_opt_str(&mut canonical, col.cascade_from.as_deref());
+            push_opt_str(&mut canonical, col.diff_grad_col.as_deref());
+            push_opt_str(&mut canonical, col.is_synthesized_grad_for.as_deref());
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (mkey, effs) in &dir.impl_method_effects {
+        canonical.push_str("impl_eff:");
+        push_len_str(&mut canonical, mkey);
+        let _ = write!(canonical, "[{}](", effs.len());
+        for eff in effs {
+            push_len_str(&mut canonical, &eff.region);
+            push_len_str(&mut canonical, &eff.column);
+            let _ = write!(canonical, "{:?};", eff.access);
+        }
+        canonical.push_str(")\n");
+    }
+
+    // Precompute cross-item callee references and `requires`-bearing targets for compositional hashing
+    let referenced_by_others = collect_callees_referenced_by_others(module);
+    let requires_targets = collect_requires_target_names(module);
+
+    for func in &module.functions {
+        push_proof_iface_callable(
+            &mut canonical,
+            module,
+            dir,
+            func,
+            &func.name,
+            false,
+            &referenced_by_others,
+            &requires_targets,
+        );
+    }
+
+    for lat in &module.lattices {
+        canonical.push_str("lattice:");
+        push_proof_iface_callable(
+            &mut canonical,
+            module,
+            dir,
+            lat,
+            &lat.name,
+            true,
+            &referenced_by_others,
+            &requires_targets,
+        );
+    }
+
+    for imp in &module.implements {
+        canonical.push_str("implement:");
+        push_attrs(&mut canonical, &imp.attrs);
+        push_len_str(&mut canonical, &imp.interface_name);
+        push_len_str(&mut canonical, &imp.target_ty);
+        canonical.push('\n');
+        for method in &imp.methods {
+            let subject = format!("{}.{}", imp.target_ty, method.name);
+            push_proof_iface_callable(
+                &mut canonical,
+                module,
+                dir,
+                method,
+                &subject,
+                false,
+                &referenced_by_others,
+                &requires_targets,
+            );
+        }
+    }
+
+    for pipe in &module.pipelines {
+        canonical.push_str("pipeline_calls:");
+        push_len_str(&mut canonical, &pipe.name);
+        push_callable_call_summary(
+            &mut canonical,
+            &module.arena,
+            &pipe.steps,
+            &requires_targets,
+        );
+        canonical.push('\n');
+    }
+
+    for ver in &module.verifies {
+        canonical.push_str("verify_calls:");
+        push_len_str(&mut canonical, &ver.name);
+        push_callable_call_summary(&mut canonical, &module.arena, &ver.body, &requires_targets);
+        canonical.push('\n');
+    }
+
+    if !module.top_stmts.is_empty() {
+        canonical.push_str("top_stmt_calls:");
+        push_callable_call_summary(
+            &mut canonical,
+            &module.arena,
+            &module.top_stmts,
+            &requires_targets,
+        );
+        canonical.push('\n');
+    }
+
+    sha256::sha256_hex(canonical.as_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_proof_iface_callable(
+    canonical: &mut String,
+    module: &Module,
+    dir: &DirModule,
+    func: &FnDecl,
+    subject: &str,
+    is_lattice: bool,
+    referenced_by_others: &BTreeSet<String>,
+    requires_targets: &BTreeSet<String>,
+) {
+    let base_ret = refinement::unwrap_alias_type_ref(&func.ret_ty, &dir.type_aliases);
+    let is_float_ret = matches!(base_ret.name.as_str(), "f32" | "f64");
+    let has_explicit_contract = !func.contracts.is_empty()
+        || !refinement::effective_refinement_predicates(&func.ret_ty, &dir.type_aliases).is_empty();
+    let called_by_other =
+        referenced_by_others.contains(subject) || referenced_by_others.contains(&func.name);
+
+    if func.is_ghost || is_lattice || is_float_ret || (called_by_other && !has_explicit_contract) {
+        push_fn_decl(canonical, &module.arena, func);
+    } else {
+        push_fn_interface(canonical, &module.arena, func);
+        let synth_preds =
+            proof_iface_synthesized_return_predicates(func, &module.arena, dir, !called_by_other);
+        let _ = write!(canonical, "synth_ret[{}](", synth_preds.len());
+        for pred in &synth_preds {
+            push_len_str(canonical, pred);
+        }
+        canonical.push(')');
+    }
+
+    if let FnBody::Block(stmts) = &func.body {
+        push_callable_call_summary(canonical, &module.arena, stmts, requires_targets);
+    }
+
+    if let Some(&idx) = dir.fn_index.get(subject).or_else(|| {
+        if subject == func.name {
+            dir.fn_index.get(&func.name)
+        } else {
+            None
+        }
+    }) {
+        let dir_fn = &dir.functions[idx];
+        let _ = write!(canonical, "caps[{}](", dir_fn.capabilities.len());
+        for cap in &dir_fn.capabilities {
+            push_len_str(canonical, cap);
+        }
+        let _ = write!(canonical, ")effects[{}](", dir_fn.inferred_effects.len());
+        for eff in &dir_fn.inferred_effects {
+            push_len_str(canonical, &eff.region);
+            push_len_str(canonical, &eff.column);
+            let _ = write!(canonical, "{:?};", eff.access);
+        }
+        canonical.push(')');
+    } else if let Some(effs) = dir.impl_method_effects.get(subject) {
+        let _ = write!(canonical, "effects[{}](", effs.len());
+        for eff in effs {
+            push_len_str(canonical, &eff.region);
+            push_len_str(canonical, &eff.column);
+            let _ = write!(canonical, "{:?};", eff.access);
+        }
+        canonical.push(')');
+    }
+    canonical.push('\n');
+}
+
+fn push_fn_interface(out: &mut String, arena: &AstArena, f: &FnDecl) {
+    let _ = write!(
+        out,
+        "fniface(pub={}:ghost={}:todo={}:",
+        u8::from(f.is_pub),
+        u8::from(f.is_ghost),
+        u8::from(matches!(f.body, FnBody::Todo))
+    );
+    push_attrs(out, &f.attrs);
+    push_type_ref(out, &f.ret_ty);
+    push_len_str(out, &f.name);
+    let _ = write!(out, "tparams[{}](", f.type_params.len());
+    for tp in &f.type_params {
+        push_len_str(out, tp);
+    }
+    let _ = write!(out, ")gparams[{}](", f.generic_params.len());
+    for gp in &f.generic_params {
+        push_len_str(out, &gp.format_dekker());
+    }
+    out.push(')');
+    push_params(out, &f.params);
+    let _ = write!(out, "where[{}](", f.where_preds.len());
+    for wp in &f.where_preds {
+        push_len_str(out, &wp.param);
+        let _ = write!(out, "has={}:", u8::from(wp.is_has));
+        push_len_str(out, &wp.target);
+    }
+    out.push(')');
+    push_effects(out, &f.effects);
+    push_contracts(out, arena, &f.contracts);
+    out.push(')');
+}
+
+fn push_bck_type_meta(out: &mut String, meta: &BckTypeMeta) {
+    let cap_tag = match meta.cap {
+        Some(OwnershipCap::Iso) => "iso",
+        Some(OwnershipCap::Mut) => "mut",
+        Some(OwnershipCap::Val) => "val",
+        None => "none",
+    };
+    let _ = write!(out, "btm(cap={cap_tag}:sec={}:", u8::from(meta.is_secret));
+    push_opt_str(out, meta.brand.as_deref());
+    push_opt_str(out, meta.state_tag.as_deref());
+    let _ = write!(out, "args[{}](", meta.type_args.len());
+    for arg in &meta.type_args {
+        push_len_str(out, arg);
+    }
+    out.push_str("))");
+}
+
+fn push_wire_layout(out: &mut String, name: &str, layout: &wire::WireLayout) {
+    out.push_str("wire_layout:");
+    push_len_str(out, name);
+    let endian = match layout.endian {
+        wire::WireEndian::Big => "big",
+        wire::WireEndian::Little => "little",
+    };
+    let _ = write!(
+        out,
+        "end={endian}:packed={}:bytes={}:align={}:fields[{}](",
+        u8::from(layout.is_packed),
+        layout.total_bytes,
+        layout.natural_align,
+        layout.fields.len()
+    );
+    for fld in &layout.fields {
+        push_len_str(out, &fld.name);
+        let _ = write!(out, "{}:{}:{}:", fld.offset, fld.size, fld.align);
+        match &fld.kind {
+            wire::WireFieldKind::Bool => out.push_str("bool;"),
+            wire::WireFieldKind::Int { signed, bits } => {
+                let _ = write!(out, "int:{}:{bits};", u8::from(*signed));
+            }
+            wire::WireFieldKind::Float { bits } => {
+                let _ = write!(out, "flt:{bits};");
+            }
+            wire::WireFieldKind::Enum {
+                name: ename,
+                backing_bits,
+                signed,
+                valid_values,
+            } => {
+                out.push_str("enum:");
+                push_len_str(out, ename);
+                let _ = write!(
+                    out,
+                    "{backing_bits}:{}:vals[{}](",
+                    u8::from(*signed),
+                    valid_values.len()
+                );
+                for v in valid_values {
+                    let _ = write!(out, "{v};");
 }
 
 #[cfg(test)]
