@@ -12,8 +12,338 @@ using Dekker1.C23Helpers;
 using Dekker1.DirEffects;
 using Dekker1.Token;
 
-// Stage 1 Tier-2 C23 M1-M24 memory, silicon layout, wire codec & CRDT codegen (P4.3 Wave 1 W1)
-pub void C23mEmitWireCodecs(
+// ============================================================================
+// Stage 1 Tier-2 C23 Memory, Silicon Layout, Wire Codec, Migration & CRDT
+// Codegen (`C23m*`) — M1–M24, B3 Dead-Column Stripping, F17, F22, P1.6
+// ============================================================================
+// Deduplicated Span<T> / ReadOnlySpan<T> element set
+[Static]
+region C23mSpanSet[256] {
+    TextId MangleSym;
+    TextId ElemTypeSym;
+}
+
+// Validated wire struct layout cache
+[Static]
+region C23mWireCache[256] {
+    u32 DeclSlot;
+    u32 Valid;
+    u32 TotalBytes;
+    u32 Align;
+    u32 IsPacked;
+    u32 IsBigEndian;
+    u32 HasEnum;
+}
+
+// Per-region resolved columns (Tag + included schemas + direct/case columns)
+// ColFlags bits:
+//   1=tmr, 2=bitpacked, 4=packedbits, 8=compressed, 16=cold, 32=pinl2,
+//   64=tcm, 128=mpk, 256=aosoa, 512=fusebits, 1024=derived, 2048=ghost,
+//   4096=stripped, 8192=is_tag, 16384=compress_delta
+[Static]
+region C23mRegCols[128] {
+    TextId ColName;
+    TextId TypeName;
+    u32 TypeSlot;
+    u32 MemberSlot;
+    u32 DeclOrder;
+    u32 PhysIdx;
+    u32 ColFlags;
+    u32 PackedWidth;
+    u32 FuseBitOffset;
+    TextId FuseGroup;
+    u32 AosoaTile;
+    u32 DerivedExpr;
+    u32 LatticeFlags;
+    TextId LatticeKind;
+    TextId LatticeRaw;
+}
+
+// Per-region [FuseBits(Group)] 64-bit physical word groups
+[Static]
+region C23mFusedGroups[128] {
+    TextId GroupName;
+    u32 PhysIdx;
+    u32 NextBitOffset;
+    u32 GroupFlags;
+}
+
+// Deduplicated emitted region names & sum column names
+[Static]
+region C23mNameSet[256] {
+    TextId NameSym;
+}
+
+// Generic parameter substitution table (up to 4 params per generic region)
+struct C23mSubst {
+    TextId P0;
+    TextId A0;
+    TextId P1;
+    TextId A1;
+    TextId P2;
+    TextId A2;
+    TextId P3;
+    TextId A3;
+}
+
+// Resolved wire struct layout summary
+struct C23mWireLayout {
+    u32 Valid;
+    u32 TotalBytes;
+    u32 Align;
+    u32 IsPacked;
+    u32 IsBigEndian;
+    u32 HasEnum;
+}
+
+// Resolved region metadata flags & capacities
+struct C23mRegMeta {
+    u32 DeclSlot;
+    TextId EmitName;
+    u64 CapVal;
+    u64 ResizableMax;
+    u32 DeltaCap;
+    u32 IsVariant;
+    u32 IsTmr;
+    u32 IsPub;
+    u32 IsStrictEpoch;
+    u32 IsFrame;
+    u32 IsLinear;
+    u32 IsMono;
+    u32 IsResizable;
+    u32 IsStatic;
+    u32 IsStack;
+    u32 IsPageFlip;
+    u32 IsOwnedIsland;
+    u32 IsSnapshot;
+    u32 IsInterned;
+    u32 IsAppendDelta;
+    u32 IsReplicated;
+    u32 IsPersistent;
+    u32 IsSharedMem;
+    u32 IsSharedCap;
+    u32 IsMpk;
+    u32 IsMte;
+    u32 IsPinL2;
+    u32 IsTcm;
+    u32 IsHugePages;
+    u32 CacheColorStride;
+    u32 GuardMode;
+    u32 HasPhase;
+    u32 PhysColCount;
+    u64 SchemaHash;
+}
+
+// Unambiguous variable binding classification for C23mEmitRegionCall
+// BindKind: 0=none, 1=region, 2=arena, 3=span_u8, 4=rospan_u8, 5=ambiguous
+struct C23mVarBind {
+    u32 BindKind;
+    u32 RegDeclSlot;
+    TextId RegName;
+    u32 IsPtr;
+}
+
+// ============================================================================
+// 1. Shared Utilities
+// ============================================================================
+C23mSubst C23mEmptySubst() {
+    return C23mSubst { P0 = 0, A0 = 0, P1 = 0, A1 = 0, P2 = 0, A2 = 0, P3 = 0, A3 = 0 };
+}
+
+bool C23mIsLibraryMode(in C23hOpts opts) {
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            return o.LibraryMode == 1;
+        }
+    }
+    return false;
+}
+
+void C23mTrimToArena(str raw, Arena outBuf) {
+    u32 len = StrLen(raw);
+    u32 lo = 0;
+    while (lo < len) {
+        u8 b = StrByteAt(raw, lo);
+        if (b == 32 || b == 9 || b == 10 || b == 13) {
+            lo = AddU32(lo, 1);
+        } else {
+            break;
+        }
+    }
+    u32 hi = len;
+    while (hi > lo) {
+        u8 b2 = StrByteAt(raw, SubU32(hi, 1));
+        if (b2 == 32 || b2 == 9 || b2 == 10 || b2 == 13) {
+            hi = SubU32(hi, 1);
+        } else {
+            break;
+        }
+    }
+    C23hPushSlice(outBuf, raw, lo, hi);
+}
+
+bool C23mTrimEq(str raw, str expected) {
+    using var buf = Arena.Scratch(512);
+    C23mTrimToArena(raw, buf);
+    return StrEq(buf.AsStr(), expected);
+}
+
+bool C23mSliceEq(str s, u32 lo, u32 hi, str lit) {
+    u32 litLen = StrLen(lit);
+    if (SubU32(hi, lo) != litLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < litLen) {
+        if (StrByteAt(s, AddU32(lo, i)) != StrByteAt(lit, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool C23mStrEndsWithByte(str s, u8 target) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return false;
+    }
+    return StrByteAt(s, SubU32(len, 1)) == target;
+}
+
+bool C23mIsSpaceByte(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+bool C23mIsIdentByte(u8 b) {
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+void C23mPushU32(Arena outBuf, u32 val) {
+    C23hPushU64(outBuf, val.ProvenTo<u64>());
+}
+
+u8 C23mHexLower(u32 nib) {
+    u32 n = nib & 15;
+    if (n < 10) {
+        return (n + 48).ProvenTo<u8>();
+    }
+    return (n + 87).ProvenTo<u8>();
+}
+
+void C23mPushHexU64(Arena outBuf, u64 v) {
+    u32 shift = 60;
+    u32 k = 0;
+    while (k < 16) {
+        u64 nib64 = (v >> shift.ProvenTo<u64>()) & 15;
+        C23hPushByte(outBuf, C23mHexLower(nib64.ProvenTo<u32>()));
+        if (shift >= 4) {
+            shift = SubU32(shift, 4);
+        }
+        k = AddU32(k, 1);
+    }
+}
+
+u64 C23mFnvInit() {
+    u64 hi = 3421674724;
+    u64 lo = 2216829733;
+    return (hi << 32) | lo;
+}
+
+u64 C23mFnvMixByte(u64 h, u8 b) {
+    u64 x = h ^ b.ProvenTo<u64>();
+    return x *% 1099511628211;
+}
+
+u64 C23mFnvMixStr(u64 h, str s) {
+    u64 acc = h;
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        acc = C23mFnvMixByte(acc, StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+    return C23mFnvMixByte(acc, 0);
+}
+
+u64 C23mFnvMixU64(u64 h, u64 v) {
+    u64 x = h ^ v;
+    return x *% 1099511628211;
+}
+
+bool C23mNameSetHas(in C23mNameSet setReg, TextId sym) {
+    u32 n = setReg.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (setReg.TryGetAt(i, out var item)) {
+            if (item.NameSym == sym) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool C23mNameSetInsert(C23mNameSet setReg, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    if (C23mNameSetHas(setReg, sym)) {
+        return false;
+    }
+    if (setReg.LiveCount >= 256) {
+        return false;
+    }
+    var id = setReg.Spawn();
+    if (setReg.TryGet(id, out var item)) {
+        item.NameSym = sym;
+        return true;
+    }
+    return false;
+}
+
+void C23mEmitConstPtrDecl(str cty, Arena outBuf) {
+    u32 len = StrLen(cty);
+    if (len > 0 && StrByteAt(cty, SubU32(len, 1)) == 42) {
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, " const *");
+        return;
+    }
+    C23hPushStr(outBuf, "const ");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " *");
+}
+
+TextId C23mSubstSym(C23mSubst subst, TextId sym) {
+    if (sym == 0) {
+        return 0;
+    }
+    if (subst.P0 != 0 && sym == subst.P0 && subst.A0 != 0) {
+        return subst.A0;
+    }
+    if (subst.P1 != 0 && sym == subst.P1 && subst.A1 != 0) {
+        return subst.A1;
+    }
+    if (subst.P2 != 0 && sym == subst.P2 && subst.A2 != 0) {
+        return subst.A2;
+    }
+    if (subst.P3 != 0 && sym == subst.P3 && subst.A3 != 0) {
+        return subst.A3;
+    }
+    return sym;
+}
+
+C23mSubst C23mBuildSubstForMono(
     in Decls decls,
     in Members members,
     in Attrs attrs,
