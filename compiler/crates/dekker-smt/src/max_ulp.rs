@@ -1344,3 +1344,379 @@ fn eval_call(
     };
     Ok((ret_bound, caller_prec))
 }
+
+fn verify_callee_requires(
+    cx: &CertCx<'_>,
+    callee_fn: &FnDecl,
+    callee_state: &CertState,
+) -> Result<(), String> {
+    let arena = &cx.module.arena;
+    for contract in &callee_fn.contracts {
+        if contract.kind != ContractKind::Requires {
+            continue;
+        }
+        let Some(expr_id) = contract.expr else {
+            return Err(format!(
+                "cannot certify `[MaxUlp]` because call `{}` has unparseable precondition `{}`",
+                callee_fn.name, contract.expr_text
+            ));
+        };
+        verify_requires_conjunct(
+            cx,
+            &callee_fn.name,
+            expr_id,
+            &contract.expr_text,
+            arena,
+            callee_state,
+        )?;
+    }
+    Ok(())
+}
+
+fn verify_requires_conjunct(
+    cx: &CertCx<'_>,
+    callee_name: &str,
+    expr_id: ExprId,
+    raw_text: &str,
+    arena: &AstArena,
+    callee_state: &CertState,
+) -> Result<(), String> {
+    match arena.expr(expr_id) {
+        Expr::Grouped(inner) => {
+            verify_requires_conjunct(cx, callee_name, *inner, raw_text, arena, callee_state)
+        }
+        Expr::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        } => {
+            verify_requires_conjunct(cx, callee_name, *lhs, raw_text, arena, callee_state)?;
+            verify_requires_conjunct(cx, callee_name, *rhs, raw_text, arena, callee_state)
+        }
+        Expr::Binary { op, lhs, rhs }
+            if matches!(
+                op,
+                BinaryOp::Ge | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Lt | BinaryOp::Eq
+            ) =>
+        {
+            let (l_lo, l_hi) = eval_requires_perturbed_interval(cx, *lhs, arena, callee_state)
+                .ok_or_else(|| {
+                    format!(
+                        "cannot certify `[MaxUlp]` because call `{callee_name}` precondition `{raw_text}` references an unbounded or unsupported operand"
+                    )
+                })?;
+            let (r_lo, r_hi) = eval_requires_perturbed_interval(cx, *rhs, arena, callee_state)
+                .ok_or_else(|| {
+                    format!(
+                        "cannot certify `[MaxUlp]` because call `{callee_name}` precondition `{raw_text}` references an unbounded or unsupported operand"
+                    )
+                })?;
+            let holds = match op {
+                BinaryOp::Ge => l_lo >= r_hi,
+                BinaryOp::Gt => l_lo > r_hi,
+                BinaryOp::Le => l_hi <= r_lo,
+                BinaryOp::Lt => l_hi < r_lo,
+                BinaryOp::Eq => l_lo == l_hi && r_lo == r_hi && l_lo == r_lo,
+                _ => false,
+            };
+            if holds {
+                Ok(())
+            } else {
+                Err(format!(
+                    "cannot certify `[MaxUlp]` because call `{callee_name}` may violate precondition `{raw_text}`"
+                ))
+            }
+        }
+        _ => Err(format!(
+            "cannot certify `[MaxUlp]` because call `{callee_name}` precondition `{raw_text}` could not be verified"
+        )),
+    }
+}
+
+fn eval_requires_perturbed_interval(
+    cx: &CertCx<'_>,
+    expr_id: ExprId,
+    arena: &AstArena,
+    state: &CertState,
+) -> Option<(f64, f64)> {
+    if let Some(c) = const_contract_float(expr_id, arena) {
+        return Some((c, c));
+    }
+    let target = unwrap_grouped(expr_id, arena);
+    let bound = if let Expr::Ident(sym) = arena.expr(target) {
+        state.locals.get(arena.text.resolve(*sym)).copied()?
+    } else {
+        let place = contract_column_place(cx, state, target, arena)?;
+        lookup_column_bound_for_requires(state, &place)?
+    };
+    if !bound.lo.is_finite()
+        || !bound.hi.is_finite()
+        || !bound.abs_err.is_finite()
+        || bound.lo > bound.hi
+    {
+        return None;
+    }
+    let lo = sub_down(bound.lo, bound.abs_err);
+    let hi = add_up(bound.hi, bound.abs_err);
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+fn lookup_column_bound_for_requires(state: &CertState, place: &ColumnPlace) -> Option<ErrInterval> {
+    if place.index.is_some() || place.symbol.is_some() {
+        let slot_key = column_key(place);
+        if let Some(b) = state.slots.get(&slot_key).copied() {
+            return Some(b);
+        }
+    }
+    state
+        .columns
+        .get(&format!("{}.{}", place.region, place.column))
+        .copied()
+}
+
+fn join_bound(prev: Option<ErrInterval>, next: ErrInterval) -> ErrInterval {
+    match prev {
+        None => next,
+        Some(prev) => ErrInterval {
+            lo: prev.lo.min(next.lo),
+            hi: prev.hi.max(next.hi),
+            abs_err: prev.abs_err.max(next.abs_err),
+        },
+    }
+}
+
+fn eval_cond(
+    cx: &mut CertCx<'_>,
+    cond: ExprId,
+    state: &mut CertState,
+) -> Result<Option<bool>, String> {
+    let Expr::Binary { op, lhs, rhs } = cx.module.arena.expr(cond).clone() else {
+        return Ok(None);
+    };
+    let (left, _) = eval_expr(cx, lhs, state, FpPrecision::F64)?;
+    let (right, _) = eval_expr(cx, rhs, state, FpPrecision::F64)?;
+    if left.lo != left.hi || right.lo != right.hi || left.abs_err != 0.0 || right.abs_err != 0.0 {
+        return Ok(None);
+    }
+    Ok(Some(match op {
+        BinaryOp::Lt => left.lo < right.lo,
+        BinaryOp::Le => left.lo <= right.lo,
+        BinaryOp::Gt => left.lo > right.lo,
+        BinaryOp::Ge => left.lo >= right.lo,
+        BinaryOp::Eq => left.lo == right.lo,
+        BinaryOp::Ne => left.lo != right.lo,
+        _ => return Ok(None),
+    }))
+}
+
+fn const_number(cx: &mut CertCx<'_>, expr: ExprId, state: &mut CertState) -> Result<f64, String> {
+    let (bound, _) = eval_expr(cx, expr, state, FpPrecision::F64)?;
+    if bound.lo == bound.hi && bound.abs_err == 0.0 && bound.lo.is_finite() {
+        Ok(bound.lo)
+    } else {
+        Err("cannot certify `[MaxUlp]` through a non-constant loop bound".into())
+    }
+}
+
+fn assign_place(
+    cx: &mut CertCx<'_>,
+    target: ExprId,
+    op: AssignOp,
+    value: ExprId,
+    state: &mut CertState,
+    body_prec: FpPrecision,
+) -> Result<(), String> {
+    if let Expr::Ident(sym) = cx.module.arena.expr(target) {
+        let name = cx.module.arena.text.resolve(*sym).to_string();
+        let target_prec = state
+            .local_precisions
+            .get(&name)
+            .copied()
+            .unwrap_or(body_prec);
+        let (raw_rhs, rhs_prec) = eval_expr(cx, value, state, target_prec)?;
+        let rhs = collapse_precision(raw_rhs, rhs_prec, target_prec)?;
+        let bound = apply_assign(
+            op,
+            state.locals.get(&name).copied(),
+            rhs,
+            &name,
+            target_prec,
+        )?;
+        state.locals.insert(name.clone(), bound);
+        state.local_precisions.entry(name).or_insert(target_prec);
+        return Ok(());
+    }
+    let Some(place) = column_place(cx, target, state) else {
+        return Err("cannot certify `[MaxUlp]` through a non-local assignment".into());
+    };
+    if !matches!(op, AssignOp::Assign) {
+        return Err("cannot certify `[MaxUlp]` through a region-column compound assignment".into());
+    }
+    let col_prec =
+        column_precision(cx.module, state, &place.region, &place.column).ok_or_else(|| {
+            format!(
+                "cannot certify `[MaxUlp]` for non-float region column `{}.{}`",
+                place.region, place.column
+            )
+        })?;
+    let (raw_rhs, rhs_prec) = eval_expr(cx, value, state, body_prec)?;
+    let stored = collapse_precision(raw_rhs, rhs_prec, col_prec)?;
+    write_column(state, &place, stored);
+    Ok(())
+}
+
+fn apply_assign(
+    op: AssignOp,
+    left: Option<ErrInterval>,
+    rhs: ErrInterval,
+    name: &str,
+    prec: FpPrecision,
+) -> Result<ErrInterval, String> {
+    match op {
+        AssignOp::Assign => Ok(rhs),
+        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign => {
+            let left =
+                left.ok_or_else(|| format!("cannot certify `[MaxUlp]` for unbounded `{name}`"))?;
+            let bin = match op {
+                AssignOp::AddAssign => BinaryOp::Add,
+                AssignOp::SubAssign => BinaryOp::Sub,
+                AssignOp::MulAssign => BinaryOp::Mul,
+                _ => BinaryOp::Div,
+            };
+            combine(bin, left, rhs, prec)
+        }
+    }
+}
+
+/// Sound region-column write accounting for potential `Id<R>` handle aliasing:
+/// - Writing constant slot `r[k].Col` overwrites `r[k].Col`, widens any symbolic
+///   `r[sym].Col` slot (which could alias `k`), and widens `r.Col` if present.
+/// - Writing symbolic slot `r[sym].Col` overwrites `r[sym].Col`, widens EVERY
+///   other slot (`r[sym2].Col` and `r[k].Col`, which could alias `sym`), and
+///   widens `r.Col` if present.
+/// - Writing through a cursor or non-ident expression widens all existing slots
+///   for `(r, Col)` and widens `r.Col` if present (or removes `r.Col` if absent).
+fn write_column(state: &mut CertState, place: &ColumnPlace, bound: ErrInterval) {
+    let column = format!("{}.{}", place.region, place.column);
+    let prefix = format!("{}[", place.region);
+    let suffix = format!("].{}", place.column);
+
+    if let Some(index) = place.index {
+        let exact_key = format!("{}[{index}].{}", place.region, place.column);
+        let symbolic_keys: Vec<String> = state
+            .slots
+            .keys()
+            .filter(|k| {
+                k.as_str() != exact_key
+                    && slot_key_belongs_to(k, &prefix, &suffix)
+                    && !slot_key_is_const_index(k, &prefix, &suffix)
+            })
+            .cloned()
+            .collect();
+        for key in symbolic_keys {
+            if let Some(prev) = state.slots.get(&key).copied() {
+                state.slots.insert(key, join_bound(Some(prev), bound));
+            }
+        }
+        state.slots.insert(exact_key, bound);
+        if let Some(existing) = state.columns.get(&column).copied() {
+            state
+                .columns
+                .insert(column, join_bound(Some(existing), bound));
+        }
+    } else if let Some(symbol) = &place.symbol {
+        let exact_key = format!("{}[{symbol}].{}", place.region, place.column);
+        let alias_keys: Vec<String> = state
+            .slots
+            .keys()
+            .filter(|k| k.as_str() != exact_key && slot_key_belongs_to(k, &prefix, &suffix))
+            .cloned()
+            .collect();
+        for key in alias_keys {
+            if let Some(prev) = state.slots.get(&key).copied() {
+                state.slots.insert(key, join_bound(Some(prev), bound));
+            }
+        }
+        state.slots.insert(exact_key, bound);
+        if let Some(existing) = state.columns.get(&column).copied() {
+            state
+                .columns
+                .insert(column, join_bound(Some(existing), bound));
+        }
+    } else {
+        let all_keys: Vec<String> = state
+            .slots
+            .keys()
+            .filter(|k| slot_key_belongs_to(k, &prefix, &suffix))
+            .cloned()
+            .collect();
+        for key in all_keys {
+            if let Some(prev) = state.slots.get(&key).copied() {
+                state.slots.insert(key, join_bound(Some(prev), bound));
+            }
+        }
+        if let Some(existing) = state.columns.get(&column).copied() {
+            state
+                .columns
+                .insert(column, join_bound(Some(existing), bound));
+        } else {
+            state.columns.remove(&column);
+        }
+    }
+}
+
+fn slot_key_belongs_to(key: &str, prefix: &str, suffix: &str) -> bool {
+    key.starts_with(prefix) && key.ends_with(suffix) && key.len() > prefix.len() + suffix.len()
+}
+
+fn slot_key_is_const_index(key: &str, prefix: &str, suffix: &str) -> bool {
+    let Some(mid) = key
+        .strip_prefix(prefix)
+        .and_then(|r| r.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    mid.parse::<i64>().is_ok()
+}
+
+fn read_column(
+    cx: &mut CertCx<'_>,
+    expr: ExprId,
+    state: &mut CertState,
+    ambient_prec: FpPrecision,
+) -> Result<(ErrInterval, FpPrecision), String> {
+    let Some(place) = column_place(cx, expr, state) else {
+        return Err("cannot certify `[MaxUlp]` for this expression".into());
+    };
+    let Some(col_prec) = column_precision(cx.module, state, &place.region, &place.column) else {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` for non-float region column `{}.{}`",
+            place.region, place.column
+        ));
+    };
+    let out_prec = if col_prec == FpPrecision::F64 && ambient_prec == FpPrecision::F64x2 {
+        FpPrecision::F64x2
+    } else {
+        col_prec
+    };
+    if let Some(index) = place.index {
+        let slot = format!("{}[{index}].{}", place.region, place.column);
+        if let Some(bound) = state.slots.get(&slot).copied() {
+            return Ok((finite_column(bound, &place)?, out_prec));
+        }
+    }
+    if let Some(symbol) = &place.symbol {
+        let slot = format!("{}[{symbol}].{}", place.region, place.column);
+        if let Some(bound) = state.slots.get(&slot).copied() {
+            return Ok((finite_column(bound, &place)?, out_prec));
+        }
+    }
+    let key = format!("{}.{}", place.region, place.column);
+    match state.columns.get(&key).copied() {
+        Some(bound) => Ok((finite_column(bound, &place)?, out_prec)),
+        None => Err(format!(
+            "cannot certify `[MaxUlp]` for unbounded region column `{}.{}`",
+            place.region, place.column
+        )),
+    }
+}
