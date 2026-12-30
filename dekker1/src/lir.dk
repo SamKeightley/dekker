@@ -3702,6 +3702,386 @@ void LirlLowerLeafMemCall(
     }
 }
 
+u32 LirlEvalCondInHeader(
+    in BcastNodes nodes,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    in BcastArgs bArgs,
+    in BcastDynCalls bDynCalls,
+    in LirlMaps maps,
+    in LirCols lCols,
+    in LirDynTables lDynTables,
+    LirlState st,
+    LirlNodeMap nodeMap,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirlStPhis stPhis,
+    LirlAux aux,
+    LirlFrames frames,
+    LirConsts lConsts,
+    u32 rootCondNode,
+) {
+    u32 curBlk = 0;
+    u32 gen = 0;
+    u8 curStratum = 0;
+    if (st.TryGetAt(0, out var s)) {
+        curBlk = s.CurBlk;
+        gen = s.CurFnGen;
+        curStratum = s.CurStratum;
+    }
+    if (rootCondNode == u32.MaxValue || rootCondNode >= nodes.LiveCount) {
+        return LirlEmitIntConstInBlk(
+            st,
+            stBlks,
+            stInsts,
+            lConsts,
+            curBlk,
+            LirTyI8,
+            1,
+            curStratum,
+            0,
+        );
+    }
+
+    if (frames.LiveCount == 0) {
+        frames.Spawn();
+    }
+    if (frames.TryGetAt(0, out var cs0)) {
+        cs0.CsNodeId = rootCondNode;
+        cs0.CsStage = 0;
+        cs0.CsResA = u32.MaxValue;
+        cs0.CsResB = 0;
+        cs0.CsResC = 0;
+    }
+    u32 sp = 1;
+    u32 guard = 0;
+    while (sp > 0 && guard < 4_096 && !LirlIsFailed(st)) {
+        guard = AddU32(guard, 1);
+        u32 topIdx = SubU32(sp, 1);
+        u32 nid = u32.MaxValue;
+        u8 stage = 0;
+        u32 cA = u32.MaxValue;
+        u32 cB = 0;
+        if (frames.TryGetAt(topIdx, out var cur)) {
+            nid = cur.CsNodeId;
+            stage = cur.CsStage;
+            cA = cur.CsResA;
+            cB = cur.CsResB;
+        }
+        if (nid == u32.MaxValue || nid >= nodes.LiveCount) {
+            sp = topIdx;
+            continue;
+        }
+        if (stage == 0 && nid < nodeMap.LiveCount) {
+            bool alreadyDone = false;
+            if (nodeMap.TryGetAt(nid, out var nmDone)) {
+                if (
+                    nmDone.FnGen == gen
+                    && nmDone.LocalBlk == curBlk
+                    && nmDone.LocalVReg != u32.MaxValue
+                ) {
+                    alreadyDone = true;
+                }
+            }
+            if (alreadyDone) {
+                sp = topIdx;
+                continue;
+            }
+        }
+        var n16 = BcastReadNode16(nodes, nid);
+        u8 op = n16.Opcode;
+        if (op == BcastOpParam) {
+            LirlGetNodeVReg(
+                nodes,
+                bTypes,
+                bConsts,
+                st,
+                nodeMap,
+                stBlks,
+                stInsts,
+                aux,
+                lConsts,
+                nid,
+                LirTyI32,
+            );
+
+            sp = topIdx;
+            continue;
+        }
+        if (op == BcastOpConst || op == BcastOpSymRef) {
+            LirlLowerLeafScalar(
+                nodes,
+                bTypes,
+                bConsts,
+                st,
+                nodeMap,
+                stBlks,
+                stInsts,
+                aux,
+                lConsts,
+                nid,
+                curBlk,
+                n16,
+            );
+
+            sp = topIdx;
+            continue;
+        }
+        if (
+            op == BcastOpOp
+            && (n16.InC == 8 || n16.InC == 10 || n16.InC == 11 || (n16.InC == 7 && n16.InB != 0))
+        ) {
+            if ((n16.InC == 7 || n16.InC == 11) && n16.InB != 0 && n16.InB != u32.MaxValue) {
+                u32 viOp = LirlFindVar(st, aux, n16.InB);
+                if (viOp != u32.MaxValue) {
+                    if (aux.TryGetAt(viOp, out var vvOp)) {
+                        if (vvOp.VarCurVReg != u32.MaxValue) {
+                            if (
+                                vvOp.VarDefBlk == curBlk
+                                || LirlStructDominates(stBlks, vvOp.VarDefBlk, curBlk)
+                            ) {
+                                LirlBindNodeVReg(st, nodeMap, nid, vvOp.VarCurVReg, vvOp.VarDefBlk);
+                            }
+                        }
+                    }
+                }
+            }
+            sp = topIdx;
+            continue;
+        }
+        bool isExprOp = (op >= BcastOpAdd && op <= BcastOpLoadCol) || op == BcastOpPack || op == BcastOpField || op == BcastOpLinkTrapOp || op == BcastOpLinkOptGet || op == BcastOpApply || op == BcastOpEffCall || op == BcastOpDynDispatch;
+        if (!isExprOp) {
+            sp = topIdx;
+            continue;
+        }
+        bool hasNextChild = false;
+        u32 nextChild = u32.MaxValue;
+        u8 nextStage = stage;
+        u32 nextCA = cA;
+        u32 nextCB = cB;
+        if (
+            op == BcastOpAdd
+            || op == BcastOpSub
+            || op == BcastOpMul
+            || op == BcastOpDiv
+            || op == BcastOpCmp
+        ) {
+            if (stage == 0) {
+                nextChild = n16.InA;
+                nextStage = 1;
+                hasNextChild = true;
+            } else if (stage == 1) {
+                nextChild = n16.InB;
+                nextStage = 2;
+                hasNextChild = true;
+            }
+        } else if (op == BcastOpFma || op == BcastOpSelect) {
+            if (stage == 0) {
+                nextChild = n16.InA;
+                nextStage = 1;
+                hasNextChild = true;
+            } else if (stage == 1) {
+                nextChild = n16.InB;
+                nextStage = 2;
+                hasNextChild = true;
+            } else if (stage == 2) {
+                nextChild = n16.InC;
+                nextStage = 3;
+                hasNextChild = true;
+            }
+        } else if (op == BcastOpBitLogic) {
+            if (stage == 0) {
+                nextChild = n16.InA;
+                nextStage = 1;
+                hasNextChild = true;
+            } else if (stage == 1 && n16.InC != 6) {
+                nextChild = n16.InB;
+                nextStage = 2;
+                hasNextChild = true;
+            }
+        } else if (op == BcastOpOp || op == BcastOpField) {
+            if (stage == 0) {
+                nextChild = n16.InA;
+                nextStage = 1;
+                hasNextChild = true;
+            }
+        } else if (op == BcastOpLoadCol) {
+            if (stage == 0) {
+                nextChild = n16.InB;
+                nextStage = 1;
+                hasNextChild = true;
+            }
+        } else if (op == BcastOpLinkTrapOp || op == BcastOpLinkOptGet) {
+            if (stage == 0) {
+                nextChild = n16.InB;
+                nextStage = 1;
+                hasNextChild = true;
+            } else if (stage == 1) {
+                nextStage = 2;
+                if (n16.InC != u32.MaxValue && n16.InC < bArgs.LiveCount) {
+                    if (bArgs.TryGetAt(n16.InC, out var baLink)) {
+                        nextChild = baLink.NodeId;
+                        hasNextChild = true;
+                    }
+                }
+            }
+        } else if (
+            op == BcastOpPack
+            || op == BcastOpApply
+            || op == BcastOpEffCall
+            || op == BcastOpDynDispatch
+        ) {
+            u32 aCur = cA;
+            u32 aRem = cB;
+            bool pushedSpecial = false;
+            if (stage == 0) {
+                nextStage = 1;
+                if (op == BcastOpPack) {
+                    aCur = n16.InA;
+                    aRem = n16.InB;
+                } else if (op == BcastOpApply) {
+                    aCur = n16.InB;
+                    aRem = n16.InC;
+                } else if (op == BcastOpEffCall) {
+                    aCur = n16.InB;
+                    aRem = n16.InC;
+                    if (aRem > 64) {
+                        aRem = 64;
+                    }
+                    if (n16.InA < nid && n16.InA < nodeMap.LiveCount) {
+                        bool inCurFn = false;
+                        if (nodeMap.TryGetAt(n16.InA, out var enm)) {
+                            inCurFn = enm.FnGen == gen;
+                        }
+                        if (inCurFn) {
+                            nextChild = n16.InA;
+                            nextCA = aCur;
+                            nextCB = aRem;
+                            hasNextChild = true;
+                            pushedSpecial = true;
+                        }
+                    }
+                } else {
+                    aCur = u32.MaxValue;
+                    aRem = 0;
+                    if (n16.InA < bDynCalls.LiveCount) {
+                        if (bDynCalls.TryGetAt(n16.InA, out var dcH)) {
+                            aCur = dcH.ArgFirst;
+                            aRem = dcH.ArgCount;
+                            if (aRem > 64) {
+                                aRem = 64;
+                            }
+                            nextChild = dcH.HandleNode;
+                            nextCA = aCur;
+                            nextCB = aRem;
+                            hasNextChild = true;
+                            pushedSpecial = true;
+                        }
+                    }
+                }
+                if (!pushedSpecial && aRem > 64) {
+                    aRem = 64;
+                }
+            }
+            if (!pushedSpecial) {
+                if (aRem > 0 && aCur != u32.MaxValue && aCur < bArgs.LiveCount) {
+                    if (bArgs.TryGetAt(aCur, out var baCur)) {
+                        nextChild = baCur.NodeId;
+                        nextCA = baCur.NextArg;
+                        nextCB = SubU32(aRem, 1);
+                        nextStage = 1;
+                        hasNextChild = true;
+                    }
+                }
+            }
+        }
+        if (hasNextChild) {
+            if (frames.TryGetAt(topIdx, out var updF)) {
+                updF.CsStage = nextStage;
+                updF.CsResA = nextCA;
+                updF.CsResB = nextCB;
+            }
+            if (nextChild != u32.MaxValue && nextChild < nid && nextChild < nodes.LiveCount) {
+                bool childAlready = false;
+                if (nextChild < nodeMap.LiveCount) {
+                    if (nodeMap.TryGetAt(nextChild, out var chNm)) {
+                        if (
+                            chNm.FnGen == gen
+                            && chNm.LocalBlk == curBlk
+                            && chNm.LocalVReg != u32.MaxValue
+                        ) {
+                            childAlready = true;
+                        }
+                    }
+                }
+                if (!childAlready) {
+                    if (sp >= 256) {
+                        LirlMarkFail(st, 5, 0);
+                        return u32.MaxValue;
+                    }
+                    while (frames.LiveCount <= sp && frames.LiveCount < 512) {
+                        frames.Spawn();
+                    }
+                    if (sp >= frames.LiveCount) {
+                        LirlMarkFail(st, 5, 0);
+                        return u32.MaxValue;
+                    }
+                    if (frames.TryGetAt(sp, out var chFr)) {
+                        chFr.CsNodeId = nextChild;
+                        chFr.CsStage = 0;
+                        chFr.CsResA = u32.MaxValue;
+                        chFr.CsResB = 0;
+                        chFr.CsResC = 0;
+                    }
+                    sp = AddU32(sp, 1);
+                }
+            }
+            continue;
+        }
+        if (op <= BcastOpOp) {
+            LirlLowerLeafScalar(
+                nodes,
+                bTypes,
+                bConsts,
+                st,
+                nodeMap,
+                stBlks,
+                stInsts,
+                aux,
+                lConsts,
+                nid,
+                curBlk,
+                n16,
+            );
+        } else {
+            LirlLowerLeafMemCall(
+                nodes,
+                bTypes,
+                bConsts,
+                bArgs,
+                bDynCalls,
+                maps,
+                lCols,
+                lDynTables,
+                st,
+                nodeMap,
+                stBlks,
+                stInsts,
+                stPhis,
+                aux,
+                frames,
+                lConsts,
+                nid,
+                curBlk,
+                n16,
+            );
+        }
+
+        sp = topIdx;
+    }
+    if (LirlIsFailed(st)) {
+}
+
 bool LirlPushRegionFrame(in BcastRegions bRegions, LirlState st, LirlFrames frames, u32 regId) {
     if (regId == u32.MaxValue || regId >= bRegions.LiveCount) {
         return true;
