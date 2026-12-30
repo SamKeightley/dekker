@@ -9140,6 +9140,386 @@ bool BchkCheckStmt(
                 callEdges,
                 fnCaps,
                 effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                s.BodyFirst,
+                AddU32(depth, 1),
+            );
+
+            return false;
+        }
+        case StmtsTag.BreakStmt: {
+            return true;
+        }
+        case StmtsTag.ContinueStmt: {
+            return true;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+bool BchkCheckStmtList(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (depth >= 64) {
+        return false;
+    }
+    bool diverged = false;
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 4096) {
+        if (BchkCheckStmt(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            cur,
+            AddU32(depth, 1),
+        )) {
+            diverged = true;
+        }
+        if (stmts.TryGetAt(cur, out var s)) {
+            cur = s.NextStmt;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+    return diverged;
+}
+
+// =========================================================================
+// Pass 3 & 4: Check All Functions, Verify Blocks, & Transitive ISR Allocs
+// =========================================================================
+void BchkCheckAllBodies(
+    in Decls decls,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 fnIdx = 0;
+    while (fnIdx < fns.LiveCount) {
+        u32 dSlot = u32.MaxValue;
+        TextId fnName = 0;
+        u32 retOk = 0;
+        u32 retErr = 0;
+        u32 pFirst = u32.MaxValue;
+        u32 pCount = 0;
+        u32 isIsr = 0;
+        if (fns.TryGetAt(fnIdx, out var fi)) {
+            dSlot = fi.DeclSlot;
+            fnName = fi.Name;
+            retOk = fi.RetOkTy;
+            retErr = fi.RetErrTy;
+            pFirst = fi.ParamFirst;
+            pCount = fi.ParamCount;
+            isIsr = fi.IsIsr;
+        }
+        u32 bodyFirst = u32.MaxValue;
+        if (decls.TryGetAt(dSlot, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl) {
+                bodyFirst = d.BodyFirst;
+            }
+        }
+        if (ctx.TryGetAt(0, out var c)) {
+            c.CurFnDecl = dSlot;
+            c.CurFnIdx = fnIdx;
+            c.CurFnName = fnName;
+            c.CurFnIsr = isIsr;
+            c.CurFnHasAlloc = 0;
+            c.CurRetOkTy = retOk;
+            c.CurRetErrTy = retErr;
+            c.ScopeDepth = 1;
+            c.LoopDepth = 0;
+            c.InContract = 0;
+            c.InHandle = 0;
+            c.LocalStart = locals.LiveCount;
+        }
+
+        // Bind function parameters in `locals`
+        u32 pCur = pFirst;
+        u32 pk = 0;
+        while (pCur != u32.MaxValue && pk < pCount) {
+            if (fnParams.TryGetAt(pCur, out var fp)) {
+                u32 origK = 0;
+                if (BchkTypeCarriesSlice(tyPool, schemas, sfields, text, fp.TyIdx, 0)) {
+                    origK = 1;
+                }
+                u32 isMut = 0;
+                u32 capQ = 0;
+                u32 isIso = 0;
+                if (fp.ParamMode == 2) {
+                    isMut = 1;
+                    capQ = 2;
+                } else if (fp.ParamMode == 4) {
+                    capQ = 1;
+                    isIso = 1;
+                }
+                u32 isNc = 0;
+                if (BchkTypeIsNonCopy(tyPool, schemas, sfields, text, fp.TyIdx, 0)) {
+                    isNc = 1;
+                }
+                BchkAddLocal(
+                    locals,
+                    fp.Name,
+                    fp.TyIdx,
+                    capQ,
+                    fp.IsSecret,
+                    origK,
+                    0,
+                    0,
+                    1,
+                    isMut,
+                    isIso,
+                    isNc,
+                    0,
+                    0,
+                );
+
+                pCur = fp.NextParam;
+            } else {
+                break;
+            }
+            pk = AddU32(pk, 1);
+        }
+
+        // Check `require` / `ensure` contracts on this function (`InContract = 1`)
+        if (ctx.TryGetAt(0, out var cc1)) {
+            cc1.InContract = 1;
+        }
+        u32 ctIdx = 0;
+        while (ctIdx < contracts.LiveCount) {
+            if (contracts.TryGetAt(ctIdx, out var ct)) {
+                if (ct.OwnerKind == 0 && ct.OwnerSlot == dSlot && ct.ExprSlot != u32.MaxValue) {
+                    BchkCheckExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        ctx,
+                        uCur,
+                        units,
+                        tyPool,
+                        states,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        consts,
+                        aliases,
+                        fns,
+                        fnParams,
+                        callEdges,
+                        fnCaps,
+                        effects,
+                        locals,
+                        moveSnap,
+                        borrowBuf,
+                        armCov,
+                        bindBuf,
+                        holes,
+                        text,
+                        diags,
+                        ct.ExprSlot,
+                        0,
+                        0,
+                    );
+                }
+            }
+
+            ctIdx = AddU32(ctIdx, 1);
+        }
+        if (ctx.TryGetAt(0, out var cc2)) {
+            cc2.InContract = 0;
+        }
+
+        // Check function body
+        BchkCheckStmtList(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            bodyFirst,
+            0,
+        );
+
+        u32 hadAlloc = 0;
+        if (ctx.TryGetAt(0, out var ca)) {
+            hadAlloc = ca.CurFnHasAlloc;
+        }
+        if (fns.TryGetAt(fnIdx, out var fw)) {
+            fw.HasDirectAlloc = hadAlloc;
+            fw.HasTransAlloc = hadAlloc;
+        }
+        fnIdx = AddU32(fnIdx, 1);
+    }
+
+    // Check `verify` blocks
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        u32 vBody = u32.MaxValue;
+        TextId vName = 0;
+        if (decls.TryGetAt(dIdx, out var vd)) {
+            if (vd.Tag == DeclsTag.VerifyDecl) {
+                vBody = vd.BodyFirst;
+                vName = vd.Name;
+            }
+        }
+        if (vBody != u32.MaxValue) {
+            u32 unitTy = BchkAddType(tyPool, 1, 0, text.Intern("unit"), 0, 0, 0, 0, 0, 0, 0);
+            if (ctx.TryGetAt(0, out var cv)) {
+                cv.CurFnDecl = u32.MaxValue;
+                cv.CurFnIdx = u32.MaxValue;
+                cv.CurFnName = vName;
+                cv.CurFnIsr = 0;
+                cv.CurFnHasAlloc = 0;
+                cv.CurRetOkTy = unitTy;
+                cv.CurRetErrTy = 0;
+                cv.ScopeDepth = 1;
+                cv.LoopDepth = 0;
+                cv.InContract = 0;
+                cv.InHandle = 0;
+                cv.LocalStart = locals.LiveCount;
+            }
+            BchkCheckStmtList(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
