@@ -7490,6 +7490,194 @@ bool DtypExprMutatesSelf(
         return true;
     }
     if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    u32 childA = u32.MaxValue;
+    u32 childB = u32.MaxValue;
+    u32 childC = u32.MaxValue;
+    u32 childD = u32.MaxValue;
+    u32 argHead = u32.MaxValue;
+    u32 armHead = u32.MaxValue;
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.Call: {
+            TextId freeCalleeSym = 0;
+            bool isSelfTryGet = false;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Ident) {
+                    freeCalleeSym = ce.Sym;
+                } else if (ce.Tag == ExprsTag.Field) {
+                    if (DtypExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true)) {
+                        str mn = text.Get(ce.FieldName);
+                        if (!DtypIsReadOnlyRegionMethod(mn)) {
+                            return true;
+                        }
+                        if (
+                            StrEq(mn, "TryGet")
+                            || StrEq(mn, "TryGetAt")
+                            || StrEq(mn, "TryGetSlot")
+                        ) {
+                            isSelfTryGet = true;
+                        }
+                    }
+                }
+            }
+            childA = e.CalleeExpr;
+            u32 curA = e.ArgFirst;
+            u32 aIdx = 0;
+            while (curA != u32.MaxValue && aIdx < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                bool handledOutRow = false;
+                if (al.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+                        if (oe.Tag == ExprsTag.OutVar) {
+                            if (isSelfTryGet) {
+                                handledOutRow = true;
+                            } else if (DtypSelfTrackIsSelfOrRow(tr, text, oe.Sym)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if (!handledOutRow) {
+                    if (
+                        al.ArgFlags == 1
+                        && DtypExprRootIsSelfOrRow(exprs, text, tr, al.ExprSlot, true)
+                    ) {
+                        return true;
+                    }
+                    if (DtypExprIsSelfOrRowVar(exprs, text, tr, al.ExprSlot)) {
+                        if (!DtypHelperParamIsIn(decls, params, text, freeCalleeSym, aIdx)) {
+                            return true;
+                        }
+                    }
+                    if (DtypExprMutatesSelf(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        tr,
+                        al.ExprSlot,
+                        nextD,
+                    )) {
+                        return true;
+                    }
+                }
+                curA = al.NextArg;
+                aIdx = AddU32(aIdx, 1);
+            }
+            if (curA != u32.MaxValue) {
+                return true;
+            }
+        }
+        case ExprsTag.Unary: {
+            childA = e.RhsExpr;
+        }
+        case ExprsTag.Binary: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.Field: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.OptField: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.IndexExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.TryFallbackExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.BitSliceExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+            childC = e.InnerExpr;
+        }
+        case ExprsTag.OkVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.ErrVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.TryOp: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.MoveExpr: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.NumericConversion: {
+            childA = e.ConversionSource;
+        }
+        case ExprsTag.IsPat: {
+            childA = e.ScrutineeExpr;
+        }
+        case ExprsTag.StructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.AnonStructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.InterpStr: {
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.MorphExpr: {
+            if (DtypExprRootIsSelfOrRow(exprs, text, tr, e.BaseExpr, true)) {
+                return true;
+            }
+            childA = e.BaseExpr;
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.SwitchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.MatchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.LambdaExpr: {
+            if ((e.ExprFlags & 1) != 0) {
+                return DtypStmtsMutateSelf(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    tr,
+                    e.InnerExpr,
+                    nextD,
+                );
+            }
+
+            return DtypExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.Query: {
+            childA = e.SourceExpr;
+            childB = e.WhereBody;
+            childC = e.AggBody;
+            childD = e.JoinPred;
+        }
         default: {
         }
     }
@@ -7506,6 +7694,11 @@ bool DtypExprMutatesSelf(
     }
     if (childC != u32.MaxValue) {
         if (DtypExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childC, nextD)) {
+            return true;
+        }
+    }
+    if (childD != u32.MaxValue) {
+        if (DtypExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childD, nextD)) {
             return true;
         }
     }
@@ -7532,13 +7725,30 @@ bool DtypExprMutatesSelf(
         curF = fl.NextArg;
         fSteps = AddU32(fSteps, 1);
     }
+    if (curF != u32.MaxValue) {
+        return true;
+    }
     u32 curArm = armHead;
     u32 aSteps = 0;
     while (curArm != u32.MaxValue && aSteps < 64) {
         if (!arms.TryGetAt(curArm, out var arm)) {
             break;
         }
-        if (DtypStmtsMutateSelf(
+        if (DtypExprMutatesSelf(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            tr,
+            arm.PatExpr,
+            nextD,
+        )) {
+            return true;
+        }
+        if (DtypExprMutatesSelf(
             decls,
             params,
             args,
@@ -7555,6 +7765,9 @@ bool DtypExprMutatesSelf(
         curArm = arm.NextArm;
         aSteps = AddU32(aSteps, 1);
     }
+    if (curArm != u32.MaxValue) {
+        return true;
+    }
     return false;
 }
 
@@ -7570,8 +7783,11 @@ bool DtypStmtsMutateSelf(
     u32 firstStmt,
     u32 depth,
 ) {
-    if (firstStmt == u32.MaxValue || depth >= 16) {
+    if (firstStmt == u32.MaxValue) {
         return false;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        return true;
     }
     u32 cur = firstStmt;
     u32 steps = 0;
@@ -7579,6 +7795,11 @@ bool DtypStmtsMutateSelf(
     while (cur != u32.MaxValue && steps < 256) {
         if (!stmts.TryGetAt(cur, out var s)) {
             break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            steps = AddU32(steps, 1);
+            continue;
         }
         u32 exA = u32.MaxValue;
         u32 exB = u32.MaxValue;
@@ -7600,7 +7821,13 @@ bool DtypStmtsMutateSelf(
             case StmtsTag.ExprStmt: {
                 exA = s.ExprSlot;
             }
+            case StmtsTag.CheckStmt: {
+                exA = s.ExprSlot;
+            }
             case StmtsTag.ReturnStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.FailStmt: {
                 exA = s.ValueExpr;
             }
             case StmtsTag.IfStmt: {
@@ -7652,9 +7879,14 @@ bool DtypStmtsMutateSelf(
                 stA = s.BodyFirst;
             }
             case StmtsTag.SnapshotStmt: {
+                if (DtypExprRootIsSelfOrRow(exprs, text, tr, s.RegionExpr, true)) {
+                    return true;
+                }
+                exA = s.RegionExpr;
                 stA = s.BodyFirst;
             }
             case StmtsTag.HandleStmt: {
+                exA = s.ExprSlot;
                 stA = s.BodyFirst;
             }
             default: {
@@ -7747,6 +7979,20 @@ bool DtypStmtsMutateSelf(
             if (!arms.TryGetAt(curArm, out var arm)) {
                 break;
             }
+            if (DtypExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                arm.PatExpr,
+                nextD,
+            )) {
+                return true;
+            }
             if (DtypStmtsMutateSelf(
                 decls,
                 params,
@@ -7764,10 +8010,13 @@ bool DtypStmtsMutateSelf(
             curArm = arm.NextArm;
             aSteps = AddU32(aSteps, 1);
         }
+        if (curArm != u32.MaxValue) {
+            return true;
+        }
         cur = s.NextStmt;
         steps = AddU32(steps, 1);
     }
-    return false;
+    return cur != u32.MaxValue;
 }
 
 bool DtypDynMethodMutatesSelf(
@@ -7792,9 +8041,19 @@ bool DtypDynMethodMutatesSelf(
                 && d.ImplInterface != 0
                 && DtypStripQualSym(text, d.ImplInterface) == baseProto
             ) {
+                if (d.ParamFirst != u32.MaxValue) {
+                    if (params.TryGetAt(d.ParamFirst, out var p0)) {
+                        if (StrEq(text.Get(p0.Name), "self") && p0.ParamMode == 2) {
+                            return true;
+                        }
+                    }
+                }
                 DtypSelfTrack tr = DtypEmptySelfTrack();
                 tr = DtypCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
                 tr = DtypCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+                if (tr.Overflowed != 0) {
+                    return true;
+                }
                 if (DtypStmtsMutateSelf(
                     decls,
                     params,
