@@ -8953,12 +8953,30 @@ void ParseTopDecl(
                     Advance(ps);
                 }
             }
-            u32 vSlot = AppendMember(members, mHead, mTail, vName, 0, valLit, hasVal, 0, 0, vLine);
-            if (mHead == u32.MaxValue) {
-                mHead = vSlot;
+            u32 vSlot = AppendMember(
+                ps,
+                tokens,
+                text,
+                diags,
+                members,
+                mHead,
+                mTail,
+                vName,
+                0,
+                valLit,
+                hasVal,
+                0,
+                0,
+                vLine,
+            );
+
+            if (vSlot != u32.MaxValue) {
+                if (mHead == u32.MaxValue) {
+                    mHead = vSlot;
+                }
+                mTail = vSlot;
+                vCount = AddU32(vCount, 1);
             }
-            mTail = vSlot;
-            vCount = AddU32(vCount, 1);
             EatKind(ps, tokens, TokenKind.Comma);
         }
         ExpectKindDiag(ps, tokens, text, diags, TokenKind.RBrace, "expected `}` closing enum body");
@@ -8982,6 +9000,7 @@ void ParseTopDecl(
             }
         } else {
             ClsSetPendingAttrLen(aux, attrMark);
+            ClsEmitSlabFull(ps, tokens, text, diags);
         }
         return;
     }
@@ -9044,7 +9063,7 @@ void ParseTopDecl(
         u32 mTail = u32.MaxValue;
         while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
             u32 fAttrMark = ClsGetPendingAttrLen(aux);
-            ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, aux);
+            ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, diags, aux);
             u32 fLine = PeekLine(ps, tokens);
             var fTyRes = ClsParseTypeRef(
                 ps,
@@ -9074,18 +9093,34 @@ void ParseTopDecl(
                 "expected `;` after struct field",
             );
 
-            u32 fSlot = AppendMember(members, mHead, mTail, fName, fTyRes.Name, 0, 0, 0, 0, fLine);
+            u32 fSlot = AppendMember(
+                ps,
+                tokens,
+                text,
+                diags,
+                members,
+                mHead,
+                mTail,
+                fName,
+                fTyRes.Name,
+                0,
+                0,
+                0,
+                0,
+                fLine,
+            );
+
             if (fSlot != u32.MaxValue) {
                 ClsSetMemberMeta(members, fSlot, 0, fTyRes.TypeSlot, u32.MaxValue, 0);
                 ClsFlushPendingAttrs(pendAttrs, aux, attrs, fAttrMark, 2, fSlot);
+                if (mHead == u32.MaxValue) {
+                    mHead = fSlot;
+                }
+                mTail = fSlot;
+                fCount = AddU32(fCount, 1);
             } else {
                 ClsSetPendingAttrLen(aux, fAttrMark);
             }
-            if (mHead == u32.MaxValue) {
-                mHead = fSlot;
-            }
-            mTail = fSlot;
-            fCount = AddU32(fCount, 1);
         }
         ExpectKindDiag(
             ps,
@@ -9117,6 +9152,7 @@ void ParseTopDecl(
             }
         } else {
             ClsSetPendingAttrLen(aux, attrMark);
+            ClsEmitSlabFull(ps, tokens, text, diags);
         }
         return;
     }
@@ -9220,6 +9256,7 @@ void ParseTopDecl(
             }
         } else {
             ClsSetPendingAttrLen(aux, attrMark);
+            ClsEmitSlabFull(ps, tokens, text, diags);
         }
         return;
     }
@@ -9260,7 +9297,7 @@ void ParseTopDecl(
         u32 mTail = u32.MaxValue;
         while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
             u32 mAttrMark = ClsGetPendingAttrLen(aux);
-            ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, aux);
+            ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, diags, aux);
             u32 mLine = PeekLine(ps, tokens);
             var mRetRes = ClsParseTypeRef(
                 ps,
@@ -9342,20 +9379,36 @@ void ParseTopDecl(
                 "expected `;` after interface method signature",
             );
 
-            u32 mSlot = AppendMember(members, mHead, mTail, mName, mRetRes.Name, 0, 0, 0, 0, mLine);
+            u32 mSlot = AppendMember(
+                ps,
+                tokens,
+                text,
+                diags,
+                members,
+                mHead,
+                mTail,
+                mName,
+                mRetRes.Name,
+                0,
+                0,
+                0,
+                0,
+                mLine,
+            );
+
             if (mSlot != u32.MaxValue) {
                 ClsSetMemberMeta(members, mSlot, 256, mRetRes.TypeSlot, u32.MaxValue, 0);
                 ClsFlushPendingAttrs(pendAttrs, aux, attrs, mAttrMark, 2, mSlot);
                 ClsFlushPendingContracts(pendContracts, aux, contracts, mContractMark, 1, mSlot);
+                if (mHead == u32.MaxValue) {
+                    mHead = mSlot;
+                }
+                mTail = mSlot;
+                mCount = AddU32(mCount, 1);
             } else {
                 ClsSetPendingAttrLen(aux, mAttrMark);
                 ClsSetPendingContractLen(aux, mContractMark);
             }
-            if (mHead == u32.MaxValue) {
-                mHead = mSlot;
-            }
-            mTail = mSlot;
-            mCount = AddU32(mCount, 1);
         }
         ExpectKindDiag(
             ps,
@@ -9386,6 +9439,7 @@ void ParseTopDecl(
             }
         } else {
             ClsSetPendingAttrLen(aux, attrMark);
+            ClsEmitSlabFull(ps, tokens, text, diags);
         }
         return;
     }
@@ -9622,7 +9676,7 @@ void ParseTopDecl(
                 break;
             }
             u32 mAttrMark = ClsGetPendingAttrLen(aux);
-            u32 mAttrs = ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, aux);
+            u32 mAttrs = ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, diags, aux);
             u32 mCapFs = 0;
             if (ps.TryGetAt(0, out var stM)) {
                 mCapFs = stM.LastHasCapFs;
@@ -9683,6 +9737,7 @@ void ParseTopDecl(
             }
         } else {
             ClsSetPendingAttrLen(aux, attrMark);
+            ClsEmitSlabFull(ps, tokens, text, diags);
         }
         return;
     }
@@ -9750,6 +9805,7 @@ void ParseTopDecl(
             }
         } else {
             ClsSetPendingAttrLen(aux, attrMark);
+            ClsEmitSlabFull(ps, tokens, text, diags);
         }
         return;
     }
@@ -9822,12 +9878,30 @@ void ParseTopDecl(
                     "expected `;` after `verify` statement",
                 );
 
-                u32 vSlot = AppendMember(members, vHead, vTail, vKind, vTarget, 0, 0, 0, 0, vLine);
-                if (vHead == u32.MaxValue) {
-                    vHead = vSlot;
+                u32 vSlot = AppendMember(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    members,
+                    vHead,
+                    vTail,
+                    vKind,
+                    vTarget,
+                    0,
+                    0,
+                    0,
+                    0,
+                    vLine,
+                );
+
+                if (vSlot != u32.MaxValue) {
+                    if (vHead == u32.MaxValue) {
+                        vHead = vSlot;
+                    }
+                    vTail = vSlot;
+                    vCount = AddU32(vCount, 1);
                 }
-                vTail = vSlot;
-                vCount = AddU32(vCount, 1);
             } else {
                 ClsEmitDiagAt(
                     ps,
@@ -9875,6 +9949,7 @@ void ParseTopDecl(
             }
         } else {
             ClsSetPendingAttrLen(aux, attrMark);
+            ClsEmitSlabFull(ps, tokens, text, diags);
         }
         return;
     }
@@ -10060,7 +10135,7 @@ pub ParseSummary ParseTokensFull(
             break;
         }
         u32 beforePos = GetPos(ps);
-        ClsSetPendingRAngle(aux, 0);
+        ClsResetAngles(aux);
         ParseTopDecl(
             ps,
             tokens,
