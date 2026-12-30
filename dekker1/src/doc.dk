@@ -14597,7 +14597,7 @@ u32 DocRenderClassicInterfaces(
                 u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
                 var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
                 var nm = text.Get(d.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "interface", nm);
                 var ancStr = anc.AsStr();
 
@@ -14616,6 +14616,7 @@ u32 DocRenderClassicInterfaces(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
                 DocBufPushStr(mdBuf, "#### `interface ");
@@ -14643,7 +14644,7 @@ u32 DocRenderClassicInterfaces(
                 DocBufPushStr(mainHtmlBuf, "</code></div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
@@ -14651,7 +14652,7 @@ u32 DocRenderClassicInterfaces(
                 u32 mCur = d.MemberFirst;
                 while (mCur != u32.MaxValue) {
                     if (members.TryGetAt(mCur, out var m)) {
-                        sig.Reset();
+                        DocResetBuf(sig, docSt);
                         CastFormatTypeRef(types, text, m.TySlot, sig);
                         DocBufPushByte(sig, 32);
                         DocBufPushStr(sig, text.Get(m.Name));
@@ -14722,6 +14723,8 @@ u32 DocRenderClassicInterfaces(
         }
         di = AddU32(di, 1);
     }
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(sig, docSt);
     return itemCount;
 }
 
@@ -14741,6 +14744,7 @@ u32 DocRenderClassicProtocols(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     using var anc = Arena.Scratch(1.KB);
     using var tBuf = Arena.Scratch(2.KB);
@@ -14751,7 +14755,7 @@ u32 DocRenderClassicProtocols(
                 u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
                 var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
                 var nm = text.Get(d.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "protocol", nm);
                 var ancStr = anc.AsStr();
 
@@ -14770,6 +14774,7 @@ u32 DocRenderClassicProtocols(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
                 DocBufPushStr(mdBuf, "#### `protocol ");
@@ -14833,14 +14838,14 @@ u32 DocRenderClassicProtocols(
                 DocBufPushStr(mainHtmlBuf, "</code></div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
                 sCur = d.MemberFirst;
                 while (sCur != u32.MaxValue) {
                     if (members.TryGetAt(sCur, out var st2)) {
-                        tBuf.Reset();
+                        DocResetBuf(tBuf, docSt);
                         if (st2.SubFirst == u32.MaxValue) {
                             DocBufPushStr(tBuf, "(terminal)");
                         } else {
@@ -14877,6 +14882,8 @@ u32 DocRenderClassicProtocols(
         }
         di = AddU32(di, 1);
     }
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(tBuf, docSt);
     return itemCount;
 }
 
@@ -14896,6 +14903,7 @@ u32 DocRenderClassicPhases(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     using var anc = Arena.Scratch(1.KB);
     using var chain = Arena.Scratch(2.KB);
@@ -14906,7 +14914,7 @@ u32 DocRenderClassicPhases(
                 u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
                 var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
                 var nm = text.Get(d.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "phase", nm);
                 var ancStr = anc.AsStr();
 
@@ -14925,9 +14933,10 @@ u32 DocRenderClassicPhases(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
-                chain.Reset();
+                DocResetBuf(chain, docSt);
                 u32 sCur = d.ParamFirst;
                 u32 sIdx = 0;
                 while (sCur != u32.MaxValue) {
@@ -14971,7 +14980,7 @@ u32 DocRenderClassicPhases(
                 DocBufPushStr(mainHtmlBuf, "</code></div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 DocBufPushStr(mainHtmlBuf, "    <pre><code>");
@@ -14981,6 +14990,8 @@ u32 DocRenderClassicPhases(
         }
         di = AddU32(di, 1);
     }
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(chain, docSt);
     return itemCount;
 }
 
@@ -15006,6 +15017,7 @@ u32 DocRenderClassicTypes(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     bool hasTypes = false;
     u32 di = 0;
@@ -15042,6 +15054,7 @@ u32 DocRenderClassicTypes(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicEnums(
@@ -15060,6 +15073,7 @@ u32 DocRenderClassicTypes(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicStructs(
@@ -15079,6 +15093,7 @@ u32 DocRenderClassicTypes(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicColumns(
@@ -15102,6 +15117,7 @@ u32 DocRenderClassicTypes(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicInterfaces(
@@ -15123,6 +15139,7 @@ u32 DocRenderClassicTypes(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicProtocols(
@@ -15141,6 +15158,7 @@ u32 DocRenderClassicTypes(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicPhases(
@@ -15159,6 +15177,7 @@ u32 DocRenderClassicTypes(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     DocBufPushStr(sidebarBuf, "</ul>");
@@ -15237,6 +15256,7 @@ void DocRenderFnEffectLists(
     u32 declSlot,
     Arena mdBuf,
     Arena mainHtmlBuf,
+    DocStatus docSt,
 ) {
     using var readsMd = Arena.Scratch(4.KB);
     using var readsHtml = Arena.Scratch(4.KB);
@@ -15368,6 +15388,14 @@ void DocRenderFnEffectLists(
         }
         DocBufPushStr(mainHtmlBuf, "</div>\n");
     }
+    DocCheckBuf(readsMd, docSt);
+    DocCheckBuf(readsHtml, docSt);
+    DocCheckBuf(writesMd, docSt);
+    DocCheckBuf(writesHtml, docSt);
+    DocCheckBuf(layMd, docSt);
+    DocCheckBuf(layHtml, docSt);
+    DocCheckBuf(frzMd, docSt);
+    DocCheckBuf(frzHtml, docSt);
 }
 
 u32 DocRenderClassicFunctions(
@@ -15392,6 +15420,7 @@ u32 DocRenderClassicFunctions(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     bool hasFreeFn = false;
     u32 fi = 0;
@@ -15430,7 +15459,7 @@ u32 DocRenderClassicFunctions(
                     }
                     contractFirst = fd.ContractFirst;
                 }
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "fn", fnName);
                 var ancStr = anc.AsStr();
 
@@ -15453,9 +15482,10 @@ u32 DocRenderClassicFunctions(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
-                sig.Reset();
+                DocResetBuf(sig, docSt);
                 DocFormatClassicFnSig(decls, types, meta, text, dSlot, isGhost, sig);
 
                 // Markdown header & badges
@@ -15528,7 +15558,7 @@ u32 DocRenderClassicFunctions(
                 DocBufPushStr(mainHtmlBuf, "</div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
 
@@ -15544,6 +15574,7 @@ u32 DocRenderClassicFunctions(
                     dSlot,
                     mdBuf,
                     mainHtmlBuf,
+                    docSt,
                 );
 
                 // Contracts
@@ -15574,6 +15605,8 @@ u32 DocRenderClassicFunctions(
         }
         fi = AddU32(fi, 1);
     }
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(sig, docSt);
     DocBufPushStr(sidebarBuf, "</ul>");
     return itemCount;
 }
@@ -15596,6 +15629,7 @@ u32 DocRenderClassicPipelines(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     if (pipes.LiveCount == 0) {
         return itemCount;
@@ -15612,7 +15646,7 @@ u32 DocRenderClassicPipelines(
             u32 startOff = DocClassicDeclBindStart(decls, attrs, pr.DeclSlot);
             var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
             var pName = text.Get(pr.Name);
-            anc.Reset();
+            DocResetBuf(anc, docSt);
             DocAppendAnchor(anc, nsSlug, "pipeline", pName);
             var ancStr = anc.AsStr();
 
@@ -15631,6 +15665,7 @@ u32 DocRenderClassicPipelines(
                 ancStr,
                 docTextBuf,
                 docRange,
+                docSt,
             );
 
             DocBufPushStr(mdBuf, "#### `pipeline ");
@@ -15658,7 +15693,7 @@ u32 DocRenderClassicPipelines(
             DocBufPushStr(mainHtmlBuf, "</code></div>\n");
             if (docRange.Len > 0) {
                 DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                 DocBufPushStr(mainHtmlBuf, "</div>\n");
             }
             DocBufPushStr(mainHtmlBuf, "    <ol class=\"wave-list\">");
@@ -15669,7 +15704,7 @@ u32 DocRenderClassicPipelines(
                 if (pipeWaves.TryGetAt(AddU32(pr.WaveStart, wi), out var pw0)) {
                     wNum = pw0.WaveIdx;
                 }
-                wJoined.Reset();
+                DocResetBuf(wJoined, docSt);
                 u32 inW = 0;
                 while (wi < pr.WaveCount) {
                     if (pipeWaves.TryGetAt(AddU32(pr.WaveStart, wi), out var pw)) {
@@ -15706,6 +15741,8 @@ u32 DocRenderClassicPipelines(
         }
         pi = AddU32(pi, 1);
     }
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(wJoined, docSt);
     DocBufPushStr(sidebarBuf, "</ul>");
     return itemCount;
 }
@@ -15730,6 +15767,7 @@ u32 DocRenderClassicMigrations(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     bool hasMig = false;
     u32 di = 0;
@@ -15761,12 +15799,12 @@ u32 DocRenderClassicMigrations(
                 var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
                 var fromNm = text.Get(mig.Name);
                 var toNm = text.Get(mig.AuxSym);
-                lbl.Reset();
+                DocResetBuf(lbl, docSt);
                 DocBufPushStr(lbl, fromNm);
                 DocBufPushStr(lbl, " -> ");
                 DocBufPushStr(lbl, toNm);
                 var lblStr = lbl.AsStr();
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendMigrateAnchor(anc, nsSlug, fromNm, toNm);
                 var ancStr = anc.AsStr();
 
@@ -15785,6 +15823,7 @@ u32 DocRenderClassicMigrations(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
                 DocBufPushStr(mdBuf, "#### `migrate region ");
@@ -15812,7 +15851,7 @@ u32 DocRenderClassicMigrations(
                 DocBufPushStr(mainHtmlBuf, "</code></div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
@@ -15820,7 +15859,7 @@ u32 DocRenderClassicMigrations(
                 u32 cl = mig.MemberFirst;
                 while (cl != u32.MaxValue) {
                     if (members.TryGetAt(cl, out var cm)) {
-                        clBuf.Reset();
+                        DocResetBuf(clBuf, docSt);
                         if (cm.Kind == 8) {
                             DocBufPushStr(clBuf, "keep ");
                             DocBufPushStr(clBuf, text.Get(cm.Name));
@@ -15891,6 +15930,9 @@ u32 DocRenderClassicMigrations(
         }
         di = AddU32(di, 1);
     }
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(lbl, docSt);
+    DocCheckBuf(clBuf, docSt);
     DocBufPushStr(sidebarBuf, "</ul>");
     return itemCount;
 }
@@ -15913,6 +15955,7 @@ u32 DocRenderClassicLattices(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     bool hasLat = false;
     u32 di = 0;
@@ -15942,7 +15985,7 @@ u32 DocRenderClassicLattices(
                 u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
                 var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
                 var nm = text.Get(lat.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "lattice", nm);
                 var ancStr = anc.AsStr();
 
@@ -15961,9 +16004,10 @@ u32 DocRenderClassicLattices(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
-                sig.Reset();
+                DocResetBuf(sig, docSt);
                 DocBufPushStr(sig, "lattice ");
                 CastFormatTypeRef(types, text, lat.RetTySlot, sig);
                 DocBufPushByte(sig, 32);
@@ -16011,7 +16055,7 @@ u32 DocRenderClassicLattices(
 
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 cCur = lat.ContractFirst;
@@ -16032,6 +16076,8 @@ u32 DocRenderClassicLattices(
         }
         di = AddU32(di, 1);
     }
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(sig, docSt);
     DocBufPushStr(sidebarBuf, "</ul>");
     return itemCount;
 }
@@ -16133,7 +16179,7 @@ bool DocBckIsNumericPrim(str nm) {
     return false;
 }
 
-void DocStrTmpInsertSorted(DocStrTmp tbl, TextId sym, in Text text) {
+void DocStrTmpInsertSorted(DocStrTmp tbl, TextId sym, in Text text, DocStatus docSt) {
     var s = text.Get(sym);
     if (StrLen(s) == 0) {
         return;
@@ -16153,6 +16199,7 @@ void DocStrTmpInsertSorted(DocStrTmp tbl, TextId sym, in Text text) {
         i = AddU32(i, 1);
     }
     if (count >= 512) {
+        DocMarkOverflow(docSt);
         return;
     }
     var nid = tbl.Spawn();
@@ -16330,6 +16377,7 @@ void DocBindCleanBckItemDocs(
     in Text text,
     in DocExtBlocks extBlocks,
     DocItemStarts starts,
+    DocStatus docSt,
 ) {
     u32 di = 0;
     while (di < decls.LiveCount) {
@@ -16338,7 +16386,7 @@ void DocBindCleanBckItemDocs(
             if (bindable) {
                 u32 st = DocBckDeclBindStart(srcBuf, decls, attrs, text, di);
                 if (st != u32.MaxValue) {
-                    DocInsertSortedStart(starts, st);
+                    DocInsertSortedStart(starts, st, docSt);
                 }
             }
         }
@@ -16405,18 +16453,25 @@ u32 DocFindBckSchemaPickField(
     return u32.MaxValue;
 }
 
-void DocCollectBckFnCaps(in Attrs attrs, Text text, u32 declSlot, DocStrTmp capSet) {
+void DocCollectBckFnCaps(
+    in Attrs attrs,
+    Text text,
+    u32 declSlot,
+    DocStrTmp capSet,
+    DocStatus docSt,
+) {
     u32 ai = 0;
     while (ai < attrs.LiveCount) {
         if (attrs.TryGetAt(ai, out var a)) {
             if (a.OwnerKind == 1 && a.OwnerSlot == declSlot) {
                 var nm = text.Get(a.Name);
                 if (StrEq(nm, "using")) {
-                    DocStrTmpInsertSorted(capSet, a.ArgsRaw, text);
+                    DocStrTmpInsertSorted(capSet, a.ArgsRaw, text, docSt);
                 } else if (StrEq(nm, "Capability")) {
                     var raw = text.Get(a.ArgsRaw);
                     using var tb = Arena.Scratch(1.KB);
                     DocBufPushStr(tb, raw);
+                    DocCheckBuf(tb, docSt);
                     u32 p = 0;
                     u32 n = tb.UsedBytes;
                     while (p < n) {
@@ -16432,8 +16487,8 @@ void DocCollectBckFnCaps(in Attrs attrs, Text text, u32 declSlot, DocStrTmp capS
                             ce = SubU32(ce, 1);
                         }
                         if (ce > cs) {
-                            TextId cSym = DocInternRange(tb, cs, ce, text);
-                            DocStrTmpInsertSorted(capSet, cSym, text);
+                            TextId cSym = DocInternRange(tb, cs, ce, text, docSt);
+                            DocStrTmpInsertSorted(capSet, cSym, text, docSt);
                         }
                     }
                 }
@@ -16528,6 +16583,10 @@ void DocHashBckTypeRef(
                 if (b2.Kind == 3) {
                     using var fnu = Arena.Scratch(1.KB);
                     DocFormatBckTypeNode(typeNodes, text, inSlot2, 0, fnu, nd);
+                    if (DocBufOverflowed(fnu) || fnu.UsedBytes < 2) {
+                        DocBufFillOverflow(outBuf);
+                        return;
+                    }
                     DocHashLenStr(outBuf, "fn");
                     DocBufPushStr(outBuf, "1:");
                     u32 uLen = SubU32(fnu.UsedBytes, 2);
@@ -16555,6 +16614,10 @@ void DocHashBckTypeRef(
     if (tn.Kind == 3) {
         using var fnu2 = Arena.Scratch(1.KB);
         DocFormatBckTypeNode(typeNodes, text, tySlot, 0, fnu2, nd);
+        if (DocBufOverflowed(fnu2) || fnu2.UsedBytes < 2) {
+            DocBufFillOverflow(outBuf);
+            return;
+        }
         DocBufPushStr(outBuf, "T(2:fn;1:");
         u32 uLen2 = SubU32(fnu2.UsedBytes, 2);
         DocAppendU32Dec(outBuf, uLen2);
@@ -16719,6 +16782,7 @@ void DocComputeCleanBckAstSha16(
     in ArgLinks args,
     Text text,
     Arena astHash16,
+    DocStatus docSt,
 ) {
     using var canon = Arena.Scratch(1.MB);
     DocHashPolicyHeader(nsStr, pol, forbidCaps, text, canon);
@@ -16896,24 +16960,28 @@ void DocComputeCleanBckAstSha16(
         ai = AddU32(ai, 1);
     }
 
+    DocCheckBuf(canon, docSt);
     using var dig32 = Arena.Scratch(64);
     using var hex64 = Arena.Scratch(128);
     DmtaSha256Arena(canon, canon.UsedBytes, dig32);
     DmtaHexDigest(dig32, hex64);
+    DocCheckBuf(dig32, docSt);
+    DocCheckBuf(hex64, docSt);
     astHash16.Reset();
     DocBufPushRange(astHash16, hex64, 0, 16);
+    DocCheckBuf(astHash16, docSt);
 }
 
-void DocBuildCleanBckLinks(str nsSlug, in Decls decls, Text text, DocLinks links) {
+void DocBuildCleanBckLinks(str nsSlug, in Decls decls, Text text, DocLinks links, DocStatus docSt) {
     using var anc = Arena.Scratch(1.KB);
     u32 di = 0;
     while (di < decls.LiveCount) {
         if (decls.TryGetAt(di, out var d)) {
             if (d.Tag == DeclsTag.TypeAliasDecl) {
                 var nm = text.Get(d.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "type", nm);
-                DocLinkInsert(links, nm, anc.AsStr(), text);
+                DocLinkInsert(links, nm, anc.AsStr(), text, docSt);
             }
         }
         di = AddU32(di, 1);
@@ -16923,9 +16991,9 @@ void DocBuildCleanBckLinks(str nsSlug, in Decls decls, Text text, DocLinks links
         if (decls.TryGetAt(di, out var d2)) {
             if (d2.Tag == DeclsTag.EnumDecl) {
                 var nm = text.Get(d2.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "enum", nm);
-                DocLinkInsert(links, nm, anc.AsStr(), text);
+                DocLinkInsert(links, nm, anc.AsStr(), text, docSt);
             }
         }
         di = AddU32(di, 1);
@@ -16935,9 +17003,9 @@ void DocBuildCleanBckLinks(str nsSlug, in Decls decls, Text text, DocLinks links
         if (decls.TryGetAt(di, out var d3)) {
             if (d3.Tag == DeclsTag.StructDecl || d3.Tag == DeclsTag.SchemaDecl) {
                 var nm = text.Get(d3.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "struct", nm);
-                DocLinkInsert(links, nm, anc.AsStr(), text);
+                DocLinkInsert(links, nm, anc.AsStr(), text, docSt);
             }
         }
         di = AddU32(di, 1);
@@ -16947,13 +17015,14 @@ void DocBuildCleanBckLinks(str nsSlug, in Decls decls, Text text, DocLinks links
         if (decls.TryGetAt(di, out var d4)) {
             if (d4.Tag == DeclsTag.FnDecl) {
                 var nm = text.Get(d4.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "fn", nm);
-                DocLinkInsert(links, nm, anc.AsStr(), text);
+                DocLinkInsert(links, nm, anc.AsStr(), text, docSt);
             }
         }
         di = AddU32(di, 1);
     }
+    DocCheckBuf(anc, docSt);
 }
 
 u32 DocRenderCleanBckTypes(
@@ -16974,6 +17043,7 @@ u32 DocRenderCleanBckTypes(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     bool hasTypes = false;
     u32 di = 0;
@@ -17010,7 +17080,7 @@ u32 DocRenderCleanBckTypes(
                 u32 st = DocBckDeclBindStart(srcBuf, decls, attrs, text, di);
                 var docRange = DocLookupBoundDoc(starts, extBlocks, st);
                 var nm = text.Get(ta.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "type", nm);
                 var ancStr = anc.AsStr();
 
@@ -17029,9 +17099,10 @@ u32 DocRenderCleanBckTypes(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
-                tyBuf.Reset();
+                DocResetBuf(tyBuf, docSt);
                 DocFormatBckTypeNode(typeNodes, text, ta.RetTypeSlot, ta.RetType, tyBuf, 0);
                 DocBufPushStr(mdBuf, "#### `type ");
                 DocBufPushStr(mdBuf, nm);
@@ -17062,7 +17133,7 @@ u32 DocRenderCleanBckTypes(
                 DocBufPushStr(mainHtmlBuf, "</code></div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 DocBufPushStr(mainHtmlBuf, "  </article>\n");
@@ -17079,7 +17150,7 @@ u32 DocRenderCleanBckTypes(
                 u32 st = DocBckDeclBindStart(srcBuf, decls, attrs, text, di);
                 var docRange = DocLookupBoundDoc(starts, extBlocks, st);
                 var nm = text.Get(en.Name);
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "enum", nm);
                 var ancStr = anc.AsStr();
 
@@ -17098,6 +17169,7 @@ u32 DocRenderCleanBckTypes(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
                 DocBufPushStr(mdBuf, "#### `enum ");
@@ -17114,7 +17186,7 @@ u32 DocRenderCleanBckTypes(
                     DocBufPushStr(mdBuf, "\n\n");
                 }
                 DocBufPushStr(mdBuf, "Variants: `");
-                tyBuf.Reset();
+                DocResetBuf(tyBuf, docSt);
                 u32 vCur = en.MemberFirst;
                 u32 vIdx = 0;
                 while (vCur != u32.MaxValue) {
@@ -17151,7 +17223,7 @@ u32 DocRenderCleanBckTypes(
                 DocBufPushStr(mainHtmlBuf, "</code></div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 DocBufPushStr(mainHtmlBuf, "    <pre><code>");
@@ -17175,7 +17247,7 @@ u32 DocRenderCleanBckTypes(
                     kw = "wire struct";
                 }
                 bool isPick = stD.Tag == DeclsTag.SchemaDecl && StrLen(text.Get(stD.TargetType)) > 0;
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "struct", nm);
                 var ancStr = anc.AsStr();
 
@@ -17194,6 +17266,7 @@ u32 DocRenderCleanBckTypes(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
                 DocBufPushStr(mdBuf, "#### `");
@@ -17214,7 +17287,7 @@ u32 DocRenderCleanBckTypes(
                 u32 fCur = stD.MemberFirst;
                 while (fCur != u32.MaxValue) {
                     if (members.TryGetAt(fCur, out var fm)) {
-                        tyBuf.Reset();
+                        DocResetBuf(tyBuf, docSt);
                         u32 fTySlot = fm.TypeSlot;
                         TextId fTySym = fm.TypeName;
                         if (isPick) {
@@ -17254,14 +17327,14 @@ u32 DocRenderCleanBckTypes(
                 DocBufPushStr(mainHtmlBuf, "</code></div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
                 DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
                 fCur = stD.MemberFirst;
                 while (fCur != u32.MaxValue) {
                     if (members.TryGetAt(fCur, out var fm2)) {
-                        tyBuf.Reset();
+                        DocResetBuf(tyBuf, docSt);
                         u32 fTySlot2 = fm2.TypeSlot;
                         TextId fTySym2 = fm2.TypeName;
                         if (isPick) {
@@ -17296,6 +17369,8 @@ u32 DocRenderCleanBckTypes(
         di = AddU32(di, 1);
     }
 
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(tyBuf, docSt);
     DocBufPushStr(sidebarBuf, "</ul>");
     return itemCount;
 }
@@ -17319,6 +17394,7 @@ u32 DocRenderCleanBckFunctions(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     bool hasFn = false;
     u32 di = 0;
@@ -17353,7 +17429,7 @@ u32 DocRenderCleanBckFunctions(
                 bool isHot = DocBckDeclHasAttr(attrs, text, di, "Hot", "hot");
                 bool isTodo = fnD.IsTodo != 0;
 
-                anc.Reset();
+                DocResetBuf(anc, docSt);
                 DocAppendAnchor(anc, nsSlug, "fn", fnName);
                 var ancStr = anc.AsStr();
 
@@ -17376,9 +17452,10 @@ u32 DocRenderCleanBckFunctions(
                     ancStr,
                     docTextBuf,
                     docRange,
+                    docSt,
                 );
 
-                sig.Reset();
+                DocResetBuf(sig, docSt);
                 if (isGhost) {
                     DocBufPushStr(sig, "ghost ");
                 }
@@ -17407,7 +17484,7 @@ u32 DocRenderCleanBckFunctions(
                 DocBufPushByte(sig, 41);
 
                 using var capSet = DocStrTmp.Init();
-                DocCollectBckFnCaps(attrs, text, di, capSet);
+                DocCollectBckFnCaps(attrs, text, di, capSet, docSt);
 
                 DocBufPushStr(mdBuf, "#### `");
                 DocBufPushRange(mdBuf, sig, 0, sig.UsedBytes);
@@ -17477,7 +17554,7 @@ u32 DocRenderCleanBckFunctions(
                 DocBufPushStr(mainHtmlBuf, "</div>\n");
                 if (docRange.Len > 0) {
                     DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
-                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf, docSt);
                     DocBufPushStr(mainHtmlBuf, "</div>\n");
                 }
 
@@ -17509,6 +17586,8 @@ u32 DocRenderCleanBckFunctions(
         di = AddU32(di, 1);
     }
 
+    DocCheckBuf(anc, docSt);
+    DocCheckBuf(sig, docSt);
     DocBufPushStr(sidebarBuf, "</ul>");
     return itemCount;
 }
@@ -17572,6 +17651,7 @@ void DocRunLowerFnsAndPipesClassic(
     DocPipeWaves pipeWaves,
     DocPipeOverlays overlays,
     DocPipeOvMembers ovMembers,
+    DocStatus docSt,
 ) {
     using var callEdges = DocCallEdges.Init();
     using var callRemaps = DocCallRemaps.Init();
@@ -17595,6 +17675,7 @@ void DocRunLowerFnsAndPipesClassic(
         fnEffs,
         callEdges,
         callRemaps,
+        docSt,
     );
 
     using var stepEffs = DocEffects.Init();
@@ -17621,9 +17702,10 @@ void DocRunLowerFnsAndPipesClassic(
         overlays,
         ovMembers,
         stepEffs,
+        docSt,
     );
 
-    DocInferMonotonicRegions(fnEffs, stepEffs, regExtra, text, regs);
+    DocInferMonotonicRegions(fnEffs, stepEffs, regExtra, text, regs, docSt);
 }
 
 DocPolicy DocLowerAndHashClassic(
@@ -17652,11 +17734,12 @@ DocPolicy DocLowerAndHashClassic(
     DocPipeSteps pipeSteps,
     DocPipeWaves pipeWaves,
     Arena astHash16,
+    DocStatus docSt,
 ) {
-    var pol = DocParsePolicy(cmod, aargs, text, forbidCaps);
+    var pol = DocParsePolicy(cmod, aargs, text, forbidCaps, docSt);
     using var consts = DocConsts.Init();
     using var colDeps = DocColDeps.Init();
-    DocEvalModuleConsts(decls, exprs, text, consts);
+    DocEvalModuleConsts(decls, exprs, text, consts, docSt);
     DocLowerRegions(
         decls,
         members,
@@ -17674,6 +17757,7 @@ DocPolicy DocLowerAndHashClassic(
         colAux,
         colDeps,
         text,
+        docSt,
     );
 
     using var overlays = DocPipeOverlays.Init();
@@ -17703,6 +17787,7 @@ DocPolicy DocLowerAndHashClassic(
         pipeWaves,
         overlays,
         ovMembers,
+        docSt,
     );
 
     using var streamCols = DocStreamCols.Init();
@@ -17723,6 +17808,7 @@ DocPolicy DocLowerAndHashClassic(
         fnEffs,
         text,
         streamCols,
+        docSt,
     );
 
     DocComputeClassicAstSha16(
@@ -17751,6 +17837,7 @@ DocPolicy DocLowerAndHashClassic(
         ovMembers,
         text,
         astHash16,
+        docSt,
     );
 
     return pol;
@@ -17791,12 +17878,14 @@ u32 DocRenderClassicModuleAll(
     Arena sidebarBuf,
     Arena mainHtmlBuf,
     Arena searchBuf,
+    DocStatus docSt,
 ) {
     using var nsSlugBuf = Arena.Scratch(1.KB);
     DocAppendSlugStr(nsSlugBuf, nsStr);
+    DocCheckBuf(nsSlugBuf, docSt);
     var nsSlug = nsSlugBuf.AsStr();
     using var links = DocLinks.Init();
-    DocBuildClassicLinks(nsSlug, decls, regs, pipes, text, links);
+    DocBuildClassicLinks(nsSlug, decls, regs, pipes, text, links, docSt);
 
     DocRenderModuleHeader(
         nsStr,
@@ -17811,6 +17900,7 @@ u32 DocRenderClassicModuleAll(
         mdBuf,
         sidebarBuf,
         mainHtmlBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicRegions(
@@ -17837,6 +17927,7 @@ u32 DocRenderClassicModuleAll(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicTypes(
@@ -17861,6 +17952,7 @@ u32 DocRenderClassicModuleAll(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicFunctions(
@@ -17885,6 +17977,7 @@ u32 DocRenderClassicModuleAll(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicPipelines(
@@ -17905,6 +17998,7 @@ u32 DocRenderClassicModuleAll(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicMigrations(
@@ -17927,6 +18021,7 @@ u32 DocRenderClassicModuleAll(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     itemCount = DocRenderClassicLattices(
@@ -17947,6 +18042,7 @@ u32 DocRenderClassicModuleAll(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        docSt,
     );
 
     DocRenderClassicClaims(nsSlug, decls, members, text, mdBuf, mainHtmlBuf);
@@ -18224,12 +18320,14 @@ pub u32 DocAppendClassicModule(
     }
     var nsStr = text.Get(cmod.NamespaceSym);
 
+    using var st = DocStatus.Init();
+    DocInitStatus(st);
     using var extBlocks = DocExtBlocks.Init();
     using var starts = DocItemStarts.Init();
     using var modDocBuf = Arena.Scratch(64.KB);
     using var docTextBuf = Arena.Scratch(256.KB);
-    DocExtractCommentsFromArena(srcBuf, extBlocks, modDocBuf, docTextBuf);
-    DocBindClassicItemDocs(decls, attrs, extBlocks, starts);
+    DocExtractCommentsFromArena(srcBuf, extBlocks, modDocBuf, docTextBuf, st);
+    DocBindClassicItemDocs(decls, attrs, extBlocks, starts, st);
 
     using var forbidCaps = DocForbidCaps.Init();
     using var regs = DocRegions.Init();
@@ -18270,9 +18368,10 @@ pub u32 DocAppendClassicModule(
         pipeSteps,
         pipeWaves,
         astHash16,
+        st,
     );
 
-    return DocRenderClassicModuleAll(
+    u32 outCount = DocRenderClassicModuleAll(
         nsStr,
         filePath,
         pol,
@@ -18307,7 +18406,26 @@ pub u32 DocAppendClassicModule(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        st,
     );
+
+    if (
+        DocHasOverflow(st)
+        || DocBufOverflowed(modDocBuf)
+        || DocBufOverflowed(docTextBuf)
+        || DocBufOverflowed(astHash16)
+    ) {
+        return u32.MaxValue;
+    }
+    if (
+        DocBufOverflowed(mdBuf)
+        || DocBufOverflowed(sidebarBuf)
+        || DocBufOverflowed(mainHtmlBuf)
+        || DocBufOverflowed(searchBuf)
+    ) {
+        return u32.MaxValue;
+    }
+    return outCount;
 }
 
 pub u32 DocAppendCleanBckModule(
@@ -18339,12 +18457,14 @@ pub u32 DocAppendCleanBckModule(
     var profStr = text.Get(profileSym);
     var pol = DocParseCleanBckPolicy(nsStr, profStr, text);
 
+    using var st = DocStatus.Init();
+    DocInitStatus(st);
     using var extBlocks = DocExtBlocks.Init();
     using var starts = DocItemStarts.Init();
     using var modDocBuf = Arena.Scratch(64.KB);
     using var docTextBuf = Arena.Scratch(256.KB);
-    DocExtractCommentsFromArena(srcBuf, extBlocks, modDocBuf, docTextBuf);
-    DocBindCleanBckItemDocs(srcBuf, decls, attrs, text, extBlocks, starts);
+    DocExtractCommentsFromArena(srcBuf, extBlocks, modDocBuf, docTextBuf, st);
+    DocBindCleanBckItemDocs(srcBuf, decls, attrs, text, extBlocks, starts, st);
 
     using var forbidCaps = DocForbidCaps.Init();
     using var astHash16 = Arena.Scratch(64);
@@ -18364,13 +18484,15 @@ pub u32 DocAppendCleanBckModule(
         args,
         text,
         astHash16,
+        st,
     );
 
     using var nsSlugBuf = Arena.Scratch(1.KB);
     DocAppendSlugStr(nsSlugBuf, nsStr);
+    DocCheckBuf(nsSlugBuf, st);
     var nsSlug = nsSlugBuf.AsStr();
     using var links = DocLinks.Init();
-    DocBuildCleanBckLinks(nsSlug, decls, text, links);
+    DocBuildCleanBckLinks(nsSlug, decls, text, links, st);
 
     DocRenderModuleHeader(
         nsStr,
@@ -18385,6 +18507,7 @@ pub u32 DocAppendCleanBckModule(
         mdBuf,
         sidebarBuf,
         mainHtmlBuf,
+        st,
     );
 
     u32 itemCount = existingItemCount;
@@ -18406,6 +18529,7 @@ pub u32 DocAppendCleanBckModule(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        st,
     );
 
     itemCount = DocRenderCleanBckFunctions(
@@ -18427,10 +18551,28 @@ pub u32 DocAppendCleanBckModule(
         sidebarBuf,
         mainHtmlBuf,
         searchBuf,
+        st,
     );
 
     DocBufPushStr(mainHtmlBuf, "</section>\n");
     DocBufPushStr(sidebarBuf, "</div>\n");
+    if (
+        DocHasOverflow(st)
+        || DocBufOverflowed(modDocBuf)
+        || DocBufOverflowed(docTextBuf)
+        || DocBufOverflowed(astHash16)
+        || DocBufOverflowed(nsSlugBuf)
+    ) {
+        return u32.MaxValue;
+    }
+    if (
+        DocBufOverflowed(mdBuf)
+        || DocBufOverflowed(sidebarBuf)
+        || DocBufOverflowed(mainHtmlBuf)
+        || DocBufOverflowed(searchBuf)
+    ) {
+        return u32.MaxValue;
+    }
     return itemCount;
 }
 
@@ -18443,10 +18585,20 @@ pub bool DocFinishBundle(
     Arena searchBuf,
     Arena htmlOutBuf,
 ) {
+    if (
+        DocBufOverflowed(sidebarBuf)
+        || DocBufOverflowed(mainHtmlBuf)
+        || DocBufOverflowed(searchBuf)
+    ) {
+        return false;
+    }
     if (itemCount > 0) {
         DocBufPushStr(searchBuf, "\n]\n");
     } else {
         DocBufPushStr(searchBuf, "]\n");
+    }
+    if (DocBufOverflowed(searchBuf)) {
+        return false;
     }
 
     htmlOutBuf.Reset();
@@ -18483,75 +18635,15 @@ pub bool DocFinishBundle(
     DocBufPushStr(htmlOutBuf, "</main>\n<script>\nconst DK_INDEX = ");
     DocAppendScriptSafeJson(htmlOutBuf, searchBuf);
     DocEmitHtmlScriptTail(htmlOutBuf);
-    return htmlOutBuf.UsedBytes > 0;
-}
-
-// ============================================================================
-// Legacy Compatibility Shims (Kept Compiling for `main.dk` Until Wave 2)
-// ============================================================================
-pub bool WantsHtml(str outPath) {
-    return DocWantsHtml(outPath);
-}
-
-pub bool EmitDocs(
-    str src,
-    str filePath,
-    in Tokens tokens,
-    u32 tokenCount,
-    in Text text,
-    in Decls decls,
-    in Params params,
-    in Members members,
-    TextId nsSym,
-    Arena outBuf,
-    bool asHtml,
-) {
-    outBuf.Reset();
-    using var blocks = DocBlocks.Init();
-    u32 unusedChk = AddU32(
-        AddU32(StrLen(src), tokenCount),
-        AddU32(tokens.LiveCount, AddU32(params.LiveCount, members.LiveCount)),
-    );
-
-    if (unusedChk > u32.MaxValue || blocks.LiveCount > 2_048) {
+    if (
+        DocBufOverflowed(sidebarBuf)
+        || DocBufOverflowed(mainHtmlBuf)
+        || DocBufOverflowed(searchBuf)
+        || DocBufOverflowed(htmlOutBuf)
+    ) {
         return false;
     }
-    var ns = text.Get(nsSym);
-    if (asHtml) {
-        DocBufPushStr(outBuf, "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>");
-        DocAppendHtmlEscStr(outBuf, ns);
-        DocBufPushStr(outBuf, "</title></head><body>\n<h1>");
-        DocAppendHtmlEscStr(outBuf, ns);
-        DocBufPushStr(outBuf, "</h1>\n");
-    } else {
-        DocBufPushStr(outBuf, "# ");
-        DocBufPushStr(outBuf, ns);
-        DocBufPushStr(outBuf, "\n\nSource: `");
-        DocBufPushStr(outBuf, filePath);
-        DocBufPushStr(outBuf, "`\n\n");
-    }
-    u32 idx = 0;
-    while (idx < decls.LiveCount) {
-        if (decls.TryGetAt(idx, out var d)) {
-            var nm = text.Get(d.Name);
-            if (StrLen(nm) > 0) {
-                if (asHtml) {
-                    DocBufPushStr(outBuf, "<h3>");
-                    DocAppendHtmlEscStr(outBuf, nm);
-                    DocBufPushStr(outBuf, "</h3>\n");
-                } else {
-                    DocBufPushStr(outBuf, "## ");
-                    DocBufPushStr(outBuf, nm);
-                    DocBufPushStr(outBuf, "\n\n");
-                }
-            }
-        }
-        idx = AddU32(idx, 1);
-    }
-    if (asHtml) {
-        DocBufPushStr(outBuf, "</body></html>\n");
-    }
-    return true;
+    return htmlOutBuf.UsedBytes > 0;
 }
 
 claim "DEKKER1-DOC-01: Stage 1 documentation generator is deterministic with zero dynamic heap growth" {
