@@ -696,3 +696,360 @@ struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn read_exact(&mut self, len: usize) -> Result<&'a [u8], DmetaError> {
+        let end = self.pos.checked_add(len).ok_or(DmetaError::Truncated)?;
+        if end > self.bytes.len() {
+            return Err(DmetaError::Truncated);
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, DmetaError> {
+        Ok(self.read_exact(1)?[0])
+    }
+
+    fn read_bool(&mut self) -> Result<bool, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DmetaError::Malformed("invalid boolean byte")),
+        }
+    }
+
+    fn read_u32(&mut self) -> Result<u32, DmetaError> {
+        let s = self.read_exact(4)?;
+        Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, DmetaError> {
+        let s = self.read_exact(8)?;
+        Ok(u64::from_le_bytes([
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+        ]))
+    }
+
+    fn read_i64(&mut self) -> Result<i64, DmetaError> {
+        let s = self.read_exact(8)?;
+        Ok(i64::from_le_bytes([
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+        ]))
+    }
+
+    fn read_i128(&mut self) -> Result<i128, DmetaError> {
+        let s = self.read_exact(16)?;
+        let mut arr = [0u8; 16];
+        arr.copy_from_slice(s);
+        Ok(i128::from_le_bytes(arr))
+    }
+
+    fn read_bytes32(&mut self) -> Result<[u8; 32], DmetaError> {
+        let s = self.read_exact(32)?;
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(s);
+        Ok(arr)
+    }
+
+    fn read_str(&mut self) -> Result<String, DmetaError> {
+        let len = self.read_u32()? as usize;
+        let raw = self.read_exact(len)?;
+        let s = std::str::from_utf8(raw).map_err(|_| DmetaError::InvalidUtf8)?;
+        Ok(s.to_string())
+    }
+
+    fn read_opt_str(&mut self) -> Result<Option<String>, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.read_str()?)),
+            _ => Err(DmetaError::Malformed("invalid optional string tag")),
+        }
+    }
+
+    fn read_opt_u32(&mut self) -> Result<Option<u32>, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.read_u32()?)),
+            _ => Err(DmetaError::Malformed("invalid optional u32 tag")),
+        }
+    }
+
+    fn read_opt_u64(&mut self) -> Result<Option<u64>, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.read_u64()?)),
+            _ => Err(DmetaError::Malformed("invalid optional u64 tag")),
+        }
+    }
+
+    fn read_opt_i64(&mut self) -> Result<Option<i64>, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.read_i64()?)),
+            _ => Err(DmetaError::Malformed("invalid optional i64 tag")),
+        }
+    }
+
+    fn read_str_list(&mut self) -> Result<Vec<String>, DmetaError> {
+        let count = self.read_u32()? as usize;
+        let mut out = Vec::with_capacity(count.min(self.remaining()).min(MAX_PREALLOC_ELEMS));
+        for _ in 0..count {
+            out.push(self.read_str()?);
+        }
+        Ok(out)
+    }
+
+    fn read_type_ref(&mut self, depth: usize) -> Result<TypeRef, DmetaError> {
+        if depth > MAX_TYPE_NESTING_DEPTH {
+            return Err(DmetaError::Malformed("type nesting depth exceeded"));
+        }
+        let name = self.read_str()?;
+        let unit = self.read_opt_str()?;
+        let optional = self.read_bool()?;
+        let refinement = self.read_opt_str()?;
+        let error_ty = match self.read_u8()? {
+            0 => None,
+            1 => Some(Box::new(self.read_type_ref(depth + 1)?)),
+            _ => return Err(DmetaError::Malformed("invalid error_ty tag")),
+        };
+        Ok(TypeRef {
+            name,
+            unit,
+            optional,
+            refinement,
+            error_ty,
+            span: Span::default(),
+        })
+    }
+
+    fn read_param_mode(&mut self) -> Result<ParamMode, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(ParamMode::Default),
+            1 => Ok(ParamMode::In),
+            2 => Ok(ParamMode::Ref),
+            3 => Ok(ParamMode::Out),
+            4 => Ok(ParamMode::Move),
+            _ => Err(DmetaError::Malformed("invalid ParamMode tag")),
+        }
+    }
+
+    fn read_contract_kind(&mut self) -> Result<ContractKind, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(ContractKind::Requires),
+            1 => Ok(ContractKind::Ensures),
+            2 => Ok(ContractKind::Invariant),
+            3 => Ok(ContractKind::Decreases),
+            _ => Err(DmetaError::Malformed("invalid ContractKind tag")),
+        }
+    }
+
+    fn read_effect_kind(&mut self) -> Result<EffectKind, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(EffectKind::Reads),
+            1 => Ok(EffectKind::Writes),
+            2 => Ok(EffectKind::MutatesLayout),
+            _ => Err(DmetaError::Malformed("invalid EffectKind tag")),
+        }
+    }
+
+    fn read_column_access(&mut self) -> Result<ColumnAccess, DmetaError> {
+        match self.read_u8()? {
+            0 => Ok(ColumnAccess::Read),
+            1 => Ok(ColumnAccess::Write),
+            2 => Ok(ColumnAccess::Spawn),
+            3 => Ok(ColumnAccess::Destroy),
+            _ => Err(DmetaError::Malformed("invalid ColumnAccess tag")),
+        }
+    }
+
+    fn expect_eof(&self) -> Result<(), DmetaError> {
+        if self.pos != self.bytes.len() {
+            return Err(DmetaError::Malformed("trailing bytes inside section"));
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// AST Arena Copy Helper (for reconstructed contract/const/derived expressions)
+// ============================================================================
+
+fn copy_pattern(src: &AstArena, pat: &SwitchPattern, dst: &mut AstArena) -> SwitchPattern {
+    match pat {
+        SwitchPattern::Expr(e) => SwitchPattern::Expr(copy_expr_to_arena(src, *e, dst)),
+        SwitchPattern::Ok(b) => SwitchPattern::Ok(b.map(|s| dst.text.intern(src.text.resolve(s)))),
+        SwitchPattern::Err(b) => {
+            SwitchPattern::Err(b.map(|s| dst.text.intern(src.text.resolve(s))))
+        }
+        SwitchPattern::Some(b) => {
+            SwitchPattern::Some(b.map(|s| dst.text.intern(src.text.resolve(s))))
+        }
+        SwitchPattern::None => SwitchPattern::None,
+        SwitchPattern::Default => SwitchPattern::Default,
+    }
+}
+
+fn copy_stmt_to_arena(src: &AstArena, id: StmtId, dst: &mut AstArena) -> StmtId {
+    let span = src.stmt_span(id);
+    let copied = match src.stmt(id) {
+        Stmt::VarDecl {
+            is_using,
+            ty,
+            name,
+            init,
+        } => Stmt::VarDecl {
+            is_using: *is_using,
+            ty: ty.clone(),
+            name: dst.text.intern(src.text.resolve(*name)),
+            init: copy_expr_to_arena(src, *init, dst),
+        },
+        Stmt::Assign { target, op, value } => Stmt::Assign {
+            target: copy_expr_to_arena(src, *target, dst),
+            op: *op,
+            value: copy_expr_to_arena(src, *value, dst),
+        },
+        Stmt::ExprStmt(e) => Stmt::ExprStmt(copy_expr_to_arena(src, *e, dst)),
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => Stmt::If {
+            cond: copy_expr_to_arena(src, *cond, dst),
+            then_body: then_body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+            else_body: else_body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::With {
+            var,
+            init,
+            body,
+            else_body,
+        } => Stmt::With {
+            var: dst.text.intern(src.text.resolve(*var)),
+            init: copy_expr_to_arena(src, *init, dst),
+            body: body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+            else_body: else_body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::Switch { scrutinee, arms } => Stmt::Switch {
+            scrutinee: copy_expr_to_arena(src, *scrutinee, dst),
+            arms: arms
+                .iter()
+                .map(|a| SwitchArm {
+                    pattern: copy_pattern(src, &a.pattern, dst),
+                    body: a
+                        .body
+                        .iter()
+                        .map(|&s| copy_stmt_to_arena(src, s, dst))
+                        .collect(),
+                    span: a.span,
+                })
+                .collect(),
+        },
+        Stmt::While { cond, body } => Stmt::While {
+            cond: copy_expr_to_arena(src, *cond, dst),
+            body: body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => Stmt::For {
+            init: init.map(|s| copy_stmt_to_arena(src, s, dst)),
+            cond: cond.map(|e| copy_expr_to_arena(src, e, dst)),
+            step: step.map(|s| copy_stmt_to_arena(src, s, dst)),
+            body: body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => Stmt::ForRange {
+            var: dst.text.intern(src.text.resolve(*var)),
+            start: copy_expr_to_arena(src, *start, dst),
+            end: copy_expr_to_arena(src, *end, dst),
+            body: body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::Defer { body } => Stmt::Defer {
+            body: body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::Break => Stmt::Break,
+        Stmt::Continue => Stmt::Continue,
+        Stmt::Parallel(body) => Stmt::Parallel(
+            body.iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        ),
+        Stmt::Foreach {
+            parallel,
+            var,
+            region_expr,
+            reductions,
+            body,
+        } => Stmt::Foreach {
+            parallel: *parallel,
+            var: dst.text.intern(src.text.resolve(*var)),
+            region_expr: copy_expr_to_arena(src, *region_expr, dst),
+            reductions: reductions
+                .iter()
+                .map(|r| ReduceClause {
+                    acc: dst.text.intern(src.text.resolve(r.acc)),
+                    op: r.op,
+                    span: r.span,
+                })
+                .collect(),
+            body: body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::Snapshot { region_expr, body } => Stmt::Snapshot {
+            region_expr: copy_expr_to_arena(src, *region_expr, dst),
+            body: body
+                .iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        },
+        Stmt::GhostBlock(body) => Stmt::GhostBlock(
+            body.iter()
+                .map(|&s| copy_stmt_to_arena(src, s, dst))
+                .collect(),
+        ),
+        Stmt::Return(e) => Stmt::Return(e.map(|eid| copy_expr_to_arena(src, eid, dst))),
+    };
+    dst.alloc_stmt(copied, span)
+}
