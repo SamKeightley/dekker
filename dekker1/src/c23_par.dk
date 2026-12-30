@@ -2789,6 +2789,386 @@ pub bool C23pEmitChannelExpr(
     return false;
 }
 
+// ============================================================================
+// Section 4: Region Inference & C23pEmitQueryExpr (Public Locked Entrypoint #3)
+// ============================================================================
+void C23pAddUniqueColName(C23pColNames cols, TextId colSym) {
+    if (colSym == 0 || cols.LiveCount >= 64) {
+        return;
+    }
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if (c.ColName == colSym) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    var id = cols.Spawn();
+    if (cols.TryGet(id, out var nc)) {
+        nc.ColName = colSym;
+    }
+}
+
+void C23pPushExprWork(C23pExprStack stk, u32 topLen, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue || topLen >= 256) {
+        return;
+    }
+    if (topLen < stk.LiveCount) {
+        if (stk.TryGetAt(topLen, out var slotItem)) {
+            slotItem.ExprSlot = exprSlot;
+        }
+    } else if (stk.LiveCount < 256) {
+        var sid = stk.Spawn();
+        if (stk.TryGet(sid, out var slotItem2)) {
+            slotItem2.ExprSlot = exprSlot;
+        }
+    }
+}
+
+void C23pCollectColsInExpr(
+    in ArgLinks args,
+    in Exprs exprs,
+    u32 rootExpr,
+    TextId cursorA,
+    TextId cursorB,
+    TextId cursorC,
+    C23pColNames cols,
+) {
+    if (rootExpr == u32.MaxValue) {
+        return;
+    }
+    using var stk = C23pExprStack.Init();
+    C23pPushExprWork(stk, 0, rootExpr);
+    u32 top = 1;
+    u32 steps = 0;
+    while (top > 0 && steps < 2048) {
+        top = SubU32(top, 1);
+        steps = AddU32(steps, 1);
+        u32 curE = u32.MaxValue;
+        if (stk.TryGetAt(top, out var popped)) {
+            curE = popped.ExprSlot;
+        }
+        if (curE == u32.MaxValue) {
+            continue;
+        }
+        if (!exprs.TryGetAt(curE, out var e)) {
+            continue;
+        }
+        if (e.Tag == ExprsTag.Field) {
+            if (e.BaseExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                    if (be.Tag == ExprsTag.Ident) {
+                        if (
+                            (cursorA != 0 && be.Sym == cursorA)
+                            || (cursorB != 0 && be.Sym == cursorB)
+                            || (cursorC != 0 && be.Sym == cursorC)
+                        ) {
+                            C23pAddUniqueColName(cols, e.FieldName);
+                        }
+                    }
+                }
+                if (top < 256) {
+                    C23pPushExprWork(stk, top, e.BaseExpr);
+                    top = AddU32(top, 1);
+                }
+            }
+        } else if (e.Tag == ExprsTag.Unary) {
+            if (e.RhsExpr != u32.MaxValue && top < 256) {
+                C23pPushExprWork(stk, top, e.RhsExpr);
+                top = AddU32(top, 1);
+            }
+        } else if (e.Tag == ExprsTag.Binary || e.Tag == ExprsTag.IndexExpr) {
+            if (e.LhsExpr != u32.MaxValue && top < 256) {
+                C23pPushExprWork(stk, top, e.LhsExpr);
+                top = AddU32(top, 1);
+            }
+            if (e.RhsExpr != u32.MaxValue && top < 256) {
+                C23pPushExprWork(stk, top, e.RhsExpr);
+                top = AddU32(top, 1);
+            }
+        } else if (e.Tag == ExprsTag.NumericConversion) {
+            if (e.ConversionSource != u32.MaxValue && top < 256) {
+                C23pPushExprWork(stk, top, e.ConversionSource);
+                top = AddU32(top, 1);
+            }
+        } else if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+            if (e.InnerExpr != u32.MaxValue && top < 256) {
+                C23pPushExprWork(stk, top, e.InnerExpr);
+                top = AddU32(top, 1);
+            }
+        } else if (e.Tag == ExprsTag.Call) {
+            if (e.CalleeExpr != u32.MaxValue && top < 256) {
+                C23pPushExprWork(stk, top, e.CalleeExpr);
+                top = AddU32(top, 1);
+            }
+            u32 curA = e.ArgFirst;
+            u32 ag = 0;
+            while (curA != u32.MaxValue && ag < 32 && top < 256) {
+                if (args.TryGetAt(curA, out var al)) {
+                    if (al.ExprSlot != u32.MaxValue) {
+                        C23pPushExprWork(stk, top, al.ExprSlot);
+                        top = AddU32(top, 1);
+                    }
+                    curA = al.NextArg;
+                } else {
+                    break;
+                }
+                ag = AddU32(ag, 1);
+            }
+        }
+    }
+}
+
+bool C23pRegionHasAllCols(
+    in Decls decls,
+    in Members members,
+    in Text text,
+    u32 regDeclSlot,
+    in C23pColNames cols,
+) {
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            str cn = text.Get(c.ColName);
+            if (!StrEq(cn, "Id") && !StrEq(cn, "Slot")) {
+                var info = C23pFindRegionColumn(decls, members, text, regDeclSlot, cn);
+                if (info.Found == 0) {
+                    return false;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u32 C23pScoreRegionMatch(
+    in Decls decls,
+    in Members members,
+    in Text text,
+    u32 regDeclSlot,
+    str varName,
+    in C23pColNames cols,
+) {
+    if (!decls.TryGetAt(regDeclSlot, out var d)) {
+        return 0;
+    }
+    if (d.Tag != DeclsTag.RegionDecl) {
+        return 0;
+    }
+    if (!C23pRegionHasAllCols(decls, members, text, regDeclSlot, cols)) {
+        return 0;
+    }
+    u32 score = 10;
+    str rName = text.Get(d.Name);
+    if (StrLen(varName) > 0) {
+        if (StrEq(varName, rName)) {
+            score = AddU32(score, 100);
+        } else if (C23pStrEqIgnoreCase(varName, rName)) {
+            score = AddU32(score, 80);
+        } else if (C23pStrPrefixIgnoreCase(varName, rName)) {
+            score = AddU32(score, 40);
+        } else if (C23pStrPrefixIgnoreCase(rName, varName)) {
+            score = AddU32(score, 30);
+        }
+    }
+    if (cols.LiveCount > 0) {
+        score = AddU32(score, cols.LiveCount);
+    }
+    return score;
+}
+
+u32 C23pResolveRegionDeclFromExpr(
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    u32 regExpr,
+    in C23pColNames cols,
+    in Text text,
+) {
+    str varName = "";
+    if (regExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(regExpr, out var re)) {
+            if (re.TypeSlot != u32.MaxValue) {
+                if (typeNodes.TryGetAt(re.TypeSlot, out var tn)) {
+                    u32 direct = C23pFindRegionDeclByStr(decls, text, text.Get(tn.Name));
+                    if (direct != u32.MaxValue) {
+                        return direct;
+                    }
+                }
+            }
+            if (re.Tag == ExprsTag.Ident) {
+                varName = text.Get(re.Sym);
+            }
+        }
+    }
+    u32 bestDecl = u32.MaxValue;
+    u32 bestScore = 0;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        u32 sc = C23pScoreRegionMatch(decls, members, text, i, varName, cols);
+        if (sc > bestScore) {
+            bestScore = sc;
+            bestDecl = i;
+        }
+        i = AddU32(i, 1);
+    }
+    if (bestDecl != u32.MaxValue) {
+        return bestDecl;
+    }
+
+    // Fallback: first RegionDecl in module
+    u32 j = 0;
+    while (j < decls.LiveCount) {
+        if (decls.TryGetAt(j, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                return j;
+            }
+        }
+        j = AddU32(j, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23pInferExprScalarKind(
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in C23hAliases aliases,
+    in C23pCursors cursors,
+    in C23pLocalVars locals,
+    u32 exprSlot,
+    in Text text,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 16) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return 0;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (e.Tag == ExprsTag.FloatLit) {
+        str raw = text.Get(e.Raw);
+        u32 len = StrLen(raw);
+        if (len > 0) {
+            u8 lastB = StrByteAt(raw, SubU32(len, 1));
+            if (lastB == 102 || lastB == 70) {
+                return 8;
+            }
+        }
+        return 9;
+    }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        return C23pClassifyScalarKind(aliases, text, text.Get(e.ConversionTarget));
+    }
+    if (e.Tag == ExprsTag.Field && e.BaseExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                u32 cIdx = C23pFindCursor(cursors, be.Sym);
+                if (cIdx != u32.MaxValue) {
+                    if (cursors.TryGetAt(cIdx, out var cv)) {
+                        str colStr = text.Get(e.FieldName);
+                        if (StrEq(colStr, "Slot") && cv.HasSlotCol == 0) {
+                            return 2;
+                        }
+                        var ci = C23pFindRegionColumn(decls, members, text, cv.RegDeclSlot, colStr);
+
+                        if (ci.Found == 1 && ci.TypeName != 0) {
+                            return C23pClassifyScalarKind(aliases, text, text.Get(ci.TypeName));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 i = 0;
+        while (i < locals.LiveCount) {
+            if (locals.TryGetAt(i, out var lv)) {
+                if (lv.VarName == e.Sym && lv.TypeName != 0) {
+                    return C23pClassifyScalarKind(aliases, text, text.Get(lv.TypeName));
+                }
+            }
+            i = AddU32(i, 1);
+        }
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        return C23pInferExprScalarKind(
+            decls,
+            members,
+            exprs,
+            aliases,
+            cursors,
+            locals,
+            e.RhsExpr,
+            text,
+            nextD,
+        );
+    }
+
+    if (e.Tag == ExprsTag.Binary) {
+        u32 lk = C23pInferExprScalarKind(
+            decls,
+            members,
+            exprs,
+            aliases,
+            cursors,
+            locals,
+            e.LhsExpr,
+            text,
+            nextD,
+        );
+
+        u32 rk = C23pInferExprScalarKind(
+            decls,
+            members,
+            exprs,
+            aliases,
+            cursors,
+            locals,
+            e.RhsExpr,
+            text,
+            nextD,
+        );
+
+        if (lk == 9 || rk == 9) {
+            return 9;
+        }
+        if (lk == 8 || rk == 8) {
+            return 8;
+        }
+        if (lk != 0) {
+            return lk;
+        }
+        return rk;
+    }
+    if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Ident) {
+                u32 fnDecl = C23pFindFnDeclBySym(decls, ce.Sym);
+                if (fnDecl != u32.MaxValue) {
+                    if (decls.TryGetAt(fnDecl, out var fd)) {
+                        if (fd.Tag == DeclsTag.FnDecl && fd.RetType != 0) {
+                            return C23pClassifyScalarKind(aliases, text, text.Get(fd.RetType));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+void C23pEmitQueryAggStep(
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+}
+
 pub void C23pEmitQueryExpr(
     in Decls decls,
     in Members members,
