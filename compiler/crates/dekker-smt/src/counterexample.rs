@@ -339,3 +339,178 @@ fn parse_signed_decimal(raw: &str) -> Option<i128> {
     }
     s.parse::<i128>().ok()
 }
+
+fn decode_smt_value(raw: &str, ty: ScalarTy) -> Option<String> {
+    let s = raw.trim();
+    if is_uninterpreted_value(s) {
+        return None;
+    }
+    match ty {
+        ScalarTy::Bool => match s {
+            "true" | "1" | "#b1" | "#x1" => Some("true".to_string()),
+            "false" | "0" | "#b0" | "#x0" => Some("false".to_string()),
+            _ => {
+                if let Some((val, _)) = parse_bv_literal(s) {
+                    match val {
+                        0 => Some("false".to_string()),
+                        1 => Some("true".to_string()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            }
+        },
+        ScalarTy::Unsigned { bits, .. } => {
+            let val = if let Some((v, _)) = parse_bv_literal(s) {
+                v
+            } else {
+                s.parse::<u128>().ok()?
+            };
+            if bits < 128 && val >= (1u128 << bits) {
+                return None;
+            }
+            Some(val.to_string())
+        }
+        ScalarTy::Signed { bits, .. } => {
+            if bits == 0 || bits > 64 {
+                return None;
+            }
+            let min_val = -(1i128 << (bits - 1));
+            let max_val = (1i128 << (bits - 1)) - 1;
+            let signed_val = if let Some((val, _bv_w)) = parse_bv_literal(s) {
+                if val >= (1u128 << bits) {
+                    return None;
+                }
+                let sign_bit = 1u128 << (bits - 1);
+                if val >= sign_bit {
+                    (val as i128) - ((1u128 << bits) as i128)
+                } else {
+                    val as i128
+                }
+            } else {
+                let v = parse_signed_decimal(s)?;
+                if v < min_val || v > max_val {
+                    return None;
+                }
+                v
+            };
+            Some(format_signed_safe(signed_val, bits))
+        }
+    }
+}
+
+fn format_signed_safe(val: i128, bits: u32) -> String {
+    let min_val = -(1i128 << (bits - 1));
+    if val == min_val {
+        format!("({} - 1)", min_val + 1)
+    } else {
+        val.to_string()
+    }
+}
+
+fn infer_smt_decl_sorts(smt2: &str, kind: &str) -> BTreeMap<String, ScalarTy> {
+    let mut out = BTreeMap::new();
+    let Ok(cmds) = sexpr::parse(smt2) else {
+        return out;
+    };
+    let signed_hint = smt2.contains("bvslt")
+        || smt2.contains("bvsle")
+        || smt2.contains("bvsgt")
+        || smt2.contains("bvsge")
+        || smt2.contains("bvsdiv")
+        || smt2.contains("bvsrem")
+        || smt2.contains("signed");
+    let unsigned_int_hint = matches!(kind, "slice_bounds" | "wire_bounds" | "bit_bounds");
+
+    for cmd in &cmds {
+        let Some(items) = cmd.list() else {
+            continue;
+        };
+        let (name, sort_sexp) = match items.first().and_then(Sexp::atom) {
+            Some("declare-const") if items.len() == 3 => (items[1].atom(), &items[2]),
+            Some("declare-fun") if items.len() == 4 && items[2].list() == Some(&[]) => {
+                (items[1].atom(), &items[3])
+            }
+            _ => continue,
+        };
+        let Some(name) = name else {
+            continue;
+        };
+        let ty = match sort_sexp {
+            Sexp::Atom(a) if a == "Bool" => Some(ScalarTy::Bool),
+            Sexp::Atom(a) if a == "Int" => {
+                if unsigned_int_hint || name.starts_with("len_") {
+                    Some(ScalarTy::Unsigned {
+                        bits: 64,
+                        name: "u64",
+                    })
+                } else {
+                    Some(ScalarTy::Signed {
+                        bits: 64,
+                        name: "i64",
+                    })
+                }
+            }
+            Sexp::List(parts)
+                if parts.len() == 3
+                    && parts[0].atom() == Some("_")
+                    && parts[1].atom() == Some("BitVec") =>
+            {
+                let width = parts[2].atom().and_then(|w| w.parse::<u32>().ok());
+                match (width, signed_hint) {
+                    (Some(8), false) => Some(ScalarTy::Unsigned {
+                        bits: 8,
+                        name: "u8",
+                    }),
+                    (Some(16), false) => Some(ScalarTy::Unsigned {
+                        bits: 16,
+                        name: "u16",
+                    }),
+                    (Some(32), false) => Some(ScalarTy::Unsigned {
+                        bits: 32,
+                        name: "u32",
+                    }),
+                    (Some(64), false) => Some(ScalarTy::Unsigned {
+                        bits: 64,
+                        name: "u64",
+                    }),
+                    (Some(8), true) => Some(ScalarTy::Signed {
+                        bits: 8,
+                        name: "i8",
+                    }),
+                    (Some(16), true) => Some(ScalarTy::Signed {
+                        bits: 16,
+                        name: "i16",
+                    }),
+                    (Some(32), true) => Some(ScalarTy::Signed {
+                        bits: 32,
+                        name: "i32",
+                    }),
+                    (Some(64), true) => Some(ScalarTy::Signed {
+                        bits: 64,
+                        name: "i64",
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(ty) = ty {
+            out.insert(name.to_string(), ty);
+        }
+    }
+    out
+}
+
+fn is_internal_smt_symbol(name: &str) -> bool {
+    name.starts_with("__")
+        || name.starts_with("reach_")
+        || name.starts_with("prev_")
+        || name.starts_with("ok_")
+        || name.starts_with("old_")
+        || name.starts_with("sum_")
+        || name.starts_with("used_")
+        || name.starts_with("cap_")
+}
+
