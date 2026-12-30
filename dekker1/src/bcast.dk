@@ -8225,11 +8225,15 @@ void BcstEmitStmtLeaf(
                 );
             }
 
+            // Locked BcastOpOmegaSimd contract with lir.dk:
+            // InA = regionExprNode (ptr to region, or u32.MaxValue)
+            // InB = bodyRegId (BcastRegOmegaBody)
+            // InC = vecStride (4 or 8 in bits [3:0]) | (hasReduce ? 16 : 0)
             aux1 = 4;
             if (s.IsParallel != 0) {
                 aux1 = 8;
             }
-            if (s.ReduceFirst != u32.MaxValue) {
+            if (s.ReduceFirst != u32.MaxValue || (s.StmtFlags & 8) != 0) {
                 aux1 = aux1 | 16;
             }
             flA = BcastPackFlags(BcastStratumS2, 0, false, false, true, false);
@@ -8325,6 +8329,8 @@ void BcstEmitStmtLeaf(
                 BcstScopePush(
                     scope,
                     st,
+                    text,
+                    diags,
                     s.LoopVar,
                     exprNodeA,
                     BcstNodeTypeId(nodes, exprNodeA),
@@ -8332,6 +8338,7 @@ void BcstEmitStmtLeaf(
                     u32.MaxValue,
                     0,
                     0,
+                    line,
                 );
             }
 
@@ -8774,6 +8781,8 @@ void BcstEmitFnHeaderNodes(
                 BcstScopePush(
                     scope,
                     st,
+                    text,
+                    diags,
                     selfSym,
                     selfNode,
                     selfTy,
@@ -8781,6 +8790,7 @@ void BcstEmitFnHeaderNodes(
                     u32.MaxValue,
                     selfKind,
                     0,
+                    line,
                 );
             }
         }
@@ -8828,7 +8838,21 @@ void BcstEmitFnHeaderNodes(
                 pKind = 1;
             }
         }
-        BcstScopePush(scope, st, p.Name, pNode, pTy, pRegName, pDynTbl, pKind, isOutParam);
+        BcstScopePush(
+            scope,
+            st,
+            text,
+            diags,
+            p.Name,
+            pNode,
+            pTy,
+            pRegName,
+            pDynTbl,
+            pKind,
+            isOutParam,
+            p.Line,
+        );
+
         curP = p.NextParam;
         pIdx = AddU32(pIdx, 1);
     }
@@ -8842,7 +8866,7 @@ void BcstEmitFnHeaderNodes(
                     st,
                     text,
                     diags,
-                    2,
+                    BcastConstStr,
                     BcstTyIdStr,
                     0,
                     ct.RawText,
@@ -8860,7 +8884,7 @@ void BcstEmitFnHeaderNodes(
                         flC,
                         BcstTyIdStr,
                         cConst,
-                        2,
+                        BcastConstStr.ProvenTo<u32>(),
                         ct.Line,
                         ct.Line,
                     );
@@ -9201,8 +9225,55 @@ void BcstLowerOneFn(
             stReg.CurScratchNode = u32.MaxValue;
             stReg.CurScratchSym = 0;
         }
-        if (lvSym != 0) {
-            BcstScopePush(scope, st, lvSym, auxVal, lvTy, lvReg, u32.MaxValue, lvKind, 0);
+        if (lvSym != 0 && wKind != 7) {
+            BcstScopePush(
+                scope,
+                st,
+                text,
+                diags,
+                lvSym,
+                auxVal,
+                lvTy,
+                lvReg,
+                u32.MaxValue,
+                lvKind,
+                0,
+                line,
+            );
+        }
+
+        if ((wKind == 5 || wKind == 6) && stmtFirst != u32.MaxValue) {
+            if (arms.TryGetAt(stmtFirst, out var defArm)) {
+                if (defArm.PatKind == 0 && defArm.NextArm == u32.MaxValue) {
+                    if (defArm.BindVar != 0) {
+                        u16 defTy = BcstNodeTypeId(nodes, auxSlot);
+                        if (defTy == BcstTyIdVoid) {
+                            defTy = BcstTyIdU32;
+                        }
+                        BcstScopePush(
+                            scope,
+                            st,
+                            text,
+                            diags,
+                            defArm.BindVar,
+                            auxSlot,
+                            defTy,
+                            0,
+                            u32.MaxValue,
+                            0,
+                            0,
+                            line,
+                        );
+                    }
+
+                    stmtFirst = defArm.BodyFirst;
+                    if (wKind == 5) {
+                        wKind = 1;
+                    } else {
+                        wKind = 3;
+                    }
+                }
+            }
         }
 
         if (wKind == 0 || wKind == 4) {
@@ -9386,6 +9457,8 @@ void BcstLowerOneFn(
                                         BcstScopePush(
                                             scope,
                                             st,
+                                            text,
+                                            diags,
                                             fInit.VarName,
                                             fiBind,
                                             fiTy,
@@ -9393,6 +9466,7 @@ void BcstLowerOneFn(
                                             u32.MaxValue,
                                             0,
                                             0,
+                                            fInit.Line,
                                         );
                                     }
                                 }
@@ -9502,6 +9576,7 @@ void BcstLowerOneFn(
                             diags,
                             nodes,
                             cols,
+                            curS,
                             aTgt,
                             aOp,
                             exprNodeA,
@@ -9524,6 +9599,7 @@ void BcstLowerOneFn(
                             diags,
                             nodes,
                             regions,
+                            consts,
                             bArgs,
                             curS,
                             exprNodeA,
@@ -9539,6 +9615,18 @@ void BcstLowerOneFn(
                 }
                 curS = nextS;
                 sGuard = AddU32(sGuard, 1);
+            }
+            if (wKind != 2 && curS != u32.MaxValue) {
+                BcstEmitErrLeaf(
+                    st,
+                    diags,
+                    text,
+                    "DK-E140",
+                    "bcast",
+                    line,
+                    "BCAST statement chain iteration guard exceeded (max 4096)",
+                    1,
+                );
             }
         } else if (wKind == 3) {
             BcstLowerExpr(
@@ -9574,132 +9662,137 @@ void BcstLowerOneFn(
                     if (wKind == 6) {
                         childWk = 3;
                     }
-                    if (arm.PatKind == 0 && arm.NextArm == u32.MaxValue) {
-                        if (wKind == 6) {
-                            BcstLowerExpr(
-                                decls,
-                                args,
-                                arms,
-                                exprs,
-                                typeNodes,
-                                provenElide,
-                                fns,
-                                types,
-                                dynTables,
-                                dynImpls,
-                                dynMeta,
-                                scope,
-                                workQ,
-                                st,
-                                text,
-                                diags,
-                                nodes,
-                                regions,
-                                consts,
-                                bArgs,
-                                cols,
-                                dynCalls,
-                                arm.BodyFirst,
-                                depth,
-                            );
-                        } else {
-                            exprNodeA = BcstAllocRegion(
-                                regions,
-                                st,
-                                text,
-                                diags,
-                                fnIdx,
-                                regId,
-                                BcastRegGammaArm,
-                                BcastStratumS0,
-                                0,
-                                line,
-                            );
+                    u8 flArmPure = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+                    exprSlotA = auxSlot;
+                    if (arm.PatKind != 0 && arm.PatExpr != u32.MaxValue) {
+                        exprSlotB = BcstLowerExpr(
+                            decls,
+                            args,
+                            arms,
+                            exprs,
+                            typeNodes,
+                            provenElide,
+                            fns,
+                            types,
+                            dynTables,
+                            dynImpls,
+                            dynMeta,
+                            scope,
+                            workQ,
+                            st,
+                            text,
+                            diags,
+                            nodes,
+                            regions,
+                            consts,
+                            bArgs,
+                            cols,
+                            dynCalls,
+                            arm.PatExpr,
+                            depth,
+                        );
 
-                            if (exprNodeA != u32.MaxValue) {
-                                BcstEnqueueWork(
-                                    workQ,
-                                    st,
-                                    text,
-                                    diags,
-                                    exprNodeA,
-                                    1,
-                                    arm.BodyFirst,
-                                    u32.MaxValue,
-                                    0,
-                                    scHead,
-                                    AddU32(depth, 1),
-                                    arm.BindVar,
-                                    0,
-                                    0,
-                                    BcstTyIdU32,
-                                    line,
-                                );
-                            }
+                        exprSlotA = BcstPushNodeChecked(
+                            nodes,
+                            st,
+                            text,
+                            diags,
+                            BcastOpCmp,
+                            flArmPure,
+                            BcstTyIdBool,
+                            auxSlot,
+                            exprSlotB,
+                            0,
+                            line,
+                        );
+                    } else if (arm.PatKind >= 2) {
+                        exprSlotA = BcstPushNodeChecked(
+                            nodes,
+                            st,
+                            text,
+                            diags,
+                            BcastOpOp,
+                            flArmPure,
+                            BcstTyIdBool,
+                            auxSlot,
+                            arm.PatKind,
+                            12,
+                            line,
+                        );
+                    } else if (arm.PatKind == 0) {
+                        u32 tcArm = BcstPushConst(
+                            consts,
+                            st,
+                            text,
+                            diags,
+                            BcastConstBool,
+                            BcstTyIdBool,
+                            1,
+                            0,
+                            line,
+                        );
 
-                            BcstPushNodeChecked(
-                                nodes,
-                                st,
-                                text,
-                                diags,
-                                BcastOpGamma,
-                                BcastPackFlags(BcastStratumS0, 0, false, false, false, false),
-                                BcstTyIdVoid,
-                                auxSlot,
-                                exprNodeA,
-                                u32.MaxValue,
-                                line,
-                            );
-                        }
-                    } else {
-                        exprSlotA = auxSlot;
-                        if (arm.PatKind != 0 && arm.PatExpr != u32.MaxValue) {
-                            exprSlotB = BcstLowerExpr(
-                                decls,
-                                args,
-                                arms,
-                                exprs,
-                                typeNodes,
-                                provenElide,
-                                fns,
-                                types,
-                                dynTables,
-                                dynImpls,
-                                dynMeta,
-                                scope,
-                                workQ,
-                                st,
-                                text,
-                                diags,
-                                nodes,
-                                regions,
-                                consts,
-                                bArgs,
-                                cols,
-                                dynCalls,
-                                arm.PatExpr,
-                                depth,
-                            );
-
+                        if (tcArm != u32.MaxValue) {
                             exprSlotA = BcstPushNodeChecked(
                                 nodes,
                                 st,
                                 text,
                                 diags,
-                                BcastOpCmp,
-                                BcastPackFlags(BcastStratumS0, 0, true, false, false, false),
+                                BcastOpConst,
+                                flArmPure,
                                 BcstTyIdBool,
-                                auxSlot,
-                                exprSlotB,
-                                0,
+                                tcArm,
+                                BcastConstBool.ProvenTo<u32>(),
+                                line,
                                 line,
                             );
                         }
+                    }
 
-                        if (st.TryGetAt(0, out var sa)) {
-                            scHead = sa.CurScopeHead;
-                        }
-                        exprNodeA = BcstAllocRegion(
+                    if (st.TryGetAt(0, out var sa)) {
+                        scHead = sa.CurScopeHead;
+                    }
+                    exprNodeA = BcstAllocRegion(
+                        regions,
+                        st,
+                        text,
+                        diags,
+                        fnIdx,
+                        regId,
+                        BcastRegGammaArm,
+                        BcastStratumS0,
+                        0,
+                        line,
+                    );
+
+                    u16 bindTy = BcstNodeTypeId(nodes, auxSlot);
+                    if (bindTy == BcstTyIdVoid) {
+                        bindTy = BcstTyIdU32;
+                    }
+                    if (exprNodeA != u32.MaxValue) {
+                        BcstEnqueueWork(
+                            workQ,
+                            st,
+                            text,
+                            diags,
+                            exprNodeA,
+                            childWk,
+                            arm.BodyFirst,
+                            u32.MaxValue,
+                            auxSlot,
+                            scHead,
+                            AddU32(depth, 1),
+                            arm.BindVar,
+                            0,
+                            0,
+                            bindTy,
+                            line,
+                        );
+                    }
+
+                    exprNodeB = u32.MaxValue;
+                    if (arm.NextArm != u32.MaxValue) {
+                        exprNodeB = BcstAllocRegion(
                             regions,
                             st,
                             text,
@@ -9712,26 +9805,27 @@ void BcstLowerOneFn(
                             line,
                         );
 
-                        if (exprNodeA != u32.MaxValue) {
+                        if (exprNodeB != u32.MaxValue) {
                             BcstEnqueueWork(
                                 workQ,
                                 st,
                                 text,
                                 diags,
-                                exprNodeA,
-                                childWk,
-                                arm.BodyFirst,
-                                u32.MaxValue,
+                                exprNodeB,
+                                wKind,
+                                arm.NextArm,
+                                auxSlot,
                                 0,
                                 scHead,
                                 AddU32(depth, 1),
-                                arm.BindVar,
                                 0,
                                 0,
-                                BcstTyIdU32,
+                                0,
+                                0,
                                 line,
                             );
                         }
+                    }
 
                         exprNodeB = u32.MaxValue;
                         if (arm.NextArm != u32.MaxValue) {
