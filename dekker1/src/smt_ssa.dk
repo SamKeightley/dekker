@@ -6853,6 +6853,386 @@ u32 SssaLowerCallExpr(
             args,
             arms,
             stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            al.ExprSlot,
+            pTy,
+            AddU32(depth, 1),
+        );
+
+        TextId argBase = 0;
+        if (exprs.TryGetAt(al.ExprSlot, out var aee)) {
+            if (aee.Tag == ExprsTag.Ident) {
+                argBase = aee.Sym;
+            }
+        }
+        if (pName != 0) {
+            SssaPushSubst(st, subst, pName, aTerm, argBase, 0);
+            SssaPushSubst(st, subst, pName, aTerm, argBase, 1);
+        }
+        curArg = al.NextArg;
+        aIdx = AddU32(aIdx, 1);
+    }
+
+    if (calleeDeclSlot == u32.MaxValue) {
+        if (st.TryGetAt(0, out var ssClr)) {
+            ssClr.SubstCount = savedSubst;
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+
+    // 4. Inline pure single-return boolean predicate helper (depth <= 2)
+    u32 curInline = 0;
+    if (st.TryGetAt(0, out var si0)) {
+        curInline = si0.InlineDepth;
+    }
+    if (
+        curInline < 2
+        && SssaFnIsPureBoolPredicate(decls, stmts, contracts, fnEffects, text, calleeDeclSlot)
+    ) {
+        if (decls.TryGetAt(calleeDeclSlot, out var pfd)) {
+            if (st.TryGetAt(0, out var siInc)) {
+                siInc.InlineDepth = AddU32(curInline, 1);
+            }
+            SssaIncGhostDepth(st);
+            u32 disjTerm = SssaMkBool(terms, false);
+            u32 bCur = pfd.BodyFirst;
+            u32 bSteps = 0;
+            while (bCur != u32.MaxValue && bSteps < 6) {
+                if (!stmts.TryGetAt(bCur, out var bs)) {
+                    break;
+                }
+                if (bs.Tag == StmtsTag.ReturnStmt && bs.ValueExpr != u32.MaxValue) {
+                    u32 retT = SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        bs.ValueExpr,
+                        SssaBoolType(text),
+                        AddU32(depth, 1),
+                    );
+
+                    disjTerm = SssaMkBin(terms, 13, disjTerm, retT);
+                    break;
+                }
+                if (bs.Tag == StmtsTag.IfStmt && bs.ThenFirst != u32.MaxValue) {
+                    if (stmts.TryGetAt(bs.ThenFirst, out var ts)) {
+                        if (ts.Tag == StmtsTag.ReturnStmt && ts.ValueExpr != u32.MaxValue) {
+                            u32 cT = SssaLowerExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                stmts,
+                                exprs,
+                                typeNodes,
+                                contracts,
+                                fnEffects,
+                                st,
+                                terms,
+                                ssaDecls,
+                                vars,
+                                facts,
+                                deltas,
+                                pureCalls,
+                                subst,
+                                opts,
+                                text,
+                                obs,
+                                scratchModel,
+                                bs.CondExpr,
+                                SssaBoolType(text),
+                                AddU32(depth, 1),
+                            );
+
+                            u32 tRet = SssaLowerExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                stmts,
+                                exprs,
+                                typeNodes,
+                                contracts,
+                                fnEffects,
+                                st,
+                                terms,
+                                ssaDecls,
+                                vars,
+                                facts,
+                                deltas,
+                                pureCalls,
+                                subst,
+                                opts,
+                                text,
+                                obs,
+                                scratchModel,
+                                ts.ValueExpr,
+                                SssaBoolType(text),
+                                AddU32(depth, 1),
+                            );
+
+                            if (SssaTermIsBoolConst(terms, tRet) && SssaTermBoolVal(terms, tRet)) {
+                                disjTerm = SssaMkBin(terms, 13, disjTerm, cT);
+                            } else {
+                                disjTerm = SssaMkIte(terms, cT, tRet, disjTerm);
+                            }
+                        }
+                    }
+                }
+                bCur = bs.NextStmt;
+                bSteps = AddU32(bSteps, 1);
+            }
+            SssaDecGhostDepth(st);
+            if (st.TryGetAt(0, out var siDec)) {
+                siDec.InlineDepth = curInline;
+                siDec.SubstCount = savedSubst;
+            }
+            return disjTerm;
+        }
+    }
+
+    // 5. Check compositional callee `requires(...)` (`call_requires` with AuxSlot = calleeDeclSlot!)
+    if (SssaGetGhostDepth(st) == 0) {
+        u32 ci = 0;
+        while (ci < contracts.LiveCount) {
+            if (contracts.TryGetAt(ci, out var ct)) {
+                if (ct.OwnerKind == 0 && ct.OwnerSlot == calleeDeclSlot && ct.Kind == 0) {
+                    u32 prevInC = 0;
+                    if (st.TryGetAt(0, out var sc1)) {
+                        prevInC = sc1.InContract;
+                        sc1.InContract = 1;
+                    }
+                    SssaIncGhostDepth(st);
+                    u32 reqPred = SssaMkBool(terms, false);
+                    if (ct.ExprSlot != u32.MaxValue) {
+                        reqPred = SssaLowerExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            contracts,
+                            fnEffects,
+                            st,
+                            terms,
+                            ssaDecls,
+                            vars,
+                            facts,
+                            deltas,
+                            pureCalls,
+                            subst,
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                            ct.ExprSlot,
+                            SssaBoolType(text),
+                            AddU32(depth, 1),
+                        );
+                    }
+
+                    SssaDecGhostDepth(st);
+                    if (st.TryGetAt(0, out var sc2)) {
+                        sc2.InContract = prevInC;
+                    }
+
+                    using var reqDesc = Arena.Scratch(1.KB);
+                    SmtcPushStr(reqDesc, "SSA WP check `");
+                    if (calleeImplSym != 0) {
+                        SmtcPushStr(reqDesc, text.Get(calleeImplSym));
+                        SmtcPushByte(reqDesc, 46);
+                    }
+                    SmtcPushStr(reqDesc, text.Get(calleeNameSym));
+                    SmtcPushStr(reqDesc, " requires(");
+                    SmtcPushStr(reqDesc, text.Get(ct.RawText));
+                    SmtcPushStr(reqDesc, ")`");
+
+                    u32 fCount = SssaGetFactCount(st);
+                    bool fastOk = SssaFactsEntailExactBool(terms, facts, fCount, reqPred);
+                    u32 negGoal = SssaMkNot(terms, reqPred);
+                    SssaEmitLiaVc(
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        st,
+                        terms,
+                        ssaDecls,
+                        facts,
+                        negGoal,
+                        fastOk,
+                        u32.MaxValue,
+                        "call_requires",
+                        reqDesc.AsStr(),
+                        callExprIdx,
+                        curStmt,
+                        calleeDeclSlot,
+                        0,
+                        0,
+                        "callee precondition `requires(...)` not established at call site",
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+            }
+
+            ci = AddU32(ci, 1);
+        }
+    }
+
+    // 6. Havoc mutable region arguments according to callee `WriteMask` / `LayoutMask`
+    u64 cWrite = 0;
+    u64 cLayout = 0;
+    u32 efi = 0;
+    while (efi < fnEffects.LiveCount) {
+        if (fnEffects.TryGetAt(efi, out var ef)) {
+            if (ef.DeclSlot == calleeDeclSlot) {
+                cWrite = ef.WriteMask;
+                cLayout = ef.LayoutMask;
+                break;
+            }
+        }
+        efi = AddU32(efi, 1);
+    }
+    if (cWrite != 0 || cLayout != 0) {
+        if (baseIdentSym != 0) {
+            SssaHavocMutatedRegionFields(st, vars, ssaDecls, text, baseIdentSym, cLayout != 0);
+        }
+        u32 sbIdx = savedSubst;
+        u32 sbEnd = 0;
+        if (st.TryGetAt(0, out var ssE)) {
+            sbEnd = ssE.SubstCount;
+        }
+        while (sbIdx < sbEnd) {
+            if (subst.TryGetAt(sbIdx, out var sb)) {
+                if (sb.IsOld == 0 && sb.ArgBaseSym != 0) {
+                    u32 avIdx = SssaFindVar(st, vars, sb.ArgBaseSym, 0);
+                    if (avIdx != u32.MaxValue) {
+                        if (vars.TryGetAt(avIdx, out var av)) {
+                            if (av.IsRegion == 1) {
+                                SssaHavocMutatedRegionFields(
+                                    st,
+                                    vars,
+                                    ssaDecls,
+                                    text,
+                                    sb.ArgBaseSym,
+                                    cLayout != 0,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            sbIdx = AddU32(sbIdx, 1);
+        }
+    }
+
+    // 7. Allocate fresh call result SSA var & assume callee `ensures(...)` + return refinements
+    SssaTypeInfo retTy = SssaResolveTypeInfo(decls, typeNodes, text, calleeRetType, calleeRetSlot);
+    u32 resTerm = SssaFreshUnknownVar(st, terms, ssaDecls, text, retTy);
+    SssaPushSubst(st, subst, text.Intern("result"), resTerm, 0, 0);
+
+    // Assume return type refinements (e.g. `NonZeroU64` -> `result != 0`)
+    using var retRefs = SmtcRefPreds.Init();
+    SmtcCollectTypeRefinements(decls, typeNodes, text, calleeRetType, calleeRetSlot, retRefs);
+    if (retRefs.LiveCount > 0) {
+        u32 refSubMark = 0;
+        if (st.TryGetAt(0, out var sr0)) {
+            refSubMark = sr0.SubstCount;
+        }
+        SssaPushSubst(st, subst, text.Intern("self"), resTerm, 0, 0);
+        SssaIncGhostDepth(st);
+        u32 ri = 0;
+        while (ri < retRefs.LiveCount) {
+            if (retRefs.TryGetAt(ri, out var rp)) {
+                if (rp.PredExprSlot != u32.MaxValue) {
+                    u32 rpTerm = SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        rp.PredExprSlot,
+                        SssaBoolType(text),
+                        AddU32(depth, 1),
+                    );
+
+                    SssaPushFactFlattened(terms, st, vars, facts, rpTerm, 0, 0);
+                }
+            }
+            ri = AddU32(ri, 1);
+        }
+        SssaDecGhostDepth(st);
+        if (st.TryGetAt(0, out var sr1)) {
+            sr1.SubstCount = refSubMark;
+        }
+    }
+
+    // Assume callee's `ensures` clauses WITHOUT inlining callee body!
+    u32 eci = 0;
+    while (eci < contracts.LiveCount) {
+        if (contracts.TryGetAt(eci, out var ect)) {
+            if (
+                ect.OwnerKind == 0
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
