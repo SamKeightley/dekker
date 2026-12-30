@@ -2260,3 +2260,383 @@ struct EquivEncoder<'a> {
     /// Shared `TryGet` success predicate per region param.
     tryget_ok_vars: BTreeMap<usize, String>,
 }
+
+impl<'a> EquivEncoder<'a> {
+    fn new(module: &'a Module, dir: &'a DirModule) -> Self {
+        Self {
+            module,
+            dir,
+            decls: Vec::new(),
+            asserts: Vec::new(),
+            next_tmp: 0,
+            param_regions: BTreeMap::new(),
+            init_cols: BTreeMap::new(),
+            region_handles: BTreeMap::new(),
+            tryget_ok_vars: BTreeMap::new(),
+        }
+    }
+
+    fn declare(&mut self, name: &str, sort: &str) {
+        self.decls.push(format!("(declare-const {name} {sort})"));
+    }
+
+    fn assert_eq(&mut self, name: &str, rhs: &str) {
+        self.asserts.push(format!("(assert (= {name} {rhs}))"));
+    }
+
+    fn bind_bv(
+        &mut self,
+        expr: String,
+        signed: bool,
+        bits: u32,
+        const_val: Option<i128>,
+    ) -> SymVal {
+        if let Some(c) = const_val {
+            return SymVal::bv_const(c, signed, bits);
+        }
+        if !expr.starts_with('(') {
+            return SymVal::Bv {
+                smt: expr,
+                signed,
+                bits,
+                const_val: None,
+            };
+        }
+        let id = self.next_tmp;
+        self.next_tmp += 1;
+        let name = format!("t_{id}");
+        self.declare(&name, &format!("(_ BitVec {bits})"));
+        self.assert_eq(&name, &expr);
+        SymVal::Bv {
+            smt: name,
+            signed,
+            bits,
+            const_val: None,
+        }
+    }
+
+    fn bind_bool(&mut self, expr: String, const_val: Option<bool>) -> SymVal {
+        if let Some(b) = const_val {
+            return SymVal::bool_const(b);
+        }
+        if !expr.starts_with('(') {
+            return SymVal::Bool {
+                smt: expr,
+                const_val: None,
+            };
+        }
+        let id = self.next_tmp;
+        self.next_tmp += 1;
+        let name = format!("b_{id}");
+        self.declare(&name, "Bool");
+        self.assert_eq(&name, &expr);
+        SymVal::Bool {
+            smt: name,
+            const_val: None,
+        }
+    }
+
+    fn mk_not(&mut self, a: &str, a_const: Option<bool>) -> (String, Option<bool>) {
+        if let Some(b) = a_const {
+            return (if !b { "true" } else { "false" }.to_string(), Some(!b));
+        }
+        let v = self.bind_bool(format!("(not {a})"), None);
+        match v {
+            SymVal::Bool { smt, const_val } => (smt, const_val),
+            _ => unreachable!(),
+        }
+    }
+
+    fn mk_and(
+        &mut self,
+        a: &str,
+        ac: Option<bool>,
+        b: &str,
+        bc: Option<bool>,
+    ) -> (String, Option<bool>) {
+        if ac == Some(false) || bc == Some(false) {
+            return ("false".to_string(), Some(false));
+        }
+        if ac == Some(true) {
+            return (b.to_string(), bc);
+        }
+        if bc == Some(true) {
+            return (a.to_string(), ac);
+        }
+        if a == b {
+            return (a.to_string(), ac);
+        }
+        let v = self.bind_bool(format!("(and {a} {b})"), None);
+        match v {
+            SymVal::Bool { smt, const_val } => (smt, const_val),
+            _ => unreachable!(),
+        }
+    }
+
+    fn mk_or(
+        &mut self,
+        a: &str,
+        ac: Option<bool>,
+        b: &str,
+        bc: Option<bool>,
+    ) -> (String, Option<bool>) {
+        if ac == Some(true) || bc == Some(true) {
+            return ("true".to_string(), Some(true));
+        }
+        if ac == Some(false) {
+            return (b.to_string(), bc);
+        }
+        if bc == Some(false) {
+            return (a.to_string(), ac);
+        }
+        if a == b {
+            return (a.to_string(), ac);
+        }
+        let v = self.bind_bool(format!("(or {a} {b})"), None);
+        match v {
+            SymVal::Bool { smt, const_val } => (smt, const_val),
+            _ => unreachable!(),
+        }
+    }
+
+    fn mk_ite_bool(
+        &mut self,
+        cond: &str,
+        cc: Option<bool>,
+        t: &str,
+        tc: Option<bool>,
+        e: &str,
+        ec: Option<bool>,
+    ) -> (String, Option<bool>) {
+        if cc == Some(true) {
+            return (t.to_string(), tc);
+        }
+        if cc == Some(false) {
+            return (e.to_string(), ec);
+        }
+        if t == e {
+            return (t.to_string(), tc);
+        }
+        let v = self.bind_bool(format!("(ite {cond} {t} {e})"), None);
+        match v {
+            SymVal::Bool { smt, const_val } => (smt, const_val),
+            _ => unreachable!(),
+        }
+    }
+
+    fn mk_ite_val(
+        &mut self,
+        cond: &str,
+        cc: Option<bool>,
+        t: &SymVal,
+        e: &SymVal,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        if cc == Some(true) {
+            return Ok(t.clone());
+        }
+        if cc == Some(false) {
+            return Ok(e.clone());
+        }
+        if t == e {
+            return Ok(t.clone());
+        }
+        match (t, e) {
+            (
+                SymVal::Bv {
+                    smt: ts,
+                    signed: s1,
+                    bits: b1,
+                    ..
+                },
+                SymVal::Bv {
+                    smt: es,
+                    signed: s2,
+                    bits: b2,
+                    ..
+                },
+            ) if s1 == s2 && b1 == b2 => {
+                Ok(self.bind_bv(format!("(ite {cond} {ts} {es})"), *s1, *b1, None))
+            }
+            (SymVal::Bv { signed, bits, .. }, SymVal::IntLit(c)) => {
+                let ec = self.coerce_to_int(SymVal::IntLit(*c), *signed, *bits)?;
+                self.mk_ite_val(cond, cc, t, &ec)
+            }
+            (SymVal::IntLit(c), SymVal::Bv { signed, bits, .. }) => {
+                let tc = self.coerce_to_int(SymVal::IntLit(*c), *signed, *bits)?;
+                self.mk_ite_val(cond, cc, &tc, e)
+            }
+            (SymVal::Bool { smt: ts, .. }, SymVal::Bool { smt: es, .. }) => {
+                Ok(self.bind_bool(format!("(ite {cond} {ts} {es})"), None))
+            }
+            (SymVal::Unit, SymVal::Unit) => Ok(SymVal::Unit),
+            (SymVal::Region(r1), SymVal::Region(r2)) if r1 == r2 => Ok(SymVal::Region(*r1)),
+            (
+                SymVal::Id {
+                    smt: s1,
+                    region: r1,
+                },
+                SymVal::Id {
+                    smt: s2,
+                    region: r2,
+                },
+            ) if r1 == r2 => {
+                let id = self.next_tmp;
+                self.next_tmp += 1;
+                let name = format!("t_{id}");
+                self.declare(&name, "(_ BitVec 32)");
+                self.assert_eq(&name, &format!("(ite {cond} {s1} {s2})"));
+                Ok(SymVal::Id {
+                    smt: name,
+                    region: r1.clone(),
+                })
+            }
+            _ => Err(EquivEncodeErr::Unsupported(
+                "incompatible symbolic values across branch merge".to_string(),
+            )),
+        }
+    }
+
+    fn active_cond(&mut self, st: &SymState) -> (String, Option<bool>) {
+        let (not_ret, nrc) = self.mk_not(&st.returned, st.returned_const);
+        let (not_brk, nbc) = self.mk_not(&st.broken, st.broken_const);
+        let (not_cnt, ncc) = self.mk_not(&st.continued, st.continued_const);
+        let (a1, c1) = self.mk_and(&not_ret, nrc, &not_brk, nbc);
+        self.mk_and(&a1, c1, &not_cnt, ncc)
+    }
+
+    fn record_trap(&mut self, state: &mut SymState, trap_cond: &str, trap_const: Option<bool>) {
+        if trap_const == Some(false) || state.is_definitely_inactive() {
+            return;
+        }
+        let (act, ac) = self.active_cond(state);
+        let (fired, fc) = self.mk_and(&act, ac, trap_cond, trap_const);
+        let (new_t, ntc) = self.mk_or(&state.trapped, state.trapped_const, &fired, fc);
+        state.trapped = new_t;
+        state.trapped_const = ntc;
+    }
+
+    fn coerce_to_int(
+        &mut self,
+        val: SymVal,
+        signed: bool,
+        bits: u32,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        match val {
+            SymVal::IntLit(c) => Ok(SymVal::bv_const(c, signed, bits)),
+            SymVal::Bv {
+                smt,
+                signed: src_s,
+                bits: src_b,
+                const_val,
+            } => {
+                if src_b == bits {
+                    Ok(SymVal::Bv {
+                        smt,
+                        signed,
+                        bits,
+                        const_val: const_val.map(|c| trunc_int(c, signed, bits)),
+                    })
+                } else if src_b < bits {
+                    let diff = bits - src_b;
+                    let ext = if src_s {
+                        format!("((_ sign_extend {diff}) {smt})")
+                    } else {
+                        format!("((_ zero_extend {diff}) {smt})")
+                    };
+                    let cv = const_val.map(|c| trunc_int(c, signed, bits));
+                    Ok(self.bind_bv(ext, signed, bits, cv))
+                } else {
+                    let ext = format!("((_ extract {} 0) {smt})", bits - 1);
+                    let cv = const_val.map(|c| trunc_int(c, signed, bits));
+                    Ok(self.bind_bv(ext, signed, bits, cv))
+                }
+            }
+            _ => Err(EquivEncodeErr::Unsupported(
+                "expected integer value in equivalence encoding".to_string(),
+            )),
+        }
+    }
+
+    fn coerce_to_ty(&mut self, val: SymVal, target: &EquivTy) -> Result<SymVal, EquivEncodeErr> {
+        match target {
+            EquivTy::Int { signed, bits } => self.coerce_to_int(val, *signed, *bits),
+            EquivTy::Bool => match val {
+                SymVal::Bool { .. } => Ok(val),
+                _ => Err(EquivEncodeErr::Unsupported(
+                    "expected bool value in equivalence encoding".to_string(),
+                )),
+            },
+            EquivTy::Unit => Ok(SymVal::Unit),
+            EquivTy::Id(_) => match val {
+                SymVal::Id { .. } => Ok(val),
+                _ => Err(EquivEncodeErr::Unsupported(
+                    "expected region handle `Id` in equivalence encoding".to_string(),
+                )),
+            },
+            EquivTy::Region(_) => match val {
+                SymVal::Region(_) => Ok(val),
+                _ => Err(EquivEncodeErr::Unsupported(
+                    "expected region parameter in equivalence encoding".to_string(),
+                )),
+            },
+        }
+    }
+
+    fn get_or_init_col(
+        &mut self,
+        reg_idx: usize,
+        col_name: &str,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        let key = (reg_idx, col_name.to_string());
+        if let Some(v) = self.init_cols.get(&key) {
+            return Ok(v.clone());
+        }
+        let reg_name = self.param_regions.get(&reg_idx).ok_or_else(|| {
+            EquivEncodeErr::Unsupported(format!("unknown region parameter #{reg_idx}"))
+        })?;
+        let &r_idx =
+            self.dir.region_index.get(reg_name).ok_or_else(|| {
+                EquivEncodeErr::Unsupported(format!("unknown region `{reg_name}`"))
+            })?;
+        let col = self.dir.regions[r_idx]
+            .columns
+            .iter()
+            .find(|c| c.name == col_name)
+            .ok_or_else(|| {
+                EquivEncodeErr::Unsupported(format!(
+                    "unknown column `{col_name}` on region `{reg_name}`"
+                ))
+            })?;
+        let cty = EquivTy::from_type_ref(&col.ty, self.dir).ok_or_else(|| {
+            EquivEncodeErr::Unsupported(format!(
+                "unsupported column type `{}` on `{reg_name}.{col_name}`",
+                col.ty.format_dekker()
+            ))
+        })?;
+        let smt_name = format!("reg_{reg_idx}_{}_0", sanitize_smt_ident(col_name));
+        let val = match cty {
+            EquivTy::Int { signed, bits } => {
+                self.declare(&smt_name, &format!("(_ BitVec {bits})"));
+                SymVal::Bv {
+                    smt: smt_name,
+                    signed,
+                    bits,
+                    const_val: None,
+                }
+            }
+            EquivTy::Bool => {
+                self.declare(&smt_name, "Bool");
+                SymVal::Bool {
+                    smt: smt_name,
+                    const_val: None,
+                }
+            }
+            EquivTy::Id(target_reg) => {
+                self.declare(&smt_name, "(_ BitVec 32)");
+                SymVal::Id {
+                    smt: smt_name,
+                    region: target_reg,
+                }
+            }
+            _ => {
+                return Err(EquivEncodeErr::Unsupported(format!(
