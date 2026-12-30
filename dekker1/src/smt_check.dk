@@ -3276,6 +3276,386 @@ void SchkAssumeCalleeReturnInfo(
             rpi = AddU32(rpi, 1);
         }
     }
+
+    // (B) Callee `ensures(...)` contracts referencing `result`
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (
+                ct.OwnerKind == 0
+                && ct.OwnerSlot == calleeSlot
+                && ct.Kind == 1
+                && ct.ExprSlot != u32.MaxValue
+            ) {
+                using var cSubst = SchkSubst.Init();
+                SchkPushSubst(cSubst, resultSym, dstSmtSym, retIsBool);
+                u32 si = 0;
+                while (si < argSubst.LiveCount) {
+                    if (argSubst.TryGetAt(si, out var asr)) {
+                        SchkPushSubst(cSubst, asr.Key, asr.SmtText, asr.IsBool);
+                    }
+                    si = AddU32(si, 1);
+                }
+                using var cMent = SchkMentioned.Init();
+                u32 mi = 0;
+                while (mi < argMentioned.LiveCount) {
+                    if (argMentioned.TryGetAt(mi, out var am)) {
+                        SchkAddMentioned(cMent, am.VarName, am.IsBool, am.ScalarType, am.IsGhost);
+                    }
+                    mi = AddU32(mi, 1);
+                }
+                using var cBuf = Arena.Scratch(4.KB);
+                if (SchkLowerBoolExpr(
+                    ct.ExprSlot,
+                    decls,
+                    exprs,
+                    vars,
+                    cSubst,
+                    text,
+                    cMent,
+                    cBuf,
+                    0,
+                )) {
+                    SchkPushPremise(prems, premVars, cMent, text.Intern(cBuf.AsStr()));
+                }
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    // (C) & (D) F6 Liquid Return-Predicate Inference (disjunctive path-return summary)
+    if (callee.IsTodo == 1 || retIsInt == 0 || callee.BodyFirst == u32.MaxValue) {
+        return;
+    }
+    using var modVars = SchkModVars.Init();
+    SchkCollectModVarsStmtChain(
+        callee.BodyFirst,
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        text,
+        modVars,
+        0,
+    );
+
+    // Soundness: abort F6 synthesis if ANY callee parameter is mutated/shadowed in the body
+    pCur = callee.ParamFirst;
+    pIdx = 0;
+    while (pCur != u32.MaxValue && pIdx < 64) {
+        if (params.TryGetAt(pCur, out var prCheck)) {
+            if (SchkModVarsContains(modVars, prCheck.Name)) {
+                return;
+            }
+            pCur = prCheck.NextParam;
+            pIdx = AddU32(pIdx, 1);
+        } else {
+            break;
+        }
+    }
+
+    using var workConds = SchkRetConds.Init();
+    using var retPaths = SchkRetPaths.Init();
+    using var retConds = SchkRetConds.Init();
+    if (!SchkCollectGuardedReturns(
+        stmts,
+        arms,
+        callee.BodyFirst,
+        workConds,
+        0,
+        0,
+        retPaths,
+        retConds,
+        0,
+    )) {
+        return;
+    }
+    if (retPaths.LiveCount == 0) {
+        return;
+    }
+
+    // Verify all return paths are overflow-safe and lower every path into `or_i (P_i && dst == R_i)`
+    using var disjBuf = Arena.Scratch(8.KB);
+    using var lqMent = SchkMentioned.Init();
+    u32 mi2 = 0;
+    while (mi2 < argMentioned.LiveCount) {
+        if (argMentioned.TryGetAt(mi2, out var am2)) {
+            SchkAddMentioned(lqMent, am2.VarName, am2.IsBool, am2.ScalarType, am2.IsGhost);
+        }
+        mi2 = AddU32(mi2, 1);
+    }
+
+    if (retPaths.LiveCount > 1) {
+        SmtcPushStr(disjBuf, "(or");
+    }
+    bool allPathsOk = true;
+    u32 pi = 0;
+    while (pi < retPaths.LiveCount) {
+        if (retPaths.TryGetAt(pi, out var rpath)) {
+            if (!SchkIsSafeLiquidRetExpr(
+                rpath.RetExprIdx,
+                rpath.CondStart,
+                rpath.CondCount,
+                retConds,
+                calleeSlot,
+                decls,
+                params,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+            )) {
+                allPathsOk = false;
+                break;
+            }
+            using var rValBuf = Arena.Scratch(2.KB);
+            if (!SchkLowerIntExpr(
+                rpath.RetExprIdx,
+                decls,
+                exprs,
+                vars,
+                argSubst,
+                text,
+                lqMent,
+                rValBuf,
+                0,
+            )) {
+                allPathsOk = false;
+                break;
+            }
+            if (retPaths.LiveCount > 1) {
+                SmtcPushByte(disjBuf, 32);
+            }
+            if (rpath.CondCount > 0) {
+                SmtcPushStr(disjBuf, "(and");
+                u32 gi = 0;
+                while (gi < rpath.CondCount) {
+                    if (retConds.TryGetAt(AddU32(rpath.CondStart, gi), out var gc)) {
+                        using var gBuf = Arena.Scratch(2.KB);
+                        if (!SchkLowerBoolExpr(
+                            gc.ExprIdx,
+                            decls,
+                            exprs,
+                            vars,
+                            argSubst,
+                            text,
+                            lqMent,
+                            gBuf,
+                            0,
+                        )) {
+                            allPathsOk = false;
+                            break;
+                        }
+                        if (gc.Truth == 1) {
+                            SmtcPushByte(disjBuf, 32);
+                            SmtcPushStr(disjBuf, gBuf.AsStr());
+                        } else {
+                            SmtcPushStr(disjBuf, " (not ");
+                            SmtcPushStr(disjBuf, gBuf.AsStr());
+                            SmtcPushByte(disjBuf, 41);
+                        }
+                    }
+                    gi = AddU32(gi, 1);
+                }
+                if (!allPathsOk) {
+                    break;
+                }
+                SmtcPushStr(disjBuf, " (= ");
+                SmtcPushStr(disjBuf, text.Get(dstSmtSym));
+                SmtcPushByte(disjBuf, 32);
+                SmtcPushStr(disjBuf, rValBuf.AsStr());
+                SmtcPushStr(disjBuf, "))");
+            } else {
+                SmtcPushStr(disjBuf, "(= ");
+                SmtcPushStr(disjBuf, text.Get(dstSmtSym));
+                SmtcPushByte(disjBuf, 32);
+                SmtcPushStr(disjBuf, rValBuf.AsStr());
+                SmtcPushByte(disjBuf, 41);
+            }
+        }
+        pi = AddU32(pi, 1);
+    }
+    if (allPathsOk) {
+        if (retPaths.LiveCount > 1) {
+            SmtcPushByte(disjBuf, 41);
+        }
+        SchkPushPremise(prems, premVars, lqMent, text.Intern(disjBuf.AsStr()));
+    }
+}
+
+void SchkEmitRefPredsVc(
+    u32 fnDeclSlot,
+    TextId subjectSym,
+    str kindStr,
+    str labelStr,
+    u32 exprSlot,
+    u32 stmtSlot,
+    in SmtcRefPreds refPreds,
+    u32 predStart,
+    u32 predEnd,
+    bool valueLowered,
+    in SchkSubst subst,
+    in SchkMentioned baseMentioned,
+    in SchkVars vars,
+    in SchkPremises prems,
+    in SchkPremVars premVars,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    u32 pi = predStart;
+    while (pi < predEnd && pi < refPreds.LiveCount) {
+        if (refPreds.TryGetAt(pi, out var rp)) {
+            using var smtBuf = Arena.Scratch(16.KB);
+            using var descBuf = Arena.Scratch(1.KB);
+            using var cexBuf = Arena.Scratch(1.KB);
+            SmtcPushStr(descBuf, labelStr);
+            SmtcPushStr(descBuf, " satisfies `where ");
+            SmtcPushStr(descBuf, text.Get(rp.RawPred));
+            SmtcPushByte(descBuf, 96);
+
+            SmtcPushStr(cexBuf, "cannot prove ");
+            SmtcPushStr(cexBuf, labelStr);
+            SmtcPushStr(cexBuf, " satisfies refinement `where ");
+            SmtcPushStr(cexBuf, text.Get(rp.RawPred));
+            SmtcPushByte(cexBuf, 96);
+
+            SmtcPushStr(smtBuf, "; Dekker Refinement VC (");
+            SchkPushSanitizedComment(smtBuf, kindStr);
+            SmtcPushStr(smtBuf, ") in `");
+            SchkPushSanitizedComment(smtBuf, text.Get(subjectSym));
+            SmtcPushStr(smtBuf, "`\n(set-logic QF_LIA)\n");
+
+            if (valueLowered && rp.PredExprSlot != u32.MaxValue) {
+                using var allMent = SchkMentioned.Init();
+                u32 mi = 0;
+                while (mi < baseMentioned.LiveCount) {
+                    if (baseMentioned.TryGetAt(mi, out var bm)) {
+                        SchkAddMentioned(allMent, bm.VarName, bm.IsBool, bm.ScalarType, bm.IsGhost);
+                    }
+                    mi = AddU32(mi, 1);
+                }
+                SchkCollectActivePremiseVars(prems, premVars, vars, allMent);
+                using var goalBuf = Arena.Scratch(4.KB);
+                if (SchkLowerBoolExpr(
+                    rp.PredExprSlot,
+                    decls,
+                    exprs,
+                    vars,
+                    subst,
+                    text,
+                    allMent,
+                    goalBuf,
+                    0,
+                )) {
+                    SchkEmitMentionedDeclsAndDomains(allMent, text, smtBuf);
+                    SchkEmitActivePremises(prems, text, smtBuf);
+                    SmtcPushStr(smtBuf, "(assert (not ");
+                    SmtcPushStr(smtBuf, goalBuf.AsStr());
+                    SmtcPushStr(smtBuf, "))\n");
+                } else {
+                    SmtcPushStr(smtBuf, "(assert true) ; fail-closed: unlowerable predicate\n");
+                }
+            } else {
+                SmtcPushStr(smtBuf, "(assert true) ; fail-closed: unlowerable value expression\n");
+            }
+            SmtcPushStr(smtBuf, "(check-sat)\n");
+
+            SsolCheckVc(
+                smtBuf,
+                decls,
+                params,
+                members,
+                typeNodes,
+                fnDeclSlot,
+                subjectSym,
+                kindStr,
+                descBuf.AsStr(),
+                exprSlot,
+                stmtSlot,
+                u32.MaxValue,
+                0,
+                0,
+                cexBuf.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        pi = AddU32(pi, 1);
+    }
+}
+
+void SchkCheckValueRefinements(
+    u32 fnDeclSlot,
+    TextId subjectSym,
+    str kindStr,
+    str labelStr,
+    u32 valExpr,
+    u32 stmtSlot,
+    bool targetIsBool,
+    in SmtcRefPreds refPreds,
+    u32 predStart,
+    u32 predEnd,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SchkVars vars,
+    SchkPremises prems,
+    SchkPremVars premVars,
+    SchkUndoLog undoLog,
+    SchkEmitTmp tmpState,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (predStart >= predEnd) {
+        return;
+    }
+    using var emptySubst = SchkSubst.Init();
+    using var valMent = SchkMentioned.Init();
+    using var valBuf = Arena.Scratch(4.KB);
+    bool lowered = false;
+    if (targetIsBool) {
+        lowered = SchkLowerBoolExpr(
+            valExpr,
+            decls,
+            exprs,
+            vars,
+            emptySubst,
+            text,
+            valMent,
+            valBuf,
+            0,
+        );
+    } else {
+        lowered = SchkLowerIntExpr(
+            valExpr,
+            decls,
+            exprs,
+            vars,
+            emptySubst,
+            text,
+            valMent,
+            valBuf,
+    }
 }
 
 pub void SchkVerifyFnRefinementsAndPackedBits(
