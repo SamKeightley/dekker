@@ -4167,6 +4167,300 @@ bool AppViewManifestClean(
                 IdentCount = 0,
                 LiteralCount = 0,
                 ForeignIdiomCount = 0,
+                UnknownCount = 0,
+                LineCount = 1,
+            };
+            var ast = ParseSummary {
+                Namespace = 0,
+                SyntaxKind = 0,
+                ProfileName = 0,
+                PolicyDeterministic = 0,
+                PolicyNoDynGrowth = 0,
+                PolicyConstantTime = 0,
+                PolicyCount = 0,
+                UsingCount = 0,
+                UnitCount = 0,
+                EnumCount = 0,
+                StructCount = 0,
+                ColumnsCount = 0,
+                InterfaceCount = 0,
+                RegionCount = 0,
+                VariantRegionCount = 0,
+                ImplementCount = 0,
+                FnCount = 0,
+                PipelineCount = 0,
+                ClaimCount = 0,
+                DeclCount = 0,
+                StmtCount = 0,
+                ExprCount = 0,
+                ErrorCount = 0,
+                ForeignIdiomErrors = 0,
+            };
+            if (modIsBck) {
+                lexStats = LexBckArena(cleanSrc, text, tokens, modDiags);
+                ast = ParseBckTokensFull(
+                    tokens,
+                    lexStats.TokenCount,
+                    text,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    decls,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    modDiags,
+                );
+            } else {
+                lexStats = LexArena(cleanSrc, text, tokens, modDiags);
+                ast = ParseTokensFull(
+                    tokens,
+                    lexStats.TokenCount,
+                    text,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    decls,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    modDiags,
+                );
+            }
+
+            if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || DiagErrorCount(modDiags) > 0) {
+                EmitRenderedDiags(modDiags, text, fullPath, cleanSrc.AsStr(), 0);
+                return false;
+            }
+
+            u32 thisHdrSlot = u32.MaxValue;
+            u32 di = prevDecls;
+            while (di < decls.LiveCount) {
+                if (decls.TryGetAt(di, out var dh)) {
+                    if (dh.Tag == DeclsTag.ModuleHeaderDecl) {
+                        if (firstHdrSlot == u32.MaxValue) {
+                            firstHdrSlot = di;
+                        }
+                        if (thisHdrSlot == u32.MaxValue) {
+                            thisHdrSlot = di;
+                        }
+                    }
+                }
+                di = AddU32(di, 1);
+            }
+
+            if (ast.ProfileName != 0 && StrLen(text.Get(ast.ProfileName)) > 0) {
+                fallbackProfile = ast.ProfileName;
+            }
+            bool isEntry = StrLen(entryRel) > 0 && (StrEq(rel, entryRel) || (hasEntryFull && StrEq(fullPath, entryFullBuf.AsStr())));
+            if (isEntry) {
+                primaryNs = ast.Namespace;
+                primaryProfile = ast.ProfileName;
+                primaryHdrSlot = thisHdrSlot;
+                hasPrimary = true;
+            }
+            lastNs = ast.Namespace;
+            lastProfile = ast.ProfileName;
+            lastHdrSlot = thisHdrSlot;
+            hasAnyMod = true;
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    if (!hasAnyMod) {
+        PrintStr("[ERROR] Manifest contains no modules");
+        return false;
+    }
+
+    TextId effNs = lastNs;
+    TextId effProfile = lastProfile;
+    u32 effHdrSlot = lastHdrSlot;
+    if (hasPrimary) {
+        effNs = primaryNs;
+        effProfile = primaryProfile;
+        effHdrSlot = primaryHdrSlot;
+    }
+    if (effProfile == 0 || StrLen(text.Get(effProfile)) == 0) {
+        effProfile = fallbackProfile;
+    }
+    if ((effNs == 0 || StrLen(text.Get(effNs)) == 0) && StrLen(pkgName) > 0) {
+        effNs = text.Intern(pkgName);
+    }
+
+    if (firstHdrSlot != u32.MaxValue) {
+        if (effHdrSlot != u32.MaxValue && effHdrSlot != firstHdrSlot) {
+            TextId pName = effNs;
+            TextId pTarget = effNs;
+            u32 pExpFirst = u32.MaxValue;
+            u32 pExpCount = 0;
+            if (decls.TryGetAt(effHdrSlot, out var pmh)) {
+                pName = pmh.Name;
+                pTarget = pmh.Target;
+                pExpFirst = pmh.MemberFirst;
+                pExpCount = pmh.MemberCount;
+            }
+            if (decls.TryGetAt(firstHdrSlot, out var fmh)) {
+                fmh.Name = pName;
+                fmh.Target = pTarget;
+                fmh.MemberFirst = pExpFirst;
+                fmh.MemberCount = pExpCount;
+            }
+        } else if (effHdrSlot == u32.MaxValue) {
+            if (decls.TryGetAt(firstHdrSlot, out var fmh2)) {
+                fmh2.Name = effNs;
+                fmh2.Target = effNs;
+                fmh2.MemberFirst = u32.MaxValue;
+                fmh2.MemberCount = 0;
+            }
+        }
+    }
+
+    if (targetStyle == 1) {
+        return FmtConvertCleanToClassic(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            effNs,
+            effProfile,
+            text,
+            viewOut,
+        );
+    }
+
+    using var emptySrc = Arena.Scratch(64);
+    return FmtFormatCleanBck(
+        emptySrc,
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        effNs,
+        effProfile,
+        text,
+        viewOut,
+    );
+}
+
+[Capability(Fs)]
+bool AppViewManifest(str manifestPath, u32 targetStyle, Arena viewOut) {
+    viewOut.Reset();
+    using var manifestBuf = Arena.Scratch(64.KB);
+    if (!ReadSourceFile(manifestPath, manifestBuf)) {
+        PrintStr("[ERROR] Failed to read dekker.toml manifest");
+        return false;
+    }
+    if (AppBufTruncated(manifestBuf)) {
+        PrintStr("[ERROR] Manifest exceeds 64 KB buffer");
+        return false;
+    }
+    using var mText = Text.Init(262_144);
+    using var pkg = MfstPackage.Init();
+    using var mods = MfstModules.Init();
+    using var deps = MfstDeps.Init();
+    using var pkgDiags = Diagnostics.Init();
+    u32 mfstErrs = MfstParseManifest(manifestBuf, pkg, mods, deps, mText, pkgDiags);
+    if (mfstErrs == 0 && mods.LiveCount == 0) {
+        if (pkg.TryGetAt(0, out var ep)) {
+            if (ep.Entry != 0 && StrLen(mText.Get(ep.Entry)) > 0) {
+                if (mods.LiveCount < 256) {
+                    var emId = mods.Spawn();
+                    if (mods.TryGet(emId, out var em)) {
+                        em.Path = ep.Entry;
+                        em.BatchId = 0;
+                        em.Line = 1;
+                    }
+                }
+            }
+        }
+    }
+    if (mfstErrs > 0 || mods.LiveCount == 0) {
+        EmitRenderedDiags(pkgDiags, mText, manifestPath, manifestBuf.AsStr(), 0);
+        PrintStr("[ERROR] Manifest parsing failed");
+        return false;
+    }
+
+    str entryRel = "";
+    str pkgName = "";
+    if (pkg.TryGetAt(0, out var p0)) {
+        if (p0.Entry != 0) {
+            entryRel = mText.Get(p0.Entry);
+        }
+        if (p0.Name != 0) {
+            pkgName = mText.Get(p0.Name);
+        }
+    }
+
+    using var dirPrefix = Arena.Scratch(4.KB);
+    if (!ExtractDirPrefix(manifestPath, dirPrefix)) {
+        PrintStr("[ERROR] Manifest directory path exceeds 4 KB buffer");
+        return false;
+    }
+
+    bool hasBck = false;
+    u32 mi = 0;
+    while (mi < mods.LiveCount) {
+        if (mods.TryGetAt(mi, out var md)) {
+            if (PathEndsWithBck(mText.Get(md.Path))) {
+                hasBck = true;
+                break;
+            }
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    bool renderedOk = false;
+    if (hasBck) {
+        renderedOk = AppViewManifestClean(
+            dirPrefix.AsStr(),
+            entryRel,
+            pkgName,
+            mods,
+            mText,
+            targetStyle,
+            viewOut,
+        );
+    } else {
+        renderedOk = AppViewManifestClassic(
+            dirPrefix.AsStr(),
+            entryRel,
+            pkgName,
+            mods,
+            mText,
+            targetStyle,
+            viewOut,
+        );
+    }
+
+    if (!renderedOk) {
+        PrintStr("[ERROR] Failed to render manifest view");
+        return false;
+    }
+    if (AppBufTruncated(viewOut)) {
+        PrintStr("[ERROR] Rendered view output exceeds 4 MB buffer");
+        return false;
+    }
+    return true;
+}
+
 [Capability(Fs)]
 i32 AppRunView(u32 argc) {
     str target = "";
@@ -4222,48 +4516,37 @@ i32 AppRunView(u32 argc) {
         return 2;
     }
     using var resolved = Arena.Scratch(4.KB);
-    str viewPath = target;
+    using var viewOut = Arena.Scratch(4.MB);
     if (AppResolveManifestArg(target, resolved)) {
-        using var text = Text.Init(65_536);
-        using var mFiles = AppTargetList.Init();
-        using var mTitle = Arena.Scratch(1.KB);
-        using var mStem = Arena.Scratch(1.KB);
-        if (!AppExpandManifestTargets(resolved.AsStr(), mFiles, text, mTitle, mStem)) {
+        if (AppProcessPackage(resolved.AsStr(), "", 4, 0) != 0) {
             return 1;
         }
-        if (mFiles.LiveCount == 0) {
-            PrintStr("[ERROR] Manifest contains no modules");
+        if (!AppViewManifest(resolved.AsStr(), targetStyle, viewOut)) {
             return 1;
         }
-        u32 lastIdx = SubU32(mFiles.LiveCount, 1);
-        if (mFiles.TryGetAt(lastIdx, out var lf)) {
-            resolved.Reset();
-            resolved.AppendStr(text.Get(lf.Path));
-            viewPath = resolved.AsStr();
-        }
+        AppPrintExactArena(viewOut);
+        return 0;
     }
     using var rawSrc = Arena.Scratch(4.MB);
-    using var viewOut = Arena.Scratch(4.MB);
-    if (!AppFormatOrConvertFile(viewPath, false, targetStyle, rawSrc, viewOut)) {
+    if (!AppFormatOrConvertFile(target, false, targetStyle, rawSrc, viewOut)) {
         return 1;
     }
     AppPrintExactArena(viewOut);
     return 0;
 }
 
-// Lightweight namespace scan for multi-module `doc` TOC & single-file package title
-void AppPeekModuleNs(in Arena cleanSrc, bool isBck, Arena nsOut) {
-    nsOut.Reset();
-    using var text = Text.Init(1_048_576);
-    using var tokens = Tokens.Init();
-    using var diags = Diagnostics.Init();
-    u32 tokCount = 0;
-    if (isBck) {
-        var lsB = LexBckArena(cleanSrc, text, tokens, diags);
-        tokCount = lsB.TokenCount;
-    } else {
-        var lsC = LexArena(cleanSrc, text, tokens, diags);
-        tokCount = lsC.TokenCount;
+bool AppIsAsciiIdentStart(u8 b) {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+}
+
+bool AppIsAsciiIdentCont(u8 b) {
+    return AppIsAsciiIdentStart(b) || (b >= 48 && b <= 57);
+}
+
+bool AppArenaSliceEq(in Arena buf, u32 start, u32 end, str lit) {
+    u32 litLen = StrLen(lit);
+    if (end < start || SubU32(end, start) != litLen) {
+        return false;
     }
     u32 i = 0;
     while (i < tokCount) {
