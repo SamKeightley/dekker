@@ -6473,6 +6473,386 @@ u32 SssaLowerCallExpr(
 
                 if (StrEq(fnStr, "Assert")) {
                     SssaPushFactFlattened(terms, st, vars, facts, a0T, 1, 0);
+                    return SssaMkBool(terms, true);
+                }
+                SssaTypeInfo rTy = SssaIntTypeFromName(text, "u32");
+                if (StrEq(fnStr, "StrByteAt")) {
+                    rTy = SssaIntTypeFromName(text, "u8");
+                }
+                u32 memoSsa = SssaLookupOrMemoPureCall(
+                    st,
+                    pureCalls,
+                    ssaDecls,
+                    text,
+                    ce.Sym,
+                    0,
+                    u32.MaxValue,
+                    a0T,
+                    a1T,
+                    rTy,
+                );
+
+                return SssaMkVar(terms, ssaDecls, memoSsa);
+            }
+            calleeDeclSlot = SssaFindFreeFn(decls, ce.Sym);
+        } else if (ce.Tag == ExprsTag.Field) {
+            isMethodCall = true;
+            methodSym = ce.FieldName;
+            str mStr = text.Get(ce.FieldName);
+            if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    baseIdentSym = be.Sym;
+                    u32 bvIdx = SssaFindVar(st, vars, be.Sym, 0);
+                    if (bvIdx != u32.MaxValue) {
+                        if (vars.TryGetAt(bvIdx, out var bv)) {
+                            baseRegionType = bv.TypeSym;
+                            baseTerm = SssaMkVar(terms, ssaDecls, bv.CurSsaId);
+                        }
+                    }
+                }
+            }
+
+            // Builtin region `TryGet` / `TryGetAt` (binds `out var cursor`!)
+            if (StrEq(mStr, "TryGet") || StrEq(mStr, "TryGetAt")) {
+                u32 curA = argFirst;
+                u32 aGuard = 0;
+                while (curA != u32.MaxValue && aGuard < 8) {
+                    if (!args.TryGetAt(curA, out var al)) {
+                        break;
+                    }
+                    bool isOutBind = false;
+                    TextId outSym = 0;
+                    if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                        if (ae.Tag == ExprsTag.OutVar) {
+                            isOutBind = true;
+                            outSym = ae.Sym;
+                        }
+                    }
+                    if (isOutBind && outSym != 0) {
+                        SssaTypeInfo curTy = SssaResolveTypeInfo(
+                            decls,
+                            typeNodes,
+                            text,
+                            baseRegionType,
+                            u32.MaxValue,
+                        );
+
+                        u32 nvIdx = SssaPushVar(
+                            st,
+                            vars,
+                            ssaDecls,
+                            text,
+                            outSym,
+                            0,
+                            curTy,
+                            0,
+                            0,
+                            0,
+                            u32.MaxValue,
+                        );
+
+                        if (nvIdx != u32.MaxValue) {
+                            if (vars.TryGetAt(nvIdx, out var nv)) {
+                                nv.CursorRegionSym = baseIdentSym;
+                                nv.CursorRegionType = baseRegionType;
+                            }
+                        }
+                    } else {
+                        SssaLowerExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            contracts,
+                            fnEffects,
+                            st,
+                            terms,
+                            ssaDecls,
+                            vars,
+                            facts,
+                            deltas,
+                            pureCalls,
+                            subst,
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                            al.ExprSlot,
+                            SssaUnknownType(),
+                            AddU32(depth, 1),
+                        );
+                    }
+
+                    curA = al.NextArg;
+                    aGuard = AddU32(aGuard, 1);
+                }
+                return SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaBoolType(text));
+            }
+
+            // Builtin region `Compact()`: havocs RetiredCount & cursors, preserves LiveCount/Capacity/Sum!
+            if (StrEq(mStr, "Compact")) {
+                u32 curA = argFirst;
+                u32 aGuard = 0;
+                while (curA != u32.MaxValue && aGuard < 8) {
+                    if (!args.TryGetAt(curA, out var al)) {
+                        break;
+                    }
+                    SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        al.ExprSlot,
+                        SssaUnknownType(),
+                        AddU32(depth, 1),
+                    );
+
+                    curA = al.NextArg;
+                    aGuard = AddU32(aGuard, 1);
+                }
+                SssaHavocCompactRegion(st, vars, ssaDecls, text, baseIdentSym);
+                return SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaUnknownType());
+            }
+
+            // Builtin arena `ByteAt` (memoized pure call)
+            if (StrEq(mStr, "ByteAt")) {
+                u32 a0T = u32.MaxValue;
+                if (argFirst != u32.MaxValue) {
+                    if (args.TryGetAt(argFirst, out var al0)) {
+                        a0T = SssaLowerExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            contracts,
+                            fnEffects,
+                            st,
+                            terms,
+                            ssaDecls,
+                            vars,
+                            facts,
+                            deltas,
+                            pureCalls,
+                            subst,
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                            al0.ExprSlot,
+                            SssaIntTypeFromName(text, "u32"),
+                            AddU32(depth, 1),
+                        );
+                    }
+                }
+
+                u32 memoSsa = SssaLookupOrMemoPureCall(
+                    st,
+                    pureCalls,
+                    ssaDecls,
+                    text,
+                    ce.FieldName,
+                    baseIdentSym,
+                    baseTerm,
+                    a0T,
+                    u32.MaxValue,
+                    SssaIntTypeFromName(text, "u8"),
+                );
+
+                return SssaMkVar(terms, ssaDecls, memoSsa);
+            }
+
+            // Builtin arena mutators (`Reset`, `AppendByte`, `AppendStr`, `AppendU64`, `SetByte`)
+            if (
+                StrEq(mStr, "Reset")
+                || StrEq(mStr, "AppendByte")
+                || StrEq(mStr, "AppendStr")
+                || StrEq(mStr, "AppendU64")
+                || StrEq(mStr, "SetByte")
+            ) {
+                u32 curA = argFirst;
+                u32 aGuard = 0;
+                while (curA != u32.MaxValue && aGuard < 8) {
+                    if (!args.TryGetAt(curA, out var al)) {
+                        break;
+                    }
+                    SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        al.ExprSlot,
+                        SssaUnknownType(),
+                        AddU32(depth, 1),
+                    );
+
+                    curA = al.NextArg;
+                    aGuard = AddU32(aGuard, 1);
+                }
+                SssaInvalidatePureCallsForBase(st, pureCalls, baseIdentSym);
+                u32 usedIdx = SssaFindVar(st, vars, baseIdentSym, text.Intern("UsedBytes"));
+                if (usedIdx != u32.MaxValue) {
+                    u32 defT = u32.MaxValue;
+                    if (StrEq(mStr, "Reset")) {
+                        defT = SssaMkIntU64(terms, 0);
+                    }
+                    SssaBumpVar(st, vars, ssaDecls, text, usedIdx, defT);
+                }
+                return SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaUnknownType());
+            }
+
+            // Builtin region `Spawn` / `SpawnDefault` / `Destroy`
+            if (StrEq(mStr, "Spawn") || StrEq(mStr, "SpawnDefault") || StrEq(mStr, "Destroy")) {
+                u32 curA = argFirst;
+                u32 aGuard = 0;
+                while (curA != u32.MaxValue && aGuard < 8) {
+                    if (!args.TryGetAt(curA, out var al)) {
+                        break;
+                    }
+                    SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        al.ExprSlot,
+                        SssaUnknownType(),
+                        AddU32(depth, 1),
+                    );
+
+                    curA = al.NextArg;
+                    aGuard = AddU32(aGuard, 1);
+                }
+                u32 lcIdx = SssaFindVar(st, vars, baseIdentSym, text.Intern("LiveCount"));
+                if (lcIdx != u32.MaxValue) {
+                    SssaBumpVar(st, vars, ssaDecls, text, lcIdx, u32.MaxValue);
+                }
+                u32 rcIdx = SssaFindVar(st, vars, baseIdentSym, text.Intern("RetiredCount"));
+                if (rcIdx != u32.MaxValue) {
+                    SssaBumpVar(st, vars, ssaDecls, text, rcIdx, u32.MaxValue);
+                }
+                return SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaUnknownType());
+            }
+            if (baseRegionType != 0) {
+                calleeDeclSlot = SssaFindImplFn(decls, baseRegionType, ce.FieldName);
+            }
+        }
+    }
+
+    // 3. Evaluate all call arguments (with callee parameter expected types when known)
+    u32 savedSubst = 0;
+    if (st.TryGetAt(0, out var ss0)) {
+        savedSubst = ss0.SubstCount;
+    }
+    u32 calleeParamCur = u32.MaxValue;
+    TextId calleeRetType = 0;
+    u32 calleeRetSlot = u32.MaxValue;
+    TextId calleeNameSym = methodSym;
+    TextId calleeImplSym = 0;
+    if (calleeDeclSlot != u32.MaxValue) {
+        if (decls.TryGetAt(calleeDeclSlot, out var cfd)) {
+            calleeParamCur = cfd.ParamFirst;
+            calleeRetType = cfd.RetType;
+            calleeRetSlot = cfd.RetTypeSlot;
+            calleeNameSym = cfd.Name;
+            calleeImplSym = cfd.ImplTarget;
+        }
+    }
+    if (isMethodCall && baseTerm != u32.MaxValue) {
+        SssaPushSubst(st, subst, text.Intern("self"), baseTerm, baseIdentSym, 0);
+
+        // Skip explicit `self` param if declared
+        if (calleeParamCur != u32.MaxValue) {
+            if (params.TryGetAt(calleeParamCur, out var sp0)) {
+                if (StrEq(text.Get(sp0.Name), "self")) {
+                    calleeParamCur = sp0.NextParam;
+                }
+            }
+        }
+    }
+
+    u32 curArg = argFirst;
+    u32 aIdx = 0;
+    while (curArg != u32.MaxValue && aIdx < 32) {
+        if (!args.TryGetAt(curArg, out var al)) {
+            break;
+        }
+        TextId pName = 0;
+        SssaTypeInfo pTy = SssaUnknownType();
+        if (calleeParamCur != u32.MaxValue) {
+            if (params.TryGetAt(calleeParamCur, out var pr)) {
+                pName = pr.Name;
+                pTy = SssaResolveTypeInfo(decls, typeNodes, text, pr.TypeName, pr.TypeSlot);
+                calleeParamCur = pr.NextParam;
+            }
+        }
+        u32 aTerm = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
