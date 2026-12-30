@@ -19699,6 +19699,33 @@ void C23fEmitCallExpr(
                             }
                         }
                     }
+                    if (hasDynUserArgs) {
+                        C23hPushStr(outBuf, ", ");
+                        C23fEmitUserFnCallArgs(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            reachCols,
+                            monoSpecs,
+                            provenElide,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            dynUserParamFirst,
+                            argFirst,
+                            text,
+                            outBuf,
+                        );
+                    }
+
                     C23hPushByte(outBuf, 41);
                     return;
                 }
@@ -26428,6 +26455,7 @@ void C23fEmitIfStmt(
             u32 thenDepth2 = AddU32(depth, 1);
             if (ip.BindVar != 0 && !StrEq(text.Get(ip.BindVar), "_")) {
                 TextId bDkTy = scrInf.DkType;
+                u32 bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, ip.PatKind);
                 if (ip.PatKind == 2) {
                     bDkTy = scrInf.ErrType;
                 } else if (ip.PatKind == 3) {
@@ -26442,6 +26470,10 @@ void C23fEmitIfStmt(
                     if (scrIsOptId && ip.PatKind == 3) {
                         C23hPushStr(outBuf, "DkId ");
                     } else {
+                        u32 emitTySlot = u32.MaxValue;
+                        if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                            emitTySlot = bTySlot;
+                        }
                         C23fEmitCTypeSpec(
                             decls,
                             typeNodes,
@@ -26449,7 +26481,7 @@ void C23fEmitIfStmt(
                             aliases,
                             monoSpecs,
                             tenv,
-                            u32.MaxValue,
+                            emitTySlot,
                             bDkTy,
                             text,
                             outBuf,
@@ -26469,14 +26501,20 @@ void C23fEmitIfStmt(
                     } else {
                         C23hEmitLn(outBuf, ".val;");
                     }
+                    TextId bRegName = scrInf.RegionName;
+                    TextId bRegVar = scrInf.RegionVar;
+                    if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                        bRegName = C23fDynProtoSym(typeNodes, bTySlot);
+                        bRegVar = C23fDynBrandSym(typeNodes, bTySlot);
+                    }
                     C23fPushVarFull(
                         vars,
                         ip.BindVar,
                         1,
                         bDkTy,
-                        u32.MaxValue,
-                        scrInf.RegionName,
-                        scrInf.RegionVar,
+                        bTySlot,
+                        bRegName,
+                        bRegVar,
                         0,
                         0,
                         0,
@@ -26915,10 +26953,15 @@ void C23fEmitSwitchStmt(
             u32 armDepth = AddU32(depth, 1);
             if (arm.BindVar != 0 && !StrEq(text.Get(arm.BindVar), "_")) {
                 TextId bTy = scrInf.DkType;
-                if (arm.PatKind == 3) {
+                u32 bTySlot = u32.MaxValue;
+                if (arm.PatKind == 2) {
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 1);
+                } else if (arm.PatKind == 3) {
                     bTy = scrInf.ErrType;
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 2);
                 } else if (arm.PatKind == 4) {
                     bTy = C23fUnwrapOptTypeSym(aliases, text, scrInf.DkType);
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 3);
                 }
                 if (bTy == 0) {
                     bTy = text.Intern("u64");
@@ -26929,6 +26972,10 @@ void C23fEmitSwitchStmt(
                     if (scrIsOptId && arm.PatKind == 4) {
                         C23hPushStr(outBuf, "DkId ");
                     } else {
+                        u32 emitTySlot = u32.MaxValue;
+                        if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                            emitTySlot = bTySlot;
+                        }
                         C23fEmitCTypeSpec(
                             decls,
                             typeNodes,
@@ -26936,7 +26983,7 @@ void C23fEmitSwitchStmt(
                             aliases,
                             monoSpecs,
                             tenv,
-                            u32.MaxValue,
+                            emitTySlot,
                             bTy,
                             text,
                             outBuf,
@@ -26956,14 +27003,20 @@ void C23fEmitSwitchStmt(
                     } else {
                         C23hEmitLn(outBuf, ".val;");
                     }
+                    TextId bRegName = scrInf.RegionName;
+                    TextId bRegVar = scrInf.RegionVar;
+                    if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                        bRegName = C23fDynProtoSym(typeNodes, bTySlot);
+                        bRegVar = C23fDynBrandSym(typeNodes, bTySlot);
+                    }
                     C23fPushVarFull(
                         vars,
                         arm.BindVar,
                         1,
                         bTy,
-                        u32.MaxValue,
-                        scrInf.RegionName,
-                        scrInf.RegionVar,
+                        bTySlot,
+                        bRegName,
+                        bRegVar,
                         0,
                         0,
                         0,
@@ -27846,6 +27899,7 @@ void C23fEmitWithStmt(
     }
     u32 bodyDepth2 = AddU32(depth, 1);
     TextId innerTy = C23fUnwrapOptTypeSym(aliases, text, optInf.DkType);
+    u32 innerTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, optInf.TypeSlot, 3);
     if (innerTy == 0) {
         innerTy = text.Intern("u64");
     }
@@ -27854,6 +27908,10 @@ void C23fEmitWithStmt(
     if (isOptId) {
         C23hPushStr(outBuf, "DkId ");
     } else {
+        u32 emitInSlot = u32.MaxValue;
+        if (C23fIsDynTypeNode(typeNodes, innerTySlot)) {
+            emitInSlot = innerTySlot;
+        }
         C23fEmitCTypeSpec(
             decls,
             typeNodes,
@@ -27861,7 +27919,7 @@ void C23fEmitWithStmt(
             aliases,
             monoSpecs,
             tenv,
-            u32.MaxValue,
+            emitInSlot,
             innerTy,
             text,
             outBuf,
@@ -27877,14 +27935,20 @@ void C23fEmitWithStmt(
     } else {
         C23hEmitLn(outBuf, ".val;");
     }
+    TextId wRegName = optInf.RegionName;
+    TextId wRegVar = optInf.RegionVar;
+    if (C23fIsDynTypeNode(typeNodes, innerTySlot)) {
+        wRegName = C23fDynProtoSym(typeNodes, innerTySlot);
+        wRegVar = C23fDynBrandSym(typeNodes, innerTySlot);
+    }
     C23fPushVarFull(
         vars,
         s.LoopVar,
         1,
         innerTy,
-        u32.MaxValue,
-        optInf.RegionName,
-        optInf.RegionVar,
+        innerTySlot,
+        wRegName,
+        wRegVar,
         0,
         0,
         0,
@@ -30526,11 +30590,20 @@ void C23fEmitFnSignature(
     // Method `implement` receiver (`self` -> region ptr)
     if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
         str tStr = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(d.ImplTarget)));
-        C23hPushStr(outBuf, "DkRegion * restrict self");
+        bool selfIsConst = C23fStIsReadOnlyDynImplFn(st, declSlot);
+        if (selfIsConst) {
+            C23hPushStr(outBuf, "const DkRegion * restrict self");
+        } else {
+            C23hPushStr(outBuf, "DkRegion * restrict self");
+        }
         if (doBind) {
             u32 rS = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, tStr);
             TextId selfSym = text.Intern("self");
             TextId tSym = text.Intern(tStr);
+            u32 selfConstFlag = 0;
+            if (selfIsConst) {
+                selfConstFlag = 1;
+            }
             C23fPushVarFull(
                 vars,
                 selfSym,
@@ -30540,7 +30613,7 @@ void C23fEmitFnSignature(
                 tSym,
                 selfSym,
                 1,
-                0,
+                selfConstFlag,
                 0,
                 0,
                 rS,
@@ -31278,6 +31351,8 @@ bool C23fIsDeclLiveOrDyn(
 }
 
 void C23fEmitDynRuntimePreamble(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_DYN_HANDLE_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_DYN_HANDLE_DEFINED");
     C23hEmitLn(outBuf, "typedef struct DkDynHandle {");
     C23hEmitLn(outBuf, "    uint32_t slot_id;");
     C23hEmitLn(outBuf, "    uint16_t tag;");
@@ -31288,13 +31363,6 @@ void C23fEmitDynRuntimePreamble(Arena outBuf) {
         "_Static_assert(sizeof(DkDynHandle) == 8u, \"DkDynHandle must be 8 bytes\");",
     );
 
-    C23hEmitLn(outBuf, "#ifndef DK_OPT_DkDynHandle_DEFINED");
-    C23hEmitLn(outBuf, "#define DK_OPT_DkDynHandle_DEFINED");
-    C23hEmitLn(outBuf, "typedef struct DkOpt_DkDynHandle {");
-    C23hEmitLn(outBuf, "    bool is_some;");
-    C23hEmitLn(outBuf, "    DkDynHandle val;");
-    C23hEmitLn(outBuf, "} DkOpt_DkDynHandle;");
-    C23hEmitLn(outBuf, "#endif");
     C23hEmitLn(
         outBuf,
         "DK_MAYBE_UNUSED static inline bool dk_dyn_handle_eq(DkDynHandle a, DkDynHandle b) {",
@@ -31306,6 +31374,14 @@ void C23fEmitDynRuntimePreamble(Arena outBuf) {
     );
 
     C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#ifndef DK_OPT_DkDynHandle_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_OPT_DkDynHandle_DEFINED");
+    C23hEmitLn(outBuf, "typedef struct DkOpt_DkDynHandle {");
+    C23hEmitLn(outBuf, "    bool is_some;");
+    C23hEmitLn(outBuf, "    DkDynHandle val;");
+    C23hEmitLn(outBuf, "} DkOpt_DkDynHandle;");
+    C23hEmitLn(outBuf, "#endif");
     C23hEmitLn(outBuf, "#ifndef DK_TRAP_DEFINED");
     C23hEmitLn(outBuf, "#define DK_TRAP_DEFINED");
     C23hEmitLn(outBuf, "#if defined(_MSC_VER)");
