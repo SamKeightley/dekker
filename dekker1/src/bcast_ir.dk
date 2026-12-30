@@ -144,6 +144,17 @@ pub const u8 BcastTyRes = 11;
 
 pub const u8 BcastTyDyn = 12;
 
+// BCAST constant kinds (`BcastConsts.Kind`)
+pub const u8 BcastConstInt = 0;
+
+pub const u8 BcastConstFloat = 1;
+
+pub const u8 BcastConstStr = 2;
+
+pub const u8 BcastConstBool = 3;
+
+pub const u8 BcastConstChar = 4;
+
 // Exact 16-byte packed wire/memory node record (4 nodes per 64B cache line, 0 padding)
 [Endian(Little)]
 pub wire struct BcastNode16 {
@@ -310,7 +321,11 @@ pub u8 BcastPackFlags(
     bool provenNoTrap,
 ) {
     u32 bits = stratum.ProvenTo<u32>() & 3;
-    u32 pm = (paramMode.ProvenTo<u32>() & 3) * 4;
+    u32 pmRaw = paramMode.ProvenTo<u32>();
+    if (pmRaw > 3) {
+        pmRaw = 3;
+    }
+    u32 pm = pmRaw * 4;
     bits = bits | pm;
     if (isPure) {
         bits = bits | 16;
@@ -713,6 +728,9 @@ pub bool BcastDecodeBinary(in Arena inBuf, BcastNodes outNodes) {
     if (count > 1_048_576) {
         return false;
     }
+    if (outNodes.LiveCount > 1_048_576 || count > SubU32(1_048_576, outNodes.LiveCount)) {
+        return false;
+    }
     u64 expectedLen = 16 + count.ProvenTo<u64>() * 16;
     if (len.ProvenTo<u64>() != expectedLen) {
         return false;
@@ -749,42 +767,40 @@ bool BcirPushJsonEsc(Arena dst, str s) {
     if (len == 0) {
         return true;
     }
-    if (len < 4_096) {
-        using var tmp = Arena.Scratch(4.KB);
-        tmp.AppendStr(s);
-        u32 i = 0;
-        while (i < tmp.UsedBytes) {
-            u8 ch = tmp.ByteAt(i);
-            if (ch == 34) {
-                if (!BcirPushStr(dst, "\\\"")) {
-                    return false;
-                }
-            } else if (ch == 92) {
-                if (!BcirPushStr(dst, "\\\\")) {
-                    return false;
-                }
-            } else if (ch == 10) {
-                if (!BcirPushStr(dst, "\\n")) {
-                    return false;
-                }
-            } else if (ch == 13) {
-                if (!BcirPushStr(dst, "\\r")) {
-                    return false;
-                }
-            } else if (ch == 9) {
-                if (!BcirPushStr(dst, "\\t")) {
-                    return false;
-                }
-            } else if (ch >= 32) {
-                if (!BcirPushByte(dst, ch)) {
-                    return false;
-                }
-            }
-            i = AddU32(i, 1);
-        }
-        return true;
+    if (len >= 4_096) {
+        return false;
     }
-    return false;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch == 34) {
+            if (!BcirPushStr(dst, "\\\"")) {
+                return false;
+            }
+        } else if (ch == 92) {
+            if (!BcirPushStr(dst, "\\\\")) {
+                return false;
+            }
+        } else if (ch == 10) {
+            if (!BcirPushStr(dst, "\\n")) {
+                return false;
+            }
+        } else if (ch == 13) {
+            if (!BcirPushStr(dst, "\\r")) {
+                return false;
+            }
+        } else if (ch == 9) {
+            if (!BcirPushStr(dst, "\\t")) {
+                return false;
+            }
+        } else if (ch >= 32) {
+            if (!BcirPushByte(dst, ch)) {
+                return false;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
 }
 
 pub bool BcastFormatText(
