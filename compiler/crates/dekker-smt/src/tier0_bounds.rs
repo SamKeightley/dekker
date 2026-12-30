@@ -648,3 +648,380 @@ fn is_max_minus(
         _ => false,
     }
 }
+
+fn build_base_linear_constraints(
+    cfg: &SsaFnCfg,
+    site: &SsaCheckSite,
+    facts: &[SsaExpr],
+) -> (Vec<NamedLinConstraint>, usize) {
+    let mut constraints = Vec::new();
+    let mut id = 1usize;
+    let mut mentioned_vars: BTreeMap<String, SsaSort> = BTreeMap::new();
+    let mut nonneg_metrics: BTreeSet<String> = BTreeSet::new();
+
+    for (_, pv) in &cfg.param_vars {
+        mentioned_vars.insert(pv.smt_name(), pv.sort.clone());
+    }
+    for f in facts.iter().chain(site.inline_guard.iter()) {
+        collect_expr_sorts(f, &mut mentioned_vars, &mut nonneg_metrics);
+    }
+    collect_expr_sorts(&site.lhs, &mut mentioned_vars, &mut nonneg_metrics);
+    if let Some(rhs) = &site.rhs {
+        collect_expr_sorts(rhs, &mut mentioned_vars, &mut nonneg_metrics);
+    }
+    if let Some(extra) = &site.extra {
+        collect_expr_sorts(extra, &mut mentioned_vars, &mut nonneg_metrics);
+    }
+
+    for (name, sort) in &mentioned_vars {
+        if let Some((lo, hi)) = sort.int_bounds() {
+            // lo - var <= 0
+            constraints.push(NamedLinConstraint {
+                id,
+                constant: Rat::int(lo),
+                coeffs: BTreeMap::from([(name.clone(), Rat::int(-1))]),
+                kind: LinConstraintKind::LeZero,
+            });
+            id += 1;
+            // var - hi <= 0
+            constraints.push(NamedLinConstraint {
+                id,
+                constant: Rat::int(-hi),
+                coeffs: BTreeMap::from([(name.clone(), Rat::int(1))]),
+                kind: LinConstraintKind::LeZero,
+            });
+            id += 1;
+        }
+    }
+    for metric in &nonneg_metrics {
+        constraints.push(NamedLinConstraint {
+            id,
+            constant: Rat::int(0),
+            coeffs: BTreeMap::from([(metric.clone(), Rat::int(-1))]),
+            kind: LinConstraintKind::LeZero,
+        });
+        id += 1;
+    }
+
+    for fact in facts.iter().chain(site.inline_guard.iter()) {
+        for flat in flatten_conjuncts(fact) {
+            if let Some(c) = linearize_pred(&flat, id) {
+                constraints.push(c);
+                id += 1;
+            }
+        }
+    }
+    (constraints, id)
+}
+
+fn collect_expr_sorts(
+    expr: &SsaExpr,
+    vars: &mut BTreeMap<String, SsaSort>,
+    metrics: &mut BTreeSet<String>,
+) {
+    match expr {
+        SsaExpr::Var(SsaVar {
+            base,
+            version,
+            sort,
+        }) => {
+            let v = SsaVar {
+                base: base.clone(),
+                version: *version,
+                sort: sort.clone(),
+            };
+            vars.insert(v.smt_name(), sort.clone());
+        }
+        SsaExpr::SpanLen(v) => {
+            metrics.insert(format!("len_{}", v.smt_name()));
+        }
+        SsaExpr::ArenaUsed(v) => {
+            metrics.insert(format!("used_{}", v.smt_name()));
+        }
+        SsaExpr::ArenaCap(v) => {
+            metrics.insert(format!("cap_{}", v.smt_name()));
+        }
+        SsaExpr::Unary { rhs, .. } => collect_expr_sorts(rhs, vars, metrics),
+        SsaExpr::Binary { lhs, rhs, .. } => {
+            collect_expr_sorts(lhs, vars, metrics);
+            collect_expr_sorts(rhs, vars, metrics);
+        }
+        SsaExpr::Ite {
+            cond,
+            then_val,
+            else_val,
+            ..
+        } => {
+            collect_expr_sorts(cond, vars, metrics);
+            collect_expr_sorts(then_val, vars, metrics);
+            collect_expr_sorts(else_val, vars, metrics);
+        }
+        SsaExpr::Conversion { src, .. } => collect_expr_sorts(src, vars, metrics),
+        _ => {}
+    }
+}
+
+fn octagon_discharges(cfg: &SsaFnCfg, site: &SsaCheckSite, facts: &[SsaExpr]) -> bool {
+    let (base_constraints, next_id) = build_base_linear_constraints(cfg, site, facts);
+    let Some(neg_branches) = negated_check_branches(site, next_id) else {
+        return false;
+    };
+    if neg_branches.is_empty() {
+        return false;
+    }
+    for goal in neg_branches {
+        let mut constraints = base_constraints.clone();
+        constraints.push(goal);
+        let vars: Vec<String> = constraints
+            .iter()
+            .flat_map(|c| c.coeffs.keys().cloned())
+            .collect();
+        if !matches!(
+            propagate_octagon(&vars, &constraints),
+            OctagonCheck::Unsat(_)
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn linearize_pred(pred: &SsaExpr, id: usize) -> Option<NamedLinConstraint> {
+    match pred {
+        SsaExpr::Unary {
+            op: SsaUnOp::Not,
+            rhs,
+            ..
+        } => match rhs.as_ref() {
+            SsaExpr::Unary {
+                op: SsaUnOp::Not,
+                rhs: inner,
+                ..
+            } => linearize_pred(inner, id),
+            SsaExpr::Binary {
+                op: SsaBinOp::Lt,
+                lhs,
+                rhs,
+                ..
+            } => linearize_pred(
+                &SsaExpr::Binary {
+                    op: SsaBinOp::Ge,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                    sort: SsaSort::Bool,
+                },
+                id,
+            ),
+            SsaExpr::Binary {
+                op: SsaBinOp::Le,
+                lhs,
+                rhs,
+                ..
+            } => linearize_pred(
+                &SsaExpr::Binary {
+                    op: SsaBinOp::Gt,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                    sort: SsaSort::Bool,
+                },
+                id,
+            ),
+            SsaExpr::Binary {
+                op: SsaBinOp::Gt,
+                lhs,
+                rhs,
+                ..
+            } => linearize_pred(
+                &SsaExpr::Binary {
+                    op: SsaBinOp::Le,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                    sort: SsaSort::Bool,
+                },
+                id,
+            ),
+            SsaExpr::Binary {
+                op: SsaBinOp::Ge,
+                lhs,
+                rhs,
+                ..
+            } => linearize_pred(
+                &SsaExpr::Binary {
+                    op: SsaBinOp::Lt,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                    sort: SsaSort::Bool,
+                },
+                id,
+            ),
+            _ => None,
+        },
+        SsaExpr::Binary { op, lhs, rhs, .. } => {
+            let l = linearize(lhs)?;
+            let r = linearize(rhs)?;
+            let diff = l.checked_sub_lin(&r)?;
+            match op {
+                SsaBinOp::Le => Some(named_le(id, diff)),
+                SsaBinOp::Lt => Some(named_le(id, diff.checked_add_const(1)?)),
+                SsaBinOp::Ge => Some(named_le(id, diff.checked_scale(-1)?)),
+                SsaBinOp::Gt => Some(named_le(id, diff.checked_scale(-1)?.checked_add_const(1)?)),
+                SsaBinOp::Eq => Some(NamedLinConstraint {
+                    id,
+                    constant: Rat::int(diff.constant),
+                    coeffs: diff.coeffs,
+                    kind: LinConstraintKind::EqZero,
+                }),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn negated_check_branches(site: &SsaCheckSite, id: usize) -> Option<Vec<NamedLinConstraint>> {
+    match &site.kind {
+        SafetyCheckKind::UnsignedUnderflow { .. } => {
+            let l = linearize(&site.lhs)?;
+            let r = linearize(site.rhs.as_ref()?)?;
+            // violation: lhs < rhs <=> lhs - rhs + 1 <= 0
+            Some(vec![named_le(
+                id,
+                l.checked_sub_lin(&r)?.checked_add_const(1)?,
+            )])
+        }
+        SafetyCheckKind::UnsignedOverflow {
+            op: UnsignedArithOp::Add,
+            bits,
+        } if *bits > 0 && *bits < 127 => {
+            let l = linearize(&site.lhs)?;
+            let r = linearize(site.rhs.as_ref()?)?;
+            let max = (1i128 << *bits) - 1;
+            // violation: lhs + rhs > max <=> max + 1 - lhs - rhs <= 0
+            let sum = l.checked_add_lin(&r)?;
+            Some(vec![named_le(
+                id,
+                sum.checked_scale(-1)?
+                    .checked_add_const(max.checked_add(1)?)?,
+            )])
+        }
+        SafetyCheckKind::SignedOverflow { op, bits } if *bits > 0 && *bits < 127 => {
+            let min = -(1i128 << (*bits - 1));
+            let max = (1i128 << (*bits - 1)) - 1;
+            match op {
+                SignedArithOp::Neg => {
+                    let l = linearize(&site.lhs)?;
+                    let diff = l.checked_add_const(-min)?;
+                    Some(vec![NamedLinConstraint {
+                        id,
+                        constant: Rat::int(diff.constant),
+                        coeffs: diff.coeffs,
+                        kind: LinConstraintKind::EqZero,
+                    }])
+                }
+                SignedArithOp::Add => {
+                    let l = linearize(&site.lhs)?;
+                    let r = linearize(site.rhs.as_ref()?)?;
+                    let sum = l.checked_add_lin(&r)?;
+                    // sum < min <=> sum - min + 1 <= 0; sum > max <=> max + 1 - sum <= 0
+                    let low = named_le(id, sum.checked_add_const(1i128.checked_sub(min)?)?);
+                    let high = named_le(id + 1, sum.checked_scale(-1)?.checked_add_const(max + 1)?);
+                    Some(vec![low, high])
+                }
+                SignedArithOp::Sub => {
+                    let l = linearize(&site.lhs)?;
+                    let r = linearize(site.rhs.as_ref()?)?;
+                    let diff = l.checked_sub_lin(&r)?;
+                    let low = named_le(id, diff.checked_add_const(1i128.checked_sub(min)?)?);
+                    let high =
+                        named_le(id + 1, diff.checked_scale(-1)?.checked_add_const(max + 1)?);
+                    Some(vec![low, high])
+                }
+                _ => None,
+            }
+        }
+        SafetyCheckKind::DivByZero { .. } => {
+            let r = linearize(site.rhs.as_ref()?)?;
+            Some(vec![NamedLinConstraint {
+                id,
+                constant: Rat::int(r.constant),
+                coeffs: r.coeffs,
+                kind: LinConstraintKind::EqZero,
+            }])
+        }
+        SafetyCheckKind::SliceBounds { is_subslice: false } => {
+            let idx = linearize(&site.lhs)?;
+            let len = linearize(site.rhs.as_ref()?)?;
+            // violation: idx < 0 (idx + 1 <= 0) OR idx >= len (len - idx <= 0)
+            let neg_idx = named_le(id, idx.checked_add_const(1)?);
+            let oob_idx = named_le(id + 1, len.checked_sub_lin(&idx)?);
+            Some(vec![neg_idx, oob_idx])
+        }
+        SafetyCheckKind::SliceBounds { is_subslice: true } => {
+            let start = linearize(&site.lhs)?;
+            let slice_len = linearize(site.rhs.as_ref()?)?;
+            let cap = linearize(site.extra.as_ref()?)?;
+            // violation: start < 0 OR slice_len < 0 OR start + slice_len > cap
+            let neg_start = named_le(id, start.checked_add_const(1)?);
+            let neg_len = named_le(id + 1, slice_len.checked_add_const(1)?);
+            let sum = start.checked_add_lin(&slice_len)?;
+            let oob = named_le(id + 2, cap.checked_sub_lin(&sum)?.checked_add_const(1)?);
+            Some(vec![neg_start, neg_len, oob])
+        }
+        SafetyCheckKind::WireBounds { needed_bytes } => {
+            let off = linearize(&site.lhs)?;
+            let len = linearize(site.rhs.as_ref()?)?;
+            // violation: off < 0 OR off + needed_bytes > len
+            let neg_off = named_le(id, off.checked_add_const(1)?);
+            let end = off.checked_add_const(i128::from(*needed_bytes))?;
+            let oob = named_le(id + 1, len.checked_sub_lin(&end)?.checked_add_const(1)?);
+            Some(vec![neg_off, oob])
+        }
+        _ => None,
+    }
+}
+
+fn safety_condition_constraints(
+    site: &SsaCheckSite,
+    start_id: usize,
+) -> Option<Vec<NamedLinConstraint>> {
+    match &site.kind {
+        SafetyCheckKind::WireBounds { needed_bytes } => {
+            let off = linearize(&site.lhs)?;
+            let len = linearize(site.rhs.as_ref()?)?;
+            // off >= 0 <=> -off <= 0; off + needed_bytes <= len <=> off - len + needed_bytes <= 0
+            let c1 = named_le(start_id, off.checked_scale(-1)?);
+            let c2 = named_le(
+                start_id + 1,
+                off.checked_sub_lin(&len)?
+                    .checked_add_const(i128::from(*needed_bytes))?,
+            );
+            Some(vec![c1, c2])
+        }
+        SafetyCheckKind::SliceBounds { is_subslice: false } => {
+            let idx = linearize(&site.lhs)?;
+            let len = linearize(site.rhs.as_ref()?)?;
+            // idx >= 0 <=> -idx <= 0; idx + 1 <= len <=> idx - len + 1 <= 0
+            let c1 = named_le(start_id, idx.checked_scale(-1)?);
+            let c2 = named_le(
+                start_id + 1,
+                idx.checked_sub_lin(&len)?.checked_add_const(1)?,
+            );
+            Some(vec![c1, c2])
+        }
+        SafetyCheckKind::SliceBounds { is_subslice: true } => {
+            let start = linearize(&site.lhs)?;
+            let slice_len = linearize(site.rhs.as_ref()?)?;
+            let cap = linearize(site.extra.as_ref()?)?;
+            // start >= 0, slice_len >= 0, start + slice_len <= cap
+            let c1 = named_le(start_id, start.checked_scale(-1)?);
+            let c2 = named_le(start_id + 1, slice_len.checked_scale(-1)?);
+            let c3 = named_le(
+                start_id + 2,
+                start.checked_add_lin(&slice_len)?.checked_sub_lin(&cap)?,
+            );
+            Some(vec![c1, c2, c3])
+        }
+        _ => None,
+    }
+}
+
