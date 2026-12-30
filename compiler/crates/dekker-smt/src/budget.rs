@@ -1556,6 +1556,386 @@ impl RegionInstanceWalker<'_> {
                                     && !self.dir.stack_promoted_locals.contains_key(init_stmt)
                                 {
                                     self.expr(*init_e, &for_live, true);
+                                    let entry = for_live.entry(reg_name.to_string()).or_insert(0);
+                                    *entry = entry.saturating_add(1);
+                                    self.record_live(&for_live);
+                                } else {
+                                    self.expr(*init_e, &for_live, false);
+                                }
+                            } else {
+                                self.stmts(&[*init_stmt], &for_live);
+                            }
+                        } else {
+                            self.stmts(&[*init_stmt], &for_live);
+                        }
+                    }
+                    if let Some(cond_expr) = cond {
+                        self.expr(*cond_expr, &for_live, false);
+                    }
+                    if let Some(step_stmt) = step {
+                        self.stmts(&[*step_stmt], &for_live);
+                    }
+                    self.stmts(body, &for_live);
+                }
+                Stmt::ForRange {
+                    start, end, body, ..
+                } => {
+                    self.expr(*start, &live, false);
+                    self.expr(*end, &live, false);
+                    self.stmts(body, &live);
+                }
+                Stmt::Foreach {
+                    region_expr, body, ..
+                }
+                | Stmt::Snapshot { region_expr, body } => {
+                    self.expr(*region_expr, &live, false);
+                    self.stmts(body, &live);
+                }
+                Stmt::Defer { body } => {
+                    self.stmts(body, &live);
+                }
+                Stmt::Parallel(body) => {
+                    let mut branches_sum: BTreeMap<String, u64> = BTreeMap::new();
+                    for &branch_sid in body {
+                        if self.module.arena.ghost_stmts.contains(&branch_sid) {
+                            continue;
+                        }
+                        let mut child = RegionInstanceWalker {
+                            module: self.module,
+                            dir: self.dir,
+                            names: self.names,
+                            name_to_idx: self.name_to_idx,
+                            scc_of: self.scc_of,
+                            best_region_instances: self.best_region_instances,
+                            current_scc: self.current_scc,
+                            peak: BTreeMap::new(),
+                        };
+                        let empty = BTreeMap::new();
+                        child.stmts(&[branch_sid], &empty);
+                        for (reg, cnt) in child.peak {
+                            let entry = branches_sum.entry(reg).or_insert(0);
+                            *entry = entry.saturating_add(cnt);
+                        }
+                    }
+                    for (reg, sum_cnt) in branches_sum {
+                        let combined = live.get(&reg).copied().unwrap_or(0).saturating_add(sum_cnt);
+                        let entry = self.peak.entry(reg).or_insert(0);
+                        *entry = (*entry).max(combined);
+                    }
+                }
+                Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            }
+        }
+    }
+}
+
+fn bck_type_str_size(
+    raw: &str,
+    module: &Module,
+    dir: &DirModule,
+    visiting: &mut BTreeSet<String>,
+) -> u64 {
+    let mut s = raw.trim();
+    while let Some(rest) = s
+        .strip_prefix("iso ")
+        .or_else(|| s.strip_prefix("mut "))
+        .or_else(|| s.strip_prefix("val "))
+        .or_else(|| s.strip_prefix("secret "))
+    {
+        s = rest.trim();
+    }
+    let head = s
+        .split(|c: char| c.is_ascii_whitespace() || c == '@' || c == '[' || c == '?')
+        .next()
+        .unwrap_or("")
+        .trim();
+    match head {
+        "unit" | "void" => 0,
+        "bool" | "i8" | "u8" | "byte" => 1,
+        "i16" | "u16" => 2,
+        "i32" | "u32" | "f32" => 4,
+        "i64" | "u64" | "f64" | "usize" | "isize" | "Link" => 8,
+        "Text" | "Slice" => 16,
+        name if dir.struct_index.contains_key(name) && visiting.insert(name.to_string()) => {
+            let sum = module.structs[dir.struct_index[name]]
+                .fields
+                .iter()
+                .fold(0u64, |acc, field| {
+                    acc.saturating_add(type_size(&field.ty, module, dir, visiting))
+                });
+            visiting.remove(name);
+            align(sum, 8).max(8)
+        }
+        name if dir.enum_index.contains_key(name) => {
+            match module.enums[dir.enum_index[name]].backing_ty.as_deref() {
+                Some("i8" | "u8") => 1,
+                Some("i16" | "u16") => 2,
+                Some("i64" | "u64") => 8,
+                _ => 4,
+            }
+        }
+        name => {
+            if let Some(alias) = module.type_aliases.iter().find(|a| a.name == name) {
+                if visiting.insert(name.to_string()) {
+                    let sz = type_size(&alias.base_ty, module, dir, visiting);
+                    visiting.remove(name);
+                    return sz;
+                }
+            }
+            8
+        }
+    }
+}
+
+fn bck_type_args_for_var<'a>(sid: StmtId, ty: &'a TypeRef, module: &'a Module) -> Vec<String> {
+    if let Some(meta) = module.arena.bck_local_meta.get(&sid) {
+        if !meta.type_args.is_empty() {
+            return meta.type_args.clone();
+        }
+    }
+    if let Some(meta) = module
+        .arena
+        .bck_type_meta_by_span
+        .get(&(ty.span.start, ty.span.end))
+    {
+        if !meta.type_args.is_empty() {
+            return meta.type_args.clone();
+        }
+    }
+    if let Some(unit) = &ty.unit {
+        return unit.split(',').map(|p| p.trim().to_string()).collect();
+    }
+    Vec::new()
+}
+
+fn bck_fixed_slab_and_ring_for_vardecl(
+    sid: StmtId,
+    ty: Option<&TypeRef>,
+    init: ExprId,
+    module: &Module,
+    dir: &DirModule,
+) -> (u64, u64) {
+    let arena = &module.arena;
+    let mut cur = init;
+    while let Expr::Grouped(inner) = arena.expr(cur) {
+        cur = *inner;
+    }
+    let init_is_columnar_new = if let Expr::Call { callee, .. } = arena.expr(cur) {
+        let mut cu = *callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        matches!(
+            arena.expr(cu),
+            Expr::GenericInst { name, type_args }
+                if arena.text.resolve(*name) == "columnar_new" && type_args.len() < 2
+        ) || matches!(
+            arena.expr(cu),
+            Expr::Ident(name) if arena.text.resolve(*name) == "columnar_new"
+        )
+    } else {
+        false
+    };
+    if let Some(t) = ty {
+        let base = unwrap_alias_type_ref(t, &dir.type_aliases);
+        let args = bck_type_args_for_var(sid, &base, module);
+        if !args.is_empty() {
+            let cap_opt = if args.len() >= 2 {
+                let cap_raw = args[1].split('@').next().unwrap_or(&args[1]);
+                parse_channel_cap(cap_raw, dir)
+            } else if matches!(
+                base.name.as_str(),
+                "SpscRing" | "topology" | "Topology" | "SealedPool"
+            ) || (base.name == "Columnar" && !init_is_columnar_new)
+            {
+                Some(DEFAULT_BCK_COLUMNAR_CAP)
+            } else {
+                None
+            };
+            if let Some(cap) = cap_opt {
+                let elem_sz = bck_type_str_size(&args[0], module, dir, &mut BTreeSet::new()).max(1);
+                match base.name.as_str() {
+                    "SpscRing" => {
+                        let bytes = align(cap.saturating_mul(elem_sz).saturating_add(24), 8);
+                        return (0, bytes);
+                    }
+                    "Columnar" => {
+                        let bytes = align(cap.saturating_mul(elem_sz).saturating_add(8), 8);
+                        return (bytes, 0);
+                    }
+                    "topology" | "Topology" | "SealedPool" => {
+                        let bytes = align(
+                            cap.saturating_mul(elem_sz.saturating_add(5))
+                                .saturating_add(4),
+                            8,
+                        );
+                        return (bytes, 0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Expr::Call { callee, .. } = arena.expr(cur) {
+        let mut cu = *callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        if let Expr::GenericInst { name, type_args } = arena.expr(cu) {
+            if !type_args.is_empty() {
+                let gname = arena.text.resolve(*name);
+                let cap_opt = if type_args.len() >= 2 {
+                    let cap_raw = type_args[1].split('@').next().unwrap_or(&type_args[1]);
+                    parse_channel_cap(cap_raw, dir)
+                } else if matches!(
+                    gname,
+                    "spsc_ring"
+                        | "spsc_ring_new"
+                        | "spsc_new"
+                        | "ring_new"
+                        | "SpscRing"
+                        | "columnar_fixed"
+                        | "topology"
+                        | "Topology"
+                        | "topology_new"
+                        | "pool"
+                        | "pool_new"
+                        | "sealed_pool"
+                ) {
+                    Some(DEFAULT_BCK_COLUMNAR_CAP)
+                } else {
+                    None
+                };
+                if let Some(cap) = cap_opt {
+                    let elem_sz =
+                        bck_type_str_size(&type_args[0], module, dir, &mut BTreeSet::new()).max(1);
+                    match gname {
+                        "spsc_ring" | "spsc_ring_new" | "spsc_new" | "ring_new" | "SpscRing" => {
+                            let bytes = align(cap.saturating_mul(elem_sz).saturating_add(24), 8);
+                            return (0, bytes);
+                        }
+                        "columnar_fixed" | "columnar_new" => {
+                            let bytes = align(cap.saturating_mul(elem_sz).saturating_add(8), 8);
+                            return (bytes, 0);
+                        }
+                        "topology" | "Topology" | "topology_new" | "pool" | "pool_new"
+                        | "sealed_pool" => {
+                            let bytes = align(
+                                cap.saturating_mul(elem_sz.saturating_add(5))
+                                    .saturating_add(4),
+                                8,
+                            );
+                            return (bytes, 0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (0, 0)
+}
+
+fn scan_stmts_for_bck_slabs(stmts: &[StmtId], module: &Module, dir: &DirModule) -> (u64, u64) {
+    let arena = &module.arena;
+    let mut slabs = 0u64;
+    let mut rings = 0u64;
+    for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { ty, init, .. } => {
+                let (s, r) =
+                    bck_fixed_slab_and_ring_for_vardecl(sid, ty.as_ref(), *init, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if arena.comptime_if_stmts.contains(&sid) {
+                    let selected = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
+                    let (s, r) = scan_stmts_for_bck_slabs(
+                        if selected { then_body } else { else_body },
+                        module,
+                        dir,
+                    );
+                    slabs = slabs.saturating_add(s);
+                    rings = rings.saturating_add(r);
+                } else {
+                    let (s1, r1) = scan_stmts_for_bck_slabs(then_body, module, dir);
+                    let (s2, r2) = scan_stmts_for_bck_slabs(else_body, module, dir);
+                    slabs = slabs.saturating_add(s1).saturating_add(s2);
+                    rings = rings.saturating_add(r1).saturating_add(r2);
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                let (s1, r1) = scan_stmts_for_bck_slabs(body, module, dir);
+                let (s2, r2) = scan_stmts_for_bck_slabs(else_body, module, dir);
+                slabs = slabs.saturating_add(s1).saturating_add(s2);
+                rings = rings.saturating_add(r1).saturating_add(r2);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    let (s, r) = scan_stmts_for_bck_slabs(&arm.body, module, dir);
+                    slabs = slabs.saturating_add(s);
+                    rings = rings.saturating_add(r);
+                }
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(i) = init {
+                    let (s, r) = scan_stmts_for_bck_slabs(&[*i], module, dir);
+                    slabs = slabs.saturating_add(s);
+                    rings = rings.saturating_add(r);
+                }
+                let (s, r) = scan_stmts_for_bck_slabs(body, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+            Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body) => {
+                let (s, r) = scan_stmts_for_bck_slabs(body, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+            Stmt::GhostBlock(_)
+            | Stmt::Assign { .. }
+            | Stmt::ExprStmt(_)
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue => {}
+        }
+    }
+    (slabs, rings)
+}
+
+fn collect_bck_slab_and_ring_bytes(module: &Module, dir: &DirModule) -> (u64, u64) {
+    if module.syntax_style != SyntaxStyle::Clean {
+        return (0, 0);
+    }
+    let mut slabs = 0u64;
+    let mut rings = 0u64;
+    for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
+        if let FnBody::Block(stmts) = &func.body {
+            let (s, r) = scan_stmts_for_bck_slabs(stmts, module, dir);
+            slabs = slabs.saturating_add(s);
+            rings = rings.saturating_add(r);
+        }
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
 pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     let functions: BTreeMap<String, _> = module
         .functions
