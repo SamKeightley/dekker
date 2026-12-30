@@ -1957,6 +1957,386 @@ u32 FmtCountAuxList(in CastExprAux eaux, u32 head) {
         if (!eaux.TryGetAt(cur, out var ax)) {
             break;
         }
+        count = AddU32(count, 1);
+        cur = ax.NextAux;
+    }
+    return count;
+}
+
+void FmtAppendIdentListClassic(in CastMeta meta, in Text text, u32 head, Arena outBuf) {
+    u32 cur = head;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (!meta.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        outBuf.AppendStr(text.Get(m.Name));
+        idx = AddU32(idx, 1);
+        cur = m.NextNode;
+    }
+}
+
+void FmtFormatExprWrapped(
+    u32 exprSlot,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in Text text,
+    u32 indentSpaces,
+    u32 colOffset,
+    u32 trailingLen,
+    Arena scratch,
+    Arena rawBuf,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return;
+    }
+    if (depth >= 128) {
+        CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, exprSlot, rawBuf);
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    u32 nd = AddU32(depth, 1);
+    if (e.Kind == 19) {
+        rawBuf.AppendStr("switch (");
+        CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, e.A, rawBuf);
+        rawBuf.AppendStr(") {\n");
+        u32 armIndent = AddU32(indentSpaces, 4);
+        u32 curSw = e.B;
+        while (curSw != u32.MaxValue) {
+            if (!eaux.TryGetAt(curSw, out var sw)) {
+                break;
+            }
+            u32 beforePfx = rawBuf.UsedBytes;
+            FmtPushSpaces(rawBuf, armIndent);
+            CastFormatSwitchPattern(
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                curSw,
+                rawBuf,
+            );
+
+            rawBuf.AppendStr(": ");
+            u32 pfxLen = SubU32(rawBuf.UsedBytes, beforePfx);
+            FmtFormatExprWrapped(
+                sw.Expr2,
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                armIndent,
+                pfxLen,
+                1,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            rawBuf.AppendStr(";\n");
+            curSw = sw.NextAux;
+        }
+        FmtPushSpaces(rawBuf, indentSpaces);
+        rawBuf.AppendByte(125);
+        return;
+    }
+
+    u32 mark = scratch.Mark();
+    CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, exprSlot, scratch);
+    u32 singleLen = SubU32(scratch.UsedBytes, mark);
+    if (AddU32(AddU32(colOffset, singleLen), trailingLen) <= 100) {
+        FmtCopyRange(scratch, mark, scratch.UsedBytes, rawBuf);
+        scratch.Restore(mark);
+        return;
+    }
+    scratch.Restore(mark);
+
+    if (e.Kind == 20) {
+        FmtFormatExprWrapped(
+            e.A,
+            exprs,
+            eaux,
+            stmts,
+            types,
+            meta,
+            contracts,
+            text,
+            indentSpaces,
+            colOffset,
+            AddU32(trailingLen, 1),
+            scratch,
+            rawBuf,
+            nd,
+        );
+
+        rawBuf.AppendByte(63);
+        return;
+    }
+    if (e.Kind == 27 && (e.Flags & 1) != 0) {
+        rawBuf.AppendStr("ok ");
+        FmtFormatExprWrapped(
+            e.A,
+            exprs,
+            eaux,
+            stmts,
+            types,
+            meta,
+            contracts,
+            text,
+            indentSpaces,
+            AddU32(colOffset, 3),
+            trailingLen,
+            scratch,
+            rawBuf,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 28) {
+        rawBuf.AppendStr("err ");
+        FmtFormatExprWrapped(
+            e.A,
+            exprs,
+            eaux,
+            stmts,
+            types,
+            meta,
+            contracts,
+            text,
+            indentSpaces,
+            AddU32(colOffset, 4),
+            trailingLen,
+            scratch,
+            rawBuf,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 22) {
+        rawBuf.AppendStr("ref ");
+        FmtFormatExprWrapped(
+            e.A,
+            exprs,
+            eaux,
+            stmts,
+            types,
+            meta,
+            contracts,
+            text,
+            indentSpaces,
+            AddU32(colOffset, 4),
+            trailingLen,
+            scratch,
+            rawBuf,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 23) {
+        rawBuf.AppendStr("move ");
+        FmtFormatExprWrapped(
+            e.A,
+            exprs,
+            eaux,
+            stmts,
+            types,
+            meta,
+            contracts,
+            text,
+            indentSpaces,
+            AddU32(colOffset, 5),
+            trailingLen,
+            scratch,
+            rawBuf,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 15) {
+        if (e.Op == 0) {
+            rawBuf.AppendByte(45);
+        } else {
+            rawBuf.AppendByte(33);
+        }
+        FmtFormatExprWrapped(
+            e.A,
+            exprs,
+            eaux,
+            stmts,
+            types,
+            meta,
+            contracts,
+            text,
+            indentSpaces,
+            AddU32(colOffset, 1),
+            trailingLen,
+            scratch,
+            rawBuf,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 17 && FmtCountAuxList(eaux, e.B) >= 2) {
+        CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, e.A, rawBuf);
+        rawBuf.AppendStr("(\n");
+        u32 childIndent = AddU32(indentSpaces, 4);
+        u32 curArg = e.B;
+        while (curArg != u32.MaxValue) {
+            if (!eaux.TryGetAt(curArg, out var ax)) {
+                break;
+            }
+            FmtPushSpaces(rawBuf, childIndent);
+            FmtFormatExprWrapped(
+                ax.Expr1,
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                childIndent,
+                childIndent,
+                1,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            rawBuf.AppendStr(",\n");
+            curArg = ax.NextAux;
+        }
+        FmtPushSpaces(rawBuf, indentSpaces);
+        rawBuf.AppendByte(41);
+        return;
+    }
+    if (e.Kind == 18 && e.B != u32.MaxValue) {
+        u32 childIndent2 = AddU32(indentSpaces, 4);
+        if ((e.Flags & 1) != 0) {
+            rawBuf.AppendStr(text.Get(e.Sym));
+            if (e.A != u32.MaxValue) {
+                rawBuf.AppendByte(60);
+                FmtAppendIdentListClassic(meta, text, e.A, rawBuf);
+                rawBuf.AppendByte(62);
+            }
+            rawBuf.AppendStr(" {\n");
+        } else {
+            rawBuf.AppendStr("{\n");
+        }
+        u32 curF = e.B;
+        while (curF != u32.MaxValue) {
+            if (!eaux.TryGetAt(curF, out var fx)) {
+                break;
+            }
+            u32 beforeFld = rawBuf.UsedBytes;
+            FmtPushSpaces(rawBuf, childIndent2);
+            rawBuf.AppendStr(text.Get(fx.Sym1));
+            rawBuf.AppendStr(" = ");
+            u32 fldPfxLen = SubU32(rawBuf.UsedBytes, beforeFld);
+            FmtFormatExprWrapped(
+                fx.Expr1,
+                exprs,
+                eaux,
+                stmts,
+                types,
+                meta,
+                contracts,
+                text,
+                childIndent2,
+                fldPfxLen,
+                1,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            rawBuf.AppendStr(",\n");
+            curF = fx.NextAux;
+        }
+        if ((e.Flags & 2) != 0) {
+            FmtPushSpaces(rawBuf, childIndent2);
+            rawBuf.AppendStr("..\n");
+        }
+        FmtPushSpaces(rawBuf, indentSpaces);
+        rawBuf.AppendByte(125);
+        return;
+    }
+    CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, exprSlot, rawBuf);
+}
+
+void FmtAppendAssignOpClassic(u32 op, Arena outBuf) {
+    if (op == 0) {
+        outBuf.AppendByte(61);
+    } else if (op == 1) {
+        outBuf.AppendStr("+=");
+    } else if (op == 2) {
+        outBuf.AppendStr("-=");
+    } else if (op == 3) {
+        outBuf.AppendStr("*=");
+    } else {
+        outBuf.AppendStr("/=");
+    }
+}
+
+void FmtFormatSimpleStmtWrapped(
+    u32 stmtSlot,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in Text text,
+    u32 indentSpaces,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    if (stmtSlot == u32.MaxValue) {
+        return;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    bool forceMulti = false;
+    u32 checkExpr = u32.MaxValue;
+    if (s.Kind == 0 || s.Kind == 2) {
+        checkExpr = s.A;
+    } else if (s.Kind == 1) {
+        checkExpr = s.B;
+    }
+    if (checkExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(checkExpr, out var ce)) {
+            if (ce.Kind == 19) {
+                forceMulti = true;
+            }
+        }
+    }
+    u32 mark = scratch.Mark();
+    CastFormatSimpleStmt(exprs, eaux, stmts, types, meta, contracts, text, stmtSlot, scratch);
+    u32 singleLen = SubU32(scratch.UsedBytes, mark);
+    if (!forceMulti && AddU32(indentSpaces, singleLen) < 100) {
+        FmtCopyRange(scratch, mark, scratch.UsedBytes, rawBuf);
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
