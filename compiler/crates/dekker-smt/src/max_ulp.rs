@@ -1720,3 +1720,362 @@ fn read_column(
         )),
     }
 }
+
+fn finite_column(bound: ErrInterval, place: &ColumnPlace) -> Result<ErrInterval, String> {
+    if bound.lo.is_finite()
+        && bound.hi.is_finite()
+        && bound.abs_err.is_finite()
+        && bound.lo <= bound.hi
+    {
+        Ok(bound)
+    } else {
+        Err(format!(
+            "cannot certify `[MaxUlp]` for unbounded region column `{}.{}`",
+            place.region, place.column
+        ))
+    }
+}
+
+fn column_place(cx: &mut CertCx<'_>, expr: ExprId, state: &mut CertState) -> Option<ColumnPlace> {
+    let Expr::Field { base, field } = cx.module.arena.expr(expr).clone() else {
+        return None;
+    };
+    let column = cx.module.arena.text.resolve(field).to_string();
+    match cx.module.arena.expr(base).clone() {
+        Expr::Ident(sym) => {
+            let name = cx.module.arena.text.resolve(sym).to_string();
+            let region = state
+                .rows
+                .get(&name)
+                .cloned()
+                .or_else(|| region_ty(state, &name).map(|_| name))?;
+            Some(ColumnPlace {
+                region,
+                column,
+                index: None,
+                symbol: None,
+            })
+        }
+        Expr::BitIndex {
+            base: reg_base,
+            bit,
+        } => {
+            let Expr::Ident(sym) = cx.module.arena.expr(reg_base) else {
+                return None;
+            };
+            let region = cx.module.arena.text.resolve(*sym).to_string();
+            region_ty(state, &region)?;
+            let index = const_index(cx, bit, state);
+            let symbol = if index.is_none() {
+                match cx.module.arena.expr(unwrap_grouped(bit, &cx.module.arena)) {
+                    Expr::Ident(sym) => Some(cx.module.arena.text.resolve(*sym).to_string()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            Some(ColumnPlace {
+                region,
+                column,
+                index,
+                symbol,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn const_index(cx: &mut CertCx<'_>, expr: ExprId, state: &mut CertState) -> Option<i64> {
+    let (bound, _) = eval_expr(cx, expr, state, FpPrecision::F64).ok()?;
+    if bound.lo == bound.hi
+        && bound.abs_err == 0.0
+        && bound.lo.is_finite()
+        && bound.lo.fract() == 0.0
+        && bound.lo >= i64::MIN as f64
+        && bound.lo < i64::MAX as f64
+    {
+        Some(bound.lo as i64)
+    } else {
+        None
+    }
+}
+
+fn eval_foreach(
+    cx: &mut CertCx<'_>,
+    var: dekker_front::ast::SymId,
+    region_expr: ExprId,
+    body: &[StmtId],
+    state: &mut CertState,
+    body_prec: FpPrecision,
+    ret_target_prec: FpPrecision,
+) -> Result<BlockOutcome, String> {
+    let Some(region) = region_arg_name(cx, region_expr, state) else {
+        return Err("cannot certify `[MaxUlp]` through a foreach over a non-region".into());
+    };
+    let Some(ty) = region_ty(state, &region) else {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` because `{region}` is not a region"
+        ));
+    };
+    let Some(capacity) = region_capacity(cx, &ty) else {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` because region `{region}` has no fixed capacity"
+        ));
+    };
+    if capacity > MAX_LOOP_TRIPS {
+        return Err(format!(
+            "cannot certify `[MaxUlp]` through a loop longer than {MAX_LOOP_TRIPS} trips"
+        ));
+    }
+    let row = cx.module.arena.text.resolve(var).to_string();
+    state.rows.insert(row, region);
+    let mut exit_state = state.clone();
+    let mut iter_state = state.clone();
+    let mut out = BlockOutcome::default();
+    for _ in 0..capacity {
+        cx.check_deadline()?;
+        let body_out = eval_block(cx, body, &mut iter_state, body_prec, ret_target_prec)?;
+        merge_outcome(&mut out, body_out.joined_return, &body_out.return_sites);
+        if body_out.always_returns {
+            break;
+        }
+        let prev_exit = exit_state.clone();
+        join_state(&mut exit_state, &prev_exit, &iter_state);
+    }
+    *state = exit_state;
+    Ok(out)
+}
+
+fn join_state(dst: &mut CertState, left: &CertState, right: &CertState) {
+    join_map(&mut dst.columns, &left.columns, &right.columns);
+    join_map(&mut dst.slots, &left.slots, &right.slots);
+    join_map(&mut dst.locals, &left.locals, &right.locals);
+    dst.local_precisions = left.local_precisions.clone();
+    for (k, &p) in &right.local_precisions {
+        if dst.locals.contains_key(k) {
+            let merged = dst
+                .local_precisions
+                .get(k)
+                .copied()
+                .map_or(p, |lp| join_op_precision(lp, p, lp));
+            dst.local_precisions.insert(k.clone(), merged);
+        } else {
+            dst.local_precisions.remove(k);
+        }
+    }
+    dst.rows = left.rows.clone();
+    dst.rows.extend(right.rows.clone());
+    dst.region_tys = left.region_tys.clone();
+    dst.region_tys.extend(right.region_tys.clone());
+}
+
+fn join_map(
+    dst: &mut BTreeMap<String, ErrInterval>,
+    left: &BTreeMap<String, ErrInterval>,
+    right: &BTreeMap<String, ErrInterval>,
+) {
+    dst.clear();
+    for (key, bound) in left {
+        if let Some(other) = right.get(key) {
+            dst.insert(key.clone(), join_bound(Some(*bound), *other));
+        }
+    }
+}
+
+fn copy_region_bounds(src: &CertState, dst: &mut CertState, from: &str, to: &str) {
+    let prefix = format!("{from}.");
+    for (key, bound) in &src.columns {
+        if let Some(rest) = key.strip_prefix(&prefix) {
+            dst.columns.insert(format!("{to}.{rest}"), *bound);
+        }
+    }
+    let slot_prefix = format!("{from}[");
+    for (key, bound) in &src.slots {
+        if let Some(rest) = key.strip_prefix(&slot_prefix) {
+            dst.slots.insert(format!("{to}[{rest}"), *bound);
+        }
+    }
+}
+
+fn overwrite_caller_region_bounds(
+    callee_state: &CertState,
+    caller_state: &mut CertState,
+    from_callee: &str,
+    to_caller: &str,
+) {
+    let caller_col_prefix = format!("{to_caller}.");
+    caller_state
+        .columns
+        .retain(|k, _| !k.starts_with(&caller_col_prefix));
+    let caller_slot_prefix = format!("{to_caller}[");
+    caller_state
+        .slots
+        .retain(|k, _| !k.starts_with(&caller_slot_prefix));
+    copy_region_bounds(callee_state, caller_state, from_callee, to_caller);
+}
+
+fn region_arg_name(cx: &CertCx<'_>, expr: ExprId, state: &CertState) -> Option<String> {
+    let Expr::Ident(sym) = cx.module.arena.expr(unwrap_grouped(expr, &cx.module.arena)) else {
+        return None;
+    };
+    let name = cx.module.arena.text.resolve(*sym).to_string();
+    if let Some(region) = state.rows.get(&name) {
+        Some(region.clone())
+    } else if state.region_tys.contains_key(&name) {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn region_ty(state: &CertState, name: &str) -> Option<String> {
+    state.region_tys.get(name).cloned()
+}
+
+fn region_named(module: &Module, name: &str) -> bool {
+    module.regions.iter().any(|region| region.name == name)
+}
+
+fn region_capacity(cx: &CertCx<'_>, name: &str) -> Option<u32> {
+    if let Some(&idx) = cx.dir.region_index.get(name) {
+        let dir_reg = &cx.dir.regions[idx];
+        if dir_reg.is_resizable {
+            return None;
+        }
+        return Some(dir_reg.capacity);
+    }
+    cx.module
+        .regions
+        .iter()
+        .find(|region| region.name == name && !region.attrs.iter().any(|a| a.name == "Resizable"))
+        .map(|region| region.capacity)
+}
+
+fn column_is_float(module: &Module, state: &CertState, region: &str, column: &str) -> bool {
+    column_precision(module, state, region, column).is_some()
+}
+
+fn column_precision(
+    module: &Module,
+    state: &CertState,
+    region: &str,
+    column: &str,
+) -> Option<FpPrecision> {
+    let ty = region_ty(state, region)?;
+    match column_ty(module, &ty, column)? {
+        "f32" => Some(FpPrecision::F32),
+        "f64" => Some(FpPrecision::F64),
+        _ => None,
+    }
+}
+
+fn column_ty<'a>(module: &'a Module, region: &str, column: &str) -> Option<&'a str> {
+    let decl = module
+        .regions
+        .iter()
+        .find(|region_decl| region_decl.name == region)?;
+    for member in &decl.members {
+        match member {
+            dekker_front::ast::RegionMember::Column(col) if col.name == column => {
+                return Some(col.ty.name.as_str());
+            }
+            dekker_front::ast::RegionMember::Include { schema, .. } => {
+                if let Some(cols) = module.columns.iter().find(|cols| cols.name == *schema) {
+                    if let Some(col) = cols.columns.iter().find(|col| col.name == column) {
+                        return Some(col.ty.name.as_str());
+                    }
+                }
+            }
+            dekker_front::ast::RegionMember::Column(_) => {}
+        }
+    }
+    None
+}
+
+fn column_key(place: &ColumnPlace) -> String {
+    if let Some(index) = place.index {
+        format!("{}[{index}].{}", place.region, place.column)
+    } else if let Some(ref sym) = place.symbol {
+        format!("{}[{sym}].{}", place.region, place.column)
+    } else {
+        format!("{}.{}", place.region, place.column)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Outward-rounded IEEE-754 interval + rounding error arithmetic
+// ---------------------------------------------------------------------------
+
+fn next_up_f64(x: f64) -> f64 {
+    if x.is_nan() || x == f64::INFINITY {
+        return x;
+    }
+    if x == 0.0 {
+        return f64::from_bits(1);
+    }
+    if x == f64::NEG_INFINITY {
+        return -f64::MAX;
+    }
+    if x > 0.0 {
+        f64::from_bits(x.to_bits() + 1)
+    } else {
+        f64::from_bits(x.to_bits() - 1)
+    }
+}
+
+fn next_down_f64(x: f64) -> f64 {
+    -next_up_f64(-x)
+}
+
+fn two_sum_f64(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    let e = (a - (s - v)) + (b - v);
+    (s, e)
+}
+
+fn split_f64(a: f64) -> (f64, f64) {
+    let c = 134_217_729.0 * a;
+    let a_big = c - a;
+    let a_hi = c - a_big;
+    let a_lo = a - a_hi;
+    (a_hi, a_lo)
+}
+
+fn two_prod_f64(a: f64, b: f64) -> Option<(f64, f64)> {
+    let p = a * b;
+    if !p.is_finite() {
+        return None;
+    }
+    if p == 0.0 && (a == 0.0 || b == 0.0) {
+        return Some((0.0, 0.0));
+    }
+    let min_split = 2.0_f64.powi(-969);
+    let max_split = 2.0_f64.powi(996);
+    if p.abs() < min_split || a.abs() > max_split || b.abs() > max_split {
+        return None;
+    }
+    let (a_hi, a_lo) = split_f64(a);
+    let (b_hi, b_lo) = split_f64(b);
+    let err = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
+    err.is_finite().then_some((p, err))
+}
+
+fn exact_add_interval(a: f64, b: f64) -> (f64, f64) {
+    let (s, e) = two_sum_f64(a, b);
+    if !s.is_finite() || !e.is_finite() {
+        let raw = a + b;
+        return (next_down_f64(raw), next_up_f64(raw));
+    }
+    if e == 0.0 {
+        (s, s)
+    } else if e > 0.0 {
+        (s, next_up_f64(s))
+    } else {
+        (next_down_f64(s), s)
+    }
+}
+
+fn exact_sub_interval(a: f64, b: f64) -> (f64, f64) {
+    exact_add_interval(a, -b)
+}
