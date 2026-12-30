@@ -11030,6 +11030,386 @@ void DtypCheckStmt(
                 locals,
                 lvals,
                 gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (st.TryGetAt(0, out var rfInc)) {
+                rfInc.LoopDepth = AddU32(rfInc.LoopDepth, 1);
+            }
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (st.TryGetAt(0, out var rfDec)) {
+                rfDec.LoopDepth = SubU32(rfDec.LoopDepth, 1);
+            }
+            DtypPopScope(st, locals, lvals);
+        }
+        case StmtsTag.ForeachStmt: {
+            DtypTy regTy = DtypCheckExpr(
+                s.RegionExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypTy loopVarTy = DtypUnknownTy();
+            if (regTy.Kind == 14) {
+                loopVarTy = DtypMakeTy(15, 0, 0, regTy.Name);
+            } else if (regTy.Kind == 24 && regTy.TypeSlot != u32.MaxValue) {
+                u32 arg0 = AstTypeArgAt(typeNodes, regTy.TypeSlot, 0);
+                if (arg0 != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(arg0, out var a0)) {
+                        loopVarTy = DtypMakeTy(10, 0, 0, DtypStripQualSym(text, a0.Name));
+                    }
+                }
+            }
+            DtypPushScope(st);
+            DtypBindLocal(locals, st, s.LoopVar, loopVarTy, 0);
+            DtypCheckOwnerContracts(
+                2,
+                stmtSlot,
+                DtypVoidTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (st.TryGetAt(0, out var feInc)) {
+                feInc.LoopDepth = AddU32(feInc.LoopDepth, 1);
+            }
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (st.TryGetAt(0, out var feDec)) {
+                feDec.LoopDepth = SubU32(feDec.LoopDepth, 1);
+            }
+            DtypPopScope(st, locals, lvals);
+        }
+        case StmtsTag.WithStmt: {
+            DtypTy initTy = DtypCheckExpr(
+                s.InitExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypTy boundTy = initTy;
+            if (initTy.Kind == 16) {
+                boundTy = DtypUnwrapOptionalTy(
+                    initTy,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    s.Line,
+                );
+            }
+
+            DtypPushScope(st);
+            DtypBindLocal(locals, st, s.LoopVar, boundTy, 0);
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypPopScope(st, locals, lvals);
+            DtypPushScope(st);
+            DtypCheckStmtChain(
+                s.ElseFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypPopScope(st, locals, lvals);
+        }
+        case StmtsTag.ParallelStmt: {
+            DtypPushScope(st);
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypPopScope(st, locals, lvals);
+        }
+        case StmtsTag.SnapshotStmt: {
+            DtypPushScope(st);
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypPopScope(st, locals, lvals);
+        }
+        case StmtsTag.DeferStmt: {
+            u32 prevDeferBase = 0;
+            if (st.TryGetAt(0, out var dInc)) {
+                prevDeferBase = dInc.DeferLoopBase;
+                dInc.DeferDepth = AddU32(dInc.DeferDepth, 1);
+                dInc.DeferLoopBase = dInc.LoopDepth;
+            }
+            DtypPushScope(st);
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypPopScope(st, locals, lvals);
+            if (st.TryGetAt(0, out var dDec)) {
+                dDec.DeferDepth = SubU32(dDec.DeferDepth, 1);
+                dDec.DeferLoopBase = prevDeferBase;
+            }
+        }
+        case StmtsTag.GhostBlock: {
+            if (st.TryGetAt(0, out var gInc)) {
+                gInc.GhostDepth = AddU32(gInc.GhostDepth, 1);
+            }
+            DtypPushScope(st);
+            DtypCheckStmtChain(
+                s.BodyFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                retBox,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypPopScope(st, locals, lvals);
+            if (st.TryGetAt(0, out var gDec)) {
+                gDec.GhostDepth = SubU32(gDec.GhostDepth, 1);
+            }
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
