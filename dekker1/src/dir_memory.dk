@@ -1910,6 +1910,386 @@ bool DmemWalkDerivedExpr(
         case ExprsTag.Binary: {
             if (DmemWalkDerivedExpr(exprs, args, derivedCols, e.LhsExpr, AddU32(depth, 1))) {
                 return true;
+            }
+            return DmemWalkDerivedExpr(exprs, args, derivedCols, e.RhsExpr, AddU32(depth, 1));
+        }
+        case ExprsTag.NumericConversion: {
+            return DmemWalkDerivedExpr(
+                exprs,
+                args,
+                derivedCols,
+                e.ConversionSource,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.Field: {
+            return DmemWalkDerivedExpr(exprs, args, derivedCols, e.BaseExpr, AddU32(depth, 1));
+        }
+        case ExprsTag.OptField: {
+            return DmemWalkDerivedExpr(exprs, args, derivedCols, e.BaseExpr, AddU32(depth, 1));
+        }
+        case ExprsTag.IndexExpr: {
+            if (DmemWalkDerivedExpr(exprs, args, derivedCols, e.LhsExpr, AddU32(depth, 1))) {
+                return true;
+            }
+            return DmemWalkDerivedExpr(exprs, args, derivedCols, e.RhsExpr, AddU32(depth, 1));
+        }
+        case ExprsTag.TryFallbackExpr: {
+            if (DmemWalkDerivedExpr(exprs, args, derivedCols, e.LhsExpr, AddU32(depth, 1))) {
+                return true;
+            }
+            return DmemWalkDerivedExpr(exprs, args, derivedCols, e.RhsExpr, AddU32(depth, 1));
+        }
+        case ExprsTag.Call: {
+            if (DmemWalkDerivedExpr(exprs, args, derivedCols, e.CalleeExpr, AddU32(depth, 1))) {
+                return true;
+            }
+            u32 curA = e.ArgFirst;
+            u32 steps = 0;
+            while (curA != u32.MaxValue && steps < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                if (DmemWalkDerivedExpr(exprs, args, derivedCols, al.ExprSlot, AddU32(depth, 1))) {
+                    return true;
+                }
+                curA = al.NextArg;
+                steps = AddU32(steps, 1);
+            }
+            return false;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+bool DmemDfsDerived(
+    in Exprs exprs,
+    in ArgLinks args,
+    DmemDerivedCol derivedCols,
+    u32 nodeIdx,
+    u32 depth,
+) {
+    if (depth >= 64) {
+        return false;
+    }
+    u32 color = 0;
+    u32 exprSlot = u32.MaxValue;
+    if (derivedCols.TryGetAt(nodeIdx, out var cur)) {
+        color = cur.Color;
+        exprSlot = cur.ExprSlot;
+    }
+    if (color == 1) {
+        return true;
+    }
+    if (color == 2) {
+        return false;
+    }
+    if (derivedCols.TryGetAt(nodeIdx, out var markGray)) {
+        markGray.Color = 1;
+    }
+    bool hasCycle = DmemWalkDerivedExpr(exprs, args, derivedCols, exprSlot, AddU32(depth, 1));
+    if (derivedCols.TryGetAt(nodeIdx, out var markDone)) {
+        markDone.Color = 2;
+    }
+    return hasCycle;
+}
+
+u32 DmemEnumBitWidth(in Decls decls, TextId enumSym) {
+    u32 eIdx = DmemFindEnumDecl(decls, enumSym);
+    if (eIdx == u32.MaxValue) {
+        return 0;
+    }
+    u32 vCount = 0;
+    if (decls.TryGetAt(eIdx, out var ed)) {
+        vCount = ed.VariantCount;
+    }
+    if (vCount <= 1) {
+        return 1;
+    }
+    u32 limit = SubU32(vCount, 1);
+    u32 bits = 0;
+    while (limit > 0 && bits < 32) {
+        limit = limit / 2;
+        bits = AddU32(bits, 1);
+    }
+    if (bits == 0) {
+        return 1;
+    }
+    return bits;
+}
+
+void DmemAddFuseGroupBits(DmemFuseGroup fuseGroups, TextId groupSym, u32 bits, u32 line) {
+    u32 n = fuseGroups.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (fuseGroups.TryGetAt(i, out var fg)) {
+            if (fg.GroupName == groupSym) {
+                fg.TotalBits = AddU32(fg.TotalBits, bits);
+                fg.LastLine = line;
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (fuseGroups.LiveCount < 512) {
+        var fId = fuseGroups.Spawn();
+        if (fuseGroups.TryGet(fId, out var fg2)) {
+            fg2.GroupName = groupSym;
+            fg2.TotalBits = bits;
+            fg2.LastLine = line;
+        }
+    }
+}
+
+void DmemCheckOneRegionColumn(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    DmemRegInfo regInfo,
+    DmemRegDep regDeps,
+    DmemDerivedCol derivedCols,
+    DmemFuseGroup fuseGroups,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 regIdx,
+    u32 memSlot,
+) {
+    if (!members.TryGetAt(memSlot, out var m)) {
+        return;
+    }
+    if (m.IsCase == 1 || m.IsInclude == 1) {
+        return;
+    }
+    if ((m.MemberFlags & 2) != 0) {
+        return;
+    }
+    TextId regName = 0;
+    u32 regFlags = 0;
+    TextId regPhase = 0;
+    u32 regPhaseOrder = u32.MaxValue;
+    if (regInfo.TryGetAt(regIdx, out var rRow)) {
+        regName = rRow.Name;
+        regFlags = rRow.Flags;
+        regPhase = rRow.PhaseName;
+        regPhaseOrder = rRow.PhaseOrder;
+    }
+    bool isDerived = (m.MemberFlags & 1) != 0;
+    bool isFrameReg = (regFlags & 2) != 0;
+
+    // 1. Forbidden container field types (Span, Frame handle, OwnedId, Protocol handle)
+    DmemCheckContainerFieldType(
+        decls,
+        typeNodes,
+        regInfo,
+        ms,
+        text,
+        diags,
+        m.TypeSlot,
+        m.TypeName,
+        m.Name,
+        m.Line,
+        isFrameReg,
+    );
+
+    // 2. Collect derived column for cycle check
+    if (isDerived) {
+        if (derivedCols.LiveCount < 1_024) {
+            var dcId = derivedCols.Spawn();
+            if (derivedCols.TryGet(dcId, out var dc)) {
+                dc.ColName = m.Name;
+                dc.ExprSlot = m.ExprSlot;
+                dc.Line = m.Line;
+                dc.Color = 0;
+            }
+        }
+    }
+
+    // 3. Foreign-key dependency recording, [CascadeFrom], and cross-phase FK order
+    var colTi = DmemUnpackType(decls, typeNodes, regInfo, text, m.TypeSlot, m.TypeName, 0);
+    if (!isDerived && colTi.VarKind == 2 && colTi.RegName != 0) {
+        u32 tgtRegIdx = DmemFindRegInfo(regInfo, colTi.RegName);
+        if (tgtRegIdx != u32.MaxValue) {
+            DmemAddRegDep(regDeps, regName, colTi.RegName, 0);
+            if (regPhase != 0 && regPhaseOrder != u32.MaxValue) {
+                if (regInfo.TryGetAt(tgtRegIdx, out var tgtRow)) {
+                    if (
+                        tgtRow.PhaseName == regPhase
+                        && tgtRow.PhaseOrder != u32.MaxValue
+                        && tgtRow.PhaseOrder < regPhaseOrder
+                    ) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E321",
+                            "phase",
+                            m.Line,
+                            "illegal cross-phase handle column `",
+                            m.Name,
+                            "` pointing to an earlier phase stage",
+                            "cross-phase handles may only target the same or a later stage",
+                            "",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    u32 cascadeAttr = AstFindMemberAttr(attrs, text, memSlot, "CascadeFrom");
+    if (cascadeAttr != u32.MaxValue) {
+        var rawTarget = AstAttrRaw(attrs, text, cascadeAttr);
+        var targetSym = DmemInternTrimmed(text, rawTarget);
+        u32 targetIdx = DmemFindRegInfo(regInfo, targetSym);
+        bool badCascade = false;
+        if (isDerived) {
+            badCascade = true;
+        }
+        if (targetSym == 0 || targetIdx == u32.MaxValue || targetSym == regName) {
+            badCascade = true;
+        }
+        if (colTi.VarKind != 2 || colTi.RegName != targetSym || colTi.IsOpt == 1) {
+            badCascade = true;
+        }
+        if (badCascade) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E303",
+                "cascade",
+                m.Line,
+                "`[CascadeFrom]` on column `",
+                m.Name,
+                "` requires a non-optional `Id<Target>` matching a declared target region",
+                "match the `[CascadeFrom(Target)]` region name with the `Id<Target>` column type",
+                "",
+            );
+        } else {
+            DmemAddRegDep(regDeps, regName, targetSym, 1);
+        }
+    }
+
+    // 4. [Persistent] / [SharedMem] / [SharedCap] pointer-free fixed-size enforcement
+    if (!isDerived && (regFlags & (256 | 512 | 1024)) != 0) {
+        if (!DmemIsPointerFreeFixedType(
+            decls,
+            members,
+            typeNodes,
+            text,
+            m.TypeSlot,
+            m.TypeName,
+            0,
+        )) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E324",
+                "storage",
+                m.Line,
+                "column `",
+                m.Name,
+                "` is not pointer-free and fixed-size (required for `[Persistent]`/`[SharedMem]`)",
+                "replace `str`/pointer/span columns with fixed-width value types",
+                "",
+            );
+        }
+    }
+
+    // 5. Column-level [Tcm] requires [Static]
+    if (!isDerived && AstFindMemberAttr(attrs, text, memSlot, "Tcm") != u32.MaxValue) {
+        if ((regFlags & 16) == 0) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E324",
+                "silicon",
+                m.Line,
+                "`[Tcm]` on column `",
+                m.Name,
+                "` requires `[Static]` on the enclosing region",
+                "add `[Static]` to the region declaration",
+                "",
+            );
+        }
+    }
+
+    // Unwrap base type name for layout checks
+    TextId baseTySym = m.TypeName;
+    bool isPlainTy = true;
+    u32 uSlot = DmemUnwrapTypeSlot(decls, typeNodes, m.TypeSlot, 0);
+    if (m.TypeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(m.TypeSlot, out var rawTn)) {
+            if (rawTn.Kind == 1 || rawTn.Kind == 2) {
+                isPlainTy = false;
+            }
+        }
+    }
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var uTn)) {
+            baseTySym = uTn.Name;
+        }
+    }
+    var baseTyStr = text.Get(baseTySym);
+    u32 intBits = DmemIntBitWidth(baseTyStr);
+
+    // 6. [PackedBits(W)] validation (M9 / M24)
+    u32 packedW = 0;
+    u32 pbAttr = AstFindMemberAttr(attrs, text, memSlot, "PackedBits");
+    if (pbAttr != u32.MaxValue) {
+        if (isDerived) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E322",
+                "layout",
+                m.Line,
+                "`[PackedBits]` cannot be applied to `derived` column `",
+                m.Name,
+                "`",
+                "remove `[PackedBits]` from the derived column",
+                "",
+            );
+        } else {
+            var pbRaw = AstAttrRaw(attrs, text, pbAttr);
+            u64 parsedW = 0;
+            bool validNum = DmemRawIsUnsignedInt(pbRaw);
+            if (validNum) {
+                parsedW = AstParseU64Lit(pbRaw);
+            }
+            if (!validNum || parsedW == 0 || parsedW > 64) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E322",
+                    "layout",
+                    m.Line,
+                    "`[PackedBits]` width on column `",
+                    m.Name,
+                    "` must be an integer in 1..=64",
+                    "use a bit width between 1 and the column type width",
+                    "",
+                );
+            } else if (!isPlainTy || intBits == 0 || parsedW > intBits.ProvenTo<u64>()) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E322",
+                    "layout",
+                    m.Line,
+                    "`[PackedBits]` width on column `",
+                    m.Name,
+                    "` exceeds backing integer type width",
+                    "reduce the bit width or widen the integer column type",
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
