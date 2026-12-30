@@ -2154,6 +2154,386 @@ DocEvalRes DocEvalConstExpr(
                 return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
             }
             i64 outB = 0;
+            if (res) {
+                outB = 1;
+            }
+            return DocEvalRes { Ok = true, Kind = 1, Val = outB };
+        }
+        i64 a64 = lv.Val;
+        i64 b64 = rv.Val;
+        if (e.Op == 0) {
+            if (
+                a64 >= -4_000_000_000_000
+                && a64 <= 4_000_000_000_000
+                && b64 >= -4_000_000_000_000
+                && b64 <= 4_000_000_000_000
+            ) {
+                return DocEvalRes { Ok = true, Kind = 0, Val = a64 + b64 };
+            }
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (e.Op == 1) {
+            if (
+                a64 >= -4_000_000_000_000
+                && a64 <= 4_000_000_000_000
+                && b64 >= -4_000_000_000_000
+                && b64 <= 4_000_000_000_000
+            ) {
+                return DocEvalRes { Ok = true, Kind = 0, Val = a64 - b64 };
+            }
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (e.Op == 2) {
+            if (
+                a64 >= -2_000_000_000
+                && a64 <= 2_000_000_000
+                && b64 >= -2_000_000_000
+                && b64 <= 2_000_000_000
+            ) {
+                return DocEvalRes { Ok = true, Kind = 0, Val = a64 * b64 };
+            }
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (e.Op == 3) {
+            if (b64 != 0 && !(a64 < -9_223_372_036_854_775_807 && b64 == -1)) {
+                return DocEvalRes { Ok = true, Kind = 0, Val = a64 / b64 };
+            }
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (e.Op == 4) {
+            if (b64 != 0 && !(a64 < -9_223_372_036_854_775_807 && b64 == -1)) {
+                return DocEvalRes { Ok = true, Kind = 0, Val = a64 % b64 };
+            }
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (e.Op == 22 && a64 >= 0 && b64 >= 0 && b64 < 63) {
+            u64 sh = a64.ClampTo<u64>();
+            u32 cnt = b64.ClampTo<u32>();
+            bool ovf = false;
+            u32 k = 0;
+            while (k < cnt) {
+                if (sh > 4_611_686_018_427_387_903) {
+                    ovf = true;
+                    break;
+                }
+                sh = sh + sh;
+                k = AddU32(k, 1);
+            }
+            if (!ovf && sh <= 9_223_372_036_854_775_807) {
+                return DocEvalRes { Ok = true, Kind = 0, Val = sh.ClampTo<i64>() };
+            }
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (e.Op == 23 && a64 >= 0 && b64 >= 0 && b64 < 63) {
+            u64 au2 = a64.ClampTo<u64>();
+            u64 bu2 = b64.ClampTo<u64>();
+            if (bu2 < 63) {
+                u64 sr = au2 >> bu2;
+                return DocEvalRes { Ok = true, Kind = 0, Val = sr.ClampTo<i64>() };
+            }
+            return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+        }
+        if (e.Op == 19) {
+            return DocEvalRes { Ok = true, Kind = 0, Val = a64 & b64 };
+        }
+        if (e.Op == 20) {
+            return DocEvalRes { Ok = true, Kind = 0, Val = a64 | b64 };
+        }
+        if (e.Op == 21) {
+            return DocEvalRes { Ok = true, Kind = 0, Val = a64 ^ b64 };
+        }
+        if (e.Op >= 11 && e.Op <= 16) {
+            bool cmp = false;
+            if (e.Op == 11) {
+                cmp = a64 == b64;
+            } else if (e.Op == 12) {
+                cmp = a64 != b64;
+            } else if (e.Op == 13) {
+                cmp = a64 < b64;
+            } else if (e.Op == 14) {
+                cmp = a64 <= b64;
+            } else if (e.Op == 15) {
+                cmp = a64 > b64;
+            } else {
+                cmp = a64 >= b64;
+            }
+            i64 cb = 0;
+            if (cmp) {
+                cb = 1;
+            }
+            return DocEvalRes { Ok = true, Kind = 1, Val = cb };
+        }
+    }
+    return DocEvalRes { Ok = false, Kind = 0, Val = 0 };
+}
+
+void DocEvalModuleConsts(in CastDecls decls, in CastExprs exprs, in Text text, DocConsts consts) {
+    u32 dCount = decls.LiveCount;
+    u32 pass = 0;
+    while (pass < 8) {
+        bool added = false;
+        u32 i = 0;
+        while (i < dCount) {
+            if (decls.TryGetAt(i, out var d)) {
+                if (d.Kind == 3) {
+                    var ex = DocLookupConst(consts, d.Name);
+                    if (!ex.Ok) {
+                        var res = DocEvalConstExpr(exprs, consts, text, d.BodyFirst, 0);
+                        if (res.Ok && consts.LiveCount < 2_048) {
+                            var cid = consts.Spawn();
+                            if (consts.TryGet(cid, out var cr)) {
+                                cr.Name = d.Name;
+                                cr.Kind = res.Kind;
+                                cr.Val = res.Val;
+                                added = true;
+                            }
+                        }
+                    }
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        if (!added) {
+            break;
+        }
+        pass = AddU32(pass, 1);
+    }
+}
+
+u32 DocFindAttr(in CastAttrs attrs, in Text text, u32 attrFirst, str name) {
+    u32 cur = attrFirst;
+    while (cur != u32.MaxValue) {
+        if (attrs.TryGetAt(cur, out var a)) {
+            if (StrEq(text.Get(a.Name), name)) {
+                return cur;
+            }
+            cur = a.NextAttr;
+        } else {
+            break;
+        }
+    }
+    return u32.MaxValue;
+}
+
+bool DocHasAttr(in CastAttrs attrs, in Text text, u32 attrFirst, str name) {
+    return DocFindAttr(attrs, text, attrFirst, name) != u32.MaxValue;
+}
+
+TextId DocAttrFirstVal(
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in Text text,
+    u32 attrFirst,
+    str name,
+) {
+    u32 aIdx = DocFindAttr(attrs, text, attrFirst, name);
+    if (aIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (attrs.TryGetAt(aIdx, out var a)) {
+        if (a.ArgFirst != u32.MaxValue) {
+            if (aargs.TryGetAt(a.ArgFirst, out var arg)) {
+                return arg.Value;
+            }
+        }
+    }
+    return 0;
+}
+
+u32 DocAttrArgCount(in CastAttrArgs aargs, u32 argFirst) {
+    u32 n = 0;
+    u32 cur = argFirst;
+    while (cur != u32.MaxValue && n < 64) {
+        if (aargs.TryGetAt(cur, out var a)) {
+            n = AddU32(n, 1);
+            cur = a.NextArg;
+        } else {
+            break;
+        }
+    }
+    return n;
+}
+
+u32 DocParseU32AttrVal(str raw, in DocConsts consts, Text text) {
+    using var tb = Arena.Scratch(1.KB);
+    DocBufPushStr(tb, raw);
+    u32 s = 0;
+    u32 e = tb.UsedBytes;
+    while (s < e && DocIsAsciiSpace(tb.ByteAt(s))) {
+        s = AddU32(s, 1);
+    }
+    while (e > s && DocIsAsciiSpace(tb.ByteAt(SubU32(e, 1)))) {
+        e = SubU32(e, 1);
+    }
+    if (s >= e) {
+        return 0;
+    }
+    TextId sym = DocInternRange(tb, s, e, text);
+    var cv = DocLookupConst(consts, sym);
+    if (cv.Ok && cv.Kind == 0 && cv.Val > 0 && cv.Val <= 4_294_967_295) {
+        return cv.Val.ClampTo<u32>();
+    }
+    u64 u = DocParseU64Strict(text.Get(sym));
+    if (u != u64.MaxValue && u > 0 && u <= 4_294_967_295) {
+        return u.ClampTo<u32>();
+    }
+    return 0;
+}
+
+u32 DocParseAlignAttr(in CastAttrs attrs, in CastAttrArgs aargs, in Text text, u32 attrFirst) {
+    TextId vSym = DocAttrFirstVal(attrs, aargs, text, attrFirst, "Align");
+    if (vSym == 0) {
+        return 64;
+    }
+    u32 v = DocParseDecU32(text.Get(vSym));
+    if (v == u32.MaxValue) {
+        return 64;
+    }
+    return v;
+}
+
+u32 DocParseKeyedCapAttr(
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in DocConsts consts,
+    Text text,
+    u32 attrFirst,
+    str attrName,
+    str key1,
+    str key2,
+) {
+    u32 aIdx = DocFindAttr(attrs, text, attrFirst, attrName);
+    if (aIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (!attrs.TryGetAt(aIdx, out var a)) {
+        return 0;
+    }
+    if (DocAttrArgCount(aargs, a.ArgFirst) != 1) {
+        return 0;
+    }
+    if (aargs.TryGetAt(a.ArgFirst, out var arg)) {
+        if (arg.HasKey != 0) {
+            var k = text.Get(arg.Key);
+            if (!StrEq(k, key1) && !StrEq(k, key2)) {
+                return 0;
+            }
+        }
+        return DocParseU32AttrVal(text.Get(arg.Value), consts, text);
+    }
+    return 0;
+}
+
+// Type alias resolution helpers
+u32 DocFindTypeAliasDecl(in CastDecls decls, TextId nameSym) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 2 && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DocUnwrapAliasTypeSlot(in CastDecls decls, in CastTypes types, u32 tySlot) {
+    if (tySlot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 cur = tySlot;
+    u32 steps = 0;
+    while (steps < 32) {
+        if (!types.TryGetAt(cur, out var t)) {
+            break;
+        }
+        if (t.HasUnit != 0 || t.ErrTypeSlot != u32.MaxValue) {
+            break;
+        }
+        u32 taIdx = DocFindTypeAliasDecl(decls, t.Name);
+        if (taIdx == u32.MaxValue) {
+            break;
+        }
+        if (!decls.TryGetAt(taIdx, out var ta)) {
+            break;
+        }
+        if (ta.RetTySlot == u32.MaxValue || ta.RetTySlot == cur) {
+            break;
+        }
+        cur = ta.RetTySlot;
+        steps = AddU32(steps, 1);
+    }
+    return cur;
+}
+
+bool DocTypeIsOptionalUnwrapped(in CastDecls decls, in CastTypes types, u32 tySlot) {
+    u32 cur = tySlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 32) {
+        if (!types.TryGetAt(cur, out var t)) {
+            break;
+        }
+        if (t.Optional != 0) {
+            return true;
+        }
+        if (t.HasUnit != 0 || t.ErrTypeSlot != u32.MaxValue) {
+            break;
+        }
+        u32 taIdx = DocFindTypeAliasDecl(decls, t.Name);
+        if (taIdx == u32.MaxValue) {
+            break;
+        }
+        if (!decls.TryGetAt(taIdx, out var ta)) {
+            break;
+        }
+        if (ta.RetTySlot == u32.MaxValue || ta.RetTySlot == cur) {
+            break;
+        }
+        cur = ta.RetTySlot;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+u32 DocTypeErrSlotUnwrapped(in CastDecls decls, in CastTypes types, u32 tySlot) {
+    u32 cur = tySlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 32) {
+        if (!types.TryGetAt(cur, out var t)) {
+            break;
+        }
+        if (t.ErrTypeSlot != u32.MaxValue) {
+            return t.ErrTypeSlot;
+        }
+        if (t.HasUnit != 0) {
+            break;
+        }
+        u32 taIdx = DocFindTypeAliasDecl(decls, t.Name);
+        if (taIdx == u32.MaxValue) {
+            break;
+        }
+        if (!decls.TryGetAt(taIdx, out var ta)) {
+            break;
+        }
+        if (ta.RetTySlot == u32.MaxValue || ta.RetTySlot == cur) {
+            break;
+        }
+        cur = ta.RetTySlot;
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId DocResolveRegionAliasSym(in CastDecls decls, in CastTypes types, TextId nameSym) {
+    TextId cur = nameSym;
+    u32 steps = 0;
+    while (steps < 32) {
+        u32 taIdx = DocFindTypeAliasDecl(decls, cur);
+        if (taIdx == u32.MaxValue) {
+            break;
+        }
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
