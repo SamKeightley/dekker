@@ -17,6 +17,8 @@
 namespace Dekker1.Doc;
 
 using Dekker1.Ast;
+using Dekker1.CanonAst;
+using Dekker1.Dmeta;
 using Dekker1.Token;
 
 [Static]
@@ -873,6 +875,155 @@ pub bool EmitDocs(
         outBuf.AppendByte(10);
     }
     return true;
+}
+
+// Wave 0 locked P4.5 documentation generator API stubs (implemented by Wave 1 Worker W2)
+pub bool DocWantsHtml(str outPath) {
+    return WantsHtml(outPath);
+}
+
+pub void DocBeginBundle(
+    str pkgTitle,
+    u32 modCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    mdBuf.Reset();
+    sidebarBuf.Reset();
+    mainHtmlBuf.Reset();
+    searchBuf.Reset();
+    u32 tLen = StrLen(pkgTitle);
+    if (tLen > u32.MaxValue || modCount > u32.MaxValue) {
+        return;
+    }
+}
+
+pub void DocAppendMdTocEntry(str nsStr, str filePath, Arena mdBuf) {
+    u32 u1 = AddU32(StrLen(nsStr), StrLen(filePath));
+    if (u1 > u32.MaxValue || mdBuf.UsedBytes > u32.MaxValue) {
+        return;
+    }
+}
+
+pub void DocEndMdToc(Arena mdBuf) {
+    if (mdBuf.UsedBytes > u32.MaxValue) {
+        return;
+    }
+}
+
+pub u32 DocAppendClassicModule(
+    in Arena srcBuf,
+    str filePath,
+    CastModule cmod,
+    in CastComments cmts,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    Text text,
+    u32 existingItemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    u32 u1 = AddU32(srcBuf.UsedBytes, StrLen(filePath));
+    u32 u2 = AddU32(cmts.LiveCount, attrs.LiveCount);
+    u32 u3 = AddU32(aargs.LiveCount, types.LiveCount);
+    u32 u4 = AddU32(meta.LiveCount, contracts.LiveCount);
+    u32 u5 = AddU32(decls.LiveCount, members.LiveCount);
+    u32 u6 = AddU32(stmts.LiveCount, exprs.LiveCount);
+    u32 u7 = AddU32(eaux.LiveCount, StrLen(text.Get(cmod.NamespaceSym)));
+    u32 u8 = AddU32(mdBuf.UsedBytes, sidebarBuf.UsedBytes);
+    u32 u9 = AddU32(mainHtmlBuf.UsedBytes, searchBuf.UsedBytes);
+    if (
+        !cmod.Ok
+        || u1 > u32.MaxValue
+        || u2 > u32.MaxValue
+        || u3 > u32.MaxValue
+        || u4 > u32.MaxValue
+        || u5 > u32.MaxValue
+        || u6 > u32.MaxValue
+        || u7 > u32.MaxValue
+    ) {
+        return u32.MaxValue;
+    }
+    if (u8 > u32.MaxValue || u9 > u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return existingItemCount;
+}
+
+pub u32 DocAppendCleanBckModule(
+    in Arena srcBuf,
+    str filePath,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in Stmts stmts,
+    in Exprs exprs,
+    in ArgLinks args,
+    in SwitchArms arms,
+    TextId nsSym,
+    TextId profileSym,
+    Text text,
+    u32 existingItemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    u32 u1 = AddU32(srcBuf.UsedBytes, StrLen(filePath));
+    u32 u2 = AddU32(decls.LiveCount, params.LiveCount);
+    u32 u3 = AddU32(members.LiveCount, attrs.LiveCount);
+    u32 u4 = AddU32(typeNodes.LiveCount, contracts.LiveCount);
+    u32 u5 = AddU32(stmts.LiveCount, exprs.LiveCount);
+    u32 u6 = AddU32(args.LiveCount, arms.LiveCount);
+    u32 u7 = AddU32(StrLen(text.Get(nsSym)), StrLen(text.Get(profileSym)));
+    u32 u8 = AddU32(mdBuf.UsedBytes, sidebarBuf.UsedBytes);
+    u32 u9 = AddU32(mainHtmlBuf.UsedBytes, searchBuf.UsedBytes);
+    if (
+        u1 > u32.MaxValue
+        || u2 > u32.MaxValue
+        || u3 > u32.MaxValue
+        || u4 > u32.MaxValue
+        || u5 > u32.MaxValue
+        || u6 > u32.MaxValue
+        || u7 > u32.MaxValue
+    ) {
+        return u32.MaxValue;
+    }
+    if (u8 > u32.MaxValue || u9 > u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return existingItemCount;
+}
+
+pub bool DocFinishBundle(
+    str pkgTitle,
+    u32 modCount,
+    u32 itemCount,
+    in Arena sidebarBuf,
+    in Arena mainHtmlBuf,
+    Arena searchBuf,
+    Arena htmlOutBuf,
+) {
+    u32 u1 = AddU32(StrLen(pkgTitle), AddU32(modCount, itemCount));
+    u32 u2 = AddU32(sidebarBuf.UsedBytes, mainHtmlBuf.UsedBytes);
+    u32 u3 = AddU32(searchBuf.UsedBytes, htmlOutBuf.UsedBytes);
+    htmlOutBuf.Reset();
+    return u1 > u32.MaxValue || u2 > u32.MaxValue || u3 > u32.MaxValue;
 }
 
 claim "DEKKER1-DOC-01: Stage 1 documentation generator is deterministic with zero dynamic heap growth" {
