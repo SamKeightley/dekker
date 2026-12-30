@@ -28,7 +28,13 @@ using Dekker1.Lir;
 using Dekker1.LirIr;
 using Dekker1.LirVerify;
 using Dekker1.Manifest;
+using Dekker1.Opt;
+using Dekker1.OptIr;
+using Dekker1.OptPerf;
+using Dekker1.OptPgo;
+using Dekker1.OptUtil;
 using Dekker1.Parser;
+using Dekker1.RegAlloc;
 using Dekker1.Smt;
 using Dekker1.SmtCore;
 using Dekker1.Token;
@@ -2393,6 +2399,216 @@ void PrintCliUsage() {
     PrintStr("  dekker1 doc <file.dk|file.bck|dekker.toml|pkg_dir> [--format=html|md] [-o <out_dir_or_file>]");
 }
 
+// Frame-isolated Stage 1 LIR optimizer, linear-scan regalloc & roofline stage (P5.2 / P5.3)
+[Capability(Fs)]
+i32 AppRunOptRegPerfStage(
+    str labelPath,
+    str pgoPath,
+    in Decls decls,
+    in Attrs attrs,
+    LirFns lFns,
+    in LirBlocks lBlocks,
+    LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    LirVRegs lVRegs,
+    in LirCols lCols,
+    in LirDynTables lDynTables,
+    in LirDynImpls lDynImpls,
+    in LirPreds lPreds,
+    in LirSuccs lSuccs,
+    LirConsts lConsts,
+    u32 inspectFlags,
+    Text text,
+    Diagnostics diags,
+) {
+    u8 optMode = ((inspectFlags >> 8) & 3).ClampTo<u8>();
+    u8 targetAbi = ((inspectFlags >> 10) & 3).ClampTo<u8>();
+    u32 isLib = (inspectFlags >> 12) & 1;
+    u32 proveEl = (inspectFlags >> 13) & 1;
+    bool wantOpt = (inspectFlags & 16) != 0;
+    bool wantReg = (inspectFlags & 32) != 0;
+    bool wantPerf = (inspectFlags & 64) != 0;
+    bool wantJson = (inspectFlags & 8) != 0;
+
+    using var pgoCounts = OptPgoCounts.Init();
+    if (StrLen(pgoPath) > 0) {
+        using var pgoBuf = Arena.Scratch(256.KB);
+        if (!ReadSourceFile(pgoPath, pgoBuf)) {
+            PrintStr("[ERROR] Failed to read --pgo profile file");
+            return 1;
+        }
+        if (OptParsePgoBuffer(pgoBuf, text, pgoCounts) == u32.MaxValue) {
+            PrintStr("[ERROR] Invalid --pgo profile format (fail-closed)");
+            return 1;
+        }
+    }
+
+    using var icfMap = OptIcfMap.Init();
+    OptConfig oCfg = OptDefaultConfig(optMode, targetAbi, proveEl, isLib);
+    if (pgoCounts.LiveCount > 0) {
+        oCfg.EnablePgo = 1;
+    }
+    OptReport oRep = OptRunModule(
+        oCfg,
+        attrs,
+        text,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lConsts,
+        pgoCounts,
+        icfMap,
+    );
+
+    if (!oRep.Ok || oRep.ErrorCount > 0) {
+        PrintStr("[ERROR] LIR optimization failed (fail-closed)");
+        return 1;
+    }
+    if (optMode != OptModeNone) {
+        var postVer = LirVerifyModule(
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lCols,
+            lDynTables,
+            lDynImpls,
+            lPreds,
+            lSuccs,
+            lConsts,
+            text,
+            diags,
+        );
+
+        if (!postVer.Ok || postVer.ErrorCount > 0) {
+            PrintStr("[ERROR] Post-opt LIR verification failed (fail-closed)");
+            PrintU64("FirstErrKind", postVer.FirstErrKind);
+            return 1;
+        }
+    }
+
+    using var abiSigs = RegAbiSigs.Init();
+    using var abiArgs = RegAbiArgs.Init();
+    using var ivs = RegIntervals.Init();
+    RegAllocReport rRep = RegAllocReport {
+        Ok = true,
+        TargetAbi = targetAbi,
+        AllocatedFns = 0,
+        AllocatedVRegs = 0,
+        GprAssigned = 0,
+        FprAssigned = 0,
+        SpilledVRegs = 0,
+        MaxFrameBytes = 0,
+        RegCallFns = 0,
+        CAbiFns = 0,
+        SavedSpillsEst = 0,
+        VerifyOk = true,
+        VerifyErrors = 0,
+        FirstErrKind = 0,
+        FirstErrFn = u32.MaxValue,
+        FirstErrVReg = u32.MaxValue,
+    };
+    if (wantReg || wantPerf) {
+        RegAllocConfig rCfg = RegDefaultConfig(targetAbi, isLib);
+        rRep = RegAllocModule(
+            rCfg,
+            attrs,
+            text,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lDynImpls,
+            abiSigs,
+            abiArgs,
+            ivs,
+        );
+
+        if (!rRep.Ok || !rRep.VerifyOk) {
+            PrintStr("[ERROR] Linear-scan register allocation verification failed (fail-closed)");
+            PrintU64("FirstErrKind", rRep.FirstErrKind);
+            return 1;
+        }
+    }
+
+    using var perfFns = OptPerfFns.Init();
+    OptPerfSummary pSum = OptPerfAnalyzeModule(
+        decls,
+        attrs,
+        lFns,
+        lBlocks,
+        lInsts,
+        lCols,
+        pgoCounts,
+        abiSigs,
+        ivs,
+        oCfg,
+        text,
+        perfFns,
+    );
+
+    if (wantJson) {
+        using var jOut = Arena.Scratch(256.KB);
+        bool jOk = AppSafeAppendStr(jOut, "{\"opt\":") && OptFormatSummaryJson(oRep, jOut);
+        if (wantReg || wantPerf) {
+            jOk = jOk && AppSafeAppendStr(jOut, ",\"regalloc\":") && RegAllocFormatSummaryJson(rRep, jOut);
+        }
+        if (wantPerf) {
+            jOk = jOk && AppSafeAppendStr(jOut, ",\"perf\":") && OptPerfFormatJson(pSum, perfFns, text, jOut);
+        }
+        jOk = jOk && AppSafeAppendStr(jOut, "}");
+        if (!jOk || AppBufTruncated(jOut)) {
+            PrintStr("[ERROR] Opt/RegAlloc/Perf JSON buffer overflow");
+            return 1;
+        }
+        PrintStr(jOut.AsStr());
+        return 0;
+    }
+
+    PrintStr("=== dekker1 v0.4.0 Native Optimizer / RegAlloc / Roofline ===");
+    PrintStr(labelPath);
+    if (wantOpt) {
+        PrintU64("Opt traps elided", oRep.TrapsElided);
+        PrintU64("Opt const folded", oRep.ConstFolded);
+        PrintU64("Opt strength reduced", oRep.StrengthReduced);
+        PrintU64("Opt superopt rewrites", oRep.SuperoptRewrites);
+        PrintU64("Opt CSE elims", oRep.CseElims);
+        PrintU64("Opt ICF folded fns", oRep.IcfFoldedFns);
+        PrintU64("Opt LowPower demoted", oRep.LowPowerDemoted);
+    }
+    if (wantReg) {
+        PrintU64("RegAlloc fns", rRep.AllocatedFns);
+        PrintU64("RegAlloc vregs", rRep.AllocatedVRegs);
+        PrintU64("RegAlloc GPR assigned", rRep.GprAssigned);
+        PrintU64("RegAlloc FPR assigned", rRep.FprAssigned);
+        PrintU64("RegAlloc spills", rRep.SpilledVRegs);
+        PrintU64("RegAlloc RegCall fns", rRep.RegCallFns);
+        PrintU64("RegAlloc max frame bytes", rRep.MaxFrameBytes);
+    }
+    if (wantPerf) {
+        using var tOut = Arena.Scratch(128.KB);
+        if (!OptPerfFormatText(pSum, perfFns, text, tOut) || AppBufTruncated(tOut)) {
+            PrintStr("[ERROR] Roofline text buffer overflow");
+            return 1;
+        }
+        PrintStr(tOut.AsStr());
+    }
+    PrintStr("[PASS] dekker1 opt/regalloc/perf verified cleanly!");
+    return 0;
+}
+
 // Frame-isolated Stage 1 LIR lowering, verification, and text/JSON output (P5.1)
 [Capability(Fs)]
 i32 AppRunLirStage(
@@ -2401,6 +2617,7 @@ i32 AppRunLirStage(
     in Decls decls,
     in Params params,
     in Members members,
+    in Attrs attrs,
     in BcastNodes nodes,
     in BcastFns bFns,
     in BcastRegions bRegions,
@@ -2495,6 +2712,31 @@ i32 AppRunLirStage(
         PrintStr("[ERROR] LIR verification failed (fail-closed)");
         PrintU64("FirstErrKind", lVer.FirstErrKind);
         return 1;
+    }
+
+    if (emitKind == 4 && (inspectFlags & (16 | 32 | 64)) != 0) {
+        return AppRunOptRegPerfStage(
+            labelPath,
+            outPath,
+            decls,
+            attrs,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lCols,
+            lDynTables,
+            lDynImpls,
+            lPreds,
+            lSuccs,
+            lConsts,
+            inspectFlags,
+            text,
+            diags,
+        );
     }
 
     if (emitKind == 3) {
@@ -2816,6 +3058,7 @@ i32 AppRunBcastLirEmit(
         decls,
         params,
         members,
+        attrs,
         nodes,
         bFns,
         bRegions,
@@ -6278,7 +6521,15 @@ i32 Main() {
         u32 insFlags = 0;
         u32 insLibMode = 0;
         u32 insProveElide = 0;
+        u32 optMode = 0;
+        u32 targetAbi = 1;
+        using var pgoPathBuf = Arena.Scratch(4.KB);
         u32 ii = 2;
+        if (ii < argc && StrEq(CliArgAt(ii), "perf")) {
+            insFlags = insFlags | 64 | 32 | 16;
+            optMode = 1;
+            ii = AddU32(ii, 1);
+        }
         while (ii < argc) {
             var ia = CliArgAt(ii);
             if (StrEq(ia, "--bcast")) {
@@ -6289,6 +6540,30 @@ i32 Main() {
                 insFlags = insFlags | 4;
             } else if (StrEq(ia, "--json")) {
                 insFlags = insFlags | 8;
+            } else if (StrEq(ia, "--regalloc")) {
+                insFlags = insFlags | 32;
+            } else if (StrEq(ia, "--perf")) {
+                insFlags = insFlags | 64 | 32;
+            } else if (StrEq(ia, "--opt=none")) {
+                insFlags = insFlags | 16;
+                optMode = 0;
+            } else if (StrEq(ia, "--opt=speed")) {
+                insFlags = insFlags | 16;
+                optMode = 1;
+            } else if (StrEq(ia, "--opt=size")) {
+                insFlags = insFlags | 16;
+                optMode = 2;
+            } else if (StrEq(ia, "--opt=lowpower")) {
+                insFlags = insFlags | 16;
+                optMode = 3;
+            } else if (StrEq(ia, "--target=win64")) {
+                targetAbi = 0;
+            } else if (StrEq(ia, "--target=sysv")) {
+                targetAbi = 1;
+            } else if (StrEq(ia, "--target=aapcs64")) {
+                targetAbi = 2;
+            } else if (AppExtractFlagValue(ia, "--pgo=", pgoPathBuf)) {
+                insFlags = insFlags | 16;
             } else if (StrEq(ia, "--prove-elide") || StrEq(ia, "--release")) {
                 insProveElide = 1;
             } else if (StrEq(ia, "--emit=c-lib")) {
@@ -6308,13 +6583,14 @@ i32 Main() {
             PrintStr("error: `dekker1 inspect` requires a `<file.dk|file.bck|dekker.toml>` target");
             return 2;
         }
-        if ((insFlags & 7) == 0) {
+        if ((insFlags & (7 | 16 | 32 | 64)) == 0) {
             insFlags = insFlags | 7;
         }
+        insFlags = insFlags | (optMode << 8) | (targetAbi << 10) | (insLibMode << 12) | (insProveElide << 13);
         return RunCliModeEx(
             "inspect",
             insPath,
-            "",
+            pgoPathBuf.AsStr(),
             "",
             0,
             insLibMode,
