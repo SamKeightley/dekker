@@ -5175,6 +5175,386 @@ void SchkCheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.NumericConversion: {
+            SchkCheckExpr(
+                e.ConversionSource,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.OkVal: {
+            SchkCheckExpr(
+                e.InnerExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.ErrVal: {
+            SchkCheckExpr(
+                e.InnerExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.TryOp: {
+            SchkCheckExpr(
+                e.InnerExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.TryFallbackExpr: {
+            SchkCheckExpr(
+                e.LhsExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+
+            SchkCheckExpr(
+                e.RhsExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+        }
+        case ExprsTag.Call: {
+            SchkCheckExpr(
+                e.CalleeExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+
+            u32 aCur = e.ArgFirst;
+            u32 aGuard = 0;
+            while (aCur != u32.MaxValue && aGuard < 64) {
+                if (args.TryGetAt(aCur, out var al)) {
+                    SchkCheckExpr(
+                        al.ExprSlot,
+                        stmtSlot,
+                        fnDeclSlot,
+                        subjectSym,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        nextD,
+                    );
+
+                    aCur = al.NextArg;
+                    aGuard = AddU32(aGuard, 1);
+                } else {
+                    break;
+                }
+            }
+
+            // Resolve callee for argument refinement checking & cursor tracking
+            u32 cIdx = SchkUnwrapMoveExpr(exprs, e.CalleeExpr);
+            u32 calleeSlot = u32.MaxValue;
+            if (exprs.TryGetAt(cIdx, out var ce)) {
+                if (ce.Tag == ExprsTag.Ident) {
+                    calleeSlot = SchkFindFreeFnDecl(decls, ce.Sym);
+                } else if (ce.Tag == ExprsTag.Field) {
+                    TextId recvReg = SchkResolveRegionFromExpr(exprs, vars, ce.BaseExpr);
+                    str mName = text.Get(ce.FieldName);
+                    if (recvReg != 0 && (StrEq(mName, "TryGet") || StrEq(mName, "TryGetAt"))) {
+                        // Bind `out var cur` cursor to `recvReg` for [PackedBits] tracking
+                        u32 tcCur = e.ArgFirst;
+                        u32 tcGuard = 0;
+                        while (tcCur != u32.MaxValue && tcGuard < 8) {
+                            if (args.TryGetAt(tcCur, out var tal)) {
+                                if (exprs.TryGetAt(tal.ExprSlot, out var ovE)) {
+                                    if (ovE.Tag == ExprsTag.OutVar) {
+                                        SchkPushVar(
+                                            vars,
+                                            ovE.Sym,
+                                            recvReg,
+                                            recvReg,
+                                            u32.MaxValue,
+                                            0,
+                                            0,
+                                            1,
+                                            recvReg,
+                                            0,
+                                            0,
+                                            0,
+                                        );
+                                    }
+                                }
+
+                                tcCur = tal.NextArg;
+                                tcGuard = AddU32(tcGuard, 1);
+                            } else {
+                                break;
+                            }
+                        }
+                    } else if (recvReg != 0) {
+                        calleeSlot = SchkFindMethodDecl(decls, recvReg, ce.FieldName);
+                    }
+                }
+            }
+
+            if (calleeSlot != u32.MaxValue) {
+                SchkCheckCallArgRefinements(
+                    fnDeclSlot,
+                    subjectSym,
+                    calleeSlot,
+                    exprIdx,
+                    e.ArgFirst,
+                    stmtSlot,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                );
+            }
+
+            // Post-call soundness: invalidate any variable passed via `ref`/`out`/`move`
+            aCur = e.ArgFirst;
+            u32 aPos = 0;
+            while (aCur != u32.MaxValue && aPos < 64) {
+                if (args.TryGetAt(aCur, out var al2)) {
+                    bool mutArg = al2.ArgFlags != 0 || SchkCallParamMutatesAt(e.CalleeExpr, aPos, decls, params, exprs, text);
+
+                    if (exprs.TryGetAt(al2.ExprSlot, out var ovCheck)) {
+                        if (ovCheck.Tag == ExprsTag.OutVar) {
+                            SchkInvalidateVar(prems, premVars, undoLog, ovCheck.Sym);
+                        }
+                    }
+                    if (mutArg) {
+                        TextId rSym = SchkExprRootIdent(exprs, al2.ExprSlot);
+                        if (rSym != 0) {
+                            SchkInvalidateVar(prems, premVars, undoLog, rSym);
+                        }
+                    }
+                    aCur = al2.NextArg;
+                    aPos = AddU32(aPos, 1);
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.SwitchExpr: {
+            SchkCheckExpr(
+                e.ScrutineeExpr,
+                stmtSlot,
+                fnDeclSlot,
+                subjectSym,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                vars,
+                prems,
+                premVars,
+                undoLog,
+                tmpState,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                nextD,
+            );
+
+            u32 armCur = e.ArgFirst;
     }
 }
 
