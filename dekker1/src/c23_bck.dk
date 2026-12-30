@@ -7721,14 +7721,378 @@ TextId C23bEmitSecretEqDepth(
             return text.Intern(sResBuf.AsStr());
         }
     }
-    C23hPushStr(buf, "dk_bck_secret_eq(&(");
-    C23hPushStr(buf, lhsC);
-    C23hPushStr(buf, "), &(");
-    C23hPushStr(buf, rhsC);
-    C23hPushStr(buf, "), sizeof(");
-    C23hPushStr(buf, lhsC);
-    C23hPushStr(buf, "))");
-    return text.Intern(buf.AsStr());
+    if (depth < 12 && k == 10) {
+        u32 vIdx = C23bFindVariantByName(variants, text, text.Get(C23bTypeName(types, tyId)));
+        if (vIdx != u32.MaxValue) {
+            TextId vrName = 0;
+            u32 vrArmFirst = u32.MaxValue;
+            if (variants.TryGetAt(vIdx, out var vr)) {
+                vrName = vr.Name;
+                vrArmFirst = vr.ArmFirst;
+            }
+            using var vCNameBuf = Arena.Scratch(256);
+            C23hPushStr(vCNameBuf, "bck_");
+            C23bSanitizeIdentPart(text.Get(vrName), vCNameBuf);
+            str vC = vCNameBuf.AsStr();
+
+            TextId accV = C23bFreshTmp(ctx, text, "veq");
+            C23hEmitIndent(preBuf, indent);
+            C23hPushStr(preBuf, "unsigned int ");
+            C23hPushStr(preBuf, text.Get(accV));
+            C23hPushStr(preBuf, " = (unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+            C23hPushStr(preBuf, lhsC);
+            C23hPushStr(preBuf, ".tag), (uint64_t)(");
+            C23hPushStr(preBuf, rhsC);
+            C23hEmitLn(preBuf, ".tag));");
+            C23bRegisterSecret(secrets, 0, accV, scopeD);
+
+            u32 aCur = vrArmFirst;
+            u32 aGuard = 0;
+            while (aCur != u32.MaxValue && aGuard < 256) {
+                TextId vaName = 0;
+                u32 vaPayFirst = u32.MaxValue;
+                u32 vaPayCount = 0;
+                u32 vaNext = u32.MaxValue;
+                if (varms.TryGetAt(aCur, out var va)) {
+                    vaName = va.Name;
+                    vaPayFirst = va.PayFirst;
+                    vaPayCount = va.PayCount;
+                    vaNext = va.NextArm;
+                } else {
+                    break;
+                }
+                if (vaPayCount > 0) {
+                    using var aIdentBuf = Arena.Scratch(256);
+                    C23bSanitizeIdentPart(text.Get(vaName), aIdentBuf);
+                    str aIdent = aIdentBuf.AsStr();
+                    using var aFieldBuf = Arena.Scratch(256);
+                    C23bSanitizeFieldToBuf(text.Get(vaName), aFieldBuf);
+                    str aField = aFieldBuf.AsStr();
+
+                    TextId alTmp = C23bFreshTmp(ctx, text, "val");
+                    TextId arTmp = C23bFreshTmp(ctx, text, "var");
+                    TextId amTmp = C23bFreshTmp(ctx, text, "vam");
+                    TextId peqTmp = C23bFreshTmp(ctx, text, "vpeq");
+
+                    u32 armInnerIndent = AddU32(indent, 1);
+                    u32 armScopeD = AddU32(scopeD, 1);
+                    C23hEmitIndent(preBuf, indent);
+                    C23hEmitLn(preBuf, "{");
+
+                    C23hEmitIndent(preBuf, armInnerIndent);
+                    C23hPushStr(preBuf, "unsigned int ");
+                    C23hPushStr(preBuf, text.Get(alTmp));
+                    C23hPushStr(preBuf, " = (unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+                    C23hPushStr(preBuf, lhsC);
+                    C23hPushStr(preBuf, ".tag), (uint64_t)");
+                    C23hPushStr(preBuf, vC);
+                    C23hPushStr(preBuf, "_TAG_");
+                    C23hPushStr(preBuf, aIdent);
+                    C23hEmitLn(preBuf, ");");
+
+                    C23hEmitIndent(preBuf, armInnerIndent);
+                    C23hPushStr(preBuf, "unsigned int ");
+                    C23hPushStr(preBuf, text.Get(arTmp));
+                    C23hPushStr(preBuf, " = (unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+                    C23hPushStr(preBuf, rhsC);
+                    C23hPushStr(preBuf, ".tag), (uint64_t)");
+                    C23hPushStr(preBuf, vC);
+                    C23hPushStr(preBuf, "_TAG_");
+                    C23hPushStr(preBuf, aIdent);
+                    C23hEmitLn(preBuf, ");");
+
+                    C23hEmitIndent(preBuf, armInnerIndent);
+                    C23hPushStr(preBuf, "unsigned int ");
+                    C23hPushStr(preBuf, text.Get(amTmp));
+                    C23hPushStr(preBuf, " = ");
+                    C23hPushStr(preBuf, text.Get(alTmp));
+                    C23hPushStr(preBuf, " & ");
+                    C23hPushStr(preBuf, text.Get(arTmp));
+                    C23hEmitLn(preBuf, ";");
+
+                    C23hEmitIndent(preBuf, armInnerIndent);
+                    C23hPushStr(preBuf, "unsigned int ");
+                    C23hPushStr(preBuf, text.Get(peqTmp));
+                    C23hEmitLn(preBuf, " = 1u;");
+
+                    C23bRegisterSecret(secrets, 0, alTmp, armScopeD);
+                    C23bRegisterSecret(secrets, 0, arTmp, armScopeD);
+                    C23bRegisterSecret(secrets, 0, amTmp, armScopeD);
+                    C23bRegisterSecret(secrets, 0, peqTmp, armScopeD);
+
+                    u32 pCur = vaPayFirst;
+                    u32 pIdx = 0;
+                    while (pCur != u32.MaxValue && pIdx < 64) {
+                        u32 vpTy = 0;
+                        u32 vpNext = u32.MaxValue;
+                        if (vpay.TryGetAt(pCur, out var vp)) {
+                            vpTy = vp.TyId;
+                            vpNext = vp.NextPay;
+                        } else {
+                            break;
+                        }
+                        TextId plCopy = C23bFreshTmp(ctx, text, "vpl");
+                        TextId prCopy = C23bFreshTmp(ctx, text, "vpr");
+                        C23hEmitIndent(preBuf, armInnerIndent);
+                        C23bEmitTypeC(types, text, vpTy, preBuf);
+                        C23hPushByte(preBuf, 32);
+                        C23hPushStr(preBuf, text.Get(plCopy));
+                        C23hEmitLn(preBuf, ";");
+                        C23hEmitIndent(preBuf, armInnerIndent);
+                        C23hPushStr(preBuf, "memset(&");
+                        C23hPushStr(preBuf, text.Get(plCopy));
+                        C23hPushStr(preBuf, ", 0, sizeof(");
+                        C23hPushStr(preBuf, text.Get(plCopy));
+                        C23hEmitLn(preBuf, "));");
+
+                        C23hEmitIndent(preBuf, armInnerIndent);
+                        C23bEmitTypeC(types, text, vpTy, preBuf);
+                        C23hPushByte(preBuf, 32);
+                        C23hPushStr(preBuf, text.Get(prCopy));
+                        C23hEmitLn(preBuf, ";");
+                        C23hEmitIndent(preBuf, armInnerIndent);
+                        C23hPushStr(preBuf, "memset(&");
+                        C23hPushStr(preBuf, text.Get(prCopy));
+                        C23hPushStr(preBuf, ", 0, sizeof(");
+                        C23hPushStr(preBuf, text.Get(prCopy));
+                        C23hEmitLn(preBuf, "));");
+
+                        C23hEmitIndent(preBuf, armInnerIndent);
+                        C23hPushStr(preBuf, "if (");
+                        C23hPushStr(preBuf, text.Get(alTmp));
+                        C23hPushStr(preBuf, " != 0u) { ");
+                        C23hPushStr(preBuf, text.Get(plCopy));
+                        C23hPushStr(preBuf, " = ");
+                        C23hPushStr(preBuf, lhsC);
+                        C23hPushStr(preBuf, ".payload.");
+                        C23hPushStr(preBuf, aField);
+                        C23hPushStr(preBuf, ".f");
+                        C23hPushU64(preBuf, pIdx.ProvenTo<u64>());
+                        C23hEmitLn(preBuf, "; }");
+
+                        C23hEmitIndent(preBuf, armInnerIndent);
+                        C23hPushStr(preBuf, "if (");
+                        C23hPushStr(preBuf, text.Get(arTmp));
+                        C23hPushStr(preBuf, " != 0u) { ");
+                        C23hPushStr(preBuf, text.Get(prCopy));
+                        C23hPushStr(preBuf, " = ");
+                        C23hPushStr(preBuf, rhsC);
+                        C23hPushStr(preBuf, ".payload.");
+                        C23hPushStr(preBuf, aField);
+                        C23hPushStr(preBuf, ".f");
+                        C23hPushU64(preBuf, pIdx.ProvenTo<u64>());
+                        C23hEmitLn(preBuf, "; }");
+
+                        C23bRegisterSecret(secrets, 0, plCopy, armScopeD);
+                        C23bRegisterSecret(secrets, 0, prCopy, armScopeD);
+
+                        TextId pEq = C23bEmitSecretEqDepth(
+                            schemas,
+                            sfields,
+                            variants,
+                            varms,
+                            vpay,
+                            ctx,
+                            types,
+                            secrets,
+                            text,
+                            text.Get(plCopy),
+                            text.Get(prCopy),
+                            vpTy,
+                            armScopeD,
+                            armInnerIndent,
+                            preBuf,
+                            AddU32(depth, 1),
+                        );
+
+                        C23hEmitIndent(preBuf, armInnerIndent);
+                        C23hPushStr(preBuf, text.Get(peqTmp));
+                        C23hPushStr(preBuf, " &= (unsigned int)(");
+                        C23hPushStr(preBuf, text.Get(pEq));
+                        C23hEmitLn(preBuf, ");");
+
+                        pCur = vpNext;
+                        pIdx = AddU32(pIdx, 1);
+                    }
+
+                    C23hEmitIndent(preBuf, armInnerIndent);
+                    C23hPushStr(preBuf, text.Get(accV));
+                    C23hPushStr(preBuf, " &= ((1u ^ ");
+                    C23hPushStr(preBuf, text.Get(amTmp));
+                    C23hPushStr(preBuf, ") | ");
+                    C23hPushStr(preBuf, text.Get(peqTmp));
+                    C23hEmitLn(preBuf, ");");
+
+                    C23bEmitZeroizeFromDepth(secrets, text, armScopeD, armInnerIndent, preBuf);
+                    C23bDeactivateSecretsFromDepth(secrets, armScopeD);
+                    C23hEmitIndent(preBuf, indent);
+                    C23hEmitLn(preBuf, "}");
+                }
+                aCur = vaNext;
+                aGuard = AddU32(aGuard, 1);
+            }
+
+            using var vResBuf = Arena.Scratch(128);
+            C23hPushByte(vResBuf, 40);
+            C23hPushStr(vResBuf, text.Get(accV));
+            C23hPushStr(vResBuf, " != 0u)");
+            return text.Intern(vResBuf.AsStr());
+        }
+    }
+    if (depth < 12 && k == 13) {
+        u32 innerO = C23bTypeInner(types, tyId);
+        TextId eqHasTmp = C23bFreshTmp(ctx, text, "oeqh");
+        TextId eqValTmp = C23bFreshTmp(ctx, text, "oeqv");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "bool ");
+        C23hPushStr(preBuf, text.Get(eqHasTmp));
+        C23hPushStr(preBuf, " = dk_bck_secret_eq_u64((uint64_t)(uint8_t)(");
+        C23hPushStr(preBuf, lhsC);
+        C23hPushStr(preBuf, ".has_value), (uint64_t)(uint8_t)(");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".has_value));");
+        C23bRegisterSecret(secrets, 0, eqHasTmp, scopeD);
+
+        using var lvValBuf = Arena.Scratch(256);
+        C23hPushStr(lvValBuf, lhsC);
+        C23hPushStr(lvValBuf, ".value");
+        using var rvValBuf = Arena.Scratch(256);
+        C23hPushStr(rvValBuf, rhsC);
+        C23hPushStr(rvValBuf, ".value");
+        TextId inSecEq = C23bEmitSecretEqDepth(
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            ctx,
+            types,
+            secrets,
+            text,
+            lvValBuf.AsStr(),
+            rvValBuf.AsStr(),
+            innerO,
+            scopeD,
+            indent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "bool ");
+        C23hPushStr(preBuf, text.Get(eqValTmp));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, text.Get(inSecEq));
+        C23hEmitLn(preBuf, ";");
+        C23bRegisterSecret(secrets, 0, eqValTmp, scopeD);
+
+        using var oResBuf = Arena.Scratch(1.KB);
+        C23hPushStr(oResBuf, "(((unsigned int)(uint8_t)(");
+        C23hPushStr(oResBuf, text.Get(eqHasTmp));
+        C23hPushStr(oResBuf, ") & ((1u ^ (unsigned int)(uint8_t)(");
+        C23hPushStr(oResBuf, lhsC);
+        C23hPushStr(oResBuf, ".has_value)) | (unsigned int)(uint8_t)(");
+        C23hPushStr(oResBuf, text.Get(eqValTmp));
+        C23hPushStr(oResBuf, "))) != 0u)");
+        return text.Intern(oResBuf.AsStr());
+    }
+    if (depth < 12 && k == 14) {
+        u32 okTyR = C23bTypeInner(types, tyId);
+        u32 errTyR = C23bTypeErr(types, tyId);
+        TextId accR = C23bFreshTmp(ctx, text, "req");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(accR));
+        C23hPushStr(preBuf, " = (unsigned int)dk_bck_secret_eq_u64((uint64_t)(uint8_t)(");
+        C23hPushStr(preBuf, lhsC);
+        C23hPushStr(preBuf, ".is_ok), (uint64_t)(uint8_t)(");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".is_ok));");
+        C23bRegisterSecret(secrets, 0, accR, scopeD);
+
+        u32 rInnerIndent = AddU32(indent, 1);
+        u32 rArmScopeD = AddU32(scopeD, 1);
+
+        // Ok arm canonical copy comparison
+        TextId oklFlag = C23bFreshTmp(ctx, text, "rokl");
+        TextId okrFlag = C23bFreshTmp(ctx, text, "rokr");
+        TextId okmFlag = C23bFreshTmp(ctx, text, "rokm");
+        TextId okL = C23bFreshTmp(ctx, text, "rokvl");
+        TextId okR = C23bFreshTmp(ctx, text, "rokvr");
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "{");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(oklFlag));
+        C23hPushStr(preBuf, " = (unsigned int)(uint8_t)(");
+        C23hPushStr(preBuf, lhsC);
+        C23hEmitLn(preBuf, ".is_ok);");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(okrFlag));
+        C23hPushStr(preBuf, " = (unsigned int)(uint8_t)(");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".is_ok);");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(okmFlag));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, text.Get(oklFlag));
+        C23hPushStr(preBuf, " & ");
+        C23hPushStr(preBuf, text.Get(okrFlag));
+        C23hEmitLn(preBuf, ";");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23bEmitTypeC(types, text, okTyR, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(okL));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "memset(&");
+        C23hPushStr(preBuf, text.Get(okL));
+        C23hPushStr(preBuf, ", 0, sizeof(");
+        C23hPushStr(preBuf, text.Get(okL));
+        C23hEmitLn(preBuf, "));");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23bEmitTypeC(types, text, okTyR, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(okR));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "memset(&");
+        C23hPushStr(preBuf, text.Get(okR));
+        C23hPushStr(preBuf, ", 0, sizeof(");
+        C23hPushStr(preBuf, text.Get(okR));
+        C23hEmitLn(preBuf, "));");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "if (");
+        C23hPushStr(preBuf, text.Get(oklFlag));
+        C23hPushStr(preBuf, " != 0u) { ");
+        C23hPushStr(preBuf, text.Get(okL));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, lhsC);
+        C23hEmitLn(preBuf, ".u.ok; }");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "if (");
+        C23hPushStr(preBuf, text.Get(okrFlag));
+        C23hPushStr(preBuf, " != 0u) { ");
+        C23hPushStr(preBuf, text.Get(okR));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".u.ok; }");
+
+        C23bRegisterSecret(secrets, 0, oklFlag, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, okrFlag, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, okmFlag, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, okL, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, okR, rArmScopeD);
+
+        TextId okEq = C23bEmitSecretEqDepth(
+            schemas,
+            sfields,
 }
 
 u32 C23bArgAtIndex(in ArgLinks args, u32 argFirst, u32 idx) {
