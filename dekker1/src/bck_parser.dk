@@ -7440,6 +7440,10 @@ u32 BckParseVerifyDecl(
         contracts,
     );
 
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
     var dId = decls.Spawn(DeclsTag.VerifyDecl);
     if (decls.TryGet(dId, out var d)) {
         d.Name = vName;
@@ -7664,6 +7668,10 @@ void BckParseFile(
     }
 
     while (!BckParseIsEof(ps, tokens)) {
+        if (BckParseSlabsFull(params, members, args, arms, decls, stmts, exprs)) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
         BckParseSkipNewlines(ps, tokens);
         if (BckParseIsEof(ps, tokens)) {
             break;
