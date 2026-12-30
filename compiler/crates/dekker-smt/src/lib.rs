@@ -16537,3 +16537,244 @@ namespace Proof.UlpRegion;
 region Samples[4] {
     f64 Value;
 }
+[MaxUlp(1)]
+f64 ReadAdd(in Samples samples, Id<Samples> id)
+    requires(samples.Value >= 1.0 && samples.Value <= 2.0)
+{
+    return samples[id].Value + 1.0;
+}
+[MaxUlp(1)]
+f64 StoreAdd(Samples samples, Id<Samples> id, f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    samples[id].Value = x;
+    return samples[id].Value + 1.0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bounded, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-region.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "ReadAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a bounded region-column read should prove `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-region.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "StoreAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a write followed by a read of the same region slot should prove `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-region.dk")
+        );
+
+        let unbounded = r#"
+namespace Proof.UlpRegionOpen;
+[Monotonic]
+region Samples[4] {
+    f64 Value;
+}
+[MaxUlp(1)]
+f64 ReadAdd(in Samples samples, Id<Samples> id) {
+    return samples[id].Value + 1.0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(unbounded, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("ulp-region-open.dk")
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "ReadAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "an unbounded region-column read must fail `[MaxUlp]` closed:\n{}",
+            report.to_human("ulp-region-open.dk")
+        );
+    }
+
+    #[test]
+    fn ssa_wp_routes_through_external_z3_and_auto_z3_even_when_tier0_discharged() {
+        let src = r#"
+namespace Proof.SsaWpZ3Parity;
+
+u64 SafeMulDiv(u64 price, u64 qty) {
+    if (qty == 0 || price > u64.MaxValue / qty) {
+        return 0;
+    }
+    return (price * qty) / 2;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+
+        let queries = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+        let queries_cl = std::rc::Rc::clone(&queries);
+        let prove_runner = move |smt: &str| {
+            queries_cl.borrow_mut().push(smt.to_string());
+            Some((true, None))
+        };
+        let z3_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            Some(&prove_runner),
+        );
+        assert_eq!(z3_rep.overall_status(), "VERIFIED");
+        assert!(
+            !queries.borrow().is_empty(),
+            "external Z3 callback must receive SSA WP queries even when tier0_discharged"
+        );
+        assert!(
+            z3_rep
+                .obligations
+                .iter()
+                .all(|o| o.solver == "z3_smtlib2" && o.status == ProofStatus::Proven),
+            "every SSA WP obligation under `--solver=z3` must use `z3_smtlib2`:\n{}",
+            z3_rep.to_human("z3_ssa.dk")
+        );
+
+        let missing_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            None,
+        );
+        assert!(
+            missing_rep.obligations.iter().all(|o| {
+                o.solver == "z3_missing" && o.status == ProofStatus::Unimplemented
+            }),
+            "Z3Missing on SSA WP VCs must emit Unimplemented (`z3_missing`), never fallback to builtin:\n{}",
+            missing_rep.to_human("z3_missing_ssa.dk")
+        );
+
+        let auto_calls = std::rc::Rc::new(Cell::new(0usize));
+        let auto_calls_cl = std::rc::Rc::clone(&auto_calls);
+        let auto_runner = move |_: &str| {
+            auto_calls_cl.set(auto_calls_cl.get() + 1);
+            Some((true, None))
+        };
+        let auto_z3_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Auto,
+            VerifyMode::Release,
+            Some(&auto_runner),
+        );
+        assert!(
+            auto_calls.get() > 0,
+            "AutoZ3 must try Z3 first on SSA WP VCs"
+        );
+        assert!(auto_z3_rep
+            .obligations
+            .iter()
+            .all(|o| o.solver == "z3_smtlib2" && o.status == ProofStatus::Proven));
+
+        let failing_runner = |_: &str| None;
+        let auto_fb_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Auto,
+            VerifyMode::Release,
+            Some(&failing_runner),
+        );
+        assert_eq!(auto_fb_rep.overall_status(), "VERIFIED");
+        assert!(auto_fb_rep
+            .obligations
+            .iter()
+            .all(|o| o.solver == "dekker_smt_builtin" && o.status == ProofStatus::Proven));
+    }
+
+    #[test]
+    fn ssa_wp_dedup_preserves_unrelated_failed_p31_underflow_obligations() {
+        let src = r#"
+namespace Proof.SsaDedupSpan;
+
+region Accounts[8] {
+    u64 Balance;
+}
+
+u64 MixedSub(Accounts a, Id<Accounts> id, u64 amt) {
+    if (!a.TryGet(id, out var cur)) {
+        return 0;
+    }
+    cur.Balance -= amt;
+    u64 localOk = 10;
+    localOk -= 1;
+    return localOk;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let rep =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            rep.overall_status(),
+            "FAILED",
+            "proving `local_ok -= 1` must NEVER erase the failed `cur.Balance -= amt` guard:\n{}",
+            rep.to_human("ssa_dedup_span.dk")
+        );
+        assert!(
+            rep.obligations.iter().any(|o| {
+                o.subject == "MixedSub"
+                    && o.kind == "underflow_guard"
+                    && o.status == ProofStatus::Failed
+            }),
+            "expected Failed underflow_guard on `cur.Balance -= amt`:\n{}",
+            rep.to_human("ssa_dedup_span.dk")
+        );
+    }
+
+    #[test]
+    fn proof_cache_invalidates_claims_when_max_solver_ms_changes() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Proof.ClaimsCachePolicy;
+
+u64 Id(u64 x)
+    ensures(result == x)
+{
+    return x;
+}
+
+claim "CL-01: Id is formally proven" {
+    verify static_proof(Id);
+}
+"#;
+        let (module, mut dir) = parse_ok(src);
+        dir.policy.max_solver_ms = Some(5000);
+        let ok_rep =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            ok_rep
+                .obligations
+                .iter()
+                .any(|o| { o.kind == "static_proof_claim" && o.status == ProofStatus::Proven }),
+            "{}",
+            ok_rep.to_human("claims_ok.dk")
+        );
+
+        dir.policy.max_solver_ms = Some(0);
+        let zero_rep =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            zero_rep.obligations.iter().any(|o| {
+                o.kind == "static_proof_claim" && o.status == ProofStatus::Failed
+            }),
+            "changing MaxSolverMs to 0 must invalidate cached claims pass and fail static_proof:\n{}",
+            zero_rep.to_human("claims_zero.dk")
+        );
+    }
+}
