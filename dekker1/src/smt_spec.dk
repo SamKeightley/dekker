@@ -6458,6 +6458,386 @@ u32 SspcEqGetOrInitCol(
             }
         }
         hi = AddU32(hi, 1);
+    }
+    u32 regDeclIdx = SspcFindDeclByTagAndName(decls, DeclsTag.RegionDecl, regTyName);
+    if (regDeclIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    TextId colTyName = 0;
+    u32 colTySlot = u32.MaxValue;
+    if (decls.TryGetAt(regDeclIdx, out var rd)) {
+        u32 mCur = rd.MemberFirst;
+        u32 mGuard = 0;
+        while (mCur != u32.MaxValue && mGuard < 256) {
+            if (!members.TryGetAt(mCur, out var m)) {
+                break;
+            }
+            if (m.IsCase == 0 && m.IsInclude == 0 && m.Name == colName) {
+                colTyName = m.TypeName;
+                colTySlot = m.TypeSlot;
+                break;
+            }
+            mCur = m.NextMember;
+            mGuard = AddU32(mGuard, 1);
+        }
+    }
+    if (colTyName == 0) {
+        return u32.MaxValue;
+    }
+    SspcEqVal cTy = SspcEqClassifyType(decls, typeNodes, text, colTyName, colTySlot);
+    if (cTy.Valid == 0 || (cTy.Kind != 0 && cTy.Kind != 1 && cTy.Kind != 4)) {
+        return u32.MaxValue;
+    }
+    using var sName = Arena.Scratch(128);
+    SmtcPushStr(sName, "reg_");
+    SmtcPushU64(sName, regIdx.ClampTo<u64>());
+    SmtcPushByte(sName, 95);
+    SmtcPushSanitizedIdent(sName, text.Get(colName));
+    SmtcPushStr(sName, "_0");
+    if (cTy.Kind == 0) {
+        SspcEqDeclareBv(declBuf, sName.AsStr(), cTy.Bits);
+    } else if (cTy.Kind == 1) {
+        SspcEqDeclare(declBuf, sName.AsStr(), "Bool");
+    } else {
+        SspcEqDeclareBv(declBuf, sName.AsStr(), 32);
+    }
+    TextId initSym = text.Intern(sName.AsStr());
+    if (colLen >= 128) {
+        return u32.MaxValue;
+    }
+    if (colLen < cols.LiveCount) {
+        if (cols.TryGetAt(colLen, out var c2)) {
+            c2.RegIdx = regIdx;
+            c2.RegTypeName = regTyName;
+            c2.ColName = colName;
+            c2.Kind = cTy.Kind;
+            c2.Bits = cTy.Bits;
+            c2.IsSigned = cTy.IsSigned;
+            c2.InitSmt = initSym;
+            c2.CurSmt = initSym;
+            c2.RetSmt = initSym;
+            c2.Dirty = 0;
+        }
+    } else if (cols.LiveCount < 128) {
+        var cid = cols.Spawn();
+        if (cols.TryGet(cid, out var nc)) {
+            nc.RegIdx = regIdx;
+            nc.RegTypeName = regTyName;
+            nc.ColName = colName;
+            nc.Kind = cTy.Kind;
+            nc.Bits = cTy.Bits;
+            nc.IsSigned = cTy.IsSigned;
+            nc.InitSmt = initSym;
+            nc.CurSmt = initSym;
+            nc.RetSmt = initSym;
+            nc.Dirty = 0;
+        }
+    }
+    if (meta.TryGetAt(0, out var m1)) {
+        m1.ColLen = AddU32(colLen, 1);
+    }
+    return colLen;
+}
+
+SspcEqBool SspcEqActiveCond(
+    SspcEqMeta meta,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    SspcEqExecState st,
+) {
+    SspcEqBool nRet = SspcEqMkNot(meta, declBuf, assertBuf, text, st.Returned);
+    SspcEqBool nBrk = SspcEqMkNot(meta, declBuf, assertBuf, text, st.Broken);
+    SspcEqBool nCnt = SspcEqMkNot(meta, declBuf, assertBuf, text, st.Continued);
+    SspcEqBool a1 = SspcEqMkAnd(meta, declBuf, assertBuf, text, nRet, nBrk);
+    return SspcEqMkAnd(meta, declBuf, assertBuf, text, a1, nCnt);
+}
+
+bool SspcEqIsInactive(SspcEqExecState st) {
+    if (st.Returned.HasConst == 1 && st.Returned.ConstVal != 0) {
+        return true;
+    }
+    if (st.Broken.HasConst == 1 && st.Broken.ConstVal != 0) {
+        return true;
+    }
+    if (st.Continued.HasConst == 1 && st.Continued.ConstVal != 0) {
+        return true;
+    }
+    if (st.Trapped.HasConst == 1 && st.Trapped.ConstVal != 0) {
+        return true;
+    }
+    return false;
+}
+
+SspcEqExecState SspcEqRecordTrap(
+    SspcEqMeta meta,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    SspcEqExecState st,
+    SspcEqBool trapCond,
+) {
+    if ((trapCond.HasConst == 1 && trapCond.ConstVal == 0) || SspcEqIsInactive(st)) {
+        return st;
+    }
+    SspcEqBool act = SspcEqActiveCond(meta, declBuf, assertBuf, text, st);
+    SspcEqBool fired = SspcEqMkAnd(meta, declBuf, assertBuf, text, act, trapCond);
+    SspcEqExecState outSt = st;
+    outSt.Trapped = SspcEqMkOr(meta, declBuf, assertBuf, text, st.Trapped, fired);
+    return outSt;
+}
+
+SspcEqVal SspcEqEvalBinary(
+    SspcEqMeta meta,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    TokenKind op,
+    SspcEqVal lIn,
+    SspcEqVal rIn,
+    SspcEqExecState stIn,
+    SspcEqExecState stOutDummy,
+) {
+    u32 keepD = stOutDummy.Valid;
+    if (keepD == u32.MaxValue) {
+        return SspcEqValErr(1, 0);
+    }
+    if (lIn.Valid == 0) {
+        return lIn;
+    }
+    if (rIn.Valid == 0) {
+        return rIn;
+    }
+
+    // Boolean connectives & equality
+    if (op == TokenKind.AndAnd || op == TokenKind.OrOr || op == TokenKind.FatArrow) {
+        if (lIn.Kind != 1 || rIn.Kind != 1) {
+            return SspcEqValErr(1, text.Intern("boolean op on non-bool"));
+        }
+        SspcEqBool lb = SspcEqBool {
+            Valid = 1,
+            IsUnsupported = 0,
+            SmtExpr = lIn.SmtExpr,
+            HasConst = lIn.HasConst,
+            ConstVal = lIn.ConstVal.ClampTo<u32>(),
+            ErrMsg = 0,
+        };
+
+        SspcEqBool rb = SspcEqBool {
+            Valid = 1,
+            IsUnsupported = 0,
+            SmtExpr = rIn.SmtExpr,
+            HasConst = rIn.HasConst,
+            ConstVal = rIn.ConstVal.ClampTo<u32>(),
+            ErrMsg = 0,
+        };
+
+        SspcEqBool resB = SspcEqBoolConst(text, 0);
+        if (op == TokenKind.AndAnd) {
+            resB = SspcEqMkAnd(meta, declBuf, assertBuf, text, lb, rb);
+        } else if (op == TokenKind.OrOr) {
+            resB = SspcEqMkOr(meta, declBuf, assertBuf, text, lb, rb);
+        } else {
+            SspcEqBool nl = SspcEqMkNot(meta, declBuf, assertBuf, text, lb);
+            resB = SspcEqMkOr(meta, declBuf, assertBuf, text, nl, rb);
+        }
+        return SspcEqVal {
+            Valid = 1,
+            IsUnsupported = 0,
+            Kind = 1,
+            SmtExpr = resB.SmtExpr,
+            Bits = 1,
+            IsSigned = 0,
+            HasConst = resB.HasConst,
+            ConstVal = resB.ConstVal.ClampTo<i64>(),
+            RegIdx = u32.MaxValue,
+            ErrMsg = 0,
+        };
+    }
+
+    if (lIn.Kind == 1 && rIn.Kind == 1) {
+        if (op != TokenKind.EqEq && op != TokenKind.NotEq) {
+            return SspcEqValErr(1, text.Intern("unsupported op on bool"));
+        }
+        using var eb = Arena.Scratch(256);
+        if (op == TokenKind.EqEq) {
+            SmtcPushStr(eb, "(= ");
+            SmtcPushStr(eb, text.Get(lIn.SmtExpr));
+            SmtcPushByte(eb, 32);
+            SmtcPushStr(eb, text.Get(rIn.SmtExpr));
+            SmtcPushByte(eb, 41);
+        } else {
+            SmtcPushStr(eb, "(not (= ");
+            SmtcPushStr(eb, text.Get(lIn.SmtExpr));
+            SmtcPushByte(eb, 32);
+            SmtcPushStr(eb, text.Get(rIn.SmtExpr));
+            SmtcPushStr(eb, "))");
+        }
+        u32 hc = 0;
+        u32 cv = 0;
+        if (lIn.HasConst == 1 && rIn.HasConst == 1) {
+            hc = 1;
+            bool eq = lIn.ConstVal == rIn.ConstVal;
+            if ((op == TokenKind.EqEq && eq) || (op == TokenKind.NotEq && !eq)) {
+                cv = 1;
+            }
+        }
+        SspcEqBool bRes = SspcEqBindBool(meta, declBuf, assertBuf, text, eb.AsStr(), hc, cv);
+        return SspcEqVal {
+            Valid = 1,
+            IsUnsupported = 0,
+            Kind = 1,
+            SmtExpr = bRes.SmtExpr,
+            Bits = 1,
+            IsSigned = 0,
+            HasConst = bRes.HasConst,
+            ConstVal = bRes.ConstVal.ClampTo<i64>(),
+            RegIdx = u32.MaxValue,
+            ErrMsg = 0,
+        };
+    }
+
+    // Align integer operands to common BV width
+    SspcEqVal l = lIn;
+    SspcEqVal r = rIn;
+    if (l.Kind == 5 && r.Kind == 5) {
+        l = SspcEqCoerceInt(meta, declBuf, assertBuf, text, l, 1, 64);
+        r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, 1, 64);
+    } else if (l.Kind == 0 && r.Kind == 5) {
+        r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, l.IsSigned, l.Bits);
+    } else if (l.Kind == 5 && r.Kind == 0) {
+        l = SspcEqCoerceInt(meta, declBuf, assertBuf, text, l, r.IsSigned, r.Bits);
+    } else if (l.Kind == 0 && r.Kind == 0 && l.Bits != r.Bits) {
+        if (op == TokenKind.Shl || op == TokenKind.Shr) {
+            r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, 0, l.Bits);
+        } else {
+            u32 maxB = l.Bits;
+            if (r.Bits > maxB) {
+                maxB = r.Bits;
+            }
+            u32 anyS = 0;
+            if (l.IsSigned == 1 || r.IsSigned == 1) {
+                anyS = 1;
+            }
+            l = SspcEqCoerceInt(meta, declBuf, assertBuf, text, l, anyS, maxB);
+            r = SspcEqCoerceInt(meta, declBuf, assertBuf, text, r, anyS, maxB);
+        }
+    } else if (l.Kind == 4 && r.Kind == 4 && (op == TokenKind.EqEq || op == TokenKind.NotEq)) {
+        using var ebId = Arena.Scratch(256);
+        if (op == TokenKind.EqEq) {
+            SmtcPushStr(ebId, "(= ");
+            SmtcPushStr(ebId, text.Get(l.SmtExpr));
+            SmtcPushByte(ebId, 32);
+            SmtcPushStr(ebId, text.Get(r.SmtExpr));
+            SmtcPushByte(ebId, 41);
+        } else {
+            SmtcPushStr(ebId, "(not (= ");
+            SmtcPushStr(ebId, text.Get(l.SmtExpr));
+            SmtcPushByte(ebId, 32);
+            SmtcPushStr(ebId, text.Get(r.SmtExpr));
+            SmtcPushStr(ebId, "))");
+        }
+        SspcEqBool idRes = SspcEqBindBool(meta, declBuf, assertBuf, text, ebId.AsStr(), 0, 0);
+        return SspcEqVal {
+            Valid = 1,
+            IsUnsupported = 0,
+            Kind = 1,
+            SmtExpr = idRes.SmtExpr,
+            Bits = 1,
+            IsSigned = 0,
+            HasConst = 0,
+            ConstVal = 0,
+            RegIdx = u32.MaxValue,
+            ErrMsg = 0,
+        };
+    }
+
+    if (l.Kind != 0 || r.Kind != 0) {
+        return SspcEqValErr(1, text.Intern("incompatible operand types in binary expression"));
+    }
+
+    str ls = text.Get(l.SmtExpr);
+    str rs = text.Get(r.SmtExpr);
+    u32 bits = l.Bits;
+    u32 isSigned = l.IsSigned;
+
+    // Comparisons
+    bool isCmp = op == TokenKind.EqEq || op == TokenKind.NotEq || op == TokenKind.LAngle || op == TokenKind.Le || op == TokenKind.RAngle || op == TokenKind.Ge;
+    if (isCmp) {
+        using var cb = Arena.Scratch(256);
+        if (op == TokenKind.EqEq) {
+            SmtcPushStr(cb, "(= ");
+        } else if (op == TokenKind.NotEq) {
+            SmtcPushStr(cb, "(not (= ");
+        } else if (op == TokenKind.LAngle) {
+            if (isSigned == 1) {
+                SmtcPushStr(cb, "(bvslt ");
+            } else {
+                SmtcPushStr(cb, "(bvult ");
+            }
+        } else if (op == TokenKind.Le) {
+            if (isSigned == 1) {
+                SmtcPushStr(cb, "(bvsle ");
+            } else {
+                SmtcPushStr(cb, "(bvule ");
+            }
+        } else if (op == TokenKind.RAngle) {
+            if (isSigned == 1) {
+                SmtcPushStr(cb, "(bvsgt ");
+            } else {
+                SmtcPushStr(cb, "(bvugt ");
+            }
+        } else if (isSigned == 1) {
+            SmtcPushStr(cb, "(bvsge ");
+        } else {
+            SmtcPushStr(cb, "(bvuge ");
+        }
+        SmtcPushStr(cb, ls);
+        SmtcPushByte(cb, 32);
+        SmtcPushStr(cb, rs);
+        if (op == TokenKind.NotEq) {
+            SmtcPushStr(cb, "))");
+        } else {
+            SmtcPushByte(cb, 41);
+        }
+        SspcEqBool cRes = SspcEqBindBool(meta, declBuf, assertBuf, text, cb.AsStr(), 0, 0);
+        return SspcEqVal {
+            Valid = 1,
+            IsUnsupported = 0,
+            Kind = 1,
+            SmtExpr = cRes.SmtExpr,
+            Bits = 1,
+            IsSigned = 0,
+            HasConst = cRes.HasConst,
+            ConstVal = cRes.ConstVal.ClampTo<i64>(),
+            RegIdx = u32.MaxValue,
+            ErrMsg = 0,
+        };
+    }
+
+    // Arithmetic & bitwise BV operations
+    using var ab = Arena.Scratch(512);
+    if (op == TokenKind.Plus || op == TokenKind.WrapAdd) {
+        SmtcPushStr(ab, "(bvadd ");
+        SmtcPushStr(ab, ls);
+        SmtcPushByte(ab, 32);
+        SmtcPushStr(ab, rs);
+        SmtcPushByte(ab, 41);
+        return SspcEqBindBv(meta, declBuf, assertBuf, text, ab.AsStr(), isSigned, bits, 0, 0);
+    }
+    if (op == TokenKind.Minus || op == TokenKind.WrapSub) {
+        SmtcPushStr(ab, "(bvsub ");
+        SmtcPushStr(ab, ls);
+        SmtcPushByte(ab, 32);
+        SmtcPushStr(ab, rs);
+        SmtcPushByte(ab, 41);
+        return SspcEqBindBv(meta, declBuf, assertBuf, text, ab.AsStr(), isSigned, bits, 0, 0);
+    }
+    if (op == TokenKind.Star || op == TokenKind.WrapMul) {
+        SmtcPushStr(ab, "(bvmul ");
+        SmtcPushStr(ab, ls);
+        SmtcPushByte(ab, 32);
+        SmtcPushStr(ab, rs);
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
