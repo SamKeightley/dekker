@@ -4580,6 +4580,386 @@ BchkVal BchkCheckMethodCall(
                         ctx,
                         diags,
                         text,
+                        "DK-E921",
+                        "E_SECRET_INDEX",
+                        line,
+                        "MMIO register offset cannot depend on `secret` data",
+                        "never index MMIO offsets with `secret` data",
+                        "use public register offset",
+                    );
+                }
+
+                curA = al.NextArg;
+                argPos = AddU32(argPos, 1);
+            } else {
+                break;
+            }
+        }
+        if (
+            StrEq(methStr, "read_volatile")
+            || StrEq(methStr, "read_u8")
+            || StrEq(methStr, "read_u16")
+            || StrEq(methStr, "read_u32")
+            || StrEq(methStr, "read_u64")
+            || StrEq(methStr, "read")
+        ) {
+            u32 subK = 1;
+            if (StrEq(methStr, "read_u16")) {
+                subK = 2;
+            } else if (StrEq(methStr, "read_u32") || StrEq(methStr, "read")) {
+                subK = 3;
+            } else if (StrEq(methStr, "read_u64")) {
+                subK = 4;
+            }
+            u32 iTy = BchkAddType(tyPool, 3, subK, 0, 0, 0, 0, 0, 0, 0, 0);
+            return BchkMakeRval(iTy, 0);
+        }
+        u32 uTy = BchkAddType(tyPool, 1, 0, text.Intern("unit"), 0, 0, 0, 0, 0, 0, 0);
+        return BchkMakeRval(uTy, 0);
+    }
+
+    // SpscRing[T, N] methods
+    if (rk == 13) {
+        if (argFirst != u32.MaxValue) {
+            if (args.TryGetAt(argFirst, out var al)) {
+                BchkVal vv = BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    rInner,
+                    AddU32(depth, 1),
+                );
+
+                if (StrEq(methStr, "try_push") || StrEq(methStr, "push_drop_oldest")) {
+                    if (vv.OriginKind == 2 && recvVal.LocalOwnerDepth < vv.OriginDepth) {
+                        BchkEmitDiag(
+                            ctx,
+                            diags,
+                            text,
+                            "DK-E311",
+                            "E_REF_ESCAPE",
+                            line,
+                            "cannot push local-backed `Slice` into outliving `SpscRing`",
+                            "keep `Slice[T]` borrows within their owner's scope",
+                            "do not push local slices into outer ring",
+                        );
+                    }
+
+                    BchkVerifyAssignable(
+                        units,
+                        tyPool,
+                        schemas,
+                        sfields,
+                        ctx,
+                        text,
+                        diags,
+                        rInner,
+                        vv,
+                        line,
+                        0,
+                    );
+                }
+            }
+        }
+
+        if (StrEq(methStr, "try_push")) {
+            u32 bTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, 0);
+            return BchkMakeRval(bTy, 0);
+        }
+        if (StrEq(methStr, "pop")) {
+            u32 oTy = BchkAddType(tyPool, 19, 0, 0, 0, 0, 0, rInner, 0, 0, recvVal.IsSecret);
+            return BchkMakeRval(oTy, recvVal.IsSecret);
+        }
+        u32 uTy = BchkAddType(tyPool, 1, 0, text.Intern("unit"), 0, 0, 0, 0, 0, 0, 0);
+        return BchkMakeRval(uTy, 0);
+    }
+
+    // ReadFile / WriteDir / Lines / Text methods
+    u32 ioErr = BchkAddType(tyPool, 21, 0, text.Intern("IoErr"), 0, 0, 0, 0, 0, 0, 0);
+    if (rk == 14) {
+        if (StrEq(methStr, "lines")) {
+            u32 lTy = BchkAddType(tyPool, 16, 0, text.Intern("Lines"), 0, 0, 0, 0, 0, 0, 0);
+            u32 rTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, lTy, ioErr, 0, 0);
+            return BchkMakeRval(rTy, 0);
+        }
+        u32 sTy = BchkAddType(tyPool, 5, 0, text.Intern("Text"), 0, 0, 0, 0, 0, 0, 0);
+        u32 rTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, sTy, ioErr, 0, 0);
+        return BchkMakeRval(rTy, 0);
+    }
+    if (rk == 15) {
+        u32 curA = argFirst;
+        u32 guard = 0;
+        while (curA != u32.MaxValue && guard < 16) {
+            if (args.TryGetAt(curA, out var al)) {
+                BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+
+                curA = al.NextArg;
+            } else {
+                break;
+            }
+            guard = AddU32(guard, 1);
+        }
+        u32 uTy = BchkAddType(tyPool, 1, 0, text.Intern("unit"), 0, 0, 0, 0, 0, 0, 0);
+        u32 rTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, uTy, ioErr, 0, 0);
+        return BchkMakeRval(rTy, 0);
+    }
+    if (rk == 16) {
+        u32 curA = argFirst;
+        u32 guard = 0;
+        while (curA != u32.MaxValue && guard < 16) {
+            if (args.TryGetAt(curA, out var al)) {
+                BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+
+                curA = al.NextArg;
+            } else {
+                break;
+            }
+            guard = AddU32(guard, 1);
+        }
+        if (StrEq(methStr, "filter_larger_than")) {
+            u32 lTy = BchkAddType(tyPool, 16, 0, text.Intern("Lines"), 0, 0, 0, 0, 0, 0, 0);
+            return BchkMakeRval(lTy, 0);
+        }
+        u32 sTy = BchkAddType(tyPool, 5, 0, text.Intern("Text"), 0, 0, 0, 0, 0, 0, 0);
+        return BchkMakeRval(sTy, 0);
+    }
+
+    // Fallback: check args for any other method
+    u32 curF = argFirst;
+    u32 fGuard = 0;
+    while (curF != u32.MaxValue && fGuard < 32) {
+        if (args.TryGetAt(curF, out var al)) {
+            BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                al.ExprSlot,
+                0,
+                AddU32(depth, 1),
+            );
+
+            curF = al.NextArg;
+        } else {
+            break;
+        }
+        fGuard = AddU32(fGuard, 1);
+    }
+    return BchkMakeUnknownVal();
+}
+
+BchkVal BchkCheckUserFnCall(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    u32 fnIdx,
+    u32 argFirst,
+    u32 line,
+    u32 depth,
+) {
+    u32 calleeDecl = u32.MaxValue;
+    u32 pFirst = u32.MaxValue;
+    u32 pCount = 0;
+    u32 retOk = 0;
+    u32 retErr = 0;
+    if (fns.TryGetAt(fnIdx, out var fnInfo)) {
+        calleeDecl = fnInfo.DeclSlot;
+        pFirst = fnInfo.ParamFirst;
+        pCount = fnInfo.ParamCount;
+        retOk = fnInfo.RetOkTy;
+        retErr = fnInfo.RetErrTy;
+    }
+
+    // Record call graph edge for transitive `@isr` alloc checking
+    u32 callerIdx = u32.MaxValue;
+    if (ctx.TryGetAt(0, out var cc)) {
+        callerIdx = cc.CurFnIdx;
+    }
+    BchkRecordCallEdge(callEdges, callerIdx, fnIdx);
+
+    // 1. Propagate callee's `using [...]` capabilities
+    u32 cIdx = 0;
+    while (cIdx < fnCaps.LiveCount) {
+        if (fnCaps.TryGetAt(cIdx, out var fc)) {
+            if (fc.OwnerFnSlot == calleeDecl) {
+                BchkRequireCap(ctx, fnCaps, text, diags, text.Get(fc.CapName), line);
+            }
+        }
+        cIdx = AddU32(cIdx, 1);
+    }
+
+    // 2. Bind positional / `@label` arguments into `bindBuf`
+    u32 bindStart = bindBuf.LiveCount;
+    u32 p = 0;
+    while (p < pCount && bindBuf.LiveCount < 2048) {
+        var bId = bindBuf.Spawn();
+        if (bindBuf.TryGet(bId, out var bb)) {
+            bb.ExprIdx = u32.MaxValue;
+            bb.IsBound = 0;
+        }
+        p = AddU32(p, 1);
+    }
+    u32 nextPos = 0;
+    u32 curA = argFirst;
+    u32 aGuard = 0;
+    while (curA != u32.MaxValue && aGuard < 64) {
+        if (args.TryGetAt(curA, out var al)) {
+            str lbl = text.Get(al.FieldName);
+            u32 targetIdx = u32.MaxValue;
+            if (StrLen(lbl) > 0) {
+                u32 pc = pFirst;
+                u32 k = 0;
+                while (pc != u32.MaxValue && k < pCount) {
+                    if (fnParams.TryGetAt(pc, out var fp)) {
+                        if (StrEq(text.Get(fp.Name), lbl)) {
+                            targetIdx = k;
+                            break;
+                        }
+                        pc = fp.NextParam;
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
