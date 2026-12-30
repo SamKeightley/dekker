@@ -1936,6 +1936,29 @@ fn collect_bck_slab_and_ring_bytes(module: &Module, dir: &DirModule) -> (u64, u6
     }
     for imp in &module.implements {
         for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
+            if let FnBody::Block(stmts) = &method.body {
+                let (s, r) = scan_stmts_for_bck_slabs(stmts, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        let (s, r) = scan_stmts_for_bck_slabs(&pipe.steps, module, dir);
+        slabs = slabs.saturating_add(s);
+        rings = rings.saturating_add(r);
+    }
+    if !module.top_stmts.is_empty() {
+        let (s, r) = scan_stmts_for_bck_slabs(&module.top_stmts, module, dir);
+        slabs = slabs.saturating_add(s);
+        rings = rings.saturating_add(r);
+    }
+    (slabs, rings)
+}
+
 pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     let functions: BTreeMap<String, _> = module
         .functions
@@ -2050,6 +2073,164 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         best_next[c] = child_next;
     }
 
+    // Call-DAG reverse-topological DP for lexical nested `Arena.Scratch`, `.bck` scratch
+    // allocations, concurrent `parallel { ... }` blocks, and simultaneous live `Region.Init()` instances.
+    let mut best_scratch = vec![0u64; scc_count];
+    let mut best_region_instances: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); scc_count];
+    let mut unbounded_scratch_set: BTreeSet<String> = BTreeSet::new();
+    for c in 0..scc_count {
+        let component = &sccs[c];
+        let mut scc_scratch_sum = 0u64;
+        let mut scc_region_sum: BTreeMap<String, u64> = BTreeMap::new();
+        for &u in component {
+            let uname = &node_names[u];
+            let func = functions[uname];
+            let mut const_env = dir.const_values.clone();
+            for p in &func.params {
+                const_env.remove(&p.name);
+            }
+            let mut sw = ScratchWalker {
+                module,
+                dir,
+                names: &names,
+                name_to_idx: &name_to_idx,
+                scc_of: &scc_of,
+                best_scratch: &best_scratch,
+                current_scc: Some(c),
+                const_env,
+                local_peak: 0,
+                has_unbounded_scratch: false,
+            };
+            let mut rw = RegionInstanceWalker {
+                module,
+                dir,
+                names: &names,
+                name_to_idx: &name_to_idx,
+                scc_of: &scc_of,
+                best_region_instances: &best_region_instances,
+                current_scc: Some(c),
+                peak: BTreeMap::new(),
+            };
+            if let FnBody::Block(body) = &func.body {
+                sw.stmts(body, 0);
+                let empty = BTreeMap::new();
+                rw.stmts(body, &empty);
+            }
+            if module.syntax_style == SyntaxStyle::Clean {
+                if let Some(ms) = module
+                    .arena
+                    .bck_fn_meta
+                    .get(uname)
+                    .and_then(|m| m.max_scratch)
+                {
+                    sw.local_peak = sw.local_peak.max(ms);
+                }
+            }
+            if sw.has_unbounded_scratch {
+                unbounded_scratch_set.insert(uname.clone());
+            }
+            if component.len() == 1 {
+                scc_scratch_sum = sw.local_peak;
+                scc_region_sum = rw.peak;
+            } else {
+                scc_scratch_sum = scc_scratch_sum.saturating_add(sw.local_peak);
+                for (reg, cnt) in rw.peak {
+                    let entry = scc_region_sum.entry(reg).or_insert(0);
+                    *entry = entry.saturating_add(cnt);
+                }
+            }
+        }
+        best_scratch[c] = scc_scratch_sum;
+        best_region_instances[c] = scc_region_sum;
+    }
+
+    let mut peak_scratch_arena_bytes = best_scratch.iter().copied().max().unwrap_or(0);
+    let mut max_region_instances: BTreeMap<String, u64> = BTreeMap::new();
+    for map in &best_region_instances {
+        for (reg, &cnt) in map {
+            let entry = max_region_instances.entry(reg.clone()).or_insert(0);
+            *entry = (*entry).max(cnt);
+        }
+    }
+    for pipe in &module.pipelines {
+        let mut const_env = dir.const_values.clone();
+        for p in &pipe.params {
+            const_env.remove(&p.name);
+        }
+        let mut sw = ScratchWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_scratch: &best_scratch,
+            current_scc: None,
+            const_env,
+            local_peak: 0,
+            has_unbounded_scratch: false,
+        };
+        sw.stmts(&pipe.steps, 0);
+        peak_scratch_arena_bytes = peak_scratch_arena_bytes.max(sw.local_peak);
+        if sw.has_unbounded_scratch {
+            unbounded_scratch_set.insert(pipe.name.clone());
+        }
+        let mut rw = RegionInstanceWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_region_instances: &best_region_instances,
+            current_scc: None,
+            peak: BTreeMap::new(),
+        };
+        let empty = BTreeMap::new();
+        rw.stmts(&pipe.steps, &empty);
+        for (reg, cnt) in rw.peak {
+            let entry = max_region_instances.entry(reg).or_insert(0);
+            *entry = (*entry).max(cnt);
+        }
+    }
+    if !module.top_stmts.is_empty() {
+        let mut sw = ScratchWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_scratch: &best_scratch,
+            current_scc: None,
+            const_env: dir.const_values.clone(),
+            local_peak: 0,
+            has_unbounded_scratch: false,
+        };
+        sw.stmts(&module.top_stmts, 0);
+        peak_scratch_arena_bytes = peak_scratch_arena_bytes.max(sw.local_peak);
+        if sw.has_unbounded_scratch {
+            unbounded_scratch_set.insert(if module.namespace.is_empty() {
+                "module".to_string()
+            } else {
+                module.namespace.clone()
+            });
+        }
+        let mut rw = RegionInstanceWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_region_instances: &best_region_instances,
+            current_scc: None,
+            peak: BTreeMap::new(),
+        };
+        let empty = BTreeMap::new();
+        rw.stmts(&module.top_stmts, &empty);
+        for (reg, cnt) in rw.peak {
+            let entry = max_region_instances.entry(reg).or_insert(0);
+            *entry = (*entry).max(cnt);
+        }
+    }
+
     let mut scc_order: Vec<usize> = (0..scc_count).collect();
     scc_order.sort_unstable_by_key(|&c| sccs[c][0]);
     let mut best_total = 0u64;
@@ -2070,106 +2251,62 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     }
     let best = (best_total, peak_chain);
     let (promoted_inits, non_promoted_inits) = collect_region_init_usage(module, dir);
-    let total_region_bytes = dir.regions.iter().fold(0u64, |total, region| {
+    let mut unbounded_resizable_set = BTreeSet::new();
+    let mut dir_region_bytes = 0u64;
+    let mut dir_wcmc_region_bytes = 0u64;
+    for region in &dir.regions {
+        if region.is_resizable && region.resizable_max_capacity.is_none() {
+            unbounded_resizable_set.insert(region.name.clone());
+        }
         if !region.is_static
             && promoted_inits.contains(&region.name)
             && !non_promoted_inits.contains(&region.name)
         {
-            return total;
+            continue;
         }
-        let capacity = u64::from(region.capacity);
-        // M15: `derived` virtual columns (`physical_index.is_none()`) occupy 0 bytes of RAM.
-        // M9:  `[BitPacked]` 1-bit bool columns occupy `ceil(capacity / 64) * 8` bytes;
-        //      non-fused `[PackedBits(W)]` columns occupy `ceil(capacity * W / 64) * 8` bytes.
-        // M16: `[Compressed]` columns occupy `ceil(capacity / 64) * 528` bytes (`sizeof(DkForBlock64)`).
-        // M24: `[FuseBits]` columns share one 64-bit word per `FusedWordGroup` (`capacity * 8` bytes once per group).
-        let mut fused_groups_tmr: BTreeMap<&str, bool> = BTreeMap::new();
-        for group in &region.fused_word_groups {
-            fused_groups_tmr.insert(group.name.as_str(), region.is_tmr);
-        }
-        let mut column_bytes = 0u64;
-        for col in region.physical_columns() {
-            let tmr_mult = if col.is_tmr { 3u64 } else { 1u64 };
-            if let Some(slot) = &col.fuse_group {
-                let entry = fused_groups_tmr
-                    .entry(slot.group.as_str())
-                    .or_insert(region.is_tmr);
-                *entry |= col.is_tmr;
-            } else if col.is_bitpacked {
-                let bits_bytes = capacity.div_ceil(64).saturating_mul(8);
-                column_bytes = column_bytes.saturating_add(bits_bytes.saturating_mul(tmr_mult));
-            } else if let Some(w) = col.packed_bits {
-                let packed_bytes = capacity
-                    .saturating_mul(u64::from(w))
-                    .div_ceil(64)
-                    .saturating_mul(8);
-                column_bytes = column_bytes.saturating_add(packed_bytes.saturating_mul(tmr_mult));
-            } else if col.compress_mode.is_some() {
-                let block_bytes = capacity.div_ceil(64).saturating_mul(528);
-                column_bytes = column_bytes.saturating_add(block_bytes.saturating_mul(tmr_mult));
-            } else {
-                let elem_bytes = size_of(&col.ty, module, dir);
-                column_bytes = column_bytes
-                    .saturating_add(capacity.saturating_mul(elem_bytes).saturating_mul(tmr_mult));
-            }
-        }
-        for &is_tmr in fused_groups_tmr.values() {
-            let tmr_mult = if is_tmr { 3u64 } else { 1u64 };
-            column_bytes =
-                column_bytes.saturating_add(capacity.saturating_mul(8).saturating_mul(tmr_mult));
-        }
-        let metadata = capacity
-            .saturating_mul(2)
-            .saturating_add(capacity.div_ceil(64).saturating_mul(16));
-        let intern_bytes = if region.is_interned {
-            // M14 `DkRegionInternIndex`: 64-byte header + next_pow2(cap * 2) * 16-byte buckets.
-            let bcap = next_pow2_min16(capacity.saturating_mul(2));
-            64u64.saturating_add(bcap.saturating_mul(16))
-        } else {
-            0
-        };
-        let delta_bytes = if region.is_append_delta {
-            // M18 `DkRegionDeltaOverlay`: 64-byte header + aligned bucket table + max_d * stride.
-            let raw_d = u64::from(
+        let base_cap = u64::from(region.capacity);
+        let wcmc_cap = if region.is_resizable {
+            u64::from(
                 region
-                    .delta_capacity
-                    .unwrap_or_else(|| region.capacity.min(256)),
-            );
-            let max_d = if raw_d == 0 { 16 } else { raw_d };
-            let bcap = next_pow2_min16(max_d.saturating_mul(2));
-            let max_elem = region
-                .physical_columns()
-                .map(|c| size_of(&c.ty, module, dir))
-                .max()
-                .unwrap_or(8)
-                .max(8);
-            let stride = align(max_elem, 8);
-            let ent_bytes = align(bcap.saturating_mul(16), 64);
-            64u64
-                .saturating_add(ent_bytes)
-                .saturating_add(max_d.saturating_mul(stride))
+                    .resizable_max_capacity
+                    .unwrap_or(region.capacity)
+                    .max(region.capacity),
+            )
         } else {
-            0
+            base_cap
         };
-        total
-            .saturating_add(column_bytes)
-            .saturating_add(metadata)
-            .saturating_add(intern_bytes)
-            .saturating_add(delta_bytes)
-    });
+        let instances = if region.is_static {
+            1
+        } else {
+            max_region_instances
+                .get(&region.name)
+                .copied()
+                .unwrap_or(0)
+                .max(1)
+        };
+        dir_region_bytes = dir_region_bytes
+            .saturating_add(region_bytes_for_capacity(region, base_cap, module, dir));
+        dir_wcmc_region_bytes = dir_wcmc_region_bytes.saturating_add(
+            region_bytes_for_capacity(region, wcmc_cap, module, dir).saturating_mul(instances),
+        );
+    }
+    let (bck_slab_bytes, bck_spsc_ring_bytes) = collect_bck_slab_and_ring_bytes(module, dir);
+    let total_region_bytes = dir_region_bytes.saturating_add(bck_slab_bytes);
+    let wcmc_region_bytes = dir_wcmc_region_bytes.saturating_add(bck_slab_bytes);
     let total_scratch_arena_bytes = module.arena.exprs.iter().fold(0u64, |sum, expr| {
         if let Expr::Call { callee, args } = expr {
             if is_scratch(module, *callee) {
                 return sum.saturating_add(
                     args.first()
-                        .and_then(|id| scratch_bytes(module, *id))
+                        .and_then(|id| scratch_bytes_with_dir(module, dir, *id))
                         .unwrap_or(0),
                 );
             }
         }
         sum
     });
-    let total_channel_vm_bytes = collect_channel_vm_bytes(module, dir);
+    let total_channel_vm_bytes =
+        collect_channel_vm_bytes(module, dir).saturating_add(bck_spsc_ring_bytes);
     let overlay_saved_bytes = dir.pipelines.iter().fold(0u64, |sum, pipe| {
         pipe.overlay_groups
             .iter()
@@ -2185,15 +2322,21 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
             peak_stack_bytes: best.0,
             peak_stack_fn: best.1.first().cloned(),
             max_stack_limit: dir.policy.max_stack_bytes,
+            max_memory_limit: dir.policy.max_memory_bytes,
             has_recursion: !recursive.is_empty(),
             recursive_functions: recursive.into_iter().collect(),
             total_region_bytes,
             total_scratch_arena_bytes,
+            peak_scratch_arena_bytes,
+            total_channel_vm_bytes,
             overlay_saved_bytes,
             total_memory_bytes,
+            unbounded_resizable_regions: unbounded_resizable_set.into_iter().collect(),
+            unbounded_scratch_sites: unbounded_scratch_set.into_iter().collect(),
         },
         peak_chain: best.1,
         frames,
+        wcmc_region_bytes,
     }
 }
 
@@ -2233,7 +2376,8 @@ fn extract_channel_init_cap(id: ExprId, module: &Module, dir: &DirModule) -> Opt
         cur = *inner;
     }
     if let Some(ty) = dir.expr_types.get(&cur) {
-        if let Some((_, raw_cap)) = ty.split_channel() {
+        let base = unwrap_alias_type_ref(ty, &dir.type_aliases);
+        if let Some((_, raw_cap)) = base.split_channel() {
             if let Some(cap) = parse_channel_cap(raw_cap, dir) {
                 return Some(cap);
             }
@@ -2253,6 +2397,15 @@ fn extract_channel_init_cap(id: ExprId, module: &Module, dir: &DirModule) -> Opt
                 if let Expr::GenericInst { name, type_args } = arena.expr(bu) {
                     if arena.text.resolve(*name) == "Channel" && type_args.len() >= 2 {
                         return parse_channel_cap(&type_args[1], dir);
+                    }
+                }
+                if let Expr::Ident(alias_sym) = arena.expr(bu) {
+                    let alias_name = arena.text.resolve(*alias_sym);
+                    if let Some(alias) = module.type_aliases.iter().find(|a| a.name == alias_name) {
+                        let resolved = unwrap_alias_type_ref(&alias.base_ty, &dir.type_aliases);
+                        if let Some((_, raw_cap)) = resolved.split_channel() {
+                            return parse_channel_cap(raw_cap, dir);
+                        }
                     }
                 }
             }
@@ -2279,8 +2432,11 @@ fn scan_stmts_for_channel_vm_bytes(stmts: &[StmtId], module: &Module, dir: &DirM
             Stmt::VarDecl { ty, init, .. } => {
                 let cap = ty
                     .as_ref()
-                    .and_then(|t| t.split_channel())
-                    .and_then(|(_, raw)| parse_channel_cap(raw, dir))
+                    .and_then(|t| {
+                        let base = unwrap_alias_type_ref(t, &dir.type_aliases);
+                        base.split_channel()
+                            .and_then(|(_, raw)| parse_channel_cap(raw, dir))
+                    })
                     .or_else(|| extract_channel_init_cap(*init, module, dir));
                 if let Some(c) = cap {
                     total = total.saturating_add(channel_vm_reservation_bytes(c));
