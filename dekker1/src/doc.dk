@@ -17488,10 +17488,103 @@ pub u32 DocAppendCleanBckModule(
     if (arms.LiveCount > 16_384) {
         return u32.MaxValue;
     }
-    if (u8 > u32.MaxValue || u9 > u32.MaxValue) {
-        return u32.MaxValue;
-    }
-    return existingItemCount;
+    var nsStr = text.Get(nsSym);
+    var profStr = text.Get(profileSym);
+    var pol = DocParseCleanBckPolicy(nsStr, profStr, text);
+
+    using var extBlocks = DocExtBlocks.Init();
+    using var starts = DocItemStarts.Init();
+    using var modDocBuf = Arena.Scratch(64.KB);
+    using var docTextBuf = Arena.Scratch(256.KB);
+    DocExtractCommentsFromArena(srcBuf, extBlocks, modDocBuf, docTextBuf);
+    DocBindCleanBckItemDocs(srcBuf, decls, attrs, text, extBlocks, starts);
+
+    using var forbidCaps = DocForbidCaps.Init();
+    using var astHash16 = Arena.Scratch(64);
+    DocComputeCleanBckAstSha16(
+        nsStr,
+        profStr,
+        pol,
+        forbidCaps,
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        contracts,
+        stmts,
+        exprs,
+        args,
+        text,
+        astHash16,
+    );
+
+    using var nsSlugBuf = Arena.Scratch(1.KB);
+    DocAppendSlugStr(nsSlugBuf, nsStr);
+    var nsSlug = nsSlugBuf.AsStr();
+    using var links = DocLinks.Init();
+    DocBuildCleanBckLinks(nsSlug, decls, text, links);
+
+    DocRenderModuleHeader(
+        nsStr,
+        nsSlug,
+        filePath,
+        astHash16,
+        pol,
+        forbidCaps,
+        modDocBuf,
+        links,
+        text,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+    );
+
+    u32 itemCount = existingItemCount;
+    itemCount = DocRenderCleanBckTypes(
+        nsStr,
+        nsSlug,
+        srcBuf,
+        decls,
+        members,
+        attrs,
+        typeNodes,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
+
+    itemCount = DocRenderCleanBckFunctions(
+        nsStr,
+        nsSlug,
+        srcBuf,
+        decls,
+        params,
+        attrs,
+        typeNodes,
+        contracts,
+        starts,
+        extBlocks,
+        docTextBuf,
+        links,
+        text,
+        itemCount,
+        mdBuf,
+        sidebarBuf,
+        mainHtmlBuf,
+        searchBuf,
+    );
+
+    DocBufPushStr(mainHtmlBuf, "</section>\n");
+    DocBufPushStr(sidebarBuf, "</div>\n");
+    return itemCount;
 }
 
 pub bool DocFinishBundle(
@@ -17503,11 +17596,115 @@ pub bool DocFinishBundle(
     Arena searchBuf,
     Arena htmlOutBuf,
 ) {
-    u32 u1 = AddU32(StrLen(pkgTitle), AddU32(modCount, itemCount));
-    u32 u2 = AddU32(sidebarBuf.UsedBytes, mainHtmlBuf.UsedBytes);
-    u32 u3 = AddU32(searchBuf.UsedBytes, htmlOutBuf.UsedBytes);
+    if (itemCount > 0) {
+        DocBufPushStr(searchBuf, "\n]\n");
+    } else {
+        DocBufPushStr(searchBuf, "]\n");
+    }
+
     htmlOutBuf.Reset();
-    return u1 > u32.MaxValue || u2 > u32.MaxValue || u3 > u32.MaxValue;
+    DocBufPushStr(htmlOutBuf, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n");
+    DocBufPushStr(htmlOutBuf, "<meta charset=\"utf-8\">\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "<title>");
+    DocAppendHtmlEscStr(htmlOutBuf, pkgTitle);
+    DocBufPushByte(htmlOutBuf, 32);
+    DocAppendEmDash(htmlOutBuf);
+    DocBufPushStr(htmlOutBuf, " Dekker API Documentation</title>\n");
+    DocEmitHtmlStyle(htmlOutBuf);
+
+    DocBufPushStr(htmlOutBuf, "<h1>");
+    DocAppendHtmlEscStr(htmlOutBuf, pkgTitle);
+    DocBufPushStr(htmlOutBuf, "</h1>\n<div class=\"meta\">");
+    DocAppendU32Dec(htmlOutBuf, modCount);
+    DocBufPushStr(htmlOutBuf, " module(s) &middot; ");
+    DocAppendU32Dec(htmlOutBuf, itemCount);
+    DocBufPushStr(htmlOutBuf, " item(s)</div>\n");
+    DocBufPushStr(
+        htmlOutBuf,
+        "<input id=\"search\" class=\"search-box\" type=\"search\" placeholder=\"Search symbols, regions, fns...\">\n",
+    );
+
+    DocBufPushStr(htmlOutBuf, "<div id=\"search-results\"></div>\n");
+    DocBufPushRange(htmlOutBuf, sidebarBuf, 0, sidebarBuf.UsedBytes);
+    DocBufPushStr(htmlOutBuf, "</aside>\n<main>\n");
+    DocBufPushRange(htmlOutBuf, mainHtmlBuf, 0, mainHtmlBuf.UsedBytes);
+    DocBufPushStr(htmlOutBuf, "</main>\n<script>\nconst DK_INDEX = ");
+    DocAppendScriptSafeJson(htmlOutBuf, searchBuf);
+    DocEmitHtmlScriptTail(htmlOutBuf);
+    return htmlOutBuf.UsedBytes > 0;
+}
+
+// ============================================================================
+// Legacy Compatibility Shims (Kept Compiling for `main.dk` Until Wave 2)
+// ============================================================================
+pub bool WantsHtml(str outPath) {
+    return DocWantsHtml(outPath);
+}
+
+pub bool EmitDocs(
+    str src,
+    str filePath,
+    in Tokens tokens,
+    u32 tokenCount,
+    in Text text,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    TextId nsSym,
+    Arena outBuf,
+    bool asHtml,
+) {
+    outBuf.Reset();
+    using var blocks = DocBlocks.Init();
+    u32 unusedChk = AddU32(
+        AddU32(StrLen(src), tokenCount),
+        AddU32(tokens.LiveCount, AddU32(params.LiveCount, members.LiveCount)),
+    );
+
+    if (unusedChk > u32.MaxValue || blocks.LiveCount > 2_048) {
+        return false;
+    }
+    var ns = text.Get(nsSym);
+    if (asHtml) {
+        DocBufPushStr(outBuf, "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>");
+        DocAppendHtmlEscStr(outBuf, ns);
+        DocBufPushStr(outBuf, "</title></head><body>\n<h1>");
+        DocAppendHtmlEscStr(outBuf, ns);
+        DocBufPushStr(outBuf, "</h1>\n");
+    } else {
+        DocBufPushStr(outBuf, "# ");
+        DocBufPushStr(outBuf, ns);
+        DocBufPushStr(outBuf, "\n\nSource: `");
+        DocBufPushStr(outBuf, filePath);
+        DocBufPushStr(outBuf, "`\n\n");
+    }
+    u32 idx = 0;
+    while (idx < decls.LiveCount) {
+        if (decls.TryGetAt(idx, out var d)) {
+            var nm = text.Get(d.Name);
+            if (StrLen(nm) > 0) {
+                if (asHtml) {
+                    DocBufPushStr(outBuf, "<h3>");
+                    DocAppendHtmlEscStr(outBuf, nm);
+                    DocBufPushStr(outBuf, "</h3>\n");
+                } else {
+                    DocBufPushStr(outBuf, "## ");
+                    DocBufPushStr(outBuf, nm);
+                    DocBufPushStr(outBuf, "\n\n");
+                }
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    if (asHtml) {
+        DocBufPushStr(outBuf, "</body></html>\n");
+    }
+    return true;
 }
 
 claim "DEKKER1-DOC-01: Stage 1 documentation generator is deterministic with zero dynamic heap growth" {
