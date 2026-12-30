@@ -7230,6 +7230,386 @@ bool DmemCheckStmtChain(
     u32 firstStmt,
     u32 depth,
 ) {
+    if (firstStmt == u32.MaxValue || depth >= 64) {
+        return false;
+    }
+    u32 cur = firstStmt;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16_384) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0) {
+            cur = s.NextStmt;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        u32 curDepth = 1;
+        if (fnCtx.TryGetAt(0, out var c0)) {
+            curDepth = c0.ScopeDepth;
+        }
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                var initVal = DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.InitExpr,
+                    AddU32(depth, 1),
+                );
+
+                u32 vKind = initVal.VarKind;
+                TextId vReg = initVal.RegName;
+                u32 vRo = initVal.IsReadOnly;
+                u32 vHf = initVal.HandleFlags;
+                u32 vAff = initVal.AffineKind;
+                TextId vProto = initVal.ProtoName;
+                TextId vPState = initVal.ProtoState;
+                u32 vSpanDepth = initVal.SpanOwnerDepth;
+                TextId vSpanOwner = initVal.SpanOwnerVar;
+                u32 vSpanInv = initVal.SpanInvalidated;
+                TextId vSrcReg = initVal.SourceVar;
+
+                if (s.TypeSlot != u32.MaxValue || s.VarType != 0) {
+                    var declTi = DmemUnpackType(
+                        decls,
+                        typeNodes,
+                        regInfo,
+                        text,
+                        s.TypeSlot,
+                        s.VarType,
+                        0,
+                    );
+
+                    if (declTi.VarKind != 0) {
+                        vKind = declTi.VarKind;
+                        if (declTi.RegName != 0) {
+                            vReg = declTi.RegName;
+                        }
+                        if (declTi.IsReadOnly == 1) {
+                            vRo = 1;
+                        }
+                        if (declTi.AffineKind != 0) {
+                            vAff = declTi.AffineKind;
+                            vProto = declTi.ProtoName;
+                            vPState = declTi.ProtoState;
+                        }
+                        vHf = vHf | declTi.HandleFlags;
+                    }
+                }
+                u32 vMoveState = 0;
+                u32 vAutoDrop = 0;
+                if (vAff == 1 || vAff == 4) {
+                    vMoveState = 1;
+                    vAutoDrop = 0;
+                } else if (vAff == 2) {
+                    vMoveState = 1;
+                    vAutoDrop = s.IsUsing;
+                } else if (vAff == 3) {
+                    vMoveState = 1;
+                    vAutoDrop = 1;
+                }
+                DmemBindLocal(
+                    locals,
+                    s.VarName,
+                    curDepth,
+                    s.Line,
+                    vKind,
+                    vReg,
+                    vRo,
+                    vHf,
+                    vMoveState,
+                    vAff,
+                    vProto,
+                    vPState,
+                    vAutoDrop,
+                    vSpanDepth,
+                    vSpanOwner,
+                    vSpanInv,
+                    vSrcReg,
+                );
+            }
+            case StmtsTag.Assign: {
+                // Evaluate RHS first so `h = Transition(h)` moves old h before reassigning
+                var rhsVal = DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.ValueExpr,
+                    AddU32(depth, 1),
+                );
+
+                DmemCheckAssignTarget(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.TargetExpr,
+                    s.AssignOp,
+                    rhsVal,
+                    s.Line,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.ExprStmt: {
+                DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.ExprSlot,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.IfStmt: {
+                DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.CondExpr,
+                    AddU32(depth, 1),
+                );
+
+                u32 preStart = DmemSaveBranchSnap(locals, snaps);
+                u32 preEnd = snaps.LiveCount;
+                u32 childDepth = AddU32(curDepth, 1);
+                if (fnCtx.TryGetAt(0, out var cPush1)) {
+                    cPush1.ScopeDepth = childDepth;
+                }
+                DmemBindCondPatterns(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    regInfo,
+                    locals,
+                    text,
+                    s.CondExpr,
+                    childDepth,
+                    0,
+                );
+
+                bool thenExits = DmemCheckStmtChain(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.ThenFirst,
+                    AddU32(depth, 1),
+                );
+
+                if (!thenExits) {
+                    DmemRunScopeDefers(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        childDepth,
+                        AddU32(depth, 1),
+                    );
+
+                    DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, childDepth, s.Line);
+                }
+                DmemDeactivateScope(locals, defers, childDepth);
+                u32 thenStart = DmemSaveBranchSnap(locals, snaps);
+                u32 thenEnd = snaps.LiveCount;
+
+                // Restore pre-if state for else branch
+                DmemRestoreBranchSnap(locals, snaps, preStart, preEnd);
+                bool elseExits = false;
+                if (s.ElseFirst != u32.MaxValue) {
+                    elseExits = DmemCheckStmtChain(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        s.ElseFirst,
+                        AddU32(depth, 1),
+                    );
+
+                    if (!elseExits) {
+                        DmemRunScopeDefers(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            regInfo,
+                            regDeps,
+                            protoStates,
+                            fnCtx,
+                            locals,
+                            snaps,
+                            defers,
+                            snapStack,
+                            ms,
+                            text,
+                            diags,
+                            childDepth,
+                            AddU32(depth, 1),
+                        );
+
+                        DmemCheckLeaksInScope(
+                            locals,
+                            protoStates,
+                            ms,
+                            text,
+                            diags,
+                            childDepth,
+                            s.Line,
+                        );
+                    }
+
+                    DmemDeactivateScope(locals, defers, childDepth);
+                }
+                if (fnCtx.TryGetAt(0, out var cPop1)) {
+                    cPop1.ScopeDepth = curDepth;
+                }
+                if (thenExits && elseExits) {
+                    return true;
+                }
+                if (!thenExits && elseExits) {
+                    DmemRestoreBranchSnap(locals, snaps, thenStart, thenEnd);
+                } else if (!thenExits && !elseExits) {
+                    DmemMergeBranchSnap(locals, snaps, thenStart, thenEnd);
+                }
+            }
+            case StmtsTag.SwitchStmt: {
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
