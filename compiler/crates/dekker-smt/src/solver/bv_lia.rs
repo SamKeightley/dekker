@@ -2880,122 +2880,7 @@ impl SatBlaster {
 // QF_LIA (Conflict-Core CDCL(T) over Octagon + Dual Simplex + Scoped let/ite)
 // ---------------------------------------------------------------------------
 
-// ----- QF_LIA -----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Rat {
-    n: i128,
-    d: i128,
-}
-
-impl Rat {
-    fn new(n: i128, d: i128) -> Option<Self> {
-        if d == 0 {
-            return None;
-        }
-        let mut n = n;
-        let mut d = d;
-        if d < 0 {
-            n = n.checked_neg()?;
-            d = d.checked_neg()?;
-        }
-        let g = gcd_i128(n, d)?;
-        Some(Self { n: n / g, d: d / g })
-    }
-
-    fn int(n: i128) -> Self {
-        Self { n, d: 1 }
-    }
-
-    fn zero() -> Self {
-        Self { n: 0, d: 1 }
-    }
-
-    fn is_zero(self) -> bool {
-        self.n == 0
-    }
-
-    fn is_integer(self) -> bool {
-        self.d == 1
-    }
-
-    fn checked_add(self, other: Self) -> Option<Self> {
-        let n = self
-            .n
-            .checked_mul(other.d)?
-            .checked_add(other.n.checked_mul(self.d)?)?;
-        let d = self.d.checked_mul(other.d)?;
-        Self::new(n, d)
-    }
-
-    fn checked_mul(self, other: Self) -> Option<Self> {
-        Self::new(self.n.checked_mul(other.n)?, self.d.checked_mul(other.d)?)
-    }
-
-    fn checked_div(self, other: Self) -> Option<Self> {
-        Self::new(self.n.checked_mul(other.d)?, self.d.checked_mul(other.n)?)
-    }
-
-    fn cmp_rat(self, other: Self) -> Option<std::cmp::Ordering> {
-        let lhs = self.n.checked_mul(other.d)?;
-        let rhs = other.n.checked_mul(self.d)?;
-        Some(lhs.cmp(&rhs))
-    }
-
-    fn floor(self) -> Option<i128> {
-        if self.d == 1 {
-            return Some(self.n);
-        }
-        if self.n >= 0 {
-            Some(self.n / self.d)
-        } else {
-            let q = self.n / self.d;
-            let r = self.n % self.d;
-            if r == 0 {
-                Some(q)
-            } else {
-                q.checked_sub(1)
-            }
-        }
-    }
-
-    fn ceil(self) -> Option<i128> {
-        if self.d == 1 {
-            return Some(self.n);
-        }
-        if self.n >= 0 {
-            let q = self.n / self.d;
-            let r = self.n % self.d;
-            if r == 0 {
-                Some(q)
-            } else {
-                q.checked_add(1)
-            }
-        } else {
-            Some(self.n / self.d)
-        }
-    }
-}
-
-fn gcd_i128(a: i128, b: i128) -> Option<i128> {
-    let mut x = a
-        .checked_abs()
-        .or_else(|| if a == i128::MIN { None } else { Some(a.abs()) })?;
-    let mut y = b
-        .checked_abs()
-        .or_else(|| if b == i128::MIN { None } else { Some(b.abs()) })?;
-    if a == i128::MIN || b == i128::MIN {
-        return None;
-    }
-    while y != 0 {
-        let t = x % y;
-        x = y;
-        y = t;
-    }
-    Some(if x == 0 { 1 } else { x })
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Lin {
     constant: Rat,
     coeffs: BTreeMap<String, Rat>,
@@ -3082,124 +2967,119 @@ enum LiaForm {
     Or(Vec<LiaForm>),
 }
 
-type LiaWitness = (BTreeMap<String, Rat>, BTreeSet<String>, BTreeSet<String>);
+#[derive(Clone, Debug)]
+enum LiaLocal {
+    Bool(LiaForm),
+    Int(Lin),
+}
 
 struct LiaEnv<'a> {
     decls: &'a BTreeMap<String, Sort>,
     defs: &'a BTreeMap<String, DefineFun>,
     expanding: BTreeSet<String>,
+    locals: BTreeMap<String, LiaLocal>,
+    next_ite_id: usize,
+    aux_int_vars: Vec<String>,
+    side_constraints: Vec<LiaForm>,
 }
 
-fn elab_lia_formula(script: &ParsedScript) -> Option<LiaForm> {
-    for sort in script
-        .decls
-        .values()
-        .chain(script.defs.values().map(|d| &d.sort))
-    {
-        if !matches!(sort, Sort::Bool | Sort::Int) {
+impl<'a> LiaEnv<'a> {
+    fn new(decls: &'a BTreeMap<String, Sort>, defs: &'a BTreeMap<String, DefineFun>) -> Self {
+        Self {
+            decls,
+            defs,
+            expanding: BTreeSet::new(),
+            locals: BTreeMap::new(),
+            next_ite_id: 0,
+            aux_int_vars: Vec::new(),
+            side_constraints: Vec::new(),
+        }
+    }
+
+    fn snapshot_ite(&self) -> (usize, usize, usize) {
+        (
+            self.next_ite_id,
+            self.aux_int_vars.len(),
+            self.side_constraints.len(),
+        )
+    }
+
+    fn restore_ite(&mut self, snap: (usize, usize, usize)) {
+        self.next_ite_id = snap.0;
+        self.aux_int_vars.truncate(snap.1);
+        self.side_constraints.truncate(snap.2);
+    }
+
+    fn alloc_aux_int(&mut self) -> String {
+        loop {
+            let name = format!("__lia_ite_{}", self.next_ite_id);
+            self.next_ite_id += 1;
+            if !self.decls.contains_key(&name) && !self.defs.contains_key(&name) {
+                self.aux_int_vars.push(name.clone());
+                return name;
+            }
+        }
+    }
+
+    fn elab_let_bindings(&mut self, binds_sexp: &Sexp) -> Option<BTreeMap<String, LiaLocal>> {
+        let binds = binds_sexp.list()?;
+        if binds.is_empty() {
             return None;
         }
-    }
-    let mut env = LiaEnv {
-        decls: &script.decls,
-        defs: &script.defs,
-        expanding: BTreeSet::new(),
-    };
-    let mut parts = Vec::new();
-    for a in &script.asserts {
-        parts.push(env.elab_form(a)?);
-    }
-    Some(simplify_lia(LiaForm::And(parts)))
-}
-
-#[cfg(test)]
-fn solve_qf_lia_with_limit(script: &ParsedScript, max_decisions: usize) -> SmtAnswer {
-    let Some(formula) = elab_lia_formula(script) else {
-        return SmtAnswer::Unknown;
-    };
-    let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
-    lia_decide(&formula, &mut 0, max_branches)
-}
-
-fn solve_qf_lia_with_model(
-    script: &ParsedScript,
-    max_decisions: usize,
-) -> (SmtAnswer, Option<BTreeMap<String, String>>) {
-    let Some(formula) = elab_lia_formula(script) else {
-        return (SmtAnswer::Unknown, None);
-    };
-    let max_branches = max_decisions.min(MAX_LIA_BRANCHES as usize) as u32;
-    match lia_decide(&formula, &mut 0, max_branches) {
-        SmtAnswer::Unsat => (SmtAnswer::Unsat, None),
-        SmtAnswer::Unknown => (SmtAnswer::Unknown, None),
-        SmtAnswer::Sat if script.decls.is_empty() => (SmtAnswer::Sat, Some(BTreeMap::new())),
-        SmtAnswer::Sat => (
-            SmtAnswer::Sat,
-            lia_model_for_formula(&formula, script, max_branches),
-        ),
-    }
-}
-
-fn lia_model_for_formula(
-    formula: &LiaForm,
-    script: &ParsedScript,
-    max_branches: u32,
-) -> Option<BTreeMap<String, String>> {
-    let mut branches = 0;
-    let (mut integers, true_bools, _) = lia_witness(formula, &mut branches, max_branches)?;
-    let mut booleans = BTreeMap::new();
-    for (name, sort) in &script.decls {
-        match sort {
-            Sort::Bool => {
-                booleans.insert(name.clone(), true_bools.contains(name));
+        // Parallel SMT-LIB2 `let`: evaluate all RHS bindings in the outer scope first.
+        let mut evaluated = Vec::with_capacity(binds.len());
+        let mut seen = BTreeSet::new();
+        for b in binds {
+            let pair = b.list()?;
+            if pair.len() != 2 {
+                return None;
             }
-            Sort::Int => {
-                integers.entry(name.clone()).or_insert_with(Rat::zero);
+            let name = pair[0].atom()?.to_string();
+            if !seen.insert(name.clone()) {
+                return None;
             }
-            Sort::BitVec(_) => return None,
-        }
-    }
-    if !eval_lia_form(formula, &integers, &booleans) {
-        return None;
-    }
-
-    let mut values = BTreeMap::new();
-    for (name, sort) in &script.decls {
-        let value = match sort {
-            Sort::Bool => {
-                if *booleans.get(name)? {
-                    "true".to_string()
+            let snap = self.snapshot_ite();
+            let val = if let Some(lin) = self.elab_lin(&pair[1]) {
+                LiaLocal::Int(lin)
+            } else {
+                self.restore_ite(snap);
+                if let Some(form) = self.elab_form(&pair[1]) {
+                    LiaLocal::Bool(form)
                 } else {
-                    "false".to_string()
-                }
-            }
-            Sort::Int => {
-                let value = integers.get(name)?;
-                if !value.is_integer() {
+                    self.restore_ite(snap);
                     return None;
                 }
-                value.n.to_string()
-            }
-            Sort::BitVec(_) => return None,
-        };
-        values.insert(name.clone(), value);
-    }
-    Some(values)
-}
-
-fn lia_witness(formula: &LiaForm, branches: &mut u32, max_branches: u32) -> Option<LiaWitness> {
-    *branches += 1;
-    if *branches > max_branches {
-        return None;
-    }
-    if flat_prefix_unsat(formula) {
-        return None;
-    }
-    if let Some((left, right)) = find_or(formula) {
-        if let Some(witness) = lia_witness(&simplify_lia(left), branches, max_branches) {
-            return Some(witness);
+            };
+            evaluated.push((name, val));
         }
-        return lia_witness(&simplify_lia(right), branches, max_branches);
+        let mut next = self.locals.clone();
+        for (name, val) in evaluated {
+            next.insert(name, val);
+        }
+        Some(next)
+    }
+
+    fn prepare_call_locals(
+        &mut self,
+        params: &[(String, Sort)],
+        args: &[Sexp],
+    ) -> Option<BTreeMap<String, LiaLocal>> {
+        if params.len() != args.len() {
+            return None;
+        }
+        let mut call_locals = BTreeMap::new();
+        for ((pname, psort), arg) in params.iter().zip(args) {
+            match psort {
+                Sort::Bool => {
+                    call_locals.insert(pname.clone(), LiaLocal::Bool(self.elab_form(arg)?));
+                }
+                Sort::Int => {
+                    call_locals.insert(pname.clone(), LiaLocal::Int(self.elab_lin(arg)?));
+                }
+                Sort::BitVec(_) => return None,
+            }
+        }
+        Some(call_locals)
     }
 
     let mut equalities = Vec::new();
