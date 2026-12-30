@@ -4080,6 +4080,25 @@ u32 LirlEvalCondInHeader(
         sp = topIdx;
     }
     if (LirlIsFailed(st)) {
+        return u32.MaxValue;
+    }
+    if (sp > 0) {
+        LirlMarkFail(st, 5, 0);
+        return u32.MaxValue;
+    }
+    return LirlGetNodeVReg(
+        nodes,
+        bTypes,
+        bConsts,
+        st,
+        nodeMap,
+        stBlks,
+        stInsts,
+        aux,
+        lConsts,
+        rootCondNode,
+        LirTyI8,
+    );
 }
 
 bool LirlPushRegionFrame(in BcastRegions bRegions, LirlState st, LirlFrames frames, u32 regId) {
@@ -4157,7 +4176,143 @@ u32 LirlPushCtrlFrame(LirlState st, LirlFrames frames, u8 kind) {
     return idx;
 }
 
-// Lean structured region entry siblings (Gamma, Theta, OmegaSimd, Stratum/ParNursery)
+// Lean structured region entry siblings (Must, Gamma, Theta, OmegaSimd, Stratum/ParNursery)
+void LirlEnterMust(
+    in BcastNodes nodes,
+    in BcastRegions bRegions,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    LirlState st,
+    LirlNodeMap nodeMap,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirlAux aux,
+    LirlFrames frames,
+    LirConsts lConsts,
+    u32 nid,
+    BcastNode16 n16,
+) {
+    u32 curBlk = 0;
+    u32 loopDepth = 0;
+    u8 curStrat = 0;
+    u32 curVarCnt = 0;
+    if (st.TryGetAt(0, out var sCur)) {
+        curBlk = sCur.CurBlk;
+        loopDepth = sCur.LoopDepth;
+        curStrat = sCur.CurStratum;
+        curVarCnt = sCur.VarCount;
+    }
+    u8 nStrat = BcastFlagStratum(n16.Flags);
+    u8 baseFl = LirlBaseInstFlags(st, n16.Flags);
+    u32 srcLine = n16.InC;
+    u32 vCondM = LirlGetNodeVReg(
+        nodes,
+        bTypes,
+        bConsts,
+        st,
+        nodeMap,
+        stBlks,
+        stInsts,
+        aux,
+        lConsts,
+        n16.InA,
+        LirTyI8,
+    );
+
+    if (vCondM == u32.MaxValue) {
+        return;
+    }
+    if (n16.InB != u32.MaxValue && n16.InB < bRegions.LiveCount) {
+        u32 failBlk = LirlAllocStBlk(st, stBlks, curBlk, loopDepth, curStrat);
+        u32 mergeBlk = LirlAllocStBlk(st, stBlks, curBlk, loopDepth, curStrat);
+        if (failBlk == u32.MaxValue || mergeBlk == u32.MaxValue) {
+            return;
+        }
+        LirlEmitVoidInst(
+            st,
+            stBlks,
+            stInsts,
+            curBlk,
+            LirOpCondBr,
+            LirTyVoid,
+            vCondM,
+            mergeBlk,
+            failBlk,
+            0,
+            0,
+            nStrat,
+            baseFl,
+            srcLine,
+        );
+
+        u32 preSnap = LirlPushVarSnap(st, aux, curVarCnt);
+        if (preSnap == u32.MaxValue) {
+            return;
+        }
+        u32 mFi = LirlPushCtrlFrame(st, frames, 8);
+        if (mFi == u32.MaxValue) {
+            return;
+        }
+        if (frames.TryGetAt(mFi, out var mf)) {
+            mf.NodeId = nid;
+            mf.RegId = n16.InB;
+            mf.BlkA = curBlk;
+            mf.BlkB = failBlk;
+            mf.BlkC = mergeBlk;
+            mf.AuxA = preSnap;
+            mf.AuxB = curVarCnt;
+            mf.AuxC = srcLine;
+        }
+        if (st.TryGetAt(0, out var sFl)) {
+            sFl.CurBlk = failBlk;
+        }
+        LirlPushRegionFrame(bRegions, st, frames, n16.InB);
+        return;
+    }
+    u32 okBlk = LirlAllocStBlk(st, stBlks, curBlk, loopDepth, curStrat);
+    u32 trapBlk = LirlAllocStBlk(st, stBlks, curBlk, loopDepth, curStrat);
+    if (okBlk == u32.MaxValue || trapBlk == u32.MaxValue) {
+        return;
+    }
+    LirlEmitVoidInst(
+        st,
+        stBlks,
+        stInsts,
+        curBlk,
+        LirOpCondBr,
+        LirTyVoid,
+        vCondM,
+        okBlk,
+        trapBlk,
+        0,
+        0,
+        nStrat,
+        baseFl,
+        srcLine,
+    );
+
+    LirlEmitVoidInst(
+        st,
+        stBlks,
+        stInsts,
+        trapBlk,
+        LirOpTrap,
+        LirTyVoid,
+        u32.MaxValue,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        nStrat,
+        baseFl,
+        srcLine,
+    );
+
+    if (st.TryGetAt(0, out var sM)) {
+        sM.CurBlk = okBlk;
+    }
+}
+
 void LirlEnterGamma(
     in BcastNodes nodes,
     in BcastRegions bRegions,
@@ -4252,6 +4407,11 @@ void LirlEnterTheta(
     in BcastRegions bRegions,
     in BcastTypes bTypes,
     in BcastConsts bConsts,
+    in BcastArgs bArgs,
+    in BcastDynCalls bDynCalls,
+    in LirlMaps maps,
+    in LirCols lCols,
+    in LirDynTables lDynTables,
     LirlState st,
     LirlNodeMap nodeMap,
     LirlStBlks stBlks,
@@ -4357,19 +4517,29 @@ void LirlEnterTheta(
         );
     }
 
-    u32 vCondT = LirlEvalPureCondInHeader(
+    u32 vCondT = LirlEvalCondInHeader(
         nodes,
         bTypes,
         bConsts,
+        bArgs,
+        bDynCalls,
+        maps,
+        lCols,
+        lDynTables,
         st,
         nodeMap,
         stBlks,
         stInsts,
+        stPhis,
         aux,
         frames,
         lConsts,
         n16.InA,
     );
+
+    if (LirlIsFailed(st) || vCondT == u32.MaxValue) {
+        return;
+    }
 
     LirlEmitVoidInst(
         st,
@@ -4468,11 +4638,16 @@ void LirlEnterOmega(
     }
     u8 nStrat = BcastFlagStratum(n16.Flags);
     u8 simdFl = LirlOrU8(LirlBaseInstFlags(st, n16.Flags), LirIflagSimd);
-    u32 vecW = n16.InC;
-    if (vecW == 0 || vecW == u32.MaxValue) {
-        vecW = 1;
+    u32 vecStride = n16.InC & 15;
+    if (vecStride == 0) {
+        vecStride = 4;
     }
-    u32 boundV = LirlGetNodeVReg(
+    bool hasReduce = (n16.InC & 16) != 0;
+    u8 hdrStrat = nStrat;
+    if (hasReduce && hdrStrat < BcastStratumS2) {
+        hdrStrat = BcastStratumS2;
+    }
+    u32 regionPtrV = LirlGetNodeVReg(
         nodes,
         bTypes,
         bConsts,
@@ -4483,10 +4658,62 @@ void LirlEnterOmega(
         aux,
         lConsts,
         n16.InA,
-        LirTyI32,
+        LirTyPtr,
     );
 
-    u8 boundTy = LirlGetVRegTy(stInsts, boundV);
+    if (regionPtrV == u32.MaxValue) {
+        return;
+    }
+
+    u8 ptrTy = LirlGetVRegTy(stInsts, regionPtrV);
+    u32 tripBound = u32.MaxValue;
+    if (ptrTy == LirTyPtr) {
+        tripBound = LirlEmitValInst(
+            st,
+            stBlks,
+            stInsts,
+            curBlk,
+            LirOpLoad,
+            LirTyI32,
+            regionPtrV,
+            u32.MaxValue,
+            u32.MaxValue,
+            0,
+            0,
+            hdrStrat,
+            simdFl,
+            0,
+        );
+    } else if (ptrTy == LirTyI32) {
+        tripBound = regionPtrV;
+    } else if (ptrTy == LirTyI8 || ptrTy == LirTyI16 || ptrTy == LirTyI64) {
+        tripBound = LirlCoerceVRegTy(
+            st,
+            stBlks,
+            stInsts,
+            curBlk,
+            regionPtrV,
+            LirTyI32,
+            hdrStrat,
+            0,
+        );
+    } else {
+        tripBound = LirlEmitIntConstInBlk(
+            st,
+            stBlks,
+            stInsts,
+            lConsts,
+            curBlk,
+            LirTyI32,
+            vecStride.ProvenTo<u64>(),
+            hdrStrat,
+            0,
+        );
+    }
+
+    if (tripBound == u32.MaxValue) {
+        return;
+    }
     u32 ivInitV = LirlEmitIntConstInBlk(
         st,
         stBlks,
@@ -4506,10 +4733,14 @@ void LirlEnterOmega(
         lConsts,
         curBlk,
         LirTyI32,
-        vecW.ProvenTo<u64>(),
+        vecStride.ProvenTo<u64>(),
         curStrat,
         0,
     );
+
+    if (ivInitV == u32.MaxValue || ivStepV == u32.MaxValue) {
+        return;
+    }
 
     u32 innerDepthO = AddU32(loopDepth, 1);
     u32 hdrBlkO = LirlAllocStBlk(st, stBlks, curBlk, innerDepthO, curStrat);
@@ -4592,25 +4823,28 @@ void LirlEnterOmega(
         );
     }
 
-    u32 condVO = boundV;
-    if (boundTy != LirTyI8 && ivPhiV != u32.MaxValue) {
-        u32 cmpBnd = LirlCoerceVRegTy(st, stBlks, stInsts, hdrBlkO, boundV, LirTyI32, curStrat, 0);
-        condVO = LirlEmitValInst(
-            st,
-            stBlks,
-            stInsts,
-            hdrBlkO,
-            LirOpICmpULt,
-            LirTyI8,
-            ivPhiV,
-            cmpBnd,
-            u32.MaxValue,
-            0,
-            0,
-            nStrat,
-            simdFl,
-            0,
-        );
+    if (ivPhiV == u32.MaxValue) {
+        return;
+    }
+    u32 condVO = LirlEmitValInst(
+        st,
+        stBlks,
+        stInsts,
+        hdrBlkO,
+        LirOpICmpULt,
+        LirTyI8,
+        ivPhiV,
+        tripBound,
+        u32.MaxValue,
+        0,
+        0,
+        hdrStrat,
+        simdFl,
+        0,
+    );
+
+    if (condVO == u32.MaxValue) {
+        return;
     }
 
     LirlEmitVoidInst(
@@ -4983,9 +5217,22 @@ void LirlFinishGammaFrame(
                 vTy = evv.VarTy;
             }
             if (tV == eV) {
-                if (aux.TryGetAt(vi, out var vSame)) {
-                    vSame.VarCurVReg = preV;
-                    vSame.VarDefBlk = preBlkV;
+                if (tV != u32.MaxValue) {
+                    u32 sameDefBlk = preBlkV;
+                    if (tV < stInsts.LiveCount) {
+                        if (stInsts.TryGetAt(tV, out var svrSame)) {
+                            if (svrSame.VRegDefBlk != u32.MaxValue) {
+                                sameDefBlk = svrSame.VRegDefBlk;
+                            }
+                        }
+                    }
+                    if (aux.TryGetAt(vi, out var vSame)) {
+                        vSame.VarCurVReg = tV;
+                        vSame.VarDefBlk = sameDefBlk;
+                    }
+                } else if (aux.TryGetAt(vi, out var vSameFb)) {
+                    vSameFb.VarCurVReg = preV;
+                    vSameFb.VarDefBlk = preBlkV;
                 }
             } else if (tV != u32.MaxValue && eV != u32.MaxValue) {
                 u32 vPhi = LirlAllocStPhi(st, stBlks, stInsts, stPhis, mergeBlk, vTy, curStrat);
