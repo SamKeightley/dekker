@@ -2091,6 +2091,299 @@ u32 BcstScanReachableBodiesForDyn(
                     u32 sGuard = 0;
                     while (ssp > 0 && sGuard < 8_192) {
                         sGuard = AddU32(sGuard, 1);
+                        ssp = SubU32(ssp, 1);
+                        u32 sSlot = u32.MaxValue;
+                        if (stmtStk.TryGetAt(ssp, out var topS)) {
+                            sSlot = topS.StmtSlot;
+                        }
+                        if (sSlot == u32.MaxValue) {
+                            continue;
+                        }
+                        if (!stmts.TryGetAt(sSlot, out var s)) {
+                            continue;
+                        }
+                        if (s.NextStmt != u32.MaxValue && ssp < 512) {
+                            BcstBodyStmtPush(stmtStk, ssp, s.NextStmt);
+                            ssp = AddU32(ssp, 1);
+                        }
+                        if (s.Tag == StmtsTag.GhostBlock || (s.StmtFlags & 2) != 0) {
+                            continue;
+                        }
+                        if (s.TypeSlot != u32.MaxValue) {
+                            totalErrs = AddU32(
+                                totalErrs,
+                                BcstScanDynTypeSlot(
+                                    decls,
+                                    members,
+                                    attrs,
+                                    typeNodes,
+                                    reachable,
+                                    syntaxKind,
+                                    s.TypeSlot,
+                                    ifaceMeths,
+                                    seenTargets,
+                                    tyStk,
+                                    text,
+                                    diags,
+                                    dynTables,
+                                    dynImpls,
+                                ),
+                            );
+                        }
+
+                        u32 exA = u32.MaxValue;
+                        u32 exB = u32.MaxValue;
+                        switch (s.Tag) {
+                            case StmtsTag.VarDecl: {
+                                exA = s.InitExpr;
+                                if (s.TypeSlot == u32.MaxValue && s.VarType != 0) {
+                                    var vp = BcstParseDynFromStr(text, text.Get(s.VarType));
+                                    if (vp.Valid == 1) {
+                                        totalErrs = AddU32(
+                                            totalErrs,
+                                            BcstRegisterOneDynTable(
+                                                decls,
+                                                members,
+                                                attrs,
+                                                reachable,
+                                                syntaxKind,
+                                                vp.ProtoSym,
+                                                vp.BrandSym,
+                                                s.Line,
+                                                ifaceMeths,
+                                                seenTargets,
+                                                text,
+                                                diags,
+                                                dynTables,
+                                                dynImpls,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            case StmtsTag.Assign: {
+                                exA = s.TargetExpr;
+                                exB = s.ValueExpr;
+                            }
+                            case StmtsTag.ExprStmt: {
+                                exA = s.ExprSlot;
+                            }
+                            case StmtsTag.CheckStmt: {
+                                exA = s.ExprSlot;
+                            }
+                            case StmtsTag.ReturnStmt: {
+                                exA = s.ValueExpr;
+                            }
+                            case StmtsTag.FailStmt: {
+                                exA = s.ValueExpr;
+                            }
+                            case StmtsTag.IfStmt: {
+                                exA = s.CondExpr;
+                                if (s.ElseFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.ElseFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                                if (s.ThenFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.ThenFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.WhenStmt: {
+                                exA = s.CondExpr;
+                                if (s.ElseFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.ElseFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                                if (s.ThenFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.ThenFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.WhileStmt: {
+                                exA = s.CondExpr;
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.ForStmt: {
+                                exA = s.CondExpr;
+                                if (s.StepStmt != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.StepStmt);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                                if (s.InitStmt != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.InitStmt);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.RangeForStmt: {
+                                exA = s.CondExpr;
+                                exB = s.ValueExpr;
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.ForeachStmt: {
+                                exA = s.RegionExpr;
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.ParallelStmt: {
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.DeferStmt: {
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.SnapshotStmt: {
+                                exA = s.RegionExpr;
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.WithStmt: {
+                                exA = s.InitExpr;
+                                if (s.ElseFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.ElseFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.MustElseStmt: {
+                                exA = s.InitExpr;
+                                if (s.ElseFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.ElseFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.HandleStmt: {
+                                exA = s.ExprSlot;
+                                if (s.BodyFirst != u32.MaxValue && ssp < 512) {
+                                    BcstBodyStmtPush(stmtStk, ssp, s.BodyFirst);
+                                    ssp = AddU32(ssp, 1);
+                                }
+                            }
+                            case StmtsTag.SwitchStmt: {
+                                exA = s.ScrutineeExpr;
+                                u32 curSwA = s.ArmFirst;
+                                u32 swG = 0;
+                                while (curSwA != u32.MaxValue && swG < 128) {
+                                    if (!arms.TryGetAt(curSwA, out var sa)) {
+                                        break;
+                                    }
+                                    if (sa.PatExpr != u32.MaxValue) {
+                                        totalErrs = AddU32(
+                                            totalErrs,
+                                            BcstScanDynExprTree(
+                                                decls,
+                                                members,
+                                                args,
+                                                arms,
+                                                exprs,
+                                                attrs,
+                                                typeNodes,
+                                                reachable,
+                                                syntaxKind,
+                                                sa.PatExpr,
+                                                ifaceMeths,
+                                                seenTargets,
+                                                tyStk,
+                                                exprStk,
+                                                text,
+                                                diags,
+                                                dynTables,
+                                                dynImpls,
+                                            ),
+                                        );
+                                    }
+
+                                    if (sa.BodyFirst != u32.MaxValue && ssp < 512) {
+                                        BcstBodyStmtPush(stmtStk, ssp, sa.BodyFirst);
+                                        ssp = AddU32(ssp, 1);
+                                    }
+                                    curSwA = sa.NextArm;
+                                    swG = AddU32(swG, 1);
+                                }
+                            }
+                            default: {
+                            }
+                        }
+
+                        if (exA != u32.MaxValue) {
+                            totalErrs = AddU32(
+                                totalErrs,
+                                BcstScanDynExprTree(
+                                    decls,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    reachable,
+                                    syntaxKind,
+                                    exA,
+                                    ifaceMeths,
+                                    seenTargets,
+                                    tyStk,
+                                    exprStk,
+                                    text,
+                                    diags,
+                                    dynTables,
+                                    dynImpls,
+                                ),
+                            );
+                        }
+
+                        if (exB != u32.MaxValue) {
+                            totalErrs = AddU32(
+                                totalErrs,
+                                BcstScanDynExprTree(
+                                    decls,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    reachable,
+                                    syntaxKind,
+                                    exB,
+                                    ifaceMeths,
+                                    seenTargets,
+                                    tyStk,
+                                    exprStk,
+                                    text,
+                                    diags,
+                                    dynTables,
+                                    dynImpls,
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        di = AddU32(di, 1);
+    }
     return totalErrs;
 }
 
@@ -2642,7 +2935,9 @@ void BcstBuildDynMethodMeta(
     in TypeNodes typeNodes,
     in BcastTypes types,
     in BcastDynTables dynTables,
+    BcstState st,
     Text text,
+    Diagnostics diags,
     BcstDynMethodMeta meta,
 ) {
     u32 ti = 0;
@@ -2656,11 +2951,25 @@ void BcstBuildDynMethodMeta(
                 u32 curM = pd.MemberFirst;
                 u32 mIdx = 0;
                 u32 guard = 0;
-                while (curM != u32.MaxValue && guard < 128 && meta.LiveCount < 2_048) {
+                while (curM != u32.MaxValue && guard < 128) {
                     if (!members.TryGetAt(curM, out var m)) {
                         break;
                     }
                     if ((m.MemberFlags & 256) != 0 || (m.IsCase == 0 && m.IsInclude == 0)) {
+                        if (meta.LiveCount >= 2_048) {
+                            BcstEmitErrLeaf(
+                                st,
+                                diags,
+                                text,
+                                "DK-E140",
+                                "bcast",
+                                m.Line,
+                                "BCAST Dyn method metadata capacity exceeded (max 2048)",
+                                1,
+                            );
+
+                            return;
+                        }
                         u16 rTy = BcstResolveTypeId(
                             types,
                             typeNodes,
@@ -2681,6 +2990,20 @@ void BcstBuildDynMethodMeta(
                     }
                     curM = m.NextMember;
                     guard = AddU32(guard, 1);
+                }
+                if (curM != u32.MaxValue && guard >= 128) {
+                    BcstEmitErrLeaf(
+                        st,
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        pd.Line,
+                        "BCAST interface method metadata capacity exceeded (max 128)",
+                        1,
+                    );
+
+                    return;
                 }
             }
         }
@@ -2707,7 +3030,7 @@ u32 BcstPushConst(
             "DK-E140",
             "bcast",
             line,
-            "BCAST constant pool capacity exceeded (max 32768)",
+            "BCAST constant pool capacity exceeded (max 131072)",
             1,
         );
 
@@ -2742,7 +3065,7 @@ u32 BcstPushArg(
             "DK-E140",
             "bcast",
             line,
-            "BCAST arg pool capacity exceeded (max 131072)",
+            "BCAST arg pool capacity exceeded (max 524288)",
             1,
         );
 
@@ -2788,7 +3111,7 @@ u32 BcstPushNodeChecked(
                 1,
                 0,
                 1,
-                "BCAST node slab capacity exceeded (max 262144)",
+                "BCAST node slab capacity exceeded (max 1048576)",
                 "",
                 "",
             );
@@ -2915,6 +3238,43 @@ void BcstBuildCols(
             if (d.Tag == DeclsTag.RegionDecl) {
                 u32 reachIdx = BcstFindReachColEntry(reachCols, di);
                 u32 colOrder = 0;
+                if (d.IsVariant == 1) {
+                    // Synthetic Tag column MUST occupy bit 0 (1:1 parity with C23lComputeReachableCols)
+                    if (cols.LiveCount >= BcstMaxCols) {
+                        BcstEmitErrLeaf(
+                            st,
+                            diags,
+                            text,
+                            "DK-E140",
+                            "bcast",
+                            d.Line,
+                            "BCAST column table capacity exceeded (max 8192)",
+                            1,
+                        );
+
+                        return;
+                    }
+                    TextId tagSym = text.Intern("Tag");
+                    var tcid = cols.Spawn();
+                    if (cols.TryGet(tcid, out var tc)) {
+                        tc.RegDeclSlot = di;
+                        tc.RegName = d.Name;
+                        tc.ColName = tagSym;
+                        tc.ColIdx = 0;
+                        tc.BitIdx = 0;
+                        tc.TypeId = BcstTyIdU32;
+                        tc.ElemBytes = 4;
+                        tc.IsLive = 1;
+                        tc.IsGhost = 0;
+                        tc.IsRead = 0;
+                        tc.IsWrite = 0;
+                        tc.IsStreamWrite = 0;
+                    }
+                    if (st.TryGetAt(0, out var scTag)) {
+                        scTag.LiveColCount = AddU32(scTag.LiveColCount, 1);
+                    }
+                    colOrder = 1;
+                }
                 u32 sp = 0;
                 if (d.MemberFirst != u32.MaxValue) {
                     BcstColIncPush(incStack, sp, d.MemberFirst);
