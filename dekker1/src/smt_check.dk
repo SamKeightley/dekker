@@ -6315,6 +6315,386 @@ void SchkWalkStmtChain(
             case StmtsTag.CheckStmt: {
                 SchkCheckExpr(
                     s.ExprSlot,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+            }
+            case StmtsTag.FailStmt: {
+                SchkCheckExpr(
+                    s.ValueExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+
+                return;
+            }
+            case StmtsTag.IfStmt: {
+                SchkCheckExpr(
+                    s.CondExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+
+                using var emptySub = SchkSubst.Init();
+                using var condMent = SchkMentioned.Init();
+                using var condBuf = Arena.Scratch(4.KB);
+                bool condOk = SchkLowerBoolExpr(
+                    s.CondExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    emptySub,
+                    text,
+                    condMent,
+                    condBuf,
+                    0,
+                );
+
+                TextId condSym = 0;
+                TextId notCondSym = 0;
+                if (condOk) {
+                    condSym = text.Intern(condBuf.AsStr());
+                    using var nBuf = Arena.Scratch(4.KB);
+                    SmtcPushStr(nBuf, "(not ");
+                    SmtcPushStr(nBuf, condBuf.AsStr());
+                    SmtcPushByte(nBuf, 41);
+                    notCondSym = text.Intern(nBuf.AsStr());
+                }
+
+                // Then branch
+                u32 vMark = vars.LiveCount;
+                u32 pMark = prems.LiveCount;
+                u32 uMark = undoLog.LiveCount;
+                if (condOk) {
+                    SchkPushPremise(prems, premVars, condMent, condSym);
+                }
+                SchkWalkStmtChain(
+                    s.ThenFirst,
+                    fnDeclSlot,
+                    subjectSym,
+                    fnRetType,
+                    fnRetTypeSlot,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    nextD,
+                );
+
+                SchkRestoreBranchScope(vars, prems, undoLog, vMark, pMark, uMark);
+
+                // Else branch
+                if (s.ElseFirst != u32.MaxValue) {
+                    u32 vMark2 = vars.LiveCount;
+                    u32 pMark2 = prems.LiveCount;
+                    u32 uMark2 = undoLog.LiveCount;
+                    if (condOk) {
+                        SchkPushPremise(prems, premVars, condMent, notCondSym);
+                    }
+                    SchkWalkStmtChain(
+                        s.ElseFirst,
+                        fnDeclSlot,
+                        subjectSym,
+                        fnRetType,
+                        fnRetTypeSlot,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        nextD,
+                    );
+
+                    SchkRestoreBranchScope(vars, prems, undoLog, vMark2, pMark2, uMark2);
+                }
+
+                bool thenRet = SchkBlockAlwaysReturns(stmts, arms, s.ThenFirst, 0);
+                bool elseRet = s.ElseFirst != u32.MaxValue && SchkBlockAlwaysReturns(stmts, arms, s.ElseFirst, 0);
+
+                if (thenRet && elseRet) {
+                    return;
+                }
+                if (thenRet) {
+                    if (s.ElseFirst != u32.MaxValue) {
+                        using var elseMod = SchkModVars.Init();
+                        SchkCollectModVarsStmtChain(
+                            s.ElseFirst,
+                            decls,
+                            params,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            text,
+                            elseMod,
+                            0,
+                        );
+
+                        SchkInvalidateModVars(elseMod, prems, premVars, undoLog);
+                    } else if (condOk) {
+                        SchkPushPremise(prems, premVars, condMent, notCondSym);
+                    }
+                } else if (elseRet) {
+                    using var thenMod = SchkModVars.Init();
+                    SchkCollectModVarsStmtChain(
+                        s.ThenFirst,
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        thenMod,
+                        0,
+                    );
+
+                    SchkInvalidateModVars(thenMod, prems, premVars, undoLog);
+                    if (condOk) {
+                        bool condMutated = false;
+                        u32 ci = 0;
+                        while (ci < condMent.LiveCount) {
+                            if (condMent.TryGetAt(ci, out var cm)) {
+                                if (SchkModVarsContains(thenMod, cm.VarName)) {
+                                    condMutated = true;
+                                    break;
+                                }
+                            }
+                            ci = AddU32(ci, 1);
+                        }
+                        if (!condMutated) {
+                            SchkPushPremise(prems, premVars, condMent, condSym);
+                        }
+                    }
+                } else {
+                    using var bothMod = SchkModVars.Init();
+                    SchkCollectModVarsStmtChain(
+                        s.ThenFirst,
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        bothMod,
+                        0,
+                    );
+
+                    SchkCollectModVarsStmtChain(
+                        s.ElseFirst,
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        bothMod,
+                        0,
+                    );
+
+                    SchkInvalidateModVars(bothMod, prems, premVars, undoLog);
+                }
+            }
+            case StmtsTag.WhileStmt: {
+                using var loopMod = SchkModVars.Init();
+                SchkCollectModVarsStmtChain(
+                    s.BodyFirst,
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    loopMod,
+                    0,
+                );
+
+                SchkInvalidateModVars(loopMod, prems, premVars, undoLog);
+                SchkCheckExpr(
+                    s.CondExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+
+                u32 vMark = vars.LiveCount;
+                u32 pMark = prems.LiveCount;
+                u32 uMark = undoLog.LiveCount;
+                using var emptySub = SchkSubst.Init();
+                using var cMent = SchkMentioned.Init();
+                using var cBuf = Arena.Scratch(4.KB);
+                if (SchkLowerBoolExpr(
+                    s.CondExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    emptySub,
+                    text,
+                    cMent,
+                    cBuf,
+                    0,
+                )) {
+                    SchkPushPremise(prems, premVars, cMent, text.Intern(cBuf.AsStr()));
+                }
+
+                // Assume loop `invariant(...)` contracts attached to this statement
+                u32 kIdx = 0;
+                while (kIdx < contracts.LiveCount) {
+                    if (contracts.TryGetAt(kIdx, out var inv)) {
+                        if (
+                            inv.OwnerKind == 2
+                            && inv.OwnerSlot == cur
+                            && inv.Kind == 2
+                            && inv.ExprSlot != u32.MaxValue
+                        ) {
+                            using var iMent = SchkMentioned.Init();
+                            using var iBuf = Arena.Scratch(4.KB);
+                            if (SchkLowerBoolExpr(
+                                inv.ExprSlot,
+                                decls,
+                                exprs,
+                                vars,
+                                emptySub,
+                                text,
+                                iMent,
+                                iBuf,
+                                0,
+                            )) {
+                                SchkPushPremise(prems, premVars, iMent, text.Intern(iBuf.AsStr()));
+                            }
+                        }
+                    }
+                    kIdx = AddU32(kIdx, 1);
+                }
+                SchkWalkStmtChain(
+                    s.BodyFirst,
+                    fnDeclSlot,
+                    subjectSym,
+                    fnRetType,
+                    fnRetTypeSlot,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
     }
 }
 
