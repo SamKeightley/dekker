@@ -1,0 +1,396 @@
+//! Stage 1 Fail-Closed PGO Profile Parser & Physical Register Name Formatter (P5.2 / P5.3).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.OptPgo;
+
+using Dekker1.OptIr;
+using Dekker1.OptUtil;
+using Dekker1.Token;
+
+struct OptgU64Res {
+    u8 Valid;
+    u64 Val;
+    u32 EndPos;
+}
+
+struct OptgStrRes {
+    u8 Valid;
+    u32 EndPos;
+}
+
+bool OptgIsWs(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+bool OptgBufEqAt(in Arena buf, u32 pos, u32 len, str lit) {
+    u32 n = StrLen(lit);
+    if (pos > len || n > SubU32(len, pos)) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < n) {
+        if (buf.ByteAt(AddU32(pos, i)) != StrByteAt(lit, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u32 OptgSkipWs(in Arena buf, u32 pos, u32 len) {
+    u32 p = pos;
+    while (p < len && OptgIsWs(buf.ByteAt(p))) {
+        p = AddU32(p, 1);
+    }
+    return p;
+}
+
+u32 OptgSkipLineWs(in Arena buf, u32 pos, u32 len) {
+    u32 p = pos;
+    while (p < len) {
+        u8 b = buf.ByteAt(p);
+        if (b == 32 || b == 9) {
+            p = AddU32(p, 1);
+        } else {
+            break;
+        }
+    }
+    return p;
+}
+
+OptgU64Res OptgParseU64At(in Arena buf, u32 start, u32 len) {
+    if (start >= len) {
+        return OptgU64Res { Valid = 0, Val = 0, EndPos = start };
+    }
+    u8 b0 = buf.ByteAt(start);
+    if (b0 < 48 || b0 > 57) {
+        return OptgU64Res { Valid = 0, Val = 0, EndPos = start };
+    }
+    u64 acc = 0;
+    u32 p = start;
+    while (p < len) {
+        u8 ch = buf.ByteAt(p);
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        u64 d = (ch - 48).ProvenTo<u64>();
+        if (acc > (u64.MaxValue - d) / 10) {
+            return OptgU64Res { Valid = 0, Val = 0, EndPos = p };
+        }
+        acc = acc * 10 + d;
+        p = AddU32(p, 1);
+    }
+    return OptgU64Res { Valid = 1, Val = acc, EndPos = p };
+}
+
+bool OptgAddEntry(OptPgoCounts pgoCounts, TextId fnSym, u32 blkIdx, u64 cnt) {
+    if (pgoCounts.LiveCount >= 16_384) {
+        return false;
+    }
+    u8 hot = 0;
+    u8 cold = 0;
+    if (cnt >= 1_000) {
+        hot = 1;
+    } else if (cnt <= 10) {
+        cold = 1;
+    }
+    var id = pgoCounts.Spawn();
+    if (pgoCounts.TryGet(id, out var row)) {
+        row.FnName = fnSym;
+        row.BlockLocalIdx = blkIdx;
+        row.ExecCount = cnt;
+        row.IsHot = hot;
+        row.IsCold = cold;
+        return true;
+    }
+    return false;
+}
+
+OptgStrRes OptgParseJsonStr(in Arena buf, u32 start, u32 len, Arena dst) {
+    dst.Reset();
+    if (start >= len || buf.ByteAt(start) != 34) {
+        return OptgStrRes { Valid = 0, EndPos = start };
+    }
+    u32 p = AddU32(start, 1);
+    while (p < len) {
+        u8 b = buf.ByteAt(p);
+        if (b == 34) {
+            return OptgStrRes { Valid = 1, EndPos = AddU32(p, 1) };
+        }
+        if (b == 92) {
+            p = AddU32(p, 1);
+            if (p >= len || !OptPushByte(dst, buf.ByteAt(p))) {
+                return OptgStrRes { Valid = 0, EndPos = p };
+            }
+            p = AddU32(p, 1);
+            continue;
+        }
+        if (b < 32 || !OptPushByte(dst, b)) {
+            return OptgStrRes { Valid = 0, EndPos = p };
+        }
+        p = AddU32(p, 1);
+    }
+    return OptgStrRes { Valid = 0, EndPos = p };
+}
+
+u32 OptgParsePgoJson(in Arena buf, u32 startPos, u32 len, Text text, OptPgoCounts pgoCounts) {
+    u32 p = OptgSkipWs(buf, AddU32(startPos, 1), len);
+    using var keyBuf = Arena.Scratch(256);
+    using var fnBuf = Arena.Scratch(512);
+    var kr = OptgParseJsonStr(buf, p, len, keyBuf);
+    if (kr.Valid == 0 || !StrEq(keyBuf.AsStr(), "entries")) {
+        return u32.MaxValue;
+    }
+    p = OptgSkipWs(buf, kr.EndPos, len);
+    if (p >= len || buf.ByteAt(p) != 58) {
+        return u32.MaxValue;
+    }
+    p = OptgSkipWs(buf, AddU32(p, 1), len);
+    if (p >= len || buf.ByteAt(p) != 91) {
+        return u32.MaxValue;
+    }
+    p = OptgSkipWs(buf, AddU32(p, 1), len);
+    u32 parsed = 0;
+    bool firstObj = true;
+    while (p < len) {
+        if (buf.ByteAt(p) == 93) {
+            p = OptgSkipWs(buf, AddU32(p, 1), len);
+            if (p >= len || buf.ByteAt(p) != 125) {
+                return u32.MaxValue;
+            }
+            if (OptgSkipWs(buf, AddU32(p, 1), len) != len) {
+                return u32.MaxValue;
+            }
+            return parsed;
+        }
+        if (!firstObj) {
+            if (buf.ByteAt(p) != 44) {
+                return u32.MaxValue;
+            }
+            p = OptgSkipWs(buf, AddU32(p, 1), len);
+        }
+        firstObj = false;
+        if (p >= len || buf.ByteAt(p) != 123) {
+            return u32.MaxValue;
+        }
+        p = OptgSkipWs(buf, AddU32(p, 1), len);
+        bool hasFn = false;
+        bool hasBlk = false;
+        bool hasCnt = false;
+        TextId fnSym = 0;
+        u32 blkIdx = 0;
+        u64 cntVal = 0;
+        bool firstField = true;
+        while (p < len) {
+            if (buf.ByteAt(p) == 125) {
+                p = OptgSkipWs(buf, AddU32(p, 1), len);
+                break;
+            }
+            if (!firstField) {
+                if (buf.ByteAt(p) != 44) {
+                    return u32.MaxValue;
+                }
+                p = OptgSkipWs(buf, AddU32(p, 1), len);
+            }
+            firstField = false;
+            var fr = OptgParseJsonStr(buf, p, len, keyBuf);
+            if (fr.Valid == 0) {
+                return u32.MaxValue;
+            }
+            p = OptgSkipWs(buf, fr.EndPos, len);
+            if (p >= len || buf.ByteAt(p) != 58) {
+                return u32.MaxValue;
+            }
+            p = OptgSkipWs(buf, AddU32(p, 1), len);
+            str kStr = keyBuf.AsStr();
+            if (StrEq(kStr, "fn")) {
+                var vr = OptgParseJsonStr(buf, p, len, fnBuf);
+                if (vr.Valid == 0 || fnBuf.UsedBytes == 0) {
+                    return u32.MaxValue;
+                }
+                fnSym = text.Intern(fnBuf.AsStr());
+                hasFn = true;
+                p = OptgSkipWs(buf, vr.EndPos, len);
+            } else if (StrEq(kStr, "block")) {
+                var br = OptgParseU64At(buf, p, len);
+                if (br.Valid == 0 || br.Val > 262_144) {
+                    return u32.MaxValue;
+                }
+                blkIdx = br.Val.ClampTo<u32>();
+                hasBlk = true;
+                p = OptgSkipWs(buf, br.EndPos, len);
+            } else if (StrEq(kStr, "count")) {
+                var cr = OptgParseU64At(buf, p, len);
+                if (cr.Valid == 0) {
+                    return u32.MaxValue;
+                }
+                cntVal = cr.Val;
+                hasCnt = true;
+                p = OptgSkipWs(buf, cr.EndPos, len);
+            } else {
+                return u32.MaxValue;
+            }
+        }
+        if (!hasFn || !hasBlk || !hasCnt || !OptgAddEntry(pgoCounts, fnSym, blkIdx, cntVal)) {
+            return u32.MaxValue;
+        }
+        parsed = AddU32(parsed, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 OptgParsePgoLines(in Arena buf, u32 len, Text text, OptPgoCounts pgoCounts) {
+    using var fnBuf = Arena.Scratch(512);
+    u32 pos = 0;
+    u32 parsed = 0;
+    while (pos < len) {
+        u32 p = OptgSkipLineWs(buf, pos, len);
+        if (p >= len) {
+            break;
+        }
+        u8 b = buf.ByteAt(p);
+        if (b == 10 || b == 13) {
+            pos = AddU32(p, 1);
+            continue;
+        }
+        if (b == 35) {
+            while (p < len && buf.ByteAt(p) != 10) {
+                p = AddU32(p, 1);
+            }
+            pos = p;
+            continue;
+        }
+        if (!OptgBufEqAt(buf, p, len, "fn=")) {
+            return u32.MaxValue;
+        }
+        p = AddU32(p, 3);
+        fnBuf.Reset();
+        while (p < len && !OptgIsWs(buf.ByteAt(p))) {
+            if (!OptPushByte(fnBuf, buf.ByteAt(p))) {
+                return u32.MaxValue;
+            }
+            p = AddU32(p, 1);
+        }
+        if (fnBuf.UsedBytes == 0) {
+            return u32.MaxValue;
+        }
+        TextId fnSym = text.Intern(fnBuf.AsStr());
+        p = OptgSkipLineWs(buf, p, len);
+        if (!OptgBufEqAt(buf, p, len, "block=")) {
+            return u32.MaxValue;
+        }
+        var br = OptgParseU64At(buf, AddU32(p, 6), len);
+        if (br.Valid == 0 || br.Val > 262_144) {
+            return u32.MaxValue;
+        }
+        p = OptgSkipLineWs(buf, br.EndPos, len);
+        if (!OptgBufEqAt(buf, p, len, "count=")) {
+            return u32.MaxValue;
+        }
+        var cr = OptgParseU64At(buf, AddU32(p, 6), len);
+        if (cr.Valid == 0) {
+            return u32.MaxValue;
+        }
+        p = OptgSkipLineWs(buf, cr.EndPos, len);
+        if (p < len && buf.ByteAt(p) != 10 && buf.ByteAt(p) != 13) {
+            return u32.MaxValue;
+        }
+        if (!OptgAddEntry(pgoCounts, fnSym, br.Val.ClampTo<u32>(), cr.Val)) {
+            return u32.MaxValue;
+        }
+        parsed = AddU32(parsed, 1);
+        pos = p;
+    }
+    return parsed;
+}
+
+pub u32 OptParsePgoBuffer(in Arena pgoBuf, Text text, OptPgoCounts pgoCounts) {
+    u32 len = pgoBuf.UsedBytes;
+    u32 first = OptgSkipWs(pgoBuf, 0, len);
+    if (first >= len) {
+        return 0;
+    }
+    if (pgoBuf.ByteAt(first) == 123) {
+        return OptgParsePgoJson(pgoBuf, first, len, text, pgoCounts);
+    }
+    return OptgParsePgoLines(pgoBuf, len, text, pgoCounts);
+}
+
+pub u64 OptLookupPgoWeight(in OptPgoCounts pgoCounts, TextId fnName, u32 blockLocalIdx) {
+    u32 n = pgoCounts.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (pgoCounts.TryGetAt(i, out var row)) {
+            if (row.FnName == fnName && row.BlockLocalIdx == blockLocalIdx) {
+                return row.ExecCount;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+pub bool RegPushPhysName(u8 targetAbi, u8 physReg, Arena dst) {
+    if (physReg == RegPhysSpilled) {
+        return OptPushStr(dst, "spilled");
+    }
+    if (physReg == RegPhysNone) {
+        return OptPushStr(dst, "none");
+    }
+    if (targetAbi == RegTargetAapcs64) {
+        if (physReg == 29) {
+            return OptPushStr(dst, "fp");
+        }
+        if (physReg == 30) {
+            return OptPushStr(dst, "lr");
+        }
+        if (physReg <= 28) {
+            return OptPushByte(dst, 120) && OptPushU32(dst, physReg.ProvenTo<u32>());
+        }
+        if (physReg >= 32 && physReg <= 63) {
+            return OptPushByte(dst, 118) && OptPushU32(dst, (physReg - 32).ProvenTo<u32>());
+        }
+        return OptPushStr(dst, "r?");
+    }
+    if (physReg >= 32 && physReg <= 47) {
+        return OptPushStr(dst, "xmm") && OptPushU32(dst, (physReg - 32).ProvenTo<u32>());
+    }
+    if (physReg >= 8 && physReg <= 15) {
+        return OptPushByte(dst, 114) && OptPushU32(dst, physReg.ProvenTo<u32>());
+    }
+    switch (physReg) {
+        case 0: {
+            return OptPushStr(dst, "rax");
+        }
+        case 1: {
+            return OptPushStr(dst, "rcx");
+        }
+        case 2: {
+            return OptPushStr(dst, "rdx");
+        }
+        case 3: {
+            return OptPushStr(dst, "rbx");
+        }
+        case 4: {
+            return OptPushStr(dst, "rsp");
+        }
+        case 5: {
+            return OptPushStr(dst, "rbp");
+        }
+        case 6: {
+            return OptPushStr(dst, "rsi");
+        }
+        case 7: {
+            return OptPushStr(dst, "rdi");
+        }
+        default: {
+            return OptPushStr(dst, "r?");
+        }
+    }
+}
