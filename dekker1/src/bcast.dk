@@ -8329,6 +8329,40 @@ void BcstEmitStmtLeaf(
             }
         }
         case StmtsTag.WhileStmt: {
+            u32 rCond = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegThetaCond,
+                BcastStratumS0,
+                0,
+                line,
+            );
+
+            if (rCond != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rCond,
+                    8,
+                    s.CondExpr,
+                    u32.MaxValue,
+                    line,
+                    curSc,
+                    AddU32(depth, 1),
+                    0,
+                    0,
+                    0,
+                    0,
+                    line,
+                );
+            }
+
             rA = BcstAllocRegion(
                 regions,
                 st,
@@ -8371,7 +8405,7 @@ void BcstEmitStmtLeaf(
                 BcastOpTheta,
                 flA,
                 BcstTyIdVoid,
-                exprNodeA,
+                rCond,
                 rA,
                 u32.MaxValue,
                 line,
@@ -8381,7 +8415,42 @@ void BcstEmitStmtLeaf(
             aux1 = curSc;
             if (st.TryGetAt(0, out var sf)) {
                 aux1 = sf.CurScopeHead;
+                sf.CurScopeHead = curSc;
             }
+            u32 rCondF = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegThetaCond,
+                BcastStratumS0,
+                0,
+                line,
+            );
+
+            if (rCondF != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rCondF,
+                    8,
+                    s.CondExpr,
+                    u32.MaxValue,
+                    line,
+                    aux1,
+                    AddU32(depth, 1),
+                    0,
+                    0,
+                    0,
+                    0,
+                    line,
+                );
+            }
+
             rA = BcstAllocRegion(
                 regions,
                 st,
@@ -8460,7 +8529,7 @@ void BcstEmitStmtLeaf(
                 BcastOpTheta,
                 flA,
                 BcstTyIdVoid,
-                exprNodeA,
+                rCondF,
                 rA,
                 rB,
                 line,
@@ -8496,21 +8565,6 @@ void BcstEmitStmtLeaf(
                 ivSc = stIv.CurScopeHead;
                 stIv.CurScopeHead = curSc;
             }
-            u8 flRfPure = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
-            u32 ivRef = BcstPushNodeChecked(
-                nodes,
-                st,
-                text,
-                diags,
-                BcastOpSymRef,
-                flRfPure,
-                tyA,
-                ivKey,
-                ivBind,
-                u32.MaxValue,
-                line,
-            );
-
             aux1 = 4;
             if (BcstTypeIsSigned(types, tyA)) {
                 aux1 = 2;
@@ -8520,19 +8574,39 @@ void BcstEmitStmtLeaf(
             } else if ((s.StmtFlags & 16) != 0) {
                 aux1 = 5;
             }
-            u32 cmpNode = BcstPushNodeChecked(
-                nodes,
+            u32 rCondRf = BcstAllocRegion(
+                regions,
                 st,
                 text,
                 diags,
-                BcastOpCmp,
-                flRfPure,
-                BcstTyIdBool,
-                ivRef,
-                exprNodeB,
-                aux1,
+                curFn,
+                curReg,
+                BcastRegThetaCond,
+                BcastStratumS0,
+                0,
                 line,
             );
+
+            if (rCondRf != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rCondRf,
+                    9,
+                    exprNodeB,
+                    ivBind,
+                    line,
+                    ivSc,
+                    AddU32(depth, 1),
+                    ivSym,
+                    0,
+                    aux1,
+                    tyA,
+                    line,
+                );
+            }
 
             rA = BcstAllocRegion(
                 regions,
@@ -8610,7 +8684,7 @@ void BcstEmitStmtLeaf(
                 BcastOpTheta,
                 flA,
                 BcstTyIdVoid,
-                cmpNode,
+                rCondRf,
                 rA,
                 rB,
                 line,
@@ -8748,6 +8822,19 @@ void BcstEmitStmtLeaf(
                 rB = bs.NextStmt;
                 pGuard = AddU32(pGuard, 1);
             }
+            if (rB != u32.MaxValue && pGuard >= 64) {
+                BcstEmitErrLeaf(
+                    st,
+                    diags,
+                    text,
+                    "DK-E140",
+                    "bcast",
+                    line,
+                    "BCAST parallel branch capacity exceeded (max 64)",
+                    1,
+                );
+            }
+
             flA = BcastPackFlags(BcastStratumS2, 0, false, false, false, false);
             BcstPushNodeChecked(
                 nodes,
@@ -9295,6 +9382,18 @@ void BcstEmitFnHeaderNodes(
         curP = p.NextParam;
         pIdx = AddU32(pIdx, 1);
     }
+    if (curP != u32.MaxValue && pIdx >= 128) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            line,
+            "BCAST function parameter capacity exceeded (max 128)",
+            1,
+        );
+    }
 
     u32 ci = 0;
     while (ci < contracts.LiveCount) {
@@ -9382,6 +9481,20 @@ void BcstLowerPipelineWaves(
         stepCount = AddU32(stepCount, 1);
         curS = s.NextStmt;
         sGuard = AddU32(sGuard, 1);
+    }
+    if (curS != u32.MaxValue && (stepCount >= 256 || sGuard >= 512)) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            1,
+            "BCAST pipeline step capacity exceeded (max 256)",
+            1,
+        );
+
+        return;
     }
     if (stepCount == 0) {
         return;
@@ -9497,6 +9610,18 @@ void BcstLowerPipelineWaves(
         }
 
         curWave = AddU32(curWave, 1);
+    }
+    if (curWave <= maxWave && curWave >= 256) {
+        BcstEmitErrLeaf(
+            st,
+            diags,
+            text,
+            "DK-E140",
+            "bcast",
+            1,
+            "BCAST pipeline wave capacity exceeded (max 256)",
+            1,
+        );
     }
 }
 
@@ -9664,7 +9789,7 @@ void BcstLowerOneFn(
             stReg.CurScratchNode = u32.MaxValue;
             stReg.CurScratchSym = 0;
         }
-        if (lvSym != 0 && wKind != 7) {
+        if (lvSym != 0 && wKind != 7 && wKind != 9) {
             BcstScopePush(
                 scope,
                 st,
@@ -9823,11 +9948,7 @@ void BcstLowerOneFn(
                             || sCur.Tag == StmtsTag.CheckStmt
                         ) {
                             exprSlotA = sCur.ExprSlot;
-                        } else if (
-                            sCur.Tag == StmtsTag.IfStmt
-                            || sCur.Tag == StmtsTag.WhenStmt
-                            || sCur.Tag == StmtsTag.WhileStmt
-                        ) {
+                        } else if (sCur.Tag == StmtsTag.IfStmt || sCur.Tag == StmtsTag.WhenStmt) {
                             exprSlotA = sCur.CondExpr;
                         } else if (sCur.Tag == StmtsTag.ForStmt) {
                             if (sCur.InitStmt != u32.MaxValue) {
@@ -9907,11 +10028,159 @@ void BcstLowerOneFn(
                                             0,
                                             fInit.Line,
                                         );
+                                    } else if (fInit.Tag == StmtsTag.Assign) {
+                                        u32 faVal = BcstLowerExpr(
+                                            decls,
+                                            args,
+                                            arms,
+                                            exprs,
+                                            typeNodes,
+                                            provenElide,
+                                            fns,
+                                            types,
+                                            dynTables,
+                                            dynImpls,
+                                            dynMeta,
+                                            scope,
+                                            workQ,
+                                            st,
+                                            text,
+                                            diags,
+                                            nodes,
+                                            regions,
+                                            consts,
+                                            bArgs,
+                                            cols,
+                                            dynCalls,
+                                            fInit.ValueExpr,
+                                            depth,
+                                        );
+
+                                        u32 faIdx = u32.MaxValue;
+                                        if (fInit.TargetExpr != u32.MaxValue) {
+                                            if (exprs.TryGetAt(fInit.TargetExpr, out var fteChk)) {
+                                                if (
+                                                    fteChk.Tag == ExprsTag.Field
+                                                    && fteChk.BaseExpr != u32.MaxValue
+                                                ) {
+                                                    if (exprs.TryGetAt(
+                                                        fteChk.BaseExpr,
+                                                        out var fbeChk,
+                                                    )) {
+                                                        if (fbeChk.Tag == ExprsTag.IndexExpr) {
+                                                            faIdx = BcstLowerExpr(
+                                                                decls,
+                                                                args,
+                                                                arms,
+                                                                exprs,
+                                                                typeNodes,
+                                                                provenElide,
+                                                                fns,
+                                                                types,
+                                                                dynTables,
+                                                                dynImpls,
+                                                                dynMeta,
+                                                                scope,
+                                                                workQ,
+                                                                st,
+                                                                text,
+                                                                diags,
+                                                                nodes,
+                                                                regions,
+                                                                consts,
+                                                                bArgs,
+                                                                cols,
+                                                                dynCalls,
+                                                                fbeChk.RhsExpr,
+                                                                depth,
+                                                            );
+                                                        }
+                                                    }
+                                                } else if (
+                                                    fteChk.Tag != ExprsTag.Ident
+                                                    && fteChk.Tag != ExprsTag.Field
+                                                ) {
+                                                    faIdx = BcstLowerExpr(
+                                                        decls,
+                                                        args,
+                                                        arms,
+                                                        exprs,
+                                                        typeNodes,
+                                                        provenElide,
+                                                        fns,
+                                                        types,
+                                                        dynTables,
+                                                        dynImpls,
+                                                        dynMeta,
+                                                        scope,
+                                                        workQ,
+                                                        st,
+                                                        text,
+                                                        diags,
+                                                        nodes,
+                                                        regions,
+                                                        consts,
+                                                        bArgs,
+                                                        cols,
+                                                        dynCalls,
+                                                        fInit.TargetExpr,
+                                                        depth,
+                                                    );
+                                                }
+                                            }
+                                        }
+
+                                        BcstEmitAssignLeaf(
+                                            decls,
+                                            exprs,
+                                            provenElide,
+                                            types,
+                                            scope,
+                                            st,
+                                            text,
+                                            diags,
+                                            nodes,
+                                            cols,
+                                            sCur.InitStmt,
+                                            fInit.TargetExpr,
+                                            fInit.AssignOp,
+                                            faVal,
+                                            faIdx,
+                                            fInit.Line,
+                                        );
+                                    } else if (
+                                        fInit.Tag == StmtsTag.ExprStmt
+                                        && fInit.ExprSlot != u32.MaxValue
+                                    ) {
+                                        BcstLowerExpr(
+                                            decls,
+                                            args,
+                                            arms,
+                                            exprs,
+                                            typeNodes,
+                                            provenElide,
+                                            fns,
+                                            types,
+                                            dynTables,
+                                            dynImpls,
+                                            dynMeta,
+                                            scope,
+                                            workQ,
+                                            st,
+                                            text,
+                                            diags,
+                                            nodes,
+                                            regions,
+                                            consts,
+                                            bArgs,
+                                            cols,
+                                            dynCalls,
+                                            fInit.ExprSlot,
+                                            depth,
+                                        );
                                     }
                                 }
                             }
-
-                            exprSlotA = sCur.CondExpr;
                         } else if (sCur.Tag == StmtsTag.RangeForStmt) {
                             exprSlotA = sCur.CondExpr;
                             exprSlotB = sCur.ValueExpr;
