@@ -1704,6 +1704,19 @@ bool StmtChainReturns(in Stmts stmts, in SwitchArms arms, u32 firstStmt) {
                 return true;
             }
         }
+        if (s.Tag == StmtsTag.WithStmt && s.ElseFirst != u32.MaxValue) {
+            if (
+                StmtChainReturns(stmts, arms, s.BodyFirst)
+                && StmtChainReturns(stmts, arms, s.ElseFirst)
+            ) {
+                return true;
+            }
+        }
+        if (s.Tag == StmtsTag.SnapshotStmt) {
+            if (StmtChainReturns(stmts, arms, s.BodyFirst)) {
+                return true;
+            }
+        }
         if (s.Tag == StmtsTag.SwitchStmt && s.ArmFirst != u32.MaxValue) {
             bool allRet = true;
             u32 armCount = 0;
@@ -1729,6 +1742,52 @@ bool StmtChainReturns(in Stmts stmts, in SwitchArms arms, u32 firstStmt) {
     }
 
     return false;
+}
+
+u32 FindCallOutVarArg(in Exprs exprs, in ArgLinks args, u32 argFirst) {
+    u32 cur = argFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 8) {
+        if (!args.TryGetAt(cur, out var al)) {
+            break;
+        }
+        if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+            if (oe.Tag == ExprsTag.OutVar) {
+                return al.ExprSlot;
+            }
+        }
+        cur = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+void BindStructTryDecodeOutVars(
+    in Exprs exprs,
+    in ArgLinks args,
+    u32 argFirst,
+    TextId structSym,
+    DirLocals locals,
+    DirFnCtx ctx,
+) {
+    u32 cur = argFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 8) {
+        if (!args.TryGetAt(cur, out var al)) {
+            break;
+        }
+        if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+            if (oe.Tag == ExprsTag.OutVar) {
+                DirTy stTy = MakeUnknownTy();
+                if (structSym != 0) {
+                    stTy = MakeTy(12, structSym);
+                }
+                BindLocal(locals, ctx, oe.Sym, stTy, 0, 1);
+            }
+        }
+        cur = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
 }
 
 u32 ExtractTryGetOut(in Exprs exprs, in ArgLinks args, in Text text, u32 condExpr, DirCounters dc) {
@@ -1758,6 +1817,9 @@ u32 ExtractTryGetOut(in Exprs exprs, in ArgLinks args, in Text text, u32 condExp
     }
 
     var method = text.Get(cal.FieldName);
+    if (StrEq(method, "TryDecode")) {
+        return FindCallOutVarArg(exprs, args, ie.ArgFirst);
+    }
     if (!StrEq(method, "TryGet") && !StrEq(method, "TryGetAt")) {
         return u32.MaxValue;
     }
@@ -1810,6 +1872,9 @@ TextId TryGetRegionVar(in Exprs exprs, u32 condExpr) {
                         if (be.Tag == ExprsTag.Ident) {
                             return be.Sym;
                         }
+                        if (be.Tag == ExprsTag.Field) {
+                            return be.FieldName;
+                        }
                     }
                 }
             }
@@ -1819,12 +1884,237 @@ TextId TryGetRegionVar(in Exprs exprs, u32 condExpr) {
     return 0;
 }
 
+bool TryGetIsTryDecode(in Exprs exprs, in Text text, u32 condExpr) {
+    u32 inner = condExpr;
+    if (exprs.TryGetAt(condExpr, out var ce)) {
+        if (ce.Tag == ExprsTag.Unary && ce.OpKind == TokenKind.Bang) {
+            inner = ce.RhsExpr;
+        }
+    }
+    if (exprs.TryGetAt(inner, out var ie)) {
+        if (ie.Tag == ExprsTag.Call) {
+            if (exprs.TryGetAt(ie.CalleeExpr, out var cal)) {
+                if (cal.Tag == ExprsTag.Field) {
+                    return StrEq(text.Get(cal.FieldName), "TryDecode");
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool IsQualNamespacePrefixChain(
+    in Decls decls,
+    in Exprs exprs,
+    in DirLocals locals,
+    in Text text,
+    u32 exprSlot,
+) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            if (FindLocalSlot(locals, e.Sym) != u32.MaxValue) {
+                return false;
+            }
+            var s = text.Get(e.Sym);
+            if (!StrStartsUpper(s)) {
+                return false;
+            }
+            if (
+                IsPrimTypeName(s)
+                || IsDeclaredRegionName(decls, e.Sym)
+                || IsDeclaredStructName(decls, e.Sym)
+                || IsDeclaredEnumName(decls, text, e.Sym)
+            ) {
+                return false;
+            }
+            if (FindConstDeclSlot(decls, e.Sym) != u32.MaxValue) {
+                return false;
+            }
+            return true;
+        }
+        if (e.Tag == ExprsTag.Field) {
+            if (!StrStartsUpper(text.Get(e.FieldName))) {
+                return false;
+            }
+            cur = e.BaseExpr;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool IsColumnNameMethod(str method) {
+    return StrEq(method, "Sum") || StrEq(method, "ColumnSpan") || StrEq(method, "AdviseCold");
+}
+
+bool IsVoidRegionMethod(str method) {
+    if (
+        StrEq(method, "FlipFrame")
+        || StrEq(method, "Compact")
+        || StrEq(method, "Release")
+        || StrEq(method, "PageFlip")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(method, "PageFlipSwap")
+        || StrEq(method, "FreezeBase")
+        || StrEq(method, "DiscardDeltas")
+        || StrEq(method, "Freeze")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(method, "Reclaim")
+        || StrEq(method, "AdviseCold")
+        || StrEq(method, "MigrateTo")
+        || StrEq(method, "Merge")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(method, "Rollback")
+        || StrEq(method, "Drop")
+        || StrEq(method, "Send")
+        || StrEq(method, "Push")
+    ) {
+        return true;
+    }
+    if (StrEq(method, "Clear") || StrEq(method, "Reset")) {
+        return true;
+    }
+    return false;
+}
+
+DirTy CheckDirectFnCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    Text text,
+    u32 fnSlot,
+    TextId callNameSym,
+    u32 argFirst,
+    u32 argc,
+    u32 callLine,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+    Diagnostics diags,
+) {
+    if (!decls.TryGetAt(fnSlot, out var fd)) {
+        return MakeUnknownTy();
+    }
+    u32 expect = fd.ParamCount;
+    if (argc != expect) {
+        BumpTypeErrorSym(
+            dc,
+            diags,
+            text,
+            "DK-E304",
+            "type",
+            callLine,
+            "wrong argument count in call to `",
+            callNameSym,
+            "`",
+            "pass the number of arguments declared by the function",
+            "pass every declared argument, in order",
+        );
+    } else {
+        u32 pCur = fd.ParamFirst;
+        u32 ai = 0;
+        while (pCur != u32.MaxValue && ai < argc) {
+            if (params.TryGetAt(pCur, out var p)) {
+                u32 aExpr = GetArgExprAtDir(args, argFirst, ai);
+                DirTy argTy = CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    aExpr,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+
+                DirTy pt = ResolveTypeSym(
+                    decls,
+                    typeNodes,
+                    text,
+                    p.TypeName,
+                    fd.TypeParam,
+                    fd.GenericFirst,
+                );
+
+                if (!TypesCompatible(text, pt, argTy)) {
+                    u32 argLine = callLine;
+                    if (exprs.TryGetAt(aExpr, out var argNode)) {
+                        argLine = argNode.Line;
+                    }
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        argLine,
+                        "argument type mismatch in call to `",
+                        callNameSym,
+                        "`",
+                        "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                        "change the argument so its type matches the declared parameter type",
+                    );
+                }
+
+                pCur = p.NextParam;
+                if (ai < u32.MaxValue) {
+                    ai += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    if (fd.Tag == DeclsTag.PipelineDecl) {
+        return MakeTy(1, 0);
+    }
+    return ResolveFnRetTy(
+        decls,
+        typeNodes,
+        text,
+        fd.RetType,
+        fd.RetErrType,
+        fd.TypeParam,
+        fd.GenericFirst,
+    );
+}
+
 DirTy CheckCall(
     in Decls decls,
     in Params params,
     in Members members,
     in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
     in Exprs exprs,
+    in TypeNodes typeNodes,
     Text text,
     u32 exprSlot,
     DirLocals locals,
@@ -1835,18 +2125,31 @@ DirTy CheckCall(
     if (!exprs.TryGetAt(exprSlot, out var callE)) {
         return MakeUnknownTy();
     }
+    bool skipArg0Ident = false;
+    if (exprs.TryGetAt(callE.CalleeExpr, out var peekCallee)) {
+        if (peekCallee.Tag == ExprsTag.Field) {
+            if (IsColumnNameMethod(text.Get(peekCallee.FieldName))) {
+                skipArg0Ident = true;
+            }
+        }
+    }
     u32 argc = callE.ArgCount;
     u32 curA = callE.ArgFirst;
+    u32 argIdx = 0;
     while (curA != u32.MaxValue) {
         if (args.TryGetAt(curA, out var al)) {
             if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
-                if (ae.Tag != ExprsTag.OutVar) {
+                bool isColArg = skipArg0Ident && argIdx == 0 && ae.Tag == ExprsTag.Ident;
+                if (ae.Tag != ExprsTag.OutVar && !isColArg) {
                     CheckExpr(
                         decls,
                         params,
                         members,
                         args,
+                        arms,
+                        stmts,
                         exprs,
+                        typeNodes,
                         text,
                         al.ExprSlot,
                         locals,
@@ -1857,6 +2160,7 @@ DirTy CheckCall(
                 }
             }
 
+            argIdx = AddU32(argIdx, 1);
             curA = al.NextArg;
         } else {
             break;
@@ -1867,6 +2171,35 @@ DirTy CheckCall(
     }
     if (callee.Tag == ExprsTag.Field) {
         var method = text.Get(callee.FieldName);
+        if (IsQualNamespacePrefixChain(decls, exprs, locals, text, callee.BaseExpr)) {
+            u32 qFnSlot = FindFnDeclSlot(decls, callee.FieldName);
+            if (qFnSlot == u32.MaxValue) {
+                qFnSlot = FindPipelineDeclSlot(decls, callee.FieldName);
+            }
+            if (qFnSlot != u32.MaxValue) {
+                return CheckDirectFnCall(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    qFnSlot,
+                    callee.FieldName,
+                    callE.ArgFirst,
+                    argc,
+                    callE.Line,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+            }
+        }
+
         DirTy recv = MakeUnknownTy();
         bool recvIsTypeName = false;
         TextId recvTypeName = 0;
@@ -1875,10 +2208,9 @@ DirTy CheckCall(
                 var bname = text.Get(baseE.Sym);
                 if (FindLocalSlot(locals, baseE.Sym) == u32.MaxValue) {
                     if (
-                        StrEq(bname, "Text")
-                        || StrEq(bname, "Arena")
-                        || StrEq(bname, "SliceRange")
-                        || IsDeclaredRegionName(decls, baseE.Sym)
+                        IsStaticBuiltinTypeName(bname)
+                        || FindRegionNameByBase(decls, text, bname) != 0
+                        || FindStructNameByBase(decls, text, bname) != 0
                         || (HasUsingsFlag(dc) && StrStartsUpper(bname))
                     ) {
                         recvIsTypeName = true;
@@ -1894,7 +2226,10 @@ DirTy CheckCall(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 callee.BaseExpr,
                 locals,
@@ -1915,12 +2250,41 @@ DirTy CheckCall(
             if (StrEq(tn, "SliceRange") && StrEq(method, "New")) {
                 return MakeTy(10, recvTypeName);
             }
+            if (StrEq(tn, "OwnedRegion") && StrEq(method, "Init")) {
+                return MakeTy(13, recvTypeName);
+            }
+            if (IsStaticBuiltinTypeName(tn)) {
+                return MakeUnknownTy();
+            }
+            TextId stName = FindStructNameByBase(decls, text, tn);
+            if (stName != 0) {
+                if (StrEq(method, "Encode")) {
+                    return MakeTy(2, 0);
+                }
+                if (StrEq(method, "TryDecode")) {
+                    BindStructTryDecodeOutVars(exprs, args, callE.ArgFirst, stName, locals, ctx);
+                    return MakeTy(2, 0);
+                }
+            }
             if (StrEq(method, "Init")) {
-                if (IsDeclaredRegionName(decls, recvTypeName) || HasUsingsFlag(dc)) {
+                TextId regName = FindRegionNameByBase(decls, text, tn);
+                if (regName != 0) {
+                    return MakeTy(13, regName);
+                }
+                if (HasUsingsFlag(dc)) {
                     return MakeTy(13, recvTypeName);
                 }
             }
             return MakeUnknownTy();
+        }
+        if (recv.Kind == 12 && recv.Name != 0) {
+            if (StrEq(method, "Encode")) {
+                return MakeTy(2, 0);
+            }
+            if (StrEq(method, "TryDecode")) {
+                BindStructTryDecodeOutVars(exprs, args, callE.ArgFirst, recv.Name, locals, ctx);
+                return MakeTy(2, 0);
+            }
         }
         if (recv.Kind == 13 || recv.Kind == 0) {
             if (StrEq(method, "Init")) {
