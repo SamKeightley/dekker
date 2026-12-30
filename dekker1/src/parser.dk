@@ -4448,6 +4448,370 @@ void ClsParseProtocolDecl(
                 "expected `}` closing protocol state",
             );
         }
+
+        if (
+            GetPos(ps) == beforeS
+            && !IsAtEof(ps, tokens)
+            && PeekKind(ps, tokens) != TokenKind.RBrace
+        ) {
+            Advance(ps);
+        }
+    }
+    ExpectKindDiag(ps, tokens, text, diags, TokenKind.RBrace, "expected `}` closing protocol body");
+    var dId = decls.Spawn(DeclsTag.ProtocolDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = pName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.MemberCount = mCount;
+        d.MemberFirst = mHead;
+    }
+}
+
+void ClsParsePhaseDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Members members,
+    Decls decls,
+    Diagnostics diags,
+    u32 attrCount,
+    u32 line,
+) {
+    Advance(ps);
+    var pName = PeekLexeme(ps, tokens);
+    if (!IsAtEof(ps, tokens)) {
+        Advance(ps);
+    }
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.LBrace,
+        "expected `{` opening phase declaration",
+    );
+
+    u32 mCount = 0;
+    u32 mHead = u32.MaxValue;
+    u32 mTail = u32.MaxValue;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+        u32 stLine = PeekLine(ps, tokens);
+        var stName = PeekLexeme(ps, tokens);
+        if (!ClsIsNameTokenAt(tokens, text, GetPos(ps))) {
+            ClsEmitDiagAt(
+                ps,
+                tokens,
+                text,
+                diags,
+                GetPos(ps),
+                false,
+                "DK-E101",
+                "parse",
+                "expected phase stage identifier",
+                "",
+                "",
+            );
+
+            ClsSyncToSemiOrBrace(ps, tokens);
+            break;
+        }
+        Advance(ps);
+        u32 sSlot = AppendMember(members, mHead, mTail, stName, 0, 0, 0, 0, 0, stLine);
+        if (mHead == u32.MaxValue) {
+            mHead = sSlot;
+        }
+        mTail = sSlot;
+        mCount = AddU32(mCount, 1);
+        if (EatKind(ps, tokens, TokenKind.Arrow) || EatKind(ps, tokens, TokenKind.Comma)) {
+            continue;
+        }
+        EatKind(ps, tokens, TokenKind.Semi);
+        break;
+    }
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.RBrace,
+        "expected `}` closing phase declaration",
+    );
+
+    var dId = decls.Spawn(DeclsTag.PhaseDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = pName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.MemberCount = mCount;
+        d.MemberFirst = mHead;
+    }
+}
+
+void ClsParseMigrateDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+    u32 attrCount,
+    u32 line,
+) {
+    Advance(ps);
+    EatWord(ps, tokens, text, "region");
+    var fromReg = PeekLexeme(ps, tokens);
+    if (!IsAtEof(ps, tokens)) {
+        Advance(ps);
+    }
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.Arrow,
+        "expected `->` in `migrate region Old -> New`",
+    );
+
+    var toReg = PeekLexeme(ps, tokens);
+    if (!IsAtEof(ps, tokens)) {
+        Advance(ps);
+    }
+    ClsParseContractClauses(ps, tokens, text, args, arms, stmts, exprs, diags, aux, false);
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.LBrace,
+        "expected `{` opening `migrate region` body",
+    );
+
+    u32 mCount = 0;
+    u32 mHead = u32.MaxValue;
+    u32 mTail = u32.MaxValue;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RBrace) {
+        u32 cLine = PeekLine(ps, tokens);
+        if (IsKw(ps, tokens, text, "requires") || IsKw(ps, tokens, text, "ensures")) {
+            ClsParseContractClauses(ps, tokens, text, args, arms, stmts, exprs, diags, aux, false);
+            EatKind(ps, tokens, TokenKind.Semi);
+            continue;
+        }
+        if (EatWord(ps, tokens, text, "keep") || EatWord(ps, tokens, text, "drop")) {
+            var colName = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Semi,
+                "expected `;` after migration clause",
+            );
+
+            u32 mSlot = AppendMember(members, mHead, mTail, colName, 0, 0, 0, 0, 0, cLine);
+            if (mHead == u32.MaxValue) {
+                mHead = mSlot;
+            }
+            mTail = mSlot;
+            mCount = AddU32(mCount, 1);
+            continue;
+        }
+        if (EatWord(ps, tokens, text, "rename")) {
+            var fromCol = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Arrow,
+                "expected `->` in `rename Old -> New`",
+            );
+
+            var toCol = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Semi,
+                "expected `;` after `rename` clause",
+            );
+
+            u32 mSlot = AppendMember(members, mHead, mTail, fromCol, toCol, 0, 0, 0, 0, cLine);
+            if (mHead == u32.MaxValue) {
+                mHead = mSlot;
+            }
+            mTail = mSlot;
+            mCount = AddU32(mCount, 1);
+            continue;
+        }
+        if (EatWord(ps, tokens, text, "add")) {
+            var newCol = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Assign,
+                "expected `=` in `add Col = expr;`",
+            );
+
+            ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Semi,
+                "expected `;` after `add` clause",
+            );
+
+            u32 mSlot = AppendMember(members, mHead, mTail, newCol, 0, 0, 1, 0, 0, cLine);
+            if (mHead == u32.MaxValue) {
+                mHead = mSlot;
+            }
+            mTail = mSlot;
+            mCount = AddU32(mCount, 1);
+            continue;
+        }
+        if (EatWord(ps, tokens, text, "transform")) {
+            var srcCol = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Arrow,
+                "expected `->` in `transform Old -> New = expr;`",
+            );
+
+            var dstCol = PeekLexeme(ps, tokens);
+            if (!IsAtEof(ps, tokens)) {
+                Advance(ps);
+            }
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Assign,
+                "expected `=` in `transform Old -> New = expr;`",
+            );
+
+            ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+            ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.Semi,
+                "expected `;` after `transform` clause",
+            );
+
+            u32 mSlot = AppendMember(members, mHead, mTail, srcCol, dstCol, 0, 1, 0, 0, cLine);
+            if (mHead == u32.MaxValue) {
+                mHead = mSlot;
+            }
+            mTail = mSlot;
+            mCount = AddU32(mCount, 1);
+            continue;
+        }
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            GetPos(ps),
+            false,
+            "DK-E104",
+            "parse",
+            "unexpected token in `migrate region` body",
+            "expected `keep`, `rename`, `drop`, `add`, `transform`, `requires`, or `ensures`",
+            "",
+        );
+
+        ClsSyncToSemiOrBrace(ps, tokens);
+    }
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.RBrace,
+        "expected `}` closing `migrate region` body",
+    );
+
+    var dId = decls.Spawn(DeclsTag.MigrateDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = fromReg;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.TargetType = toReg;
+        d.MemberCount = mCount;
+        d.MemberFirst = mHead;
+    }
+}
+
+void ClsParseLatticeDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Params params,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+    u32 attrCount,
+    u32 line,
+) {
+    var retTy = ParseTypeRef(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    var lName = PeekLexeme(ps, tokens);
+    if (!IsAtEof(ps, tokens)) {
+        Advance(ps);
+    }
+    if (PeekKind(ps, tokens) == TokenKind.LAngle) {
+        SkipGenericAngles(ps, tokens);
+    }
+    u32 paramFirst = ParseParamList(ps, tokens, text, params, args, arms, stmts, exprs, diags, aux);
+    u32 paramCount = CountParamChain(params, paramFirst);
+    SkipFnClauses(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    u32 bodyFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    var dId = decls.Spawn(DeclsTag.LatticeDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = lName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.RetType = retTy;
+        d.ParamCount = paramCount;
+        d.ParamFirst = paramFirst;
+        d.BodyFirst = bodyFirst;
     }
 }
 
@@ -4462,6 +4826,8 @@ void ParseTopDecl(
     Decls decls,
     Stmts stmts,
     Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
 ) {
     u32 attrCount = ParseAttrLists(ps, tokens, text, decls);
     u32 isTmr = 0;
@@ -4470,13 +4836,12 @@ void ParseTopDecl(
         isTmr = stAttr.LastIsTmr;
         hasCapFs = stAttr.LastHasCapFs;
     }
-
     if (IsAtEof(ps, tokens)) {
         return;
     }
     u32 line = PeekLine(ps, tokens);
     if (PeekKind(ps, tokens) == TokenKind.ForeignIdiom) {
-        RecordError(ps, true);
+        ClsEmitForeignDiag(ps, tokens, text, diags, GetPos(ps));
         Advance(ps);
         return;
     }
