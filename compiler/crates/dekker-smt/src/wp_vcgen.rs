@@ -510,3 +510,377 @@ impl ScriptEncoder {
                     let r = self.encode_bv_val(rhs, cmp_w);
                     match (op, signed) {
                         (SsaBinOp::Eq, _) => format!("(= {l} {r})"),
+                        (SsaBinOp::Ne, _) => format!("(not (= {l} {r}))"),
+                        (SsaBinOp::Lt, true) => format!("(bvslt {l} {r})"),
+                        (SsaBinOp::Lt, false) => format!("(bvult {l} {r})"),
+                        (SsaBinOp::Le, true) => format!("(bvsle {l} {r})"),
+                        (SsaBinOp::Le, false) => format!("(bvule {l} {r})"),
+                        (SsaBinOp::Gt, true) => format!("(bvsgt {l} {r})"),
+                        (SsaBinOp::Gt, false) => format!("(bvugt {l} {r})"),
+                        (SsaBinOp::Ge, true) => format!("(bvsge {l} {r})"),
+                        (SsaBinOp::Ge, false) => format!("(bvuge {l} {r})"),
+                        _ => unreachable!(),
+                    }
+                }
+                _ => self.fresh_bv_skolem("bool", 1, true),
+            },
+            SsaExpr::Ite {
+                cond,
+                then_val,
+                else_val,
+                ..
+            } => format!(
+                "(ite {} {} {})",
+                self.encode_bv_bool(cond),
+                self.encode_bv_bool(then_val),
+                self.encode_bv_bool(else_val)
+            ),
+            _ => self.fresh_bv_skolem("bool", 1, true),
+        }
+    }
+
+    fn encode_bv_val(&mut self, expr: &SsaExpr, target_bits: u32) -> String {
+        let target_bits = target_bits.max(1);
+        if let SsaSort::Int {
+            signed: own_signed,
+            bits: own_bits,
+        } = expr.sort()
+        {
+            if own_bits > 0 && own_bits != target_bits {
+                let inner = self.encode_bv_exact(expr, own_bits);
+                return bv_resize(&inner, own_bits, target_bits, own_signed);
+            }
+        }
+        self.encode_bv_exact(expr, target_bits)
+    }
+
+    fn encode_bv_exact(&mut self, expr: &SsaExpr, bits: u32) -> String {
+        let bits = bits.max(1);
+        match expr {
+            SsaExpr::IntConst(v) => bv_int_const(bits, *v),
+            SsaExpr::Var(v) if !matches!(v.sort, SsaSort::Bool) => bv_resize(
+                &v.smt_name(),
+                width_of(&v.sort),
+                bits,
+                sort_is_signed(&v.sort),
+            ),
+            SsaExpr::OldVar(n, sort) if !matches!(sort, SsaSort::Bool) => bv_resize(
+                &format!("old_{}", smt_id(n)),
+                width_of(sort),
+                bits,
+                sort_is_signed(sort),
+            ),
+            SsaExpr::SpanLen(v) => bv_resize(&format!("len_{}", v.smt_name()), 32, bits, false),
+            SsaExpr::ArenaUsed(v) => bv_resize(&format!("used_{}", v.smt_name()), 32, bits, false),
+            SsaExpr::ArenaCap(v) => bv_resize(&format!("cap_{}", v.smt_name()), 32, bits, false),
+            SsaExpr::RegionMetric { region, metric } => bv_resize(
+                &format!("m_{}_{}", smt_id(region), smt_id(metric)),
+                64,
+                bits,
+                false,
+            ),
+            SsaExpr::RegionSum { region, col, old } => bv_resize(
+                &format!(
+                    "{}_{}_{}",
+                    if *old { "oldsum" } else { "sum" },
+                    smt_id(region),
+                    smt_id(col)
+                ),
+                64,
+                bits,
+                true,
+            ),
+            SsaExpr::Uninterp { tag, sort } if !matches!(sort, SsaSort::Bool) => bv_resize(
+                &format!("u_{}", smt_id(tag)),
+                width_of(sort),
+                bits,
+                sort_is_signed(sort),
+            ),
+            SsaExpr::Unary { op, rhs, .. } => match op {
+                SsaUnOp::Neg => format!("(bvneg {})", self.encode_bv_val(rhs, bits)),
+                SsaUnOp::BitNot => format!("(bvnot {})", self.encode_bv_val(rhs, bits)),
+                SsaUnOp::Not => self.fresh_bv_skolem("unop", bits, false),
+            },
+            SsaExpr::Binary { op, lhs, rhs, sort } => {
+                let signed =
+                    expr_explicit_signedness(expr).unwrap_or_else(|| pair_is_signed(lhs, rhs));
+                let l = self.encode_bv_val(lhs, bits);
+                let r = self.encode_bv_val(rhs, bits);
+                match op {
+                    SsaBinOp::Add | SsaBinOp::AddWrap => format!("(bvadd {l} {r})"),
+                    SsaBinOp::Sub | SsaBinOp::SubWrap => format!("(bvsub {l} {r})"),
+                    SsaBinOp::Mul | SsaBinOp::MulWrap => format!("(bvmul {l} {r})"),
+                    SsaBinOp::AddSat => encode_bv_add_sat(&l, &r, bits, signed),
+                    SsaBinOp::SubSat => encode_bv_sub_sat(&l, &r, bits, signed),
+                    SsaBinOp::MulSat => {
+                        if bits <= 64 {
+                            encode_bv_mul_sat(&l, &r, bits, signed)
+                        } else {
+                            self.fresh_bv_skolem("mulsat", bits, false)
+                        }
+                    }
+                    SsaBinOp::Div => {
+                        if signed {
+                            format!("(bvsdiv {l} {r})")
+                        } else {
+                            format!("(bvudiv {l} {r})")
+                        }
+                    }
+                    SsaBinOp::Rem => {
+                        if signed {
+                            format!("(bvsrem {l} {r})")
+                        } else {
+                            format!("(bvurem {l} {r})")
+                        }
+                    }
+                    SsaBinOp::BitAnd => format!("(bvand {l} {r})"),
+                    SsaBinOp::BitOr => format!("(bvor {l} {r})"),
+                    SsaBinOp::BitXor => format!("(bvxor {l} {r})"),
+                    SsaBinOp::Shl => format!("(bvshl {l} {r})"),
+                    SsaBinOp::Shr => {
+                        if expr_is_signed(lhs) {
+                            format!("(bvashr {l} {r})")
+                        } else {
+                            format!("(bvlshr {l} {r})")
+                        }
+                    }
+                    _ => {
+                        let _ = sort;
+                        self.fresh_bv_skolem("binop", bits, false)
+                    }
+                }
+            }
+            SsaExpr::Ite {
+                cond,
+                then_val,
+                else_val,
+                ..
+            } => format!(
+                "(ite {} {} {})",
+                self.encode_bv_bool(cond),
+                self.encode_bv_val(then_val, bits),
+                self.encode_bv_val(else_val, bits)
+            ),
+            SsaExpr::Conversion { .. } => self.fresh_bv_skolem("conv", bits, false),
+            _ => self.fresh_bv_skolem("expr", bits, false),
+        }
+    }
+}
+
+fn encode_bv_add_sat(l: &str, r: &str, bits: u32, signed: bool) -> String {
+    if signed && bits < 128 {
+        let sum = format!("(bvadd ((_ sign_extend 1) {l}) ((_ sign_extend 1) {r}))");
+        let min_ext = bv_min_ext(bits);
+        let max_ext = bv_max_ext(bits);
+        let min_v = bv_min(bits);
+        let max_v = bv_max(bits, true);
+        format!(
+            "(ite (bvslt {sum} {min_ext}) {min_v} (ite (bvsgt {sum} {max_ext}) {max_v} (bvadd {l} {r})))"
+        )
+    } else {
+        let max_v = bv_max(bits, false);
+        format!("(ite (bvult (bvadd {l} {r}) {l}) {max_v} (bvadd {l} {r}))")
+    }
+}
+
+fn encode_bv_sub_sat(l: &str, r: &str, bits: u32, signed: bool) -> String {
+    if signed && bits < 128 {
+        let diff = format!("(bvsub ((_ sign_extend 1) {l}) ((_ sign_extend 1) {r}))");
+        let min_ext = bv_min_ext(bits);
+        let max_ext = bv_max_ext(bits);
+        let min_v = bv_min(bits);
+        let max_v = bv_max(bits, true);
+        format!(
+            "(ite (bvslt {diff} {min_ext}) {min_v} (ite (bvsgt {diff} {max_ext}) {max_v} (bvsub {l} {r})))"
+        )
+    } else {
+        let zero = bv_zero(bits);
+        format!("(ite (bvult {l} {r}) {zero} (bvsub {l} {r}))")
+    }
+}
+
+fn encode_bv_mul_sat(l: &str, r: &str, bits: u32, signed: bool) -> String {
+    if signed {
+        let prod = format!("(bvmul ((_ sign_extend {bits}) {l}) ((_ sign_extend {bits}) {r}))");
+        let min_v = bv_min(bits);
+        let max_v = bv_max(bits, true);
+        let min_ext = format!("((_ sign_extend {bits}) {min_v})");
+        let max_ext = format!("((_ sign_extend {bits}) {max_v})");
+        format!(
+            "(ite (bvslt {prod} {min_ext}) {min_v} (ite (bvsgt {prod} {max_ext}) {max_v} (bvmul {l} {r})))"
+        )
+    } else {
+        let prod = format!("(bvmul ((_ zero_extend {bits}) {l}) ((_ zero_extend {bits}) {r}))");
+        let max_v = bv_max(bits, false);
+        let max_ext = format!("((_ zero_extend {bits}) {max_v})");
+        format!("(ite (bvugt {prod} {max_ext}) {max_v} (bvmul {l} {r}))")
+    }
+}
+
+fn emit_check_vc(
+    cfg: &SsaFnCfg,
+    index: &CfgIndex,
+    tier0: &Tier0Report,
+    bb: BlockId,
+    idx: usize,
+    site: &SsaCheckSite,
+) -> Option<GeneratedVc> {
+    let algebraic = matches!(
+        tier0.discharged.get(&(bb, idx)),
+        Some(Tier0Reason::AlgebraicDivGuardedMul)
+    );
+    let (kind, bits, signed) = kind_and_width(&site.kind);
+    let use_lia = algebraic
+        || matches!(
+            site.kind,
+            SafetyCheckKind::ProvenConversion { .. }
+                | SafetyCheckKind::CallRequires
+                | SafetyCheckKind::LoopInvariant { .. }
+        );
+    let mut smt = String::new();
+    let _ = writeln!(
+        smt,
+        "; Dekker VC: {} in `{}` (`{}`)",
+        kind,
+        sanitize(&cfg.subject),
+        sanitize(&site.source_expr)
+    );
+    if use_lia {
+        smt.push_str("(set-logic QF_LIA)\n");
+    } else {
+        smt.push_str("(set-logic QF_BV)\n");
+    }
+    let mut enc = ScriptEncoder::new(use_lia);
+    let mut body = String::new();
+    encode_cfg(cfg, index, bb, idx, &mut enc, &mut body);
+    if matches!(site.kind, SafetyCheckKind::LoopInvariant { step: false }) {
+        for block in &cfg.blocks {
+            if index.is_header(block.id) {
+                let _ = writeln!(body, "(assert (not loop_back_b{}))", block.id.0);
+            }
+        }
+    }
+    for g in &site.inline_guard {
+        let g_enc = enc.encode_bool(g);
+        let _ = writeln!(body, "(assert {g_enc})");
+    }
+    if matches!(
+        site.kind,
+        SafetyCheckKind::CallRequires | SafetyCheckKind::LoopInvariant { .. }
+    ) {
+        let lhs_enc = enc.encode_bool(&site.lhs);
+        for aux in &enc.aux_asserts {
+            let _ = writeln!(body, "{aux}");
+        }
+        body.push_str("(declare-const lhs Bool)\n");
+        let _ = writeln!(body, "(assert (= lhs {lhs_enc}))");
+        body.push_str("(assert (not lhs))\n");
+        body.push_str("(check-sat)\n");
+        declare_used_vars(cfg, index, &body, &enc.skolem_decls, &mut smt, use_lia);
+        smt.push_str(&body);
+        return Some(GeneratedVc {
+            subject: cfg.subject.clone(),
+            kind: match site.kind {
+                SafetyCheckKind::LoopInvariant { step: false } => {
+                    KIND_LOOP_INVARIANT_ENTRY.to_string()
+                }
+                SafetyCheckKind::LoopInvariant { step: true } => {
+                    KIND_LOOP_INVARIANT_STEP.to_string()
+                }
+                _ => KIND_CALL_REQUIRES.to_string(),
+            },
+            expr: site.source_expr.clone(),
+            smt2: smt,
+            fallback_smt2: None,
+            dev_trappable: false,
+            tier0_discharged: false,
+            expr_id: site.expr_id,
+            stmt_id: site.stmt_id,
+            fallback_cex: None,
+            arith_witness_meta: None,
+        });
+    }
+    if use_lia {
+        let lhs_enc = enc.encode_lia_int(&site.lhs);
+        let rhs_enc = site.rhs.as_ref().map(|r| enc.encode_lia_int(r));
+        let extra_enc = site.extra.as_ref().map(|e| enc.encode_lia_int(e));
+        for aux in &enc.aux_asserts {
+            let _ = writeln!(body, "{aux}");
+        }
+        body.push_str("(declare-const lhs Int)\n");
+        let _ = writeln!(body, "(assert (= lhs {lhs_enc}))");
+        if let Some(r_enc) = rhs_enc {
+            body.push_str("(declare-const rhs Int)\n");
+            let _ = writeln!(body, "(assert (= rhs {r_enc}))");
+        }
+        encode_lia_goal(site, algebraic, extra_enc.as_deref(), &mut body);
+    } else {
+        let w = if matches!(
+            site.kind,
+            SafetyCheckKind::SliceBounds { .. } | SafetyCheckKind::WireBounds { .. }
+        ) {
+            infer_bv_width(&site.lhs)
+                .max(site.rhs.as_ref().map(infer_bv_width).unwrap_or(32))
+                .max(site.extra.as_ref().map(infer_bv_width).unwrap_or(32))
+                .max(32)
+        } else {
+            bits.max(1)
+        };
+        let lhs_enc = enc.encode_bv_val(&site.lhs, w);
+        let rhs_enc = site.rhs.as_ref().map(|r| enc.encode_bv_val(r, w));
+        let extra_enc = site.extra.as_ref().map(|e| enc.encode_bv_val(e, w));
+        for aux in &enc.aux_asserts {
+            let _ = writeln!(body, "{aux}");
+        }
+        let _ = writeln!(body, "(declare-const lhs (_ BitVec {w}))");
+        let _ = writeln!(body, "(assert (= lhs {lhs_enc}))");
+        if let Some(r_enc) = rhs_enc {
+            let _ = writeln!(body, "(declare-const rhs (_ BitVec {w}))");
+            let _ = writeln!(body, "(assert (= rhs {r_enc}))");
+        }
+        encode_bv_goal(site, w, extra_enc.as_deref(), &mut body);
+    }
+    body.push_str("(check-sat)\n");
+    declare_used_vars(cfg, index, &body, &enc.skolem_decls, &mut smt, use_lia);
+    smt.push_str(&body);
+    Some(GeneratedVc {
+        subject: cfg.subject.clone(),
+        kind: kind.to_string(),
+        expr: site.source_expr.clone(),
+        smt2: smt,
+        fallback_smt2: None,
+        dev_trappable: true,
+        tier0_discharged: algebraic || tier0.discharged.contains_key(&(bb, idx)),
+        expr_id: site.expr_id,
+        stmt_id: site.stmt_id,
+        fallback_cex: None,
+        arith_witness_meta: Some(ArithWitnessMeta {
+            lhs_smt_var: "lhs".into(),
+            rhs_smt_var: site.rhs.as_ref().map(|_| "rhs".into()),
+            signed,
+            bits,
+        }),
+    })
+}
+
+fn kind_and_width(kind: &SafetyCheckKind) -> (&'static str, u32, bool) {
+    match kind {
+        SafetyCheckKind::UnsignedUnderflow { bits } => (KIND_UNDERFLOW_GUARD, *bits, false),
+        SafetyCheckKind::UnsignedOverflow { bits, .. }
+        | SafetyCheckKind::SignedOverflow { bits, .. } => (
+            KIND_OVERFLOW_GUARD,
+            *bits,
+            matches!(kind, SafetyCheckKind::SignedOverflow { .. }),
+        ),
+        SafetyCheckKind::DivByZero { signed, bits, .. } => (KIND_DIV_BY_ZERO, *bits, *signed),
+        SafetyCheckKind::ShiftWidth { signed, bits, .. }
+        | SafetyCheckKind::ShiftOverflow { signed, bits } => (KIND_SHIFT_BOUNDS, *bits, *signed),
+        SafetyCheckKind::ProvenConversion { .. } => (KIND_NUMERIC_CONVERSION_RANGE, 64, true),
+        SafetyCheckKind::SliceBounds { .. } => (KIND_SLICE_BOUNDS, 64, false),
+        SafetyCheckKind::BitBounds { bits, .. } => (KIND_BIT_BOUNDS, *bits, false),
+        SafetyCheckKind::WireBounds { .. } => (KIND_WIRE_BOUNDS, 64, false),
+        SafetyCheckKind::CallRequires => (KIND_CALL_REQUIRES, 64, false),
+        SafetyCheckKind::LoopInvariant { step: false } => (KIND_LOOP_INVARIANT_ENTRY, 64, false),
+        SafetyCheckKind::LoopInvariant { step: true } => (KIND_LOOP_INVARIANT_STEP, 64, false),
+    }
+}
