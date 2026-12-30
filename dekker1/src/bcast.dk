@@ -1970,6 +1970,386 @@ void BcstBuildCols(
     in Decls decls,
     in Members members,
     in C23hReachCols reachCols,
+    in TypeNodes typeNodes,
+    in BcastTypes types,
+    in BcastDynTables dynTables,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastCols cols,
+) {
+    using var incStack = BcstColIncStack.Init();
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                u32 reachIdx = BcstFindReachColEntry(reachCols, di);
+                u32 colOrder = 0;
+                u32 sp = 0;
+                if (d.MemberFirst != u32.MaxValue) {
+                    BcstColIncPush(incStack, sp, d.MemberFirst);
+                    sp = 1;
+                }
+                u32 guard = 0;
+                while (sp > 0 && guard < 2_048) {
+                    u32 topIdx = SubU32(sp, 1);
+                    u32 curM = u32.MaxValue;
+                    if (incStack.TryGetAt(topIdx, out var topItem)) {
+                        curM = topItem.MemberSlot;
+                    }
+                    if (curM == u32.MaxValue) {
+                        sp = topIdx;
+                        guard = AddU32(guard, 1);
+                        continue;
+                    }
+                    if (!members.TryGetAt(curM, out var m)) {
+                        sp = topIdx;
+                        guard = AddU32(guard, 1);
+                        continue;
+                    }
+                    if (incStack.TryGetAt(topIdx, out var advItem)) {
+                        advItem.MemberSlot = m.NextMember;
+                    }
+                    if (m.IsInclude == 1) {
+                        u32 schSlot = BcstFindColumnsDeclSlot(decls, text, m.Name);
+                        if (schSlot != u32.MaxValue && sp < 8) {
+                            if (decls.TryGetAt(schSlot, out var sd)) {
+                                if (sd.MemberFirst != u32.MaxValue) {
+                                    BcstColIncPush(incStack, sp, sd.MemberFirst);
+                                    sp = AddU32(sp, 1);
+                                }
+                            }
+                        }
+                    } else if (m.IsCase == 0 && m.Name != 0) {
+                        if (!BcstColsHasRegCol(cols, di, m.Name)) {
+                            if (cols.LiveCount >= BcstMaxCols) {
+                                BcstEmitErrLeaf(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E140",
+                                    "bcast",
+                                    m.Line,
+                                    "BCAST column table capacity exceeded (max 8192)",
+                                    1,
+                                );
+
+                                return;
+                            }
+                            u8 isGhost = 0;
+                            if ((m.MemberFlags & 2) != 0) {
+                                isGhost = 1;
+                            }
+                            u8 isLive = 1;
+                            if (
+                                isGhost == 1
+                                || BcstIsColStrippedByReach(reachCols, reachIdx, colOrder)
+                            ) {
+                                isLive = 0;
+                            }
+                            u16 colTy = BcstResolveTypeId(
+                                types,
+                                typeNodes,
+                                dynTables,
+                                m.TypeName,
+                                m.TypeSlot,
+                                text,
+                            );
+
+                            var cid = cols.Spawn();
+                            if (cols.TryGet(cid, out var c)) {
+                                c.RegDeclSlot = di;
+                                c.RegName = d.Name;
+                                c.ColName = m.Name;
+                                c.ColIdx = colOrder;
+                                c.BitIdx = colOrder;
+                                c.TypeId = colTy;
+                                c.ElemBytes = BcstTypeByteSize(types, colTy);
+                                c.IsLive = isLive;
+                                c.IsGhost = isGhost;
+                                c.IsRead = 0;
+                                c.IsWrite = 0;
+                                c.IsStreamWrite = 0;
+                            }
+                            if (st.TryGetAt(0, out var sc)) {
+                                if (isLive == 1 && isGhost == 0) {
+                                    sc.LiveColCount = AddU32(sc.LiveColCount, 1);
+                                } else {
+                                    sc.StrippedColCount = AddU32(sc.StrippedColCount, 1);
+                                }
+                            }
+                            colOrder = AddU32(colOrder, 1);
+                        }
+                    }
+                    guard = AddU32(guard, 1);
+                }
+
+                if (d.IsVariant == 1) {
+                    TextId tagSym = text.Intern("Tag");
+                    if (!BcstColsHasRegCol(cols, di, tagSym) && cols.LiveCount < BcstMaxCols) {
+                        var tcid = cols.Spawn();
+                        if (cols.TryGet(tcid, out var tc)) {
+                            tc.RegDeclSlot = di;
+                            tc.RegName = d.Name;
+                            tc.ColName = tagSym;
+                            tc.ColIdx = colOrder;
+                            tc.BitIdx = colOrder;
+                            tc.TypeId = BcstTyIdU32;
+                            tc.ElemBytes = 4;
+                            tc.IsLive = 1;
+                            tc.IsGhost = 0;
+                            tc.IsRead = 0;
+                            tc.IsWrite = 0;
+                            tc.IsStreamWrite = 0;
+                        }
+                        if (st.TryGetAt(0, out var sc2)) {
+                            sc2.LiveColCount = AddU32(sc2.LiveColCount, 1);
+                        }
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+}
+
+// ============================================================================
+// Section 4: B3/C7 Function Reachability, Registration & Dyn Target Patching
+// ============================================================================
+bool BcstIsDeclInReachable(in DeffReachable reachable, u32 declSlot) {
+    if (reachable.LiveCount == 0) {
+        return true;
+    }
+    if (declSlot < reachable.LiveCount) {
+        if (reachable.TryGetAt(declSlot, out var rDirect)) {
+            if (rDirect.DeclSlot == declSlot) {
+                return rDirect.IsLive != 0;
+            }
+        }
+    }
+    u32 i = 0;
+    while (i < reachable.LiveCount) {
+        if (reachable.TryGetAt(i, out var r)) {
+            if (r.DeclSlot == declSlot) {
+                return r.IsLive != 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool BcstIsDynImplTarget(in BcastDynTables dynTables, in BcastDynImpls dynImpls, u32 declSlot) {
+    u32 i = 0;
+    while (i < dynImpls.LiveCount) {
+        if (dynImpls.TryGetAt(i, out var imp)) {
+            if (imp.TargetDeclSlot == declSlot && imp.TableId < dynTables.LiveCount) {
+                if (dynTables.TryGetAt(imp.TableId, out var dt)) {
+                    if (dt.Valid == 1) {
+                        return true;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+BcstEffMasks BcstLookupFnEffects(in DeffFnEffects fnEffects, u32 declSlot) {
+    u32 i = 0;
+    while (i < fnEffects.LiveCount) {
+        if (fnEffects.TryGetAt(i, out var fe)) {
+            if (fe.DeclSlot == declSlot) {
+                return BcstEffMasks {
+                    ReadMask = fe.ReadMask,
+                    WriteMask = fe.WriteMask,
+                    LayoutMask = fe.LayoutMask,
+                };
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return BcstEffMasks { ReadMask = 0, WriteMask = 0, LayoutMask = 0 };
+}
+
+bool BcstIsStructOrArenaTypeName(in Decls decls, in Text text, TextId tySym) {
+    if (tySym == 0) {
+        return false;
+    }
+    if (StrEq(text.Get(tySym), "Arena")) {
+        return true;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                (d.Tag == DeclsTag.StructDecl || d.Tag == DeclsTag.SchemaDecl)
+                && BcstSymMatches(text, d.Name, tySym)
+            ) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+u8 BcstComputeFnHasDps(
+    in Decls decls,
+    in Params params,
+    in Text text,
+    u32 paramFirst,
+    TextId retTypeSym,
+) {
+    if (BcstIsStructOrArenaTypeName(decls, text, retTypeSym)) {
+        return 1;
+    }
+    u32 curP = paramFirst;
+    u32 guard = 0;
+    while (curP != u32.MaxValue && guard < 128) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (p.ParamMode == 3) {
+            return 1;
+        }
+        if (p.ParamMode == 2 && BcstIsStructOrArenaTypeName(decls, text, p.TypeName)) {
+            return 1;
+        }
+        if (p.IsIn == 0 && StrEq(text.Get(p.TypeName), "Arena")) {
+            return 1;
+        }
+        curP = p.NextParam;
+        guard = AddU32(guard, 1);
+    }
+    return 0;
+}
+
+bool BcstFnUsesDynType(
+    in Params params,
+    in TypeNodes typeNodes,
+    in BcastTypes types,
+    in BcastDynTables dynTables,
+    u32 paramFirst,
+    TextId retTypeSym,
+    u32 retTypeSlot,
+    Text text,
+) {
+    if (BcstTypeDynTableId(types, BcstResolveTypeId(types, typeNodes, dynTables, retTypeSym, retTypeSlot, text)) != u32.MaxValue) {
+        return true;
+    }
+    u32 curP = paramFirst;
+    u32 guard = 0;
+    while (curP != u32.MaxValue && guard < 128) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (BcstTypeDynTableId(types, BcstResolveTypeId(types, typeNodes, dynTables, p.TypeName, p.TypeSlot, text)) != u32.MaxValue) {
+            return true;
+        }
+        curP = p.NextParam;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+void BcstRegisterLiveFns(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in DeffFnEffects fnEffects,
+    in DeffReachable reachable,
+    in BcastTypes types,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastFns fns,
+) {
+    using var declFnMap = BcstDeclFnMap.Init();
+    u32 libMode = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        libMode = s0.LibMode;
+    }
+
+    u32 di = 0;
+    while (di < decls.LiveCount && di < 16_384) {
+        var mid = declFnMap.Spawn();
+        if (declFnMap.TryGet(mid, out var dm)) {
+            dm.FnIdx = u32.MaxValue;
+            dm.IsLive = 0;
+        }
+        di = AddU32(di, 1);
+    }
+
+    di = 0;
+    while (di < decls.LiveCount && di < 16_384) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl || d.Tag == DeclsTag.PipelineDecl) {
+                bool keepLive = false;
+                if ((d.DeclFlags & 2) == 0) {
+                    if (BcstIsDynImplTarget(dynTables, dynImpls, di) || reachable.LiveCount == 0) {
+                        keepLive = true;
+                    } else if (libMode != 0 && (d.DeclFlags & 1) != 0) {
+                        keepLive = true;
+                    } else if (BcstIsDeclInReachable(reachable, di)) {
+                        keepLive = true;
+                    }
+                }
+
+                if (!keepLive) {
+                    if (st.TryGetAt(0, out var sStrip)) {
+                        sStrip.StrippedFnCount = AddU32(sStrip.StrippedFnCount, 1);
+                    }
+                } else if (fns.LiveCount >= BcstMaxFns) {
+                    BcstEmitErrLeaf(
+                        st,
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        d.Line,
+                        "BCAST function table capacity exceeded (max 8192)",
+                        1,
+                    );
+                } else {
+                    TextId retSym = 0;
+                    if (d.Tag == DeclsTag.FnDecl) {
+                        retSym = d.RetType;
+                    }
+                    u16 retTyId = BcstResolveTypeId(
+                        types,
+                        typeNodes,
+                        dynTables,
+                        retSym,
+                        d.RetTypeSlot,
+                        text,
+                    );
+
+                    var eff = BcstLookupFnEffects(fnEffects, di);
+                    u8 fnStratum = BcastStratumS0;
+                    if (eff.LayoutMask != 0 || d.HasCapFs != 0) {
+                        fnStratum = BcastStratumS3;
+                    } else if (eff.WriteMask != 0) {
+                        fnStratum = BcastStratumS2;
+                    } else if (eff.ReadMask != 0) {
+                        fnStratum = BcastStratumS1;
+                    }
+                    if (
+                        fnStratum < BcastStratumS3
+                        && BcstFnUsesDynType(params, typeNodes, types, dynTables, d.ParamFirst, retSym, d.RetTypeSlot, text)
+                    ) {
+                        fnStratum = BcastStratumS3;
+                    }
+                    if (d.Tag == DeclsTag.PipelineDecl && fnStratum < BcastStratumS2) {
+                        fnStratum = BcastStratumS2;
+                    }
+                    u8 hasDps = BcstComputeFnHasDps(decls, params, text, d.ParamFirst, retSym);
+                    var fid = fns.Spawn();
+                    if (fns.TryGet(fid, out var bf)) {
+                        bf.DeclSlot = di;
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
