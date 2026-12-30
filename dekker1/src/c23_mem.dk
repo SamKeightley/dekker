@@ -5680,6 +5680,386 @@ bool C23mColTargetsRegion(
             }
             if (tn.UnitOrBrand != 0) {
                 str ub = text.Get(tn.UnitOrBrand);
+                if (StrEq(ub, targetRegName)) {
+                    return true;
+                }
+                if (allowSelf && StrEq(ub, "Self")) {
+                    return true;
+                }
+            }
+        }
+        break;
+    }
+
+    // Fallback string check (`Id<Target>`, `Id<Target>?`, `ProvenId<Target>`)
+    str raw = text.Get(typeSym);
+    using var argBuf = Arena.Scratch(256);
+    if (
+        C23mExtractGenericArg0(raw, "Id", argBuf)
+        || C23mExtractGenericArg0(raw, "ProvenId", argBuf)
+        || C23mExtractGenericArg0(raw, "OwnedId", argBuf)
+    ) {
+        using var trimBuf = Arena.Scratch(256);
+        C23mTrimToArena(argBuf.AsStr(), trimBuf);
+        str tStr = trimBuf.AsStr();
+        if (StrEq(tStr, targetRegName)) {
+            return true;
+        }
+        if (allowSelf && StrEq(tStr, "Self")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void C23mEmitCompactAndCascadeHelpers(
+    C23mRegMeta meta,
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23mRegCols cols,
+    Text text,
+    Arena outBuf,
+) {
+    str rName = text.Get(meta.EmitName);
+
+    // 1. Self-FK quiescent compaction: `dk_<R>_compact(DkRegion *p)` & `dk_<R>_compact_with_fks`
+    u32 selfFkCount = 0;
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if (
+                c.PhysIdx != u32.MaxValue
+                && (c.ColFlags & 512) == 0
+                && C23mColTargetsRegion(typeNodes, text, c.TypeSlot, c.TypeName, rName, true)
+            ) {
+                selfFkCount = AddU32(selfFkCount, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_compact(DkRegion * restrict p) {");
+    if (selfFkCount == 0) {
+        C23hEmitLn(outBuf, "    dk_compact_or_trap(p, NULL, 0u);");
+    } else {
+        C23hPushStr(outBuf, "    const DkFkColRef dk_fks[");
+        C23mPushU32(outBuf, selfFkCount);
+        C23hEmitLn(outBuf, "] = {");
+        u32 em = 0;
+        i = 0;
+        while (i < cols.LiveCount) {
+            if (cols.TryGetAt(i, out var c2)) {
+                if (
+                    c2.PhysIdx != u32.MaxValue
+                    && (c2.ColFlags & 512) == 0
+                    && C23mColTargetsRegion(typeNodes, text, c2.TypeSlot, c2.TypeName, rName, true)
+                ) {
+                    C23hPushStr(outBuf, "        { p, (uint32_t)DK_");
+                    C23hPushStr(outBuf, rName);
+                    C23hPushStr(outBuf, "_COL_");
+                    C23hPushStr(outBuf, text.Get(c2.ColName));
+                    C23hPushStr(outBuf, " }");
+                    em = AddU32(em, 1);
+                    if (em < selfFkCount) {
+                        C23hPushStr(outBuf, ",");
+                    }
+                    C23hEmitLn(outBuf, "");
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        C23hEmitLn(outBuf, "    };");
+        C23hPushStr(outBuf, "    dk_compact_or_trap(p, dk_fks, ");
+        C23mPushU32(outBuf, selfFkCount);
+        C23hEmitLn(outBuf, "u);");
+    }
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(
+        outBuf,
+        "_compact_with_fks(DkRegion * restrict p, const DkFkColRef *extra_fks, uint32_t extra_count) {",
+    );
+
+    C23hEmitLn(outBuf, "    DkFkColRef dk_all[DK_MAX_COLUMNS];");
+    C23hEmitLn(outBuf, "    uint32_t dk_n = 0u;");
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c3)) {
+            if (
+                c3.PhysIdx != u32.MaxValue
+                && (c3.ColFlags & 512) == 0
+                && C23mColTargetsRegion(typeNodes, text, c3.TypeSlot, c3.TypeName, rName, true)
+            ) {
+                C23hPushStr(
+                    outBuf,
+                    "    if (dk_n < DK_MAX_COLUMNS) { dk_all[dk_n].plane = p; dk_all[dk_n].col_idx = (uint32_t)DK_",
+                );
+
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, text.Get(c3.ColName));
+                C23hEmitLn(outBuf, "; dk_n++; }");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(
+        outBuf,
+        "    for (uint32_t dk_i = 0u; dk_i < extra_count && dk_n < DK_MAX_COLUMNS; dk_i++) {",
+    );
+
+    C23hEmitLn(outBuf, "        dk_all[dk_n++] = extra_fks[dk_i];");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    dk_compact_or_trap(p, dk_n > 0u ? dk_all : NULL, dk_n);");
+    C23hEmitLn(outBuf, "}");
+
+    // 2. [CascadeFrom(Parent)] orphan sweep helpers (M3)
+    using var parentsSeen = C23mNameSet.Init();
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c4)) {
+            if (c4.PhysIdx != u32.MaxValue && c4.MemberSlot != u32.MaxValue) {
+                u32 casAttr = AstFindMemberAttr(attrs, text, c4.MemberSlot, "CascadeFrom");
+                if (casAttr != u32.MaxValue) {
+                    using var pNameBuf = Arena.Scratch(256);
+                    C23mTrimToArena(AstAttrRaw(attrs, text, casAttr), pNameBuf);
+                    str pRaw = pNameBuf.AsStr();
+
+                    // Trim optional `, Col` second arg if present
+                    u32 commaPos = u32.MaxValue;
+                    u32 k = 0;
+                    while (k < StrLen(pRaw)) {
+                        if (StrByteAt(pRaw, k) == 44) {
+                            commaPos = k;
+                            break;
+                        }
+                        k = AddU32(k, 1);
+                    }
+                    using var pOnlyBuf = Arena.Scratch(256);
+                    if (commaPos != u32.MaxValue) {
+                        C23hPushSlice(pOnlyBuf, pRaw, 0, commaPos);
+                    } else {
+                        C23hPushStr(pOnlyBuf, pRaw);
+                    }
+                    using var pCleanBuf = Arena.Scratch(256);
+                    C23mTrimToArena(pOnlyBuf.AsStr(), pCleanBuf);
+                    if (StrLen(pCleanBuf.AsStr()) > 0) {
+                        C23mNameSetInsert(parentsSeen, text.Intern(pCleanBuf.AsStr()));
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    u32 pi = 0;
+    while (pi < parentsSeen.LiveCount) {
+        if (parentsSeen.TryGetAt(pi, out var ps)) {
+            str parentName = text.Get(ps.NameSym);
+            C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline uint32_t dk_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_sweep_orphans_");
+            C23hPushStr(outBuf, parentName);
+            C23hEmitLn(outBuf, "(DkRegion * restrict child, const DkRegion * restrict parent) {");
+            C23hEmitLn(outBuf, "    uint32_t total = 0u;");
+            i = 0;
+            while (i < cols.LiveCount) {
+                if (cols.TryGetAt(i, out var c5)) {
+                    if (c5.PhysIdx != u32.MaxValue && c5.MemberSlot != u32.MaxValue) {
+                        u32 casAttr2 = AstFindMemberAttr(attrs, text, c5.MemberSlot, "CascadeFrom");
+                        if (casAttr2 != u32.MaxValue) {
+                            str raw2 = AstAttrRaw(attrs, text, casAttr2);
+                            u32 cPos = u32.MaxValue;
+                            u32 kk = 0;
+                            while (kk < StrLen(raw2)) {
+                                if (StrByteAt(raw2, kk) == 44) {
+                                    cPos = kk;
+                                    break;
+                                }
+                                kk = AddU32(kk, 1);
+                            }
+                            using var pSubBuf = Arena.Scratch(256);
+                            if (cPos != u32.MaxValue) {
+                                C23hPushSlice(pSubBuf, raw2, 0, cPos);
+                            } else {
+                                C23hPushStr(pSubBuf, raw2);
+                            }
+                            if (C23mTrimEq(pSubBuf.AsStr(), parentName)) {
+                                C23hPushStr(
+                                    outBuf,
+                                    "    total += dk_region_cascade_sweep(child, (uint32_t)DK_",
+                                );
+
+                                C23hPushStr(outBuf, rName);
+                                C23hPushStr(outBuf, "_COL_");
+                                C23hPushStr(outBuf, text.Get(c5.ColName));
+                                C23hEmitLn(outBuf, ", parent);");
+                            }
+                        }
+                    }
+                }
+                i = AddU32(i, 1);
+            }
+            C23hEmitLn(outBuf, "    return total;");
+            C23hEmitLn(outBuf, "}");
+        }
+        pi = AddU32(pi, 1);
+    }
+
+    if (parentsSeen.LiveCount == 1) {
+        if (parentsSeen.TryGetAt(0, out var soleP)) {
+            C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline uint32_t dk_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(
+                outBuf,
+                "_sweep_orphans(DkRegion * restrict child, const DkRegion * restrict parent) { return dk_",
+            );
+
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_sweep_orphans_");
+            C23hPushStr(outBuf, text.Get(soleP.NameSym));
+            C23hEmitLn(outBuf, "(child, parent); }");
+        }
+    }
+    if (decls.LiveCount == u32.MaxValue && members.LiveCount == u32.MaxValue) {
+        return;
+    }
+}
+
+void C23mEmitCrossRegionCompactHelpers(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in Text text,
+    Arena outBuf,
+) {
+    // For every pair (TargetReg, OtherReg) where OtherReg has FK columns pointing to TargetReg,
+    // emit `dk_<Target>_compact_ref_<Other>(DkRegion *target, DkRegion *other)` AFTER all region
+    // column enums have been emitted!
+    u32 tIdx = 0;
+    while (tIdx < decls.LiveCount) {
+        if (decls.TryGetAt(tIdx, out var td)) {
+            if (td.Tag == DeclsTag.RegionDecl && td.GenericFirst == u32.MaxValue) {
+                str tName = text.Get(td.Name);
+                u32 oIdx = 0;
+                while (oIdx < decls.LiveCount) {
+                    if (oIdx != tIdx) {
+                        if (decls.TryGetAt(oIdx, out var od)) {
+                            if (od.Tag == DeclsTag.RegionDecl && od.GenericFirst == u32.MaxValue) {
+                                str oName = text.Get(od.Name);
+
+                                // Count FK columns in `od` targeting `tName`
+                                u32 fkCount = 0;
+                                u32 curM = od.MemberFirst;
+                                u32 steps = 0;
+                                while (curM != u32.MaxValue && steps < 256) {
+                                    if (!members.TryGetAt(curM, out var m)) {
+                                        break;
+                                    }
+                                    if (
+                                        m.IsCase == 0
+                                        && m.IsInclude == 0
+                                        && (m.MemberFlags & 3) == 0
+                                        && C23mColTargetsRegion(typeNodes, text, m.TypeSlot, m.TypeName, tName, false)
+                                    ) {
+                                        fkCount = AddU32(fkCount, 1);
+                                    }
+                                    curM = m.NextMember;
+                                    steps = AddU32(steps, 1);
+                                }
+                                if (fkCount > 0) {
+                                    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+                                    C23hPushStr(outBuf, tName);
+                                    C23hPushStr(outBuf, "_compact_ref_");
+                                    C23hPushStr(outBuf, oName);
+                                    C23hEmitLn(
+                                        outBuf,
+                                        "(DkRegion * restrict target, DkRegion * restrict other) {",
+                                    );
+
+                                    C23hPushStr(outBuf, "    const DkFkColRef dk_ext[");
+                                    C23mPushU32(outBuf, fkCount);
+                                    C23hEmitLn(outBuf, "] = {");
+                                    u32 em = 0;
+                                    curM = od.MemberFirst;
+                                    steps = 0;
+                                    while (curM != u32.MaxValue && steps < 256) {
+                                        if (!members.TryGetAt(curM, out var m2)) {
+                                            break;
+                                        }
+                                        if (
+                                            m2.IsCase == 0
+                                            && m2.IsInclude == 0
+                                            && (m2.MemberFlags & 3) == 0
+                                            && C23mColTargetsRegion(typeNodes, text, m2.TypeSlot, m2.TypeName, tName, false)
+                                        ) {
+                                            C23hPushStr(outBuf, "        { other, (uint32_t)DK_");
+                                            C23hPushStr(outBuf, oName);
+                                            C23hPushStr(outBuf, "_COL_");
+                                            C23hPushStr(outBuf, text.Get(m2.Name));
+                                            C23hPushStr(outBuf, " }");
+                                            em = AddU32(em, 1);
+                                            if (em < fkCount) {
+                                                C23hPushStr(outBuf, ",");
+                                            }
+                                            C23hEmitLn(outBuf, "");
+                                        }
+                                        curM = m2.NextMember;
+                                        steps = AddU32(steps, 1);
+                                    }
+                                    C23hEmitLn(outBuf, "    };");
+                                    C23hPushStr(outBuf, "    dk_");
+                                    C23hPushStr(outBuf, tName);
+                                    C23hPushStr(outBuf, "_compact_with_fks(target, dk_ext, ");
+                                    C23mPushU32(outBuf, fkCount);
+                                    C23hEmitLn(outBuf, "u);");
+                                    C23hEmitLn(outBuf, "}");
+                                }
+                            }
+                        }
+                    }
+                    oIdx = AddU32(oIdx, 1);
+                }
+            }
+        }
+        tIdx = AddU32(tIdx, 1);
+    }
+}
+
+void C23mCollectSumCols(in Exprs exprs, in ArgLinks args, in Text text, C23mNameSet sumCols) {
+    u32 i = 0;
+    while (i < exprs.LiveCount) {
+        if (exprs.TryGetAt(i, out var e)) {
+            if (e.Tag == ExprsTag.Call && e.ArgCount == 1 && e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Field && StrEq(text.Get(ce.FieldName), "Sum")) {
+                        if (e.ArgFirst != u32.MaxValue) {
+                            if (args.TryGetAt(e.ArgFirst, out var a0)) {
+                                if (a0.ExprSlot != u32.MaxValue) {
+                                    if (exprs.TryGetAt(a0.ExprSlot, out var ae)) {
+                                        if (ae.Tag == ExprsTag.Ident) {
+                                            C23mNameSetInsert(sumCols, ae.Sym);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23mEmitSumUpdate(str cty, str baseTy, str rName, str cName, str indentStr, Arena outBuf) {
+    if (C23mIsFloatStr(baseTy)) {
     }
 }
 
