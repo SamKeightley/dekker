@@ -774,3 +774,383 @@ struct SuperoptWalkCtx<'a> {
     proven_ops: &'a mut ProvenOps,
     local_int_types: BTreeMap<String, (bool, u8)>,
 }
+
+impl<'a> SuperoptWalkCtx<'a> {
+    fn walk_stmts(&mut self, stmts: &[StmtId]) {
+        for &sid in stmts {
+            self.walk_stmt(sid);
+        }
+    }
+
+    fn walk_stmt(&mut self, sid: StmtId) {
+        let arena = &self.module.arena;
+        match arena.stmt(sid) {
+            Stmt::VarDecl { ty, name, init, .. } => {
+                self.walk_expr(*init);
+                let vname = arena.text.resolve(*name).to_string();
+                let inferred = ty
+                    .as_ref()
+                    .and_then(|t| {
+                        let base = unwrap_alias_type_ref(t, &self.dir.type_aliases);
+                        parse_int_type_name(&base.name)
+                    })
+                    .or_else(|| self.infer_expr_int_type(*init));
+                if let Some(it) = inferred {
+                    self.local_int_types.insert(vname, it);
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.walk_expr(*target);
+                self.walk_expr(*value);
+            }
+            Stmt::ExprStmt(eid) => self.walk_expr(*eid),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                self.walk_expr(*cond);
+                let saved = self.local_int_types.clone();
+                self.walk_stmts(then_body);
+                self.local_int_types = saved.clone();
+                self.walk_stmts(else_body);
+                self.local_int_types = saved;
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                self.walk_expr(*init);
+                let saved = self.local_int_types.clone();
+                self.walk_stmts(body);
+                self.local_int_types = saved.clone();
+                self.walk_stmts(else_body);
+                self.local_int_types = saved;
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.walk_expr(*scrutinee);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = arm.pattern {
+                        self.walk_expr(pe);
+                    }
+                    let saved = self.local_int_types.clone();
+                    self.walk_stmts(&arm.body);
+                    self.local_int_types = saved;
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.walk_expr(*cond);
+                let saved = self.local_int_types.clone();
+                self.walk_stmts(body);
+                self.local_int_types = saved;
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let saved = self.local_int_types.clone();
+                if let Some(i) = init {
+                    self.walk_stmt(*i);
+                }
+                if let Some(c) = cond {
+                    self.walk_expr(*c);
+                }
+                self.walk_stmts(body);
+                if let Some(s) = step {
+                    self.walk_stmt(*s);
+                }
+                self.local_int_types = saved;
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                self.walk_expr(*start);
+                self.walk_expr(*end);
+                let saved = self.local_int_types.clone();
+                if let Some(it) = self
+                    .infer_expr_int_type(*start)
+                    .or_else(|| self.infer_expr_int_type(*end))
+                {
+                    self.local_int_types
+                        .insert(arena.text.resolve(*var).to_string(), it);
+                }
+                self.walk_stmts(body);
+                self.local_int_types = saved;
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) => {
+                let saved = self.local_int_types.clone();
+                self.walk_stmts(body);
+                self.local_int_types = saved;
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            } => {
+                self.walk_expr(*region_expr);
+                let saved = self.local_int_types.clone();
+                self.walk_stmts(body);
+                self.local_int_types = saved;
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                self.walk_expr(*region_expr);
+                let saved = self.local_int_types.clone();
+                self.walk_stmts(body);
+                self.local_int_types = saved;
+            }
+            Stmt::Return(Some(e)) => self.walk_expr(*e),
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::GhostBlock(_) => {}
+        }
+    }
+
+    fn walk_expr(&mut self, eid: ExprId) {
+        let arena = &self.module.arena;
+        match arena.expr(eid) {
+            Expr::Grouped(inner)
+            | Expr::Unary { rhs: inner, .. }
+            | Expr::Try(inner)
+            | Expr::Ref(inner)
+            | Expr::Move(inner) => {
+                self.walk_expr(*inner);
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                self.walk_expr(*lhs);
+                self.walk_expr(*rhs);
+                self.try_div_strength_reduce(eid, *op, *lhs, *rhs);
+                self.try_peephole_superopt(eid, *op, *lhs, *rhs);
+            }
+            Expr::Call { callee, args } => {
+                self.walk_expr(*callee);
+                for &a in args {
+                    self.walk_expr(a);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::NumericConversion { receiver: base, .. } => {
+                self.walk_expr(*base);
+            }
+            Expr::BitIndex { base, bit } => {
+                self.walk_expr(*base);
+                self.walk_expr(*bit);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.walk_expr(*base);
+                self.walk_expr(*hi);
+                self.walk_expr(*lo);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, fe) in fields {
+                    self.walk_expr(fe);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.walk_expr(*scrutinee);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = arm.pattern {
+                        self.walk_expr(pe);
+                    }
+                    self.walk_expr(arm.value);
+                }
+            }
+            Expr::IsPattern { scrutinee, .. } => self.walk_expr(*scrutinee),
+            Expr::Query { source, stages } => {
+                self.walk_expr(*source);
+                for st in stages {
+                    if let Some(r) = st.rhs_region {
+                        self.walk_expr(r);
+                    }
+                    self.walk_expr(st.lambda_body);
+                }
+            }
+            Expr::Lambda { body, .. } => match body {
+                LambdaBody::Expr(e) => self.walk_expr(*e),
+                LambdaBody::Block(stmts) => {
+                    let saved = self.local_int_types.clone();
+                    self.walk_stmts(stmts);
+                    self.local_int_types = saved;
+                }
+            },
+            Expr::InterpStr(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(e) = p {
+                        self.walk_expr(*e);
+                    }
+                }
+            }
+            Expr::OkVal(Some(e)) | Expr::ErrVal(e) => self.walk_expr(*e),
+            Expr::OkVal(None)
+            | Expr::IntLit(_)
+            | Expr::FloatLit(_)
+            | Expr::StrLit(_)
+            | Expr::CharLit(_, _)
+            | Expr::BoolLit(_)
+            | Expr::NoneLit
+            | Expr::Ident(_)
+            | Expr::GenericInst { .. }
+            | Expr::OutVar(_) => {}
+        }
+    }
+
+    fn infer_expr_int_type(&self, eid: ExprId) -> Option<(bool, u8)> {
+        if let Some(tr) = self.dir.expr_types.get(&eid) {
+            let base = unwrap_alias_type_ref(tr, &self.dir.type_aliases);
+            if let Some(it) = parse_int_type_name(&base.name) {
+                return Some(it);
+            }
+        }
+        let arena = &self.module.arena;
+        match arena.expr(eid) {
+            Expr::Grouped(inner) => self.infer_expr_int_type(*inner),
+            Expr::Ident(sym) => {
+                let name = arena.text.resolve(*sym);
+                self.local_int_types.get(name).copied()
+            }
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                rhs,
+            } => self.infer_expr_int_type(*rhs),
+            Expr::Binary { op, lhs, rhs } => {
+                if matches!(
+                    op,
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
+                        | BinaryOp::And
+                        | BinaryOp::Or
+                        | BinaryOp::Implies
+                ) {
+                    return None;
+                }
+                self.infer_expr_int_type(*lhs)
+                    .or_else(|| self.infer_expr_int_type(*rhs))
+            }
+            Expr::NumericConversion { target, .. } => {
+                parse_int_type_name(arena.text.resolve(*target))
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_const_int(&self, eid: ExprId) -> Option<i128> {
+        if let Ok(ConstValue::Int(v)) = evaluate_expr(self.module, eid, &self.dir.const_values) {
+            return Some(v);
+        }
+        let arena = &self.module.arena;
+        match arena.expr(eid) {
+            Expr::Grouped(inner) => self.eval_const_int(*inner),
+            Expr::IntLit(raw) => parse_int_lit_i128(raw),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                rhs,
+            } => self.eval_const_int(*rhs)?.checked_neg(),
+            _ => None,
+        }
+    }
+
+    fn try_div_strength_reduce(&mut self, eid: ExprId, op: BinaryOp, lhs: ExprId, rhs: ExprId) {
+        if !matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            return;
+        }
+        let Some((signed, bits)) = self
+            .infer_expr_int_type(eid)
+            .or_else(|| self.infer_expr_int_type(lhs))
+        else {
+            return;
+        };
+        let Some(d) = self.eval_const_int(rhs) else {
+            return;
+        };
+        if d <= 0 {
+            return;
+        }
+        let sp = self.module.arena.expr_span(eid);
+        let sp_opt = (sp.end > sp.start).then_some((sp.start, sp.end));
+
+        // Fail closed: required trap(s) at this site must already be proven in `proven_ops`.
+        if !self.proven_ops.has_expr_trap(
+            eid,
+            Some(self.subject),
+            sp_opt,
+            ProvenTrapKind::DivByZero,
+        ) {
+            return;
+        }
+        if signed
+            && !self.proven_ops.has_expr_trap(
+                eid,
+                Some(self.subject),
+                sp_opt,
+                ProvenTrapKind::ArithOverflow,
+            )
+        {
+            return;
+        }
+
+        let Ok(d_u64) = u64::try_from(d) else {
+            return;
+        };
+        let max_domain: u128 = if signed {
+            (1u128 << (u32::from(bits) - 1)) - 1
+        } else {
+            (1u128 << u32::from(bits)) - 1
+        };
+        if u128::from(d_u64) > max_domain {
+            return;
+        }
+
+        let plan = if !signed && d_u64.is_power_of_two() {
+            let k = d_u64.trailing_zeros() as u8;
+            if k >= bits {
+                return;
+            }
+            let cert = build_unsigned_pow2_div_cert(bits, k, op == BinaryOp::Rem);
+            if !certify_cached(&cert, self.solver, self.cert_cache) {
+                return;
+            }
+            DivStrengthPlan::UnsignedShift { k }
+        } else if signed && op == BinaryOp::Div && d_u64.is_power_of_two() {
+            let k = d_u64.trailing_zeros() as u8;
+            if k >= bits - 1 {
+                return;
+            }
+            let lhs_nonneg = self
+                .div_by_zero_vcs
+                .get(&eid)
+                .is_some_and(|(vc_smt2, vc_bits)| {
+                    prove_div_lhs_nonneg(vc_smt2, *vc_bits, self.solver)
+                });
+            if lhs_nonneg {
+                let cert = build_signed_nonneg_pow2_div_cert(bits, k);
+                if certify_cached(&cert, self.solver, self.cert_cache) {
+                    DivStrengthPlan::SignedNonNegShift { k }
+                } else {
+                    return;
+                }
+            } else if k >= 1 {
+                let cert = build_signed_branchless_pow2_div_cert(bits, k);
+                if certify_cached(&cert, self.solver, self.cert_cache) {
+                    DivStrengthPlan::SignedPow2Branchless { k, bits }
+                } else {
+                    return;
+                }
+            } else {
+                return;
+            }
+        } else if !signed
+            && op == BinaryOp::Div
+            && bits <= 32
+            && d_u64 > 1
+            && !d_u64.is_power_of_two()
+        {
+            let Ok(d_u32) = u32::try_from(d_u64) else {
+                return;
+            };
