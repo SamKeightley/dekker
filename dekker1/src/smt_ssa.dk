@@ -10462,29 +10462,363 @@ pub void SssaVerifyFunction(
     SmtcElide elide,
     SmtcModel scratchModel,
 ) {
-    u32 keep = fnDeclSlot;
-    if (
-        keep == u32.MaxValue
-        && decls.LiveCount == 0
-        && params.LiveCount == 0
-        && members.LiveCount == 0
-        && args.LiveCount == 0
-        && arms.LiveCount == 0
-        && stmts.LiveCount == 0
-        && exprs.LiveCount == 0
-    ) {
-        u32 keep2 = AddU32(attrs.LiveCount, typeNodes.LiveCount);
-        u32 keep3 = AddU32(contracts.LiveCount, fnEffects.LiveCount);
-        u32 keep4 = AddU32(obs.LiveCount, elide.LiveCount);
-        if (
-            keep2 == 0
-            && keep3 == 0
-            && keep4 == 0
-            && opts.Mode == 99
-            && scratchModel.LiveCount == 0
-        ) {
-            TextId k = text.Intern("");
-            if (k == 0) {
+    if (fnDeclSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(fnDeclSlot, out var fnDecl)) {
+        return;
+    }
+    if (fnDecl.Tag != DeclsTag.FnDecl || fnDecl.IsTodo == 1) {
+        return;
+    }
+
+    // Build subject name (`FnName` or `ImplTarget.FnName`)
+    TextId subjSym = fnDecl.Name;
+    if (fnDecl.ImplTarget != 0) {
+        using var subjBuf = Arena.Scratch(1.KB);
+        SmtcPushStr(subjBuf, text.Get(fnDecl.ImplTarget));
+        SmtcPushByte(subjBuf, 46);
+        SmtcPushStr(subjBuf, text.Get(fnDecl.Name));
+        subjSym = text.Intern(subjBuf.AsStr());
+    }
+
+    using var st = SssaState.Init();
+    using var terms = SssaTerms.Init();
+    using var ssaDecls = SssaSsaDecls.Init();
+    using var vars = SssaVars.Init();
+    using var facts = SssaFacts.Init();
+    using var snaps = SssaSnaps.Init();
+    using var deltas = SssaSumDelta.Init();
+    using var pureCalls = SssaPureCalls.Init();
+    using var subst = SssaSubst.Init();
+    using var modVars = SssaModVars.Init();
+    using var loopCtcs = SssaLoopContracts.Init();
+
+    var stId = st.Spawn();
+    if (!st.TryGet(stId, out var initSt)) {
+        return;
+    }
+    initSt.FnDeclSlot = fnDeclSlot;
+    initSt.SubjectSym = subjSym;
+    initSt.ImplTargetSym = fnDecl.ImplTarget;
+    initSt.RetTypeSym = fnDecl.RetType;
+    initSt.RetTypeSlot = fnDecl.RetTypeSlot;
+    if (fnDecl.RetErrType != 0) {
+        initSt.IsResultFn = 1;
+    } else {
+        initSt.IsResultFn = 0;
+    }
+    initSt.VarCount = 0;
+    initSt.FactCount = 0;
+    initSt.SnapTop = 0;
+    initSt.DeltaCount = 0;
+    initSt.PureCount = 0;
+    initSt.SubstCount = 0;
+    initSt.ModCount = 0;
+    initSt.LoopCtcCount = 0;
+    if ((fnDecl.DeclFlags & 2) != 0) {
+        initSt.GhostDepth = 1;
+    } else {
+        initSt.GhostDepth = 0;
+    }
+    initSt.InContract = 0;
+    initSt.InlineDepth = 0;
+    initSt.Terminated = 0;
+    initSt.BreakHit = 0;
+    initSt.ContHit = 0;
+    initSt.CurStmtSlot = u32.MaxValue;
+    initSt.NextFreshId = 0;
+    initSt.ConservChecked = 0;
+    initSt.ConservFailed = 0;
+    initSt.HasEnsures = 0;
+    initSt.EnsuresChecked = 0;
+    initSt.SkipDefSsaId = u32.MaxValue;
+    initSt.NeedCheckOkConserv = 0;
+    initSt.ConservColSym = 0;
+    initSt.ConservIsOkGuard = 0;
+    initSt.ConservContractSlot = u32.MaxValue;
+
+    // Detect function-level conservation & ensures clauses
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (ct.OwnerKind == 0 && ct.OwnerSlot == fnDeclSlot && ct.Kind == 1) {
+                str rawE = text.Get(ct.RawText);
+                TextId colSym = SssaExtractConservCol(rawE, text);
+                if (colSym != 0) {
+                    if (st.TryGetAt(0, out var scv)) {
+                        scv.ConservColSym = colSym;
+                        if (SssaRawHasOkArrow(rawE)) {
+                            scv.ConservIsOkGuard = 1;
+                        } else {
+                            scv.ConservIsOkGuard = 0;
+                        }
+                        scv.ConservContractSlot = ci;
+                    }
+                } else if (st.TryGetAt(0, out var she)) {
+                    she.HasEnsures = 1;
+                }
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    // Bind `self` if method in `implement ... for Target`
+    if (fnDecl.ImplTarget != 0) {
+        SssaTypeInfo selfTy = SssaResolveTypeInfo(
+            decls,
+            typeNodes,
+            text,
+            fnDecl.ImplTarget,
+            u32.MaxValue,
+        );
+
+        SssaPushVar(
+            st,
+            vars,
+            ssaDecls,
+            text,
+            text.Intern("self"),
+            0,
+            selfTy,
+            0,
+            0,
+            0,
+            u32.MaxValue,
+        );
+    }
+
+    // Pass 1: bind all function parameters (with integer bounds, region capacity, Arena invariants)
+    u32 pCur = fnDecl.ParamFirst;
+    u32 pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        SssaTypeInfo pTy = SssaResolveTypeInfo(decls, typeNodes, text, pr.TypeName, pr.TypeSlot);
+        SssaPushVar(st, vars, ssaDecls, text, pr.Name, 0, pTy, 0, 0, 0, u32.MaxValue);
+
+        // If region parameter with static capacity, bind `r.Capacity == Cap` and `LiveCount/RetiredCount <= Cap`
+        if (pTy.Kind == 4) {
+            u32 rDecl = SssaFindDeclByTag(decls, pTy.TypeSym, DeclsTag.RegionDecl);
+            if (rDecl != u32.MaxValue) {
+                if (decls.TryGetAt(rDecl, out var rd)) {
+                    u64 capVal = AstParseU64Lit(text.Get(rd.CapacityLit));
+                    if (capVal > 0) {
+                        u32 capIdx = SssaMaterializeFieldVar(
+                            decls,
+                            members,
+                            typeNodes,
+                            st,
+                            vars,
+                            ssaDecls,
+                            text,
+                            pr.Name,
+                            text.Intern("Capacity"),
+                        );
+
+                        if (capIdx != u32.MaxValue) {
+                            if (vars.TryGetAt(capIdx, out var cv)) {
+                                SssaSetSsaRange(
+                                    ssaDecls,
+                                    cv.CurSsaId,
+                                    SmtcI128FromU64(capVal),
+                                    SmtcI128FromU64(capVal),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        pCur = pr.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
+    // Pass 2: assume parameter refinement predicates (`NonZeroU64`, `Percent`, dependent `where self < cap`)
+    using var pRefs = SmtcRefPreds.Init();
+    pCur = fnDecl.ParamFirst;
+    pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        u32 refStart = pRefs.LiveCount;
+        SmtcCollectTypeRefinements(decls, typeNodes, text, pr.TypeName, pr.TypeSlot, pRefs);
+        if (pRefs.LiveCount > refStart) {
+            u32 vIdx = SssaFindVar(st, vars, pr.Name, 0);
+            if (vIdx != u32.MaxValue) {
+                u32 pvSsa = u32.MaxValue;
+                if (vars.TryGetAt(vIdx, out var pv)) {
+                    pvSsa = pv.CurSsaId;
+                }
+                if (pvSsa != u32.MaxValue) {
+                    u32 savedSub = 0;
+                    if (st.TryGetAt(0, out var ss0)) {
+                        savedSub = ss0.SubstCount;
+                    }
+                    SssaPushSubst(
+                        st,
+                        subst,
+                        text.Intern("self"),
+                        SssaMkVar(terms, ssaDecls, pvSsa),
+                        0,
+                        0,
+                    );
+
+                    SssaIncGhostDepth(st);
+                    u32 ri = refStart;
+                    while (ri < pRefs.LiveCount) {
+                        if (pRefs.TryGetAt(ri, out var rp)) {
+                            if (rp.PredExprSlot != u32.MaxValue) {
+                                u32 rpt = SssaLowerExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    typeNodes,
+                                    contracts,
+                                    fnEffects,
+                                    st,
+                                    terms,
+                                    ssaDecls,
+                                    vars,
+                                    facts,
+                                    deltas,
+                                    pureCalls,
+                                    subst,
+                                    opts,
+                                    text,
+                                    obs,
+                                    scratchModel,
+                                    rp.PredExprSlot,
+                                    SssaBoolType(text),
+                                    0,
+                                );
+
+                                SssaPushFactFlattened(terms, st, vars, facts, rpt, 0, 0);
+                            }
+                        }
+                        ri = AddU32(ri, 1);
+                    }
+                    SssaDecGhostDepth(st);
+                    if (st.TryGetAt(0, out var ss1)) {
+                        ss1.SubstCount = savedSub;
+                    }
+                }
+            }
+        }
+        pCur = pr.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+
+    // Pass 3: assume function's own `requires(...)` clauses on entry
+    ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (
+                ct.OwnerKind == 0
+                && ct.OwnerSlot == fnDeclSlot
+                && ct.Kind == 0
+                && ct.ExprSlot != u32.MaxValue
+            ) {
+                if (st.TryGetAt(0, out var sc1)) {
+                    sc1.InContract = 1;
+                }
+                SssaIncGhostDepth(st);
+                u32 reqT = SssaLowerExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    st,
+                    terms,
+                    ssaDecls,
+                    vars,
+                    facts,
+                    deltas,
+                    pureCalls,
+                    subst,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    ct.ExprSlot,
+                    SssaBoolType(text),
+                    0,
+                );
+
+                SssaDecGhostDepth(st);
+                if (st.TryGetAt(0, out var sc2)) {
+                    sc2.InContract = 0;
+                }
+                SssaPushFactFlattened(terms, st, vars, facts, reqT, 0, 0);
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    // Pass 4: symbolically execute function body
+    SssaWalkStmts(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        st,
+        terms,
+        ssaDecls,
+        vars,
+        facts,
+        snaps,
+        deltas,
+        pureCalls,
+        subst,
+        modVars,
+        loopCtcs,
+        opts,
+        text,
+        obs,
+        scratchModel,
+        fnDecl.BodyFirst,
+        0,
+    );
+
+    // Pass 5: flush deferred zero-delta conservation check or implicit void-fallthrough ensures
+    u32 cChecked = 0;
+    TextId cCol = 0;
+    u32 hEns = 0;
+    u32 eChk = 0;
+    u32 finTerm = SssaGetTerminated(st);
+    if (st.TryGetAt(0, out var sFin)) {
+        cChecked = sFin.ConservChecked;
+        cCol = sFin.ConservColSym;
+        hEns = sFin.HasEnsures;
+        eChk = sFin.EnsuresChecked;
+    }
+    if (cCol != 0 && cChecked != 2) {
+        SssaCheckConservNow(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
                 return;
             }
         }
