@@ -1282,6 +1282,386 @@ pub bool C23hCanElideBinopTrap(in C23hProvenElide elide, u32 exprSlot, u32 trapB
     return false;
 }
 
+pub bool C23hCanElideStmtTrap(in C23hProvenElide elide, u32 stmtSlot, u32 trapBit) {
+    if (stmtSlot == u32.MaxValue || trapBit == 0) {
+        return false;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.StmtSlot == stmtSlot && (e.TrapMask & trapBit) == trapBit) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+pub u32 C23hLookupProvenDiv(in C23hProvenElide elide, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.ExprSlot == exprSlot && e.DivPlanKind != 0) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 C23hLookupSuperopt(in C23hProvenElide elide, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return 0;
+    }
+    u32 count = elide.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (elide.TryGetAt(i, out var e)) {
+            if (e.ExprSlot == exprSlot && e.SuperoptKind != 0) {
+                return e.SuperoptKind;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+pub void C23hEmitProvenUncheckedHelpers(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_PROVEN_UNCHECKED_HELPERS_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_PROVEN_UNCHECKED_HELPERS_DEFINED");
+    C23hEmitLn(
+        outBuf,
+        "/* SMT-proven unchecked arithmetic, division strength-reduction & superopt helpers (R036) */",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_add_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) + (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_sub_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) - (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_mul_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) * (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_div_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return (a & mask) / (b & mask);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_rem_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return (a & mask) % (b & mask);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_shl_u(uint64_t a, uint64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) << (uint32_t)(count & 63u)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_unchecked_shr_u(uint64_t a, uint64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return (a & mask) >> (uint32_t)(count & 63u);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_add_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a + (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_sub_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a - (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_mul_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a * (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_div_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    int64_t bb = dk_sign_extend_i((uint64_t)b, w);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((uint64_t)(aa / bb), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_rem_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    int64_t bb = dk_sign_extend_i((uint64_t)b, w);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((uint64_t)(aa % bb), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_shl_i(int64_t a, int64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(w);");
+    C23hEmitLn(outBuf, "    uint32_t n = (uint32_t)((uint64_t)count & 63u);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((((uint64_t)a & mask) << n) & mask, w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_shr_i(int64_t a, int64_t count, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    uint32_t n = (uint32_t)((uint64_t)count & 63u);");
+    C23hEmitLn(outBuf, "    if (aa >= 0) { return (int64_t)((uint64_t)aa >> n); }");
+    C23hEmitLn(outBuf, "    uint64_t out = ((uint64_t)aa) >> n;");
+    C23hEmitLn(outBuf, "    if (n > 0u) { out |= (UINT64_MAX << (64u - n)); }");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i(out, w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_unchecked_neg_i(int64_t val, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i((0ULL - (uint64_t)val) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bit_index_unchecked_u(uint64_t val, uint64_t bit) {",
+    );
+
+    C23hEmitLn(outBuf, "    return ((val >> (uint32_t)(bit & 63u)) & 1ULL) != 0ULL;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_bit_slice_unchecked_u(uint64_t val, uint64_t hi, uint64_t lo) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t width = (hi - lo) + 1ULL;");
+    C23hEmitLn(
+        outBuf,
+        "    uint64_t mask = (width >= 64ULL) ? UINT64_MAX : ((1ULL << (uint32_t)width) - 1ULL);",
+    );
+
+    C23hEmitLn(outBuf, "    return (val >> (uint32_t)(lo & 63u)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_div_pow2_branchless_i(int64_t a, uint32_t k, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t v = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    if (k == 0u) { return v; }");
+    C23hEmitLn(outBuf, "    if (k >= 64u) { return 0; }");
+    C23hEmitLn(outBuf, "    uint64_t sign_mask = 0ULL - (((uint64_t)v) >> 63u);");
+    C23hEmitLn(outBuf, "    uint64_t bias = sign_mask & ((1ULL << k) - 1ULL);");
+    C23hEmitLn(outBuf, "    uint64_t biased = (uint64_t)v + bias;");
+    C23hEmitLn(outBuf, "    uint64_t shifted = biased >> k;");
+    C23hEmitLn(
+        outBuf,
+        "    if ((biased >> 63u) != 0ULL) { shifted |= (UINT64_MAX << (64u - k)); }",
+    );
+
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i(shifted, w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_rem_pow2_branchless_i(int64_t a, uint32_t k, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t v = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    if (k == 0u) { return 0; }");
+    C23hEmitLn(outBuf, "    if (k >= 64u) { return v; }");
+    C23hEmitLn(outBuf, "    int64_t q = dk_div_pow2_branchless_i(v, k, w);");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((uint64_t)v - ((uint64_t)q << k), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_div_gm_u32(uint32_t n, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t t = (uint32_t)(((uint64_t)n * magic) >> 32u);");
+    C23hEmitLn(outBuf, "    return t >> (post_shift & 31u);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_div_magic_u32(uint32_t n, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    return dk_div_gm_u32(n, magic, post_shift);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_div_magic_add_u32(uint32_t n, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    uint32_t t = (uint32_t)(((uint64_t)n * (magic & 0xFFFFFFFFULL)) >> 32u);",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t sh = (post_shift > 0u) ? ((post_shift - 1u) & 31u) : 0u;");
+    C23hEmitLn(outBuf, "    return (t + ((n - t) >> 1u)) >> sh;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_rem_magic_u32(uint32_t n, uint32_t divisor, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t q = dk_div_gm_u32(n, magic, post_shift);");
+    C23hEmitLn(outBuf, "    return n - (q * divisor);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_rem_magic_add_u32(uint32_t n, uint32_t divisor, uint64_t magic, uint32_t post_shift) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t q = dk_div_magic_add_u32(n, magic, post_shift);");
+    C23hEmitLn(outBuf, "    return n - (q * divisor);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_superopt_bitor_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) | (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_superopt_bitor_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a | (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_superopt_wrap_add_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    return ((a & mask) + (b & mask)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_superopt_wrap_add_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(
+        outBuf,
+        "    return dk_sign_extend_i(((uint64_t)a + (uint64_t)b) & dk_width_mask_u(w), w);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_superopt_floor_avg_u(uint64_t a, uint64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t mask = dk_width_mask_u(bits);");
+    C23hEmitLn(outBuf, "    uint64_t aa = a & mask;");
+    C23hEmitLn(outBuf, "    uint64_t bb = b & mask;");
+    C23hEmitLn(outBuf, "    return ((aa & bb) + ((aa ^ bb) >> 1u)) & mask;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_superopt_floor_avg_i(int64_t a, int64_t b, uint32_t bits) {",
+    );
+
+    C23hEmitLn(outBuf, "    uint32_t w = (bits == 0u || bits > 64u) ? 64u : bits;");
+    C23hEmitLn(outBuf, "    int64_t aa = dk_sign_extend_i((uint64_t)a, w);");
+    C23hEmitLn(outBuf, "    int64_t bb = dk_sign_extend_i((uint64_t)b, w);");
+    C23hEmitLn(outBuf, "    uint64_t x = (uint64_t)aa ^ (uint64_t)bb;");
+    C23hEmitLn(
+        outBuf,
+        "    uint64_t half = (x >> 1u) | ((x >> 63u) != 0ULL ? (1ULL << 63u) : 0ULL);",
+    );
+
+    C23hEmitLn(outBuf, "    uint64_t both = (uint64_t)aa & (uint64_t)bb;");
+    C23hEmitLn(outBuf, "    return dk_sign_extend_i((both + half) & dk_width_mask_u(w), w);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif /* DK_PROVEN_UNCHECKED_HELPERS_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+// ============================================================================
+// 5. Complete Checked / Wrap / Sat Arithmetic & Scalar Conversion Helpers
+// ============================================================================
+void C23hEmitArithWidthAndSign(Arena outBuf) {
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline uint64_t dk_width_mask_u(uint32_t bits) {");
+
+    C23hEmitLn(
 pub void C23hEmitArithHelpers(Arena outBuf) {
     if (outBuf.UsedBytes == u32.MaxValue) {
         return;
