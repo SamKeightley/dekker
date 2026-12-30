@@ -758,6 +758,386 @@ bool SspcExtractAttrKey(str raw, str key, Arena outVal) {
         i = AddU32(i, 1);
     }
     return false;
+}
+
+u32 SspcFindDeclByTagAndName(in Decls decls, DeclsTag tag, TextId nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == tag && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SspcFindFreeFnByName(in Decls decls, TextId nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0 && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+// ============================================================================
+// Section 2: R044 / M12 Static Stack & WCMC Memory Budget Prover
+// ============================================================================
+u64 SspcTypeSizeInner(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId tyName,
+    u32 tyIdx,
+    u32 depth,
+) {
+    if (depth >= 8) {
+        return 32;
+    }
+    u64 extra = 0;
+    TextId effName = tyName;
+    u32 effIdx = tyIdx;
+    if (effIdx != u32.MaxValue) {
+        if (typeNodes.TryGetAt(effIdx, out var tn0)) {
+            if (tn0.Kind == 1) {
+                extra = 8;
+                effIdx = tn0.InnerSlot;
+                if (effIdx != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(effIdx, out var itn)) {
+                        if (itn.Name != 0) {
+                            effName = itn.Name;
+                        }
+                    }
+                }
+            } else if (tn0.Kind == 2) {
+                u64 errSz = 8;
+                if (tn0.ErrSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(tn0.ErrSlot, out var etn)) {
+                        errSz = SspcTypeSizeInner(
+                            decls,
+                            members,
+                            typeNodes,
+                            text,
+                            etn.Name,
+                            tn0.ErrSlot,
+                            AddU32(depth, 1),
+                        );
+                    }
+                }
+
+                extra = SspcSatAddU64(errSz, 8);
+                effIdx = tn0.InnerSlot;
+                if (effIdx != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(effIdx, out var itn2)) {
+                        if (itn2.Name != 0) {
+                            effName = itn2.Name;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SmtcAliasUnwrap uw = SmtcUnwrapAliasType(decls, typeNodes, text, effName, effIdx);
+    str s = text.Get(uw.BaseTypeName);
+    u64 base = 32;
+    if (StrEq(s, "void") || StrEq(s, "unit")) {
+        base = 0;
+    } else if (StrEq(s, "bool") || StrEq(s, "i8") || StrEq(s, "u8") || StrEq(s, "byte")) {
+        base = 1;
+    } else if (StrEq(s, "i16") || StrEq(s, "u16")) {
+        base = 2;
+    } else if (StrEq(s, "i32") || StrEq(s, "u32") || StrEq(s, "f32") || StrEq(s, "TextId")) {
+        base = 4;
+    } else if (
+        StrEq(s, "i64")
+        || StrEq(s, "u64")
+        || StrEq(s, "f64")
+        || StrEq(s, "usize")
+        || StrEq(s, "isize")
+        || StrEq(s, "Link")
+        || StrEq(s, "SliceRange")
+    ) {
+        base = 8;
+    } else if (
+        StrEq(s, "Id")
+        || StrEq(s, "ProvenId")
+        || SmtcStrStartsWith(s, "Id<")
+        || SmtcStrStartsWith(s, "ProvenId<")
+    ) {
+        base = 8;
+    } else if (StrEq(s, "str") || StrEq(s, "Text") || StrEq(s, "Slice") || StrEq(s, "ChunkRange")) {
+        base = 16;
+    } else if (StrEq(s, "SliceBuilder")) {
+        base = 24;
+    } else if (StrEq(s, "Channel") || SmtcStrStartsWith(s, "Channel<")) {
+        base = 320;
+    } else if (StrEq(s, "Region") || StrEq(s, "Arena")) {
+        base = 32;
+    } else if (SspcFindDeclByTagAndName(decls, DeclsTag.RegionDecl, uw.BaseTypeName) != u32.MaxValue) {
+        base = 32;
+    } else if (SspcFindDeclByTagAndName(decls, DeclsTag.EnumDecl, uw.BaseTypeName) != u32.MaxValue) {
+        base = 8;
+    } else {
+        u32 stIdx = SspcFindDeclByTagAndName(decls, DeclsTag.StructDecl, uw.BaseTypeName);
+        if (stIdx != u32.MaxValue) {
+            if (decls.TryGetAt(stIdx, out var sd)) {
+                u64 sum = 0;
+                u32 curM = sd.MemberFirst;
+                u32 guard = 0;
+                while (curM != u32.MaxValue && guard < 256) {
+                    if (!members.TryGetAt(curM, out var fld)) {
+                        break;
+                    }
+                    if ((fld.MemberFlags & 1) == 0 && (fld.MemberFlags & 2) == 0) {
+                        u64 fSz = SspcTypeSizeInner(
+                            decls,
+                            members,
+                            typeNodes,
+                            text,
+                            fld.TypeName,
+                            fld.TypeSlot,
+                            AddU32(depth, 1),
+                        );
+
+                        sum = SspcSatAddU64(sum, fSz);
+                    }
+                    curM = fld.NextMember;
+                    guard = AddU32(guard, 1);
+                }
+                base = SspcAlignU64(sum, 8);
+            }
+        }
+    }
+    return SspcSatAddU64(base, extra);
+}
+
+u64 SspcInferExprSize(
+    in Decls decls,
+    in Members members,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 8) {
+        return 32;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return 32;
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        return 1;
+    }
+    if (e.Tag == ExprsTag.IntLit || e.Tag == ExprsTag.FloatLit || e.Tag == ExprsTag.CharLit) {
+        return 8;
+    }
+    if (e.Tag == ExprsTag.StrLit || e.Tag == ExprsTag.InterpStr) {
+        return 16;
+    }
+    if (e.Tag == ExprsTag.MoveExpr) {
+        return SspcInferExprSize(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            text,
+            e.InnerExpr,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (e.Tag == ExprsTag.StructLit) {
+        return SspcTypeSizeInner(
+            decls,
+            members,
+            typeNodes,
+            text,
+            e.TypeName,
+            u32.MaxValue,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (e.Tag == ExprsTag.Call) {
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Ident) {
+                u32 fnIdx = SspcFindFreeFnByName(decls, ce.Sym);
+                if (fnIdx != u32.MaxValue) {
+                    if (decls.TryGetAt(fnIdx, out var fd)) {
+                        return SspcTypeSizeInner(
+                            decls,
+                            members,
+                            typeNodes,
+                            text,
+                            fd.RetType,
+                            fd.RetTypeSlot,
+                            AddU32(depth, 1),
+                        );
+                    }
+                }
+            } else if (ce.Tag == ExprsTag.Field) {
+                str mName = text.Get(ce.FieldName);
+                if (StrEq(mName, "Init") || StrEq(mName, "Scratch")) {
+                    return 32;
+                }
+                if (StrEq(mName, "Spawn") || StrEq(mName, "SpawnDefault")) {
+                    return 8;
+                }
+            }
+        }
+    }
+    return 32;
+}
+
+SspcU64Opt SspcEvalConstU64(
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 12) {
+        return SspcU64Opt { Valid = 0, Val = 0 };
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return SspcU64Opt { Valid = 0, Val = 0 };
+    }
+    if (e.Tag == ExprsTag.IntLit) {
+        str raw = text.Get(e.Raw);
+        if (StrLen(raw) == 0) {
+            return SspcU64Opt { Valid = 0, Val = 0 };
+        }
+        return SspcU64Opt { Valid = 1, Val = AstParseU64Lit(raw) };
+    }
+    if (e.Tag == ExprsTag.Field) {
+        str fld = text.Get(e.FieldName);
+        u64 mult = 0;
+        if (StrEq(fld, "KB") || StrEq(fld, "kb")) {
+            mult = 1_024;
+        } else if (StrEq(fld, "MB") || StrEq(fld, "mb")) {
+            mult = 1_048_576;
+        } else if (StrEq(fld, "GB") || StrEq(fld, "gb")) {
+            mult = 1_073_741_824;
+        }
+        if (mult == 0) {
+            return SspcU64Opt { Valid = 0, Val = 0 };
+        }
+        SspcU64Opt baseVal = SspcEvalConstU64(
+            decls,
+            stmts,
+            exprs,
+            text,
+            e.BaseExpr,
+            AddU32(depth, 1),
+        );
+
+        if (baseVal.Valid == 0) {
+            return SspcU64Opt { Valid = 0, Val = 0 };
+        }
+        return SspcU64Opt { Valid = 1, Val = SspcSatMulU64(baseVal.Val, mult) };
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 cDecl = SspcFindDeclByTagAndName(decls, DeclsTag.ConstDecl, e.Sym);
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                if (cd.BodyFirst != u32.MaxValue) {
+                    if (stmts.TryGetAt(cd.BodyFirst, out var cs)) {
+                        if (cs.Tag == StmtsTag.VarDecl) {
+                            return SspcEvalConstU64(
+                                decls,
+                                stmts,
+                                exprs,
+                                text,
+                                cs.InitExpr,
+                                AddU32(depth, 1),
+                            );
+                        }
+
+                        if (cs.Tag == StmtsTag.ExprStmt) {
+                            return SspcEvalConstU64(
+                                decls,
+                                stmts,
+                                exprs,
+                                text,
+                                cs.ExprSlot,
+                                AddU32(depth, 1),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        return SspcU64Opt { Valid = 0, Val = 0 };
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        SspcU64Opt l = SspcEvalConstU64(decls, stmts, exprs, text, e.LhsExpr, AddU32(depth, 1));
+        SspcU64Opt r = SspcEvalConstU64(decls, stmts, exprs, text, e.RhsExpr, AddU32(depth, 1));
+        if (l.Valid == 0 || r.Valid == 0) {
+            return SspcU64Opt { Valid = 0, Val = 0 };
+        }
+        u64 lv = l.Val;
+        u64 rv = r.Val;
+        if (e.OpKind == TokenKind.Plus) {
+            return SspcU64Opt { Valid = 1, Val = SspcSatAddU64(lv, rv) };
+        }
+        if (e.OpKind == TokenKind.Minus && lv >= rv) {
+            return SspcU64Opt { Valid = 1, Val = SspcSubU64(lv, rv) };
+        }
+        if (e.OpKind == TokenKind.Star) {
+            return SspcU64Opt { Valid = 1, Val = SspcSatMulU64(lv, rv) };
+        }
+        if (e.OpKind == TokenKind.Slash && rv != 0) {
+            return SspcU64Opt { Valid = 1, Val = SspcDivU64(lv, rv) };
+        }
+    }
+    return SspcU64Opt { Valid = 0, Val = 0 };
+}
+
+bool SspcIsArenaScratchCallee(in Exprs exprs, in Text text, u32 calleeIdx) {
+    if (!exprs.TryGetAt(calleeIdx, out var ce)) {
+        return false;
+    }
+    if (ce.Tag != ExprsTag.Field) {
+        return false;
+    }
+    if (!StrEq(text.Get(ce.FieldName), "Scratch")) {
+        return false;
+    }
+    if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Ident && StrEq(text.Get(be.Sym), "Arena")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+u64 SspcRegionMembersBytes(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Text text,
+    u32 memberFirst,
+    u64 cap,
+    u32 regionIsTmr,
+    u32 depth,
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
