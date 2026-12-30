@@ -6627,6 +6627,386 @@ DtypTy DtypCheckFieldAccess(
     return DtypUnknownTy();
 }
 
+bool DtypParamIsHandleOrSelf(in Params params, in TypeNodes typeNodes, in Text text, u32 pSlot) {
+    if (!params.TryGetAt(pSlot, out var p)) {
+        return false;
+    }
+    if (StrEq(text.Get(p.Name), "self")) {
+        return true;
+    }
+    if (p.TypeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(p.TypeSlot, out var tn)) {
+            str tnStr = text.Get(tn.Name);
+            if (
+                StrEq(tnStr, "Id")
+                || StrEq(tnStr, "ProvenId")
+                || StrEq(tnStr, "OwnedId")
+                || StrEq(tnStr, "Link")
+            ) {
+                return true;
+            }
+        }
+    }
+    str pTyStr = text.Get(p.TypeName);
+    if (
+        StrEq(pTyStr, "Id")
+        || StrEq(pTyStr, "ProvenId")
+        || StrEq(pTyStr, "OwnedId")
+        || StrEq(pTyStr, "Link")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+DtypTy DtypCheckDynMethodCall(
+    DtypTy recvTy,
+    TextId methodSym,
+    u32 argFirst,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    u32 ifaceSlot = DtypFindInterfaceDecl(decls, text, recvTy.Name);
+    if (ifaceSlot == u32.MaxValue) {
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        return DtypUnknownTy();
+    }
+    u32 foundMSlot = u32.MaxValue;
+    if (decls.TryGetAt(ifaceSlot, out var iface)) {
+        u32 curM = iface.MemberFirst;
+        u32 mSteps = 0;
+        while (curM != u32.MaxValue && mSteps < 256) {
+            if (!members.TryGetAt(curM, out var mm)) {
+                break;
+            }
+            if ((mm.MemberFlags & 256) != 0 && mm.Name == methodSym) {
+                foundMSlot = curM;
+                break;
+            }
+            curM = mm.NextMember;
+            mSteps = AddU32(mSteps, 1);
+        }
+    }
+    if (foundMSlot == u32.MaxValue) {
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E307",
+            "interface",
+            line,
+            "method `",
+            methodSym,
+            "` is not declared on `Dyn` interface",
+            "call only methods declared on the `Dyn<Proto, @G>` interface",
+            "replace with a method declared on the interface",
+        );
+
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        return DtypUnknownTy();
+    }
+
+    u32 mParamFirst = u32.MaxValue;
+    u32 mRetTySlot = u32.MaxValue;
+    TextId mRetTyName = 0;
+    if (members.TryGetAt(foundMSlot, out var fm)) {
+        mParamFirst = fm.ExprSlot;
+        mRetTySlot = fm.TypeSlot;
+        mRetTyName = fm.TypeName;
+    }
+
+    // Count declared interface method params and call args
+    u32 ifaceParamCount = 0;
+    u32 pScan = mParamFirst;
+    while (pScan != u32.MaxValue && ifaceParamCount < 64) {
+        if (!params.TryGetAt(pScan, out var pp)) {
+            break;
+        }
+        ifaceParamCount = AddU32(ifaceParamCount, 1);
+        pScan = pp.NextParam;
+    }
+    u32 callArgCount = 0;
+    u32 aScan = argFirst;
+    while (aScan != u32.MaxValue && callArgCount < 64) {
+        if (!args.TryGetAt(aScan, out var aa)) {
+            break;
+        }
+        callArgCount = AddU32(callArgCount, 1);
+        aScan = aa.NextArg;
+    }
+
+    u32 paramWalk = mParamFirst;
+    u32 expectedArgCount = ifaceParamCount;
+    if (
+        ifaceParamCount > 0
+        && AddU32(callArgCount, 1) == ifaceParamCount
+        && DtypParamIsHandleOrSelf(params, typeNodes, text, mParamFirst)
+    ) {
+        expectedArgCount = SubU32(ifaceParamCount, 1);
+        if (params.TryGetAt(mParamFirst, out var p0)) {
+            paramWalk = p0.NextParam;
+        }
+    }
+
+    if (callArgCount != expectedArgCount) {
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E307",
+            "interface",
+            line,
+            "wrong argument count in `Dyn` interface method call `",
+            methodSym,
+            "`",
+            "pass the exact number of arguments declared by the interface method",
+            "align call arguments with the interface method signature",
+        );
+
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+    } else {
+        u32 curA = argFirst;
+        u32 curP = paramWalk;
+        u32 steps = 0;
+        while (curA != u32.MaxValue && curP != u32.MaxValue && steps < 64) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            if (!params.TryGetAt(curP, out var pm)) {
+                break;
+            }
+            DtypTy pWant = DtypResolveTypeNode(
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                pm.TypeSlot,
+                pm.TypeName,
+                line,
+                0,
+            );
+
+            DtypTy aGot = DtypCheckExpr(
+                al.ExprSlot,
+                pWant,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            u32 prevErrs = 0;
+            if (st.TryGetAt(0, out var stPre)) {
+                prevErrs = stPre.ErrorCount;
+            }
+            DtypCheckAssignCompat(
+                pWant,
+                aGot,
+                al.ExprSlot,
+                line,
+                exprs,
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+            );
+
+            u32 postErrs = 0;
+            if (st.TryGetAt(0, out var stPost)) {
+                postErrs = stPost.ErrorCount;
+            }
+            if (postErrs > prevErrs && pWant.Kind != 25 && aGot.Kind != 25) {
+                DtypEmitErrSym(
+                    st,
+                    diags,
+                    text,
+                    "DK-E307",
+                    "interface",
+                    line,
+                    "argument type mismatch in `Dyn` interface method call `",
+                    methodSym,
+                    "`",
+                    "ensure argument types match the interface method signature",
+                    "align argument types with the interface declaration",
+                );
+            }
+
+            curA = al.NextArg;
+            curP = pm.NextParam;
+            steps = AddU32(steps, 1);
+        }
+    }
+
+    return DtypResolveTypeNode(
+        decls,
+        typeNodes,
+        aliases,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        mRetTySlot,
+        mRetTyName,
+        line,
+        0,
+    );
+}
+
+DtypTy DtypCheckDynPackCall(
+    u32 dynTypeSlot,
+    DtypTy expected,
+    u32 argFirst,
+    u32 argCount,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    DtypTy targetDyn = DtypUnknownTy();
+    if (dynTypeSlot != u32.MaxValue) {
+        targetDyn = DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
 DtypTy DtypCheckMethodCall(
     u32 baseExprSlot,
     TextId methodSym,
