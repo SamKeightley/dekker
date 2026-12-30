@@ -4190,6 +4190,386 @@ void C23bCollectDeclsComposites(
                 u32 pCur = fd.ParamFirst;
                 u32 pGuard = 0;
                 while (pCur != u32.MaxValue && pGuard < 64) {
+                    if (!params.TryGetAt(pCur, out var prm)) {
+                        break;
+                    }
+                    u32 pTy = C23bResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        schemas,
+                        variants,
+                        consts,
+                        capSub,
+                        types,
+                        text,
+                        prm.TypeSlot,
+                        prm.TypeName,
+                    );
+
+                    C23bVisitCompositeType(schemas, variants, types, comps, text, pTy);
+                    pCur = prm.NextParam;
+                    pGuard = AddU32(pGuard, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// 6. Strict C11/MSVC Runtime Preamble (`#ifndef DK_BCK_RUNTIME_DEFINED`)
+// ============================================================================
+void C23bEmitRuntimeHeaderPreamble(in C23bCtx ctx, Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef _CRT_SECURE_NO_WARNINGS");
+    C23hEmitLn(outBuf, "#define _CRT_SECURE_NO_WARNINGS");
+    C23hEmitLn(outBuf, "#endif");
+    if (ctx.TryGetAt(0, out var c)) {
+        if (c.SingleThreadDet == 1) {
+            C23hEmitLn(outBuf, "#ifndef DK_SINGLE_THREAD_DETERMINISTIC");
+            C23hEmitLn(outBuf, "#define DK_SINGLE_THREAD_DETERMINISTIC 1");
+            C23hEmitLn(outBuf, "#endif");
+        }
+    }
+    C23hEmitLn(outBuf, "#include \"dekker_region.h\"");
+    C23hEmitLn(outBuf, "#include <float.h>");
+    C23hEmitLn(outBuf, "#include <inttypes.h>");
+    C23hEmitLn(outBuf, "#include <limits.h>");
+    C23hEmitLn(outBuf, "#include <math.h>");
+    C23hEmitLn(outBuf, "#include <stdbool.h>");
+    C23hEmitLn(outBuf, "#include <stddef.h>");
+    C23hEmitLn(outBuf, "#include <stdint.h>");
+    C23hEmitLn(outBuf, "#include <stdio.h>");
+    C23hEmitLn(outBuf, "#include <stdlib.h>");
+    C23hEmitLn(outBuf, "#include <string.h>");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "#ifndef DK_MAYBE_UNUSED");
+    C23hEmitLn(outBuf, "#if defined(__GNUC__) || defined(__clang__)");
+    C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED __attribute__((unused))");
+    C23hEmitLn(outBuf, "#else");
+    C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(outBuf, "#ifndef DK_BCK_NORETURN");
+    C23hEmitLn(outBuf, "#if defined(__GNUC__) || defined(__clang__)");
+    C23hEmitLn(outBuf, "#define DK_BCK_NORETURN __attribute__((noreturn))");
+    C23hEmitLn(outBuf, "#elif defined(_MSC_VER)");
+    C23hEmitLn(outBuf, "#define DK_BCK_NORETURN __declspec(noreturn)");
+    C23hEmitLn(outBuf, "#elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)");
+    C23hEmitLn(outBuf, "#define DK_BCK_NORETURN _Noreturn");
+    C23hEmitLn(outBuf, "#else");
+    C23hEmitLn(outBuf, "#define DK_BCK_NORETURN");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitRuntimeCoreShims(Arena outBuf) {
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED DK_BCK_NORETURN static inline void dk_bck_trap(const char *expr) {",
+    );
+
+    C23hEmitLn(outBuf, "    fprintf(stderr, \"DEKKER TRAP: %s\\n\", expr ? expr : \"trap\");");
+
+    C23hEmitLn(outBuf, "    exit(1);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_assert(bool cond, const char *expr) {",
+    );
+
+    C23hEmitLn(outBuf, "    if (!cond) { dk_bck_trap(expr); }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "");
+
+    C23hEmitArithHelpers(outBuf);
+
+    // Sign-safe mixed signed/unsigned comparisons (zero -Wsign-compare)
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_cmp_su_eq(int64_t s, uint64_t u) { return s >= 0 && (uint64_t)s == u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_cmp_su_ne(int64_t s, uint64_t u) { return s < 0 || (uint64_t)s != u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_cmp_su_lt(int64_t s, uint64_t u) { return s < 0 || (uint64_t)s < u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_cmp_su_le(int64_t s, uint64_t u) { return s < 0 || (uint64_t)s <= u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_cmp_su_gt(int64_t s, uint64_t u) { return s >= 0 && (uint64_t)s > u; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_cmp_su_ge(int64_t s, uint64_t u) { return s >= 0 && (uint64_t)s >= u; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitRuntimeStrAndSlice(Arena outBuf) {
+    C23hEmitLn(outBuf, "typedef struct DkBckStr {");
+    C23hEmitLn(outBuf, "    const char *data;");
+    C23hEmitLn(outBuf, "    size_t len;");
+    C23hEmitLn(outBuf, "} DkBckStr;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckStr dk_bck_str_new(const char *data, size_t len) { DkBckStr s; s.data = data != NULL ? data : \"\"; s.len = data != NULL ? len : 0u; return s; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckStr dk_bck_str_from_cstr(const char *cstr) { if (cstr == NULL) { return dk_bck_str_new(\"\", 0u); } return dk_bck_str_new(cstr, strlen(cstr)); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_str_eq(DkBckStr a, DkBckStr b) { if (a.len != b.len) { return false; } if (a.len == 0u) { return true; } return a.data != NULL && b.data != NULL && memcmp(a.data, b.data, a.len) == 0; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_str_starts_with(DkBckStr s, DkBckStr pfx) { if (pfx.len > s.len) { return false; } if (pfx.len == 0u) { return true; } return s.data != NULL && pfx.data != NULL && memcmp(s.data, pfx.data, pfx.len) == 0; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_str_contains(DkBckStr s, DkBckStr ndl) { if (ndl.len == 0u) { return true; } if (ndl.len > s.len || s.data == NULL || ndl.data == NULL) { return false; } size_t lim = s.len - ndl.len; for (size_t i = 0u; i <= lim; ++i) { if (memcmp(s.data + i, ndl.data, ndl.len) == 0) { return true; } } return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckStr dk_bck_str_trim(DkBckStr s) { if (s.data == NULL || s.len == 0u) { return dk_bck_str_new(\"\", 0u); } size_t st = 0u; size_t en = s.len; while (st < en && (s.data[st] == ' ' || s.data[st] == '\\t' || s.data[st] == '\\n' || s.data[st] == '\\r')) { ++st; } while (en > st && (s.data[en - 1u] == ' ' || s.data[en - 1u] == '\\t' || s.data[en - 1u] == '\\n' || s.data[en - 1u] == '\\r')) { --en; } return dk_bck_str_new(s.data + st, en - st); }",
+    );
+
+    C23hEmitLn(outBuf, "static DK_TLS char dk_bck_tls_ret_str_ring[8][1024];");
+    C23hEmitLn(outBuf, "static DK_TLS uint32_t dk_bck_tls_ret_str_slot = 0u;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckStr dk_bck_str_promote_return(DkBckStr s) { if (s.data == NULL || s.len == 0u) { return dk_bck_str_new(\"\", 0u); } if (s.len >= 1024u) { return s; } char *dst = dk_bck_tls_ret_str_ring[dk_bck_tls_ret_str_slot & 7u]; dk_bck_tls_ret_str_slot = (dk_bck_tls_ret_str_slot + 1u) & 7u; memcpy(dst, s.data, s.len); dst[s.len] = '\\0'; return dk_bck_str_new(dst, s.len); }",
+    );
+
+    C23hEmitLn(outBuf, "");
+
+    C23hEmitLn(outBuf, "typedef struct DkBckSlice_u8 {");
+    C23hEmitLn(outBuf, "    const uint8_t *data;");
+    C23hEmitLn(outBuf, "    size_t len;");
+    C23hEmitLn(outBuf, "} DkBckSlice_u8;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_slice_u8_new(const uint8_t *data, size_t len) { DkBckSlice_u8 s; s.data = data; s.len = data != NULL ? len : 0u; return s; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_bck_slice_u8_get(DkBckSlice_u8 s, size_t off) { dk_assert(s.data != NULL && off < s.len, \"Slice[u8].u8 OOB\"); return s.data[off]; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint16_t dk_bck_slice_u16_le(DkBckSlice_u8 s, size_t off) { dk_assert(s.data != NULL && off <= s.len && (s.len - off) >= 2u, \"Slice[u8].u16_le OOB\"); return (uint16_t)((uint16_t)s.data[off] | (uint16_t)((uint16_t)s.data[off + 1u] << 8u)); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint32_t dk_bck_slice_u32_le(DkBckSlice_u8 s, size_t off) { dk_assert(s.data != NULL && off <= s.len && (s.len - off) >= 4u, \"Slice[u8].u32_le OOB\"); return (uint32_t)s.data[off] | ((uint32_t)s.data[off + 1u] << 8u) | ((uint32_t)s.data[off + 2u] << 16u) | ((uint32_t)s.data[off + 3u] << 24u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_bck_slice_u64_le(DkBckSlice_u8 s, size_t off) { dk_assert(s.data != NULL && off <= s.len && (s.len - off) >= 8u, \"Slice[u8].u64_le OOB\"); return (uint64_t)dk_bck_slice_u32_le(s, off) | ((uint64_t)dk_bck_slice_u32_le(s, off + 4u) << 32u); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_slice_sub(DkBckSlice_u8 s, size_t off, size_t len) { dk_assert(off <= s.len && len <= (s.len - off), \"Slice[u8].slice OOB\"); DkBckSlice_u8 sub; sub.data = (s.data != NULL && len > 0u) ? (s.data + off) : s.data; sub.len = len; return sub; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_slice_subslice(DkBckSlice_u8 s, size_t start, size_t end) { dk_assert(start <= end && end <= s.len, \"Slice[u8].subslice OOB\"); size_t len = end - start; DkBckSlice_u8 sub; sub.data = (s.data != NULL && len > 0u) ? (s.data + start) : s.data; sub.len = len; return sub; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitRuntimeLinkMmioSecret(Arena outBuf) {
+    C23hEmitLn(outBuf, "typedef struct DkLink {");
+    C23hEmitLn(outBuf, "    uint32_t slot;");
+    C23hEmitLn(outBuf, "    uint32_t gen;");
+    C23hEmitLn(outBuf, "} DkLink;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkLink dk_bck_link_make(uint32_t slot, uint32_t gen) { DkLink l; l.slot = slot; l.gen = gen; return l; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_link_eq(DkLink a, DkLink b) { return a.slot == b.slot && a.gen == b.gen; }",
+    );
+
+    C23hEmitLn(outBuf, "typedef struct DkOpt_DkLink {");
+    C23hEmitLn(outBuf, "    bool has_value;");
+    C23hEmitLn(outBuf, "    DkLink value;");
+    C23hEmitLn(outBuf, "} DkOpt_DkLink;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkOpt_DkLink DkOpt_DkLink_some(DkLink v) { DkOpt_DkLink o; o.has_value = true; o.value = v; return o; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkOpt_DkLink DkOpt_DkLink_none(void) { DkOpt_DkLink o; o.has_value = false; o.value = dk_bck_link_make(0u, 0u); return o; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+
+    C23hEmitLn(outBuf, "typedef struct DkMmio {");
+    C23hEmitLn(outBuf, "    uintptr_t base;");
+    C23hEmitLn(outBuf, "} DkMmio;");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static volatile uint8_t dk_bck_sim_mmio_page[4096];");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint8_t dk_bck_mmio_read_u8(const DkMmio *mmio, size_t off) { if (mmio == NULL || mmio->base == (uintptr_t)0u) { return dk_bck_sim_mmio_page[off & 4095u]; } const volatile uint8_t *reg = (const volatile uint8_t *)(mmio->base + (uintptr_t)off); return *reg; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_bck_mmio_write_u8(DkMmio *mmio, size_t off, uint8_t val) { if (mmio == NULL || mmio->base == (uintptr_t)0u) { dk_bck_sim_mmio_page[off & 4095u] = val; return; } volatile uint8_t *reg = (volatile uint8_t *)(mmio->base + (uintptr_t)off); *reg = val; }",
+    );
+
+    C23hEmitLn(outBuf, "");
+
+    // Critical Security Invariant: Volatile Zeroization & Constant-Time Equality
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static void dk_bck_zeroize(volatile void *p, size_t n) {");
+
+    C23hEmitLn(outBuf, "    volatile uint8_t *vp = (volatile uint8_t *)p;");
+    C23hEmitLn(outBuf, "    if (vp == NULL) { return; }");
+    C23hEmitLn(outBuf, "    for (size_t i = 0u; i < n; ++i) {");
+    C23hEmitLn(outBuf, "        vp[i] = 0u;");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_secret_eq(const void *a, const void *b, size_t n) {",
+    );
+
+    C23hEmitLn(outBuf, "    const volatile uint8_t *pa = (const volatile uint8_t *)a;");
+    C23hEmitLn(outBuf, "    const volatile uint8_t *pb = (const volatile uint8_t *)b;");
+    C23hEmitLn(outBuf, "    if (n == 0u) { return true; }");
+    C23hEmitLn(outBuf, "    if (pa == NULL || pb == NULL) { return false; }");
+    C23hEmitLn(outBuf, "    volatile uint8_t acc = 0u;");
+    C23hEmitLn(outBuf, "    for (size_t i = 0u; i < n; ++i) {");
+    C23hEmitLn(outBuf, "        acc = (uint8_t)(acc | (uint8_t)(pa[i] ^ pb[i]));");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    uint64_t d = (uint64_t)acc;");
+    C23hEmitLn(outBuf, "    uint64_t nz = (d | (0ULL - d)) >> 63u;");
+    C23hEmitLn(outBuf, "    return nz == 0ULL;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_secret_eq_u64(uint64_t a, uint64_t b) {",
+    );
+
+    C23hEmitLn(outBuf, "    volatile uint64_t va = a;");
+    C23hEmitLn(outBuf, "    volatile uint64_t vb = b;");
+    C23hEmitLn(outBuf, "    volatile uint64_t diff = va ^ vb;");
+    C23hEmitLn(outBuf, "    uint64_t d = diff;");
+    C23hEmitLn(outBuf, "    uint64_t nz = (d | (0ULL - d)) >> 63u;");
+    C23hEmitLn(outBuf, "    return nz == 0ULL;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_secret_eq_bytes(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len) {",
+    );
+
+    C23hEmitLn(outBuf, "    volatile size_t va_len = a_len;");
+    C23hEmitLn(outBuf, "    volatile size_t vb_len = b_len;");
+    C23hEmitLn(outBuf, "    volatile uint64_t acc = (uint64_t)(va_len ^ vb_len);");
+    C23hEmitLn(outBuf, "    size_t min_len = a_len < b_len ? a_len : b_len;");
+    C23hEmitLn(outBuf, "    if (a != NULL && b != NULL) {");
+    C23hEmitLn(outBuf, "        for (size_t i = 0u; i < min_len; ++i) {");
+    C23hEmitLn(outBuf, "            volatile uint8_t ba = a[i];");
+    C23hEmitLn(outBuf, "            volatile uint8_t bb = b[i];");
+    C23hEmitLn(outBuf, "            acc = acc | (uint64_t)(ba ^ bb);");
+    C23hEmitLn(outBuf, "        }");
+    C23hEmitLn(outBuf, "    } else if (min_len > 0u) {");
+    C23hEmitLn(outBuf, "        acc = acc | 1ULL;");
+    C23hEmitLn(outBuf, "    }");
+    C23hEmitLn(outBuf, "    uint64_t d = acc;");
+    C23hEmitLn(outBuf, "    uint64_t nz = (d | (0ULL - d)) >> 63u;");
+    C23hEmitLn(outBuf, "    return nz == 0ULL;");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23bEmitRuntimeCapsAndScript(Arena outBuf) {
+    C23hEmitLn(outBuf, "typedef struct DkBckIoErr { uint32_t code; DkBckStr msg; } DkBckIoErr;");
+    C23hEmitLn(outBuf, "typedef struct DkBckReadFile { DkBckStr path; } DkBckReadFile;");
+    C23hEmitLn(outBuf, "typedef struct DkBckWriteDir { DkBckStr path; } DkBckWriteDir;");
+    C23hEmitLn(outBuf, "typedef struct DkBckLines { DkBckStr items[64]; size_t len; } DkBckLines;");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static char dk_bck_static_file_buf[65536];");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static char dk_bck_static_tsv_buf[65536];");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static char dk_bck_static_summary_buf[128];");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static const uint8_t dk_bck_static_net_frame[16] = { 0x42u, 0x43u, 0x4Bu, 0x4Eu, 1u, 0u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };",
+    );
+
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static uint64_t dk_bck_static_store_seq = 0ULL;");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline void dk_bck_console_println(DkBckStr s) { if (s.data != NULL && s.len > 0u) { (void)fwrite(s.data, 1u, s.len, stdout); } (void)fputc('\\n', stdout); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline int64_t dk_bck_clock_now_ms(void) { return (int64_t)0; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_net_recv_bounded_raw(size_t max_bytes, int64_t timeout_ms) { (void)timeout_ms; size_t n = max_bytes < sizeof(dk_bck_static_net_frame) ? max_bytes : sizeof(dk_bck_static_net_frame); return dk_bck_slice_u8_new(dk_bck_static_net_frame, n); }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline uint64_t dk_bck_store_append_batch_raw(DkBckStr key, DkBckSlice_u8 payload) { (void)key; (void)payload; dk_bck_static_store_seq += 1ULL; return dk_bck_static_store_seq; }",
+    );
+
+    C23hEmitLn(outBuf, "#ifdef _MSC_VER");
+    C23hEmitLn(outBuf, "#pragma warning(push)");
+    C23hEmitLn(outBuf, "#pragma warning(disable: 4996)");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_bck_read_file_lines_raw(DkBckReadFile rf, DkBckLines *out_lines, DkBckIoErr *out_err) {",
+    );
+
+    C23hEmitLn(outBuf, "    memset(out_lines, 0, sizeof(*out_lines));");
+    C23hEmitLn(outBuf, "    out_err->code = 0u; out_err->msg = dk_bck_str_new(\"\", 0u);");
+    C23hEmitLn(outBuf, "    if (rf.path.data == NULL || rf.path.len == 0u) { return true; }");
+    C23hEmitLn(
+        outBuf,
+        "    if (rf.path.len >= 512u) { out_err->code = 1u; out_err->msg = dk_bck_str_from_cstr(\"path too long\"); return false; }",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    char cpath[512]; memcpy(cpath, rf.path.data, rf.path.len); cpath[rf.path.len] = '\\0';",
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
