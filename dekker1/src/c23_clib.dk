@@ -12,7 +12,385 @@ using Dekker1.C23Helpers;
 using Dekker1.DirEffects;
 using Dekker1.Token;
 
-// Stage 1 Tier-2 B3 reachable-col stripping, B4/F24 size-class planner & --emit=c-lib header (P4.3 Wave 1 W4)
+// ============================================================================
+// Stage 1 Tier-2:
+//   1. B3 Whole-Program Reachable-Column Stripping (`C23lComputeReachableCols`)
+//   2. B4 / F24 / Binchkn U3 Monomorphization & Size-Class Planner
+//      (`C23lPlanMonoAndSizeClass`)
+//   3. Stage-0-Compatible Classic `--emit=c-lib` `.h` Header Generator
+//      (`C23lEmitClassicHeader`)
+// ============================================================================
+// Reusable cursor for stack-like SoA scratch slabs (prevents slab exhaustion)
+[Static]
+region C23lCursor[128] {
+    u32 Len;
+    u32 Aux;
+}
+
+// Per-region metadata for B3 reachable-column analysis
+[Static]
+region C23lRegTable[4_096] {
+    u32 DeclSlot;
+    TextId Name;
+    u32 IsVariant;
+    u32 IsLiveDecl;
+    u32 ColStart;
+    u32 ColCount;
+    u64 UsedMask;
+    u32 StripEligible;
+    u32 FirstNonGhostBit;
+}
+
+// Per-column metadata for B3 reachable-column analysis
+[Static]
+region C23lColTable[16_384] {
+    u32 RegIdx;
+    TextId ColName;
+    u32 BitIdx;
+    u32 IsGhost;
+    u32 IsDerived;
+    u32 DerivedExpr;
+}
+
+// Per-function local variable -> region/cursor bindings for B3 analysis
+// Kind: 0=region_var, 1=cursor_var, 2=non_region_val
+[Static]
+region C23lLocalBind[2_048] {
+    TextId VarName;
+    u32 RegIdx;
+    u32 Kind;
+}
+
+// Transitive worklist for B4 generic monomorphization expansion
+[Static]
+region C23lMonoWork[2_048] {
+    u32 MonoIdx;
+    u32 Depth;
+}
+
+// Active generic parameter substitution environment (T -> u32, N -> 8)
+[Static]
+region C23lTypeEnv[256] {
+    TextId ParamName;
+    TextId ValueSym;
+    u32 IsConst;
+}
+
+// Local variable concrete type bindings during generic call-site inference
+[Static]
+region C23lLocalTy[1_024] {
+    TextId VarName;
+    TextId TypeStr;
+    u32 TypeSlot;
+}
+
+// Local variable taint map for structural-polymorphism analysis
+[Static]
+region C23lStrucLocal[512] {
+    TextId VarName;
+    u32 DependsOnT;
+}
+
+// Deduplicated optional typedefs (`DkOpt_*`) for header emission
+[Static]
+region C23lOptSet[512] {
+    TextId InnerRaw;
+    TextId Mangled;
+    u32 IsStruct;
+    u32 Emitted;
+}
+
+// Deduplicated span typedefs (`DkSpan_*` / `DkRoSpan_*`) for header emission
+[Static]
+region C23lSpanSet[512] {
+    TextId ElemRaw;
+    TextId Mangled;
+    u32 NeedMut;
+    u32 NeedRo;
+}
+
+// Deduplicated result typedefs (`DkRes_*`) for header emission
+[Static]
+region C23lResSet[512] {
+    TextId OkRaw;
+    TextId ErrRaw;
+    TextId OkMangled;
+    TextId ErrMangled;
+}
+
+// Concrete + monomorphized structs queued for topological header emission
+[Static]
+region C23lStructEmit[1_024] {
+    u32 IsMono;
+    u32 SourceIdx;
+    TextId EmitName;
+    u32 Emitted;
+}
+
+// Per-decl export marks for `--emit=c-lib` header generation
+[Static]
+region C23lExportMark[16_384] {
+    u32 Exported;
+}
+
+struct C23lLayout {
+    u32 Size;
+    u32 Align;
+    u32 Valid;
+}
+
+struct C23lArgQuad {
+    TextId A0;
+    TextId A1;
+    TextId A2;
+    TextId A3;
+    u32 Count;
+    u32 Valid;
+}
+
+struct C23lHdrFlags {
+    u32 NeedPar;
+    u32 NeedInterned;
+    u32 NeedCompress;
+    u32 NeedSilicon;
+}
+
+// ============================================================================
+// Section 1: Pure Bit, Cursor, String, AST & Lookup Utilities
+// ============================================================================
+u64 C23lBitMask64(u32 bitIdx) {
+    if (bitIdx >= 64) {
+        return 0;
+    }
+    u64 one = 1;
+    u64 sh = bitIdx.ProvenTo<u64>();
+    return one << sh;
+}
+
+u32 C23lAlignUp(u32 val, u32 alignVal) {
+    u32 a = alignVal;
+    if (a <= 1) {
+        return val;
+    }
+    u32 rem = val % a;
+    if (rem == 0) {
+        return val;
+    }
+    return AddU32(val, SubU32(a, rem));
+}
+
+u32 C23lMaxU32(u32 a, u32 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+void C23lCurInit(C23lCursor cur) {
+    if (cur.LiveCount == 0) {
+        var cid = cur.Spawn();
+        if (cur.TryGet(cid, out var c)) {
+            c.Len = 0;
+            c.Aux = 0;
+        }
+    } else if (cur.TryGetAt(0, out var c0)) {
+        c0.Len = 0;
+        c0.Aux = 0;
+    }
+}
+
+u32 C23lCurGet(in C23lCursor cur) {
+    if (cur.LiveCount == 0) {
+        return 0;
+    }
+    if (cur.TryGetAt(0, out var c)) {
+        return c.Len;
+    }
+    return 0;
+}
+
+void C23lCurSet(C23lCursor cur, u32 newLen) {
+    if (cur.TryGetAt(0, out var c)) {
+        c.Len = newLen;
+    }
+}
+
+bool C23lIsDigitByte(u8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool C23lIsIdentByte(u8 b) {
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+u8 C23lToUpperByte(u8 b) {
+    if (b >= 97 && b <= 122) {
+        return (b - 32).ProvenTo<u8>();
+    }
+    return b;
+}
+
+bool C23lIsSpaceByte(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+bool C23lSliceEqLit(str s, u32 startIdx, u32 endIdx, str lit) {
+    u32 litLen = StrLen(lit);
+    if (SubU32(endIdx, startIdx) != litLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < litLen) {
+        if (StrByteAt(s, AddU32(startIdx, i)) != StrByteAt(lit, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u32 C23lLastDotBeforeAngle(str s) {
+    u32 len = StrLen(s);
+    u32 lastDot = u32.MaxValue;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b == 60) {
+            break;
+        }
+        if (b == 46) {
+            lastDot = i;
+        }
+        i = AddU32(i, 1);
+    }
+    return lastDot;
+}
+
+bool C23lStrEqOrTail(str candidate, str needle) {
+    if (StrEq(candidate, needle)) {
+        return true;
+    }
+    u32 nLen = StrLen(needle);
+    u32 lastDot = C23lLastDotBeforeAngle(needle);
+    if (lastDot != u32.MaxValue && AddU32(lastDot, 1) < nLen) {
+        if (C23lSliceEqLit(needle, AddU32(lastDot, 1), nLen, candidate)) {
+            return true;
+        }
+    }
+    u32 cLen = StrLen(candidate);
+    u32 cDot = C23lLastDotBeforeAngle(candidate);
+    if (cDot != u32.MaxValue && AddU32(cDot, 1) < cLen) {
+        return C23lSliceEqLit(candidate, AddU32(cDot, 1), cLen, needle);
+    }
+    return false;
+}
+
+bool C23lStrEndsWithByte(str s, u8 target) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return false;
+    }
+    return StrByteAt(s, SubU32(len, 1)) == target;
+}
+
+u32 C23lFindFirstByte(str s, u8 target) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        if (StrByteAt(s, i) == target) {
+            return i;
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23lFindTopLevelBang(str s) {
+    u32 len = StrLen(s);
+    u32 aDepth = 0;
+    u32 pDepth = 0;
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b == 60) {
+            aDepth = AddU32(aDepth, 1);
+        } else if (b == 62 && aDepth > 0) {
+            aDepth = SubU32(aDepth, 1);
+        } else if (b == 40) {
+            pDepth = AddU32(pDepth, 1);
+        } else if (b == 41 && pDepth > 0) {
+            pDepth = SubU32(pDepth, 1);
+        } else if (b == 33 && aDepth == 0 && pDepth == 0) {
+            return i;
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23lStartsWithPrefix(str s, str prefix) {
+    u32 pLen = StrLen(prefix);
+    u32 sLen = StrLen(s);
+    if (sLen < pLen) {
+        return false;
+    }
+    if (!C23lSliceEqLit(s, 0, pLen, prefix)) {
+        return false;
+    }
+    if (sLen == pLen) {
+        return true;
+    }
+    u8 nextB = StrByteAt(s, pLen);
+    return nextB == 60 || nextB == 46;
+}
+
+bool C23lIsIdTypeName(str s) {
+    if (C23lStartsWithPrefix(s, "Id")) {
+        return true;
+    }
+    if (C23lStartsWithPrefix(s, "ProvenId")) {
+        return true;
+    }
+    return C23lStartsWithPrefix(s, "OwnedId");
+}
+
+bool C23lIsBuiltinGenericName(str s) {
+    if (C23lIsIdTypeName(s)) {
+        return true;
+    }
+    if (C23lStartsWithPrefix(s, "Span") || C23lStartsWithPrefix(s, "ReadOnlySpan")) {
+        return true;
+    }
+    if (C23lStartsWithPrefix(s, "OwnedRegion") || C23lStartsWithPrefix(s, "Channel")) {
+        return true;
+    }
+    if (
+        C23lStartsWithPrefix(s, "ChunkPool")
+        || C23lStartsWithPrefix(s, "ChunkRange")
+        || C23lStartsWithPrefix(s, "SliceBuilder")
+        || C23lStartsWithPrefix(s, "SliceRange")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool C23lIsPrimitiveScalarName(str s) {
+    if (StrEq(s, "void") || StrEq(s, "bool") || StrEq(s, "byte")) {
+        return true;
+    }
+    if (StrEq(s, "u8") || StrEq(s, "u16") || StrEq(s, "u32") || StrEq(s, "u64")) {
+        return true;
+    }
 pub void C23lComputeReachableCols(
     in Decls decls,
     in Params params,
