@@ -1464,6 +1464,12 @@ void EmitBinOpStr(TokenKind opK, Arena outBuf) {
         case TokenKind.Caret: {
             outBuf.AppendStr("^");
         }
+        case TokenKind.Shl: {
+            outBuf.AppendStr("<<");
+        }
+        case TokenKind.Shr: {
+            outBuf.AppendStr(">>");
+        }
         default: {
             outBuf.AppendStr("+");
         }
@@ -1691,6 +1697,10 @@ void EmitExprC(
                 outBuf.AppendStr("))");
             } else if (e.OpKind == TokenKind.Minus) {
                 outBuf.AppendStr("(-(");
+                EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
+                outBuf.AppendStr("))");
+            } else if (e.OpKind == TokenKind.Tilde) {
+                outBuf.AppendStr("(~(");
                 EmitExprC(decls, members, args, exprs, vars, text, e.RhsExpr, outBuf);
                 outBuf.AppendStr("))");
             } else {
