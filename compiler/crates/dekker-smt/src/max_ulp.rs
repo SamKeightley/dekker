@@ -2524,3 +2524,293 @@ fn emit_malformed_attr(obligations: &mut Vec<ProofObligation>, subject: &str, re
     );
 }
 
+#[cfg(test)]
+mod tests {
+    use crate::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+
+    fn prove_mode(src: &str, mode: VerifyMode) -> crate::VerificationReport {
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "unexpected parse/dir errors:\n{}",
+            diags.to_human("max_ulp_test.dk")
+        );
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, mode)
+    }
+
+    #[test]
+    fn malformed_max_ulp_attributes_fail_closed() {
+        for (label, attr) in [
+            ("empty_max_ulp", "[MaxUlp]"),
+            ("non_numeric", "[MaxUlp(abc)]"),
+            ("bad_opt", "[MaxUlp(2, AutoF64x2 = maybe)]"),
+            ("unknown_opt", "[MaxUlp(2, Foo = true)]"),
+        ] {
+            let src = format!(
+                "namespace Proof.BadAttr;\n{attr}\nf64 Id(f64 x) requires(x >= 1.0 && x <= 2.0) {{ return x; }}\n"
+            );
+            for mode in [VerifyMode::Release, VerifyMode::Dev] {
+                let rep = prove_mode(&src, mode);
+                assert!(
+                    rep.obligations.iter().any(|o| {
+                        o.subject == "Id" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+                    }),
+                    "malformed `{label}` ({attr}) must emit Failed max_ulp in {mode:?}:\n{}",
+                    rep.to_human(label)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn requires_disjunction_and_implication_do_not_leak_intervals() {
+        let disj = r#"
+namespace Proof.UlpDisj;
+[MaxUlp(1)]
+f64 BadDisj(f64 x)
+    requires((x >= 1.0 && x <= 2.0) || x >= 1000.0)
+{
+    return x + 1.0;
+}
+"#;
+        let rep = prove_mode(disj, VerifyMode::Release);
+        assert!(
+            rep.obligations.iter().any(|o| {
+                o.subject == "BadDisj" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "disjunction requires must NOT extract conjunctive bounds:\n{}",
+            rep.to_human("disj.dk")
+        );
+
+        let imp = r#"
+namespace Proof.UlpImp;
+[MaxUlp(1)]
+f64 BadImp(bool okFlag, f64 x)
+    requires(okFlag => (x >= 1.0 && x <= 2.0))
+{
+    return x + 1.0;
+}
+"#;
+        let rep_imp = prove_mode(imp, VerifyMode::Release);
+        assert!(
+            rep_imp.obligations.iter().any(|o| {
+                o.subject == "BadImp" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "implication requires must NOT extract unconditional bounds:\n{}",
+            rep_imp.to_human("imp.dk")
+        );
+    }
+
+    #[test]
+    fn callee_branch_errors_and_callee_requires_are_enforced() {
+        let branch_div_zero = r#"
+namespace Proof.UlpBranchErr;
+f64 Helper(f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    if (x > 1.5) {
+        return 1.0 / (x - x);
+    }
+    return x;
+}
+[MaxUlp(2)]
+f64 Caller(f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    return Helper(x);
+}
+"#;
+        let rep_branch = prove_mode(branch_div_zero, VerifyMode::Release);
+        assert!(
+            rep_branch.obligations.iter().any(|o| {
+                o.subject == "Caller" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "callee branch division-by-zero error must NOT be swallowed:\n{}",
+            rep_branch.to_human("branch_err.dk")
+        );
+
+        let bad_callee_req = r#"
+namespace Proof.UlpCalleeReq;
+f64 Narrow(f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    return x + 1.0;
+}
+[MaxUlp(2)]
+f64 WideCaller(f64 x)
+    requires(x >= 0.5 && x <= 2.0)
+{
+    return Narrow(x);
+}
+"#;
+        let rep_req = prove_mode(bad_callee_req, VerifyMode::Release);
+        assert!(
+            rep_req.obligations.iter().any(|o| {
+                o.subject == "WideCaller" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "violated callee requires must fail `[MaxUlp]`:\n{}",
+            rep_req.to_human("callee_req.dk")
+        );
+    }
+
+    #[test]
+    fn symbolic_region_slot_aliasing_joins_noisy_writes() {
+        let src = r#"
+namespace Proof.UlpAlias;
+[Monotonic]
+region Samples[4] {
+    f64 Value;
+}
+[MaxUlp(0)]
+f64 AliasExploit(Samples s, Id<Samples> id1, Id<Samples> id2, f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    s[id1].Value = x;
+    s[id2].Value = x + 1.0;
+    return s[id1].Value;
+}
+"#;
+        let rep = prove_mode(src, VerifyMode::Release);
+        assert!(
+            rep.obligations.iter().any(|o| {
+                o.subject == "AliasExploit"
+                    && o.kind == "max_ulp"
+                    && o.status == ProofStatus::Failed
+            }),
+            "s[id2] write must alias s[id1] and prevent `[MaxUlp(0)]`:\n{}",
+            rep.to_human("alias.dk")
+        );
+    }
+
+    #[test]
+    fn f32_and_large_int_literals_and_perturbed_div_zero_are_sound() {
+        let f32_inexact = r#"
+namespace Proof.UlpLit;
+[MaxUlp(0)]
+f32 Tenth() {
+    return 0.1f;
+}
+[MaxUlp(0)]
+f32 BigIntF32() {
+    return 16777217;
+}
+[MaxUlp(0)]
+f64 BigIntF64() {
+    return 9007199254740993;
+}
+"#;
+        let rep = prove_mode(f32_inexact, VerifyMode::Release);
+        for name in ["Tenth", "BigIntF32", "BigIntF64"] {
+            assert!(
+                rep.obligations.iter().any(|o| {
+                    o.subject == name && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+                }),
+                "{name} has non-zero literal rounding error and must fail `[MaxUlp(0)]`:\n{}",
+                rep.to_human("lit.dk")
+            );
+        }
+
+        let cancelled_div = r#"
+namespace Proof.UlpCancelDiv;
+[MaxUlp(100)]
+f64 DivNearCancelled(f64 a, f64 b, f64 c, f64 d)
+    requires(a >= 1.0000000000000002 && a <= 1.0000000000000004
+          && b >= 1.0000000000000002 && b <= 1.0000000000000004
+          && c >= 1.0 && c <= 1.0
+          && d >= 1.0000000000000002 && d <= 1.0000000000000004)
+{
+    return 1.0 / (a * b - c * d);
+}
+"#;
+        let rep_div = prove_mode(cancelled_div, VerifyMode::Release);
+        assert!(
+            rep_div.obligations.iter().any(|o| {
+                o.subject == "DivNearCancelled"
+                    && o.kind == "max_ulp"
+                    && o.status == ProofStatus::Failed
+            }),
+            "post-cancellation denominator perturbed by abs_err across zero must fail closed:\n{}",
+            rep_div.to_human("cancel_div.dk")
+        );
+    }
+
+    #[test]
+    fn catastrophic_cancellation_fails_plain_f64_and_passes_auto_f64x2() {
+        let src = r#"
+namespace Proof.AutoF64x2;
+
+[MaxUlp(2)]
+f64 PlainDiscriminant(f64 a, f64 b, f64 c, f64 d)
+    requires(a >= 1.000000001 && a <= 1.0000000011
+          && b >= 1.000000001 && b <= 1.0000000011
+          && c >= 1.0 && c <= 1.0
+          && d >= 1.0 && d <= 1.000000001)
+{
+    return a * b - c * d;
+}
+
+[MaxUlp(2, AutoF64x2 = true)]
+f64 DekkerDiscriminant(f64 a, f64 b, f64 c, f64 d)
+    requires(a >= 1.000000001 && a <= 1.0000000011
+          && b >= 1.000000001 && b <= 1.0000000011
+          && c >= 1.0 && c <= 1.0
+          && d >= 1.0 && d <= 1.000000001)
+{
+    return a * b - c * d;
+}
+
+[MaxUlp(2), AutoF64x2]
+f64 StandaloneAttrDiscriminant(f64 a, f64 b, f64 c, f64 d)
+    requires(a >= 1.000000001 && a <= 1.0000000011
+          && b >= 1.000000001 && b <= 1.0000000011
+          && c >= 1.0 && c <= 1.0
+          && d >= 1.0 && d <= 1.000000001)
+{
+    return a * b - c * d;
+}
+"#;
+        let rep = prove_mode(src, VerifyMode::Release);
+        let plain = rep
+            .obligations
+            .iter()
+            .find(|o| o.subject == "PlainDiscriminant" && o.kind == "max_ulp")
+            .expect("PlainDiscriminant obligation");
+        assert_eq!(
+            plain.status,
+            ProofStatus::Failed,
+            "plain f64 must fail `[MaxUlp(2)]` on ~30-bit cancellation:\n{}",
+            rep.to_human("auto_f64x2.dk")
+        );
+        assert!(
+            plain.smt2_script.contains("computed_ulp_num")
+                && plain.smt2_script.contains("(* 2 ulp_den)"),
+            "expected real QF_LIA inequality script, got:\n{}",
+            plain.smt2_script
+        );
+
+        for promoted in ["DekkerDiscriminant", "StandaloneAttrDiscriminant"] {
+            let ob = rep
+                .obligations
+                .iter()
+                .find(|o| o.subject == promoted && o.kind == "max_ulp")
+                .expect("promoted obligation");
+            assert_eq!(
+                ob.status,
+                ProofStatus::Proven,
+                "{promoted} with AutoF64x2 must prove `[MaxUlp(2)]`:\n{}",
+                rep.to_human("auto_f64x2.dk")
+            );
+            assert!(
+                ob.smt2_script.contains("computed_ulp_num")
+                    && ob.smt2_script.contains("(* 2 ulp_den)"),
+                "expected real QF_LIA inequality script, got:\n{}",
+                ob.smt2_script
+            );
+        }
+    }
+}
