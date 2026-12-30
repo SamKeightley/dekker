@@ -7854,6 +7854,386 @@ bool DocStepPairConflicts(
     u32 effCountB,
     TextId starSym,
 ) {
+    u32 ia = 0;
+    while (ia < effCountA) {
+        if (stepEffs.TryGetAt(AddU32(effStartA, ia), out var ea)) {
+            u32 ib = 0;
+            while (ib < effCountB) {
+                if (stepEffs.TryGetAt(AddU32(effStartB, ib), out var eb)) {
+                    if (DocEffectsConflict(
+                        ea.RegSym,
+                        ea.ColSym,
+                        ea.Access,
+                        eb.RegSym,
+                        eb.ColSym,
+                        eb.Access,
+                        starSym,
+                    )) {
+                        return true;
+                    }
+                }
+                ib = AddU32(ib, 1);
+            }
+        }
+        ia = AddU32(ia, 1);
+    }
+    return false;
+}
+
+TextId DocDescribeStep(in CastStmts stmts, in CastExprs exprs, Text text, u32 stmtSlot) {
+    if (stmtSlot != u32.MaxValue) {
+        if (stmts.TryGetAt(stmtSlot, out var s)) {
+            if (s.Kind == 2 && s.A != u32.MaxValue) {
+                if (exprs.TryGetAt(s.A, out var callE)) {
+                    if (callE.Kind == 17 && callE.A != u32.MaxValue) {
+                        if (exprs.TryGetAt(callE.A, out var idE)) {
+                            if (idE.Kind == 7) {
+                                using var lb = Arena.Scratch(1.KB);
+                                DocBufPushStr(lb, text.Get(idE.Sym));
+                                DocBufPushStr(lb, "(...)");
+                                return text.Intern(lb.AsStr());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return text.Intern("step");
+}
+
+void DocComputeSinglePipeOverlays(
+    in CastDecls decls,
+    in CastMembers members,
+    in CastTypes types,
+    in CastMeta meta,
+    in DocRegions regs,
+    in DocCols cols,
+    in DocEffects stepEffs,
+    in DocPipeSteps pipeSteps,
+    in DocPipeWaves pipeWaves,
+    Text text,
+    DocPipes pipes,
+    DocPipeOverlays overlays,
+    DocPipeOvMembers ovMembers,
+    u32 pipeIdx,
+) {
+    u32 pDecl = 0;
+    u32 sStart = 0;
+    u32 sCount = 0;
+    u32 wStart = 0;
+    u32 wCount = 0;
+    if (!pipes.TryGetAt(pipeIdx, out var pRec)) {
+        return;
+    }
+    pDecl = pRec.DeclSlot;
+    sStart = pRec.StepStart;
+    sCount = pRec.StepCount;
+    wStart = pRec.WaveStart;
+    wCount = pRec.WaveCount;
+
+    // Collect eligible [Scratch] columns
+    using var ovWork = DocOverlayWork.Init();
+    u32 ri = 0;
+    while (ri < regs.LiveCount) {
+        if (regs.TryGetAt(ri, out var r)) {
+            bool regExcl = (r.Flags1 & 8192) != 0 || (r.Flags1 & 512) != 0 || (r.Flags1 & 8_388_608) != 0 || (r.Flags1 & 65536) != 0 || (r.Flags1 & 4_194_304) != 0 || (r.Flags1 & 16384) != 0 || (r.Flags1 & 32768) != 0;
+            if (!regExcl) {
+                // Exclude region types that appear more than once in pipeline params
+                u32 pRegHits = 0;
+                if (decls.TryGetAt(pDecl, out var pd)) {
+                    u32 pc = pd.ParamFirst;
+                    while (pc != u32.MaxValue) {
+                        if (meta.TryGetAt(pc, out var pm)) {
+                            if (pm.TySlot != u32.MaxValue) {
+                                u32 baseS = DocUnwrapAliasTypeSlot(decls, types, pm.TySlot);
+                                if (types.TryGetAt(baseS, out var bt)) {
+                                    if (bt.Name == r.Name) {
+                                        pRegHits = AddU32(pRegHits, 1);
+                                    }
+                                }
+                            }
+                            pc = pm.NextNode;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if (pRegHits <= 1) {
+                    u32 ci = 0;
+                    while (ci < r.ColCount) {
+                        if (cols.TryGetAt(AddU32(r.ColStart, ci), out var c)) {
+                            bool colOk = (c.ColFlags & 128) != 0 && c.PhysIdx != u32.MaxValue && (c.ColFlags & 1) == 0 && (c.ColFlags & 64) == 0;
+                            if (colOk && ovWork.LiveCount < 1_024) {
+                                u64 cap64 = r.Capacity.ProvenTo<u64>();
+                                u64 rawB = 0;
+                                if ((c.ColFlags & 4) != 0) {
+                                    rawB = DocSatMulU64((DocSatAddU64(cap64, 63)) / 64, 8);
+                                } else if ((c.ColFlags & 8) != 0) {
+                                    u64 bits64 = DocSatMulU64(cap64, c.PackedBits.ProvenTo<u64>());
+                                    rawB = DocSatMulU64((DocSatAddU64(bits64, 63)) / 64, 8);
+                                } else if ((c.ColFlags & 16) != 0) {
+                                    rawB = DocSatMulU64((DocSatAddU64(cap64, 63)) / 64, 528);
+                                } else {
+                                    u64 el = 32;
+                                    if (c.TySlot != u32.MaxValue) {
+                                        el = DocEstimateTypeSizeBytes(
+                                            decls,
+                                            members,
+                                            types,
+                                            regs,
+                                            text,
+                                            c.TySlot,
+                                            0,
+                                        );
+                                    } else if (StrEq(text.Get(c.SynthTyName), "f32")) {
+                                        el = 4;
+                                    } else if (StrEq(text.Get(c.SynthTyName), "f64")) {
+                                        el = 8;
+                                    }
+                                    rawB = DocSatMulU64(cap64, el);
+                                }
+                                if (rawB == 0) {
+                                    rawB = 1;
+                                }
+                                u64 pageB = DocAlignUpU64(rawB, 4096);
+                                var wid = ovWork.Spawn();
+                                if (ovWork.TryGet(wid, out var ow)) {
+                                    ow.RegSym = r.Name;
+                                    ow.ColSym = c.Name;
+                                    ow.FirstWave = u32.MaxValue;
+                                    ow.LastWave = 0;
+                                    ow.ByteSize = pageB;
+                                    ow.GroupId = u32.MaxValue;
+                                }
+                            }
+                        }
+                        ci = AddU32(ci, 1);
+                    }
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    if (ovWork.LiveCount == 0) {
+        return;
+    }
+
+    // Compute [FirstWave, LastWave] across waves
+    TextId starSym = text.Intern("*");
+    u32 wi = 0;
+    while (wi < wCount) {
+        u32 waveIdx = 0;
+        u32 stepLocal = 0;
+        if (pipeWaves.TryGetAt(AddU32(wStart, wi), out var pw)) {
+            waveIdx = pw.WaveIdx;
+            stepLocal = pw.StepLocalIdx;
+        }
+        if (stepLocal < sCount) {
+            if (pipeSteps.TryGetAt(AddU32(sStart, stepLocal), out var ps)) {
+                u32 ei = 0;
+                while (ei < ps.EffCount) {
+                    if (stepEffs.TryGetAt(AddU32(ps.EffStart, ei), out var ef)) {
+                        u32 oi = 0;
+                        while (oi < ovWork.LiveCount) {
+                            if (ovWork.TryGetAt(oi, out var ow)) {
+                                if (
+                                    ow.RegSym == ef.RegSym
+                                    && (ef.ColSym == starSym || ow.ColSym == ef.ColSym)
+                                ) {
+                                    if (ow.FirstWave == u32.MaxValue || waveIdx < ow.FirstWave) {
+                                        ow.FirstWave = waveIdx;
+                                    }
+                                    if (waveIdx > ow.LastWave) {
+                                        ow.LastWave = waveIdx;
+                                    }
+                                }
+                            }
+                            oi = AddU32(oi, 1);
+                        }
+                    }
+                    ei = AddU32(ei, 1);
+                }
+            }
+        }
+        wi = AddU32(wi, 1);
+    }
+
+    // Sort active candidates by (FirstWave, LastWave, RegSym, ColSym)
+    u32 nOv = ovWork.LiveCount;
+    u32 si = 1;
+    while (si < nOv) {
+        TextId kReg = 0;
+        TextId kCol = 0;
+        u32 kFw = u32.MaxValue;
+        u32 kLw = 0;
+        u64 kBs = 0;
+        if (ovWork.TryGetAt(si, out var kr)) {
+            kReg = kr.RegSym;
+            kCol = kr.ColSym;
+            kFw = kr.FirstWave;
+            kLw = kr.LastWave;
+            kBs = kr.ByteSize;
+        }
+        u32 sj = si;
+        while (sj > 0) {
+            u32 sp = SubU32(sj, 1);
+            TextId pReg = 0;
+            TextId pCol = 0;
+            u32 pFw = u32.MaxValue;
+            u32 pLw = 0;
+            u64 pBs = 0;
+            if (ovWork.TryGetAt(sp, out var pr)) {
+                pReg = pr.RegSym;
+                pCol = pr.ColSym;
+                pFw = pr.FirstWave;
+                pLw = pr.LastWave;
+                pBs = pr.ByteSize;
+            }
+            bool gt = false;
+            if (pFw > kFw) {
+                gt = true;
+            } else if (pFw == kFw) {
+                if (pLw > kLw) {
+                    gt = true;
+                } else if (pLw == kLw) {
+                    u32 cr = DocStrCmp(text.Get(pReg), text.Get(kReg));
+                    if (cr == 2 || (cr == 1 && DocStrCmp(text.Get(pCol), text.Get(kCol)) == 2)) {
+                        gt = true;
+                    }
+                }
+            }
+            if (!gt) {
+                break;
+            }
+            if (ovWork.TryGetAt(sj, out var jr)) {
+                jr.RegSym = pReg;
+                jr.ColSym = pCol;
+                jr.FirstWave = pFw;
+                jr.LastWave = pLw;
+                jr.ByteSize = pBs;
+            }
+            sj = sp;
+        }
+        if (ovWork.TryGetAt(sj, out var ins)) {
+            ins.RegSym = kReg;
+            ins.ColSym = kCol;
+            ins.FirstWave = kFw;
+            ins.LastWave = kLw;
+            ins.ByteSize = kBs;
+        }
+        si = AddU32(si, 1);
+    }
+
+    // Greedy interval packing (`grpLast < firstWave`) using DocPipeDag[g].WaveNum as grpLast
+    using var grpLast = DocPipeDag.Init();
+    u32 ci2 = 0;
+    while (ci2 < nOv) {
+        u32 fw = u32.MaxValue;
+        u32 lw = 0;
+        if (ovWork.TryGetAt(ci2, out var cw)) {
+            fw = cw.FirstWave;
+            lw = cw.LastWave;
+        }
+        if (fw != u32.MaxValue) {
+            u32 chosenG = u32.MaxValue;
+            u32 gi = 0;
+            while (gi < grpLast.LiveCount) {
+                if (grpLast.TryGetAt(gi, out var gr)) {
+                    if (gr.WaveNum < fw) {
+                        chosenG = gi;
+                        gr.WaveNum = lw;
+                        gr.InDeg = AddU32(gr.InDeg, 1);
+                        break;
+                    }
+                }
+                gi = AddU32(gi, 1);
+            }
+            if (chosenG == u32.MaxValue && grpLast.LiveCount < 512) {
+                chosenG = grpLast.LiveCount;
+                var gid = grpLast.Spawn();
+                if (grpLast.TryGet(gid, out var gnr)) {
+                    gnr.WaveNum = lw;
+                    gnr.InDeg = 1;
+                    gnr.Done = 0;
+                    gnr.AdjHead = u32.MaxValue;
+                }
+            }
+            if (ovWork.TryGetAt(ci2, out var cwSet)) {
+                cwSet.GroupId = chosenG;
+            }
+        }
+        ci2 = AddU32(ci2, 1);
+    }
+
+    // Materialize groups with >= 2 members
+    u32 ovStart = overlays.LiveCount;
+    u32 emittedG = 0;
+    u32 gi2 = 0;
+    while (gi2 < grpLast.LiveCount) {
+        u32 mCnt = 0;
+        if (grpLast.TryGetAt(gi2, out var g2)) {
+            mCnt = g2.InDeg;
+        }
+        if (mCnt >= 2 && overlays.LiveCount < 1_024) {
+            u32 memStart = ovMembers.LiveCount;
+            u64 maxB = 0;
+            u64 totB = 0;
+            u32 k = 0;
+            while (k < nOv) {
+                if (ovWork.TryGetAt(k, out var ow)) {
+                    if (ow.GroupId == gi2 && ovMembers.LiveCount < 2_048) {
+                        var mid = ovMembers.Spawn();
+                        if (ovMembers.TryGet(mid, out var om)) {
+                            om.RegSym = ow.RegSym;
+                            om.ColSym = ow.ColSym;
+                            om.FirstWave = ow.FirstWave;
+                            om.LastWave = ow.LastWave;
+                            om.ByteSize = ow.ByteSize;
+                        }
+                        if (ow.ByteSize > maxB) {
+                            maxB = ow.ByteSize;
+                        }
+                        totB = DocSatAddU64(totB, ow.ByteSize);
+                    }
+                }
+                k = AddU32(k, 1);
+            }
+            u64 savedB = 0;
+            if (totB > maxB) {
+                savedB = totB - maxB;
+            }
+            var oid = overlays.Spawn();
+            if (overlays.TryGet(oid, out var ov)) {
+                ov.PipeIdx = pipeIdx;
+                ov.GroupId = emittedG;
+                ov.SharedBytes = maxB;
+                ov.SavedBytes = savedB;
+                ov.MemStart = memStart;
+                ov.MemCount = SubU32(ovMembers.LiveCount, memStart);
+            }
+            emittedG = AddU32(emittedG, 1);
+        }
+        gi2 = AddU32(gi2, 1);
+    }
+    if (pipes.TryGetAt(pipeIdx, out var pUp)) {
+        pUp.OvStart = ovStart;
+        pUp.OvCount = emittedG;
+    }
+}
+
+void DocLowerPipelines(
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocConsts consts,
+    in DocRegions regs,
+    in DocCols cols,
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
