@@ -4950,6 +4950,249 @@ void BckParseVerifyDecl(
     Exprs exprs,
 ) {
     u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var vName = text.Intern("unnamed");
+    var k = BckParsePeekKind(ps, tokens);
+    if (k == TokenKind.Ident || k == TokenKind.StrLit) {
+        vName = BckParsePeekLex(ps, tokens);
+        BckParseAdvance(ps);
+    } else {
+        BckParseEmitAtCur(
+            ps,
+            tokens,
+            diags,
+            text,
+            "DK-E100",
+            "E_PARSE",
+            "parse",
+            "expected `verify` block name or string",
+            "write `verify name { ... }` or `verify \"description\" { ... }`",
+            "insert verify block name",
+        );
+    }
+
+    BckParseSkipNewlines(ps, tokens);
+    u32 bodyFirst = BckParseBlock(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+    var dId = decls.Spawn(DeclsTag.VerifyDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = vName;
+        d.Line = line;
+        d.AttrCount = 0;
+        d.HasCapFs = 0;
+        d.BodyFirst = bodyFirst;
+    }
+    if (ps.TryGetAt(0, out var st)) {
+        st.ClaimCount = AddU32(st.ClaimCount, 1);
+    }
+}
+
+void BckParseFile(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    BckParseSkipNewlines(ps, tokens);
+    BckParseDeclAttrs(ps, ex, tokens, diags, text);
+    u32 headerAttrEndLine = 0;
+    u32 headerHasProf = 0;
+    TextId headerProfSym = 0;
+    u32 headerProfLine = 0;
+    u32 headerProfCol = 0;
+    u32 headerProfStart = 0;
+    u32 headerProfEnd = 0;
+    if (ex.TryGetAt(0, out var xHdr)) {
+        headerAttrEndLine = xHdr.LastAttrEndLine;
+        headerHasProf = xHdr.PendingProfCount;
+        headerProfSym = xHdr.PendingProfSym;
+        headerProfLine = xHdr.PendingProfLine;
+        headerProfCol = xHdr.PendingProfCol;
+        headerProfStart = xHdr.PendingProfStart;
+        headerProfEnd = xHdr.PendingProfEnd;
+    }
+    BckParseSkipNewlines(ps, tokens);
+
+    if (BckParseIsKw(ps, tokens, text, "module")) {
+        if (headerHasProf > 0) {
+            BckParseApplyProfile(
+                ps,
+                ex,
+                diags,
+                text,
+                headerProfSym,
+                headerProfLine,
+                headerProfCol,
+                headerProfStart,
+                headerProfEnd,
+            );
+        }
+
+        BckParseClearPendingAttrs(ex);
+        BckParseModuleHeader(ps, ex, tokens, diags, text, members, decls);
+    } else if (headerHasProf > 0) {
+        // Standalone file-header `@profile(...)` when `module` is omitted (EOF, before `import`,
+        // or separated by a blank line from the first top-level declaration).
+        u32 nextLine = BckParsePeekLine(ps, tokens);
+        bool detached = BckParseIsEof(ps, tokens) || BckParseIsKw(ps, tokens, text, "import") || (headerAttrEndLine > 0 && nextLine > AddU32(headerAttrEndLine, 1));
+        if (detached) {
+            BckParseApplyProfile(
+                ps,
+                ex,
+                diags,
+                text,
+                headerProfSym,
+                headerProfLine,
+                headerProfCol,
+                headerProfStart,
+                headerProfEnd,
+            );
+
+            if (ex.TryGetAt(0, out var xClr)) {
+                xClr.PendingProfCount = 0;
+            }
+        }
+    }
+
+    while (!BckParseIsEof(ps, tokens)) {
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParseIsEof(ps, tokens)) {
+            break;
+        }
+        if (BckParsePeekKind(ps, tokens) == TokenKind.At) {
+            BckParseDeclAttrs(ps, ex, tokens, diags, text);
+        }
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParseIsEof(ps, tokens)) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            break;
+        }
+
+        u32 attrCount = 0;
+        if (ex.TryGetAt(0, out var xA)) {
+            attrCount = xA.PendingAttrCount;
+            xA.PendingAttrCount = 0;
+        }
+
+        u32 before = BckParseGetPos(ps);
+        if (BckParseIsKw(ps, tokens, text, "import")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseImportDecl(ps, tokens, diags, text, decls);
+        } else if (BckParseIsKw(ps, tokens, text, "const")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseConstDecl(ps, ex, ranges, tokens, diags, text, args, arms, decls, stmts, exprs);
+        } else if (BckParseIsKw(ps, tokens, text, "type")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseTypeAliasDecl(ps, ex, tokens, diags, text, decls, attrCount);
+        } else if (BckParseIsKw(ps, tokens, text, "state")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseStateDecl(ps, tokens, diags, text, members, decls);
+        } else if (BckParseIsKw(ps, tokens, text, "schema")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseSchemaDecl(
+                ps,
+                ex,
+                ranges,
+                tokens,
+                diags,
+                text,
+                members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                attrCount,
+            );
+        } else if (BckParseIsKw(ps, tokens, text, "variant")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseVariantDecl(ps, ex, tokens, diags, text, members, decls, attrCount);
+        } else if (BckParseIsKw(ps, tokens, text, "effect")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseEffectDecl(
+                ps,
+                ex,
+                ranges,
+                tokens,
+                diags,
+                text,
+                params,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                attrCount,
+            );
+        } else if (BckParseIsKw(ps, tokens, text, "fn")) {
+            BckParseFnDecl(
+                ps,
+                ex,
+                ranges,
+                tokens,
+                diags,
+                text,
+                params,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                attrCount,
+            );
+        } else if (BckParseIsKw(ps, tokens, text, "verify")) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            BckParseVerifyDecl(
+                ps,
+                ex,
+                ranges,
+                tokens,
+                diags,
+                text,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+            );
+        } else {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            if (BckParseLooksLikePrefixType(ps, tokens, text)) {
+                BckParseEmitAtCur(
+                    ps,
+                    tokens,
+                    diags,
+                    text,
+                    "DK-E154",
+                    "E_PREFIX_TYPE",
+                    "syntax",
+                    "C-style prefix type declarations are forbidden in Clean C-Brace (`.bck`) syntax; use postfix types (`let x : T := ...` or `fn name(x : T) -> R`)",
+                    "use postfix type syntax (`let x : T := ...`, `fn f(x : T) -> R`)",
+                    "rewrite using `fn` or `let x : T := ...`",
+                );
+
+                BckParseSyncToLineOrBrace(ps, tokens);
+                BckParseSkipBalancedBracesIfOpen(ps, tokens);
+            } else {
+                BckParseStmt(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+            }
+        }
+
+        if (BckParseGetPos(ps) == before && !BckParseIsEof(ps, tokens)) {
+            BckParseAdvance(ps);
+        }
+    }
+}
+
+// Stage 1 Clean C-Brace (.bck) LL(1) parser entrypoint
 pub ParseSummary ParseBckTokens(
     in Tokens tokens,
     u32 tokenCount,
@@ -4963,20 +5206,62 @@ pub ParseSummary ParseBckTokens(
     Exprs exprs,
     Diagnostics diags,
 ) {
+    using var ps = ParseState.Init();
+    using var ex = BckParseExtra.Init();
+    using var ranges = BckParseRanges.Init();
     var emptySym = text.Intern("");
-    u32 tokCount = tokenCount;
-    if (tokCount > tokens.LiveCount) {
-        tokCount = tokens.LiveCount;
+    u32 clampedCount = tokenCount;
+    if (clampedCount > tokens.LiveCount) {
+        clampedCount = tokens.LiveCount;
     }
-    if (params.LiveCount > u32.MaxValue || members.LiveCount > u32.MaxValue) {
-        tokCount = 0;
+    BckParseInitState(ps, clampedCount, emptySym);
+    BckParseInitExtra(ex, emptySym);
+
+    BckParseFile(
+        ps,
+        ex,
+        ranges,
+        tokens,
+        diags,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+    );
+
+    if (ps.TryGetAt(0, out var st)) {
+        return ParseSummary {
+            Namespace = st.Namespace,
+            SyntaxKind = 1,
+            ProfileName = st.ProfileName,
+            PolicyDeterministic = st.PolicyDeterministic,
+            PolicyNoDynGrowth = st.PolicyNoDynGrowth,
+            PolicyConstantTime = st.PolicyConstantTime,
+            PolicyCount = st.PolicyCount,
+            UsingCount = st.UsingCount,
+            UnitCount = st.UnitCount,
+            EnumCount = st.EnumCount,
+            StructCount = st.StructCount,
+            ColumnsCount = st.ColumnsCount,
+            InterfaceCount = st.InterfaceCount,
+            RegionCount = st.RegionCount,
+            VariantRegionCount = st.VariantRegionCount,
+            ImplementCount = st.ImplementCount,
+            FnCount = st.FnCount,
+            PipelineCount = st.PipelineCount,
+            ClaimCount = st.ClaimCount,
+            DeclCount = decls.LiveCount,
+            StmtCount = stmts.LiveCount,
+            ExprCount = exprs.LiveCount,
+            ErrorCount = st.ErrorCount,
+            ForeignIdiomErrors = st.ForeignIdiomErrors,
+        };
     }
-    if (args.LiveCount > u32.MaxValue || arms.LiveCount > u32.MaxValue) {
-        tokCount = 0;
-    }
-    if (diags.LiveCount > u32.MaxValue && tokCount > u32.MaxValue) {
-        tokCount = 0;
-    }
+
     return ParseSummary {
         Namespace = emptySym,
         SyntaxKind = 1,
@@ -5000,7 +5285,7 @@ pub ParseSummary ParseBckTokens(
         DeclCount = decls.LiveCount,
         StmtCount = stmts.LiveCount,
         ExprCount = exprs.LiveCount,
-        ErrorCount = 0,
+        ErrorCount = 1,
         ForeignIdiomErrors = 0,
     };
 }
