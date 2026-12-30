@@ -25077,3 +25077,383 @@ void C23fEmitRangeForStmt(
             iterTy = text.Intern("u64");
         }
     }
+    bool inclusive = ((s.StmtFlags & 16) != 0);
+    TextId curSym = C23fMakeTmpSym(st, text, "dk_rc_");
+    TextId endSym = C23fMakeTmpSym(st, text, "dk_re_");
+    TextId hasSym = C23fMakeTmpSym(st, text, "dk_rh_");
+    str curS = text.Get(curSym);
+    str endS = text.Get(endSym);
+    str hasS = text.Get(hasSym);
+
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "{");
+    u32 inInd = AddU32(indent, 1);
+    C23hEmitIndent(outBuf, inInd);
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        s.TypeSlot,
+        iterTy,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, curS);
+    C23hPushStr(outBuf, " = (");
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        s.TypeSlot,
+        iterTy,
+        text,
+        outBuf,
+    );
+
+    C23hPushStr(outBuf, ")(");
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        s.ValueExpr,
+        text,
+        outBuf,
+    );
+
+    C23hEmitLn(outBuf, ");");
+
+    C23hEmitIndent(outBuf, inInd);
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        s.TypeSlot,
+        iterTy,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, endS);
+    C23hPushStr(outBuf, " = (");
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        s.TypeSlot,
+        iterTy,
+        text,
+        outBuf,
+    );
+
+    C23hPushStr(outBuf, ")(");
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        s.CondExpr,
+        text,
+        outBuf,
+    );
+
+    C23hEmitLn(outBuf, ");");
+
+    C23hEmitIndent(outBuf, inInd);
+    C23hPushStr(outBuf, "bool ");
+    C23hPushStr(outBuf, hasS);
+    C23hPushStr(outBuf, " = (");
+    C23hPushStr(outBuf, curS);
+    if (inclusive) {
+        C23hPushStr(outBuf, " <= ");
+    } else {
+        C23hPushStr(outBuf, " < ");
+    }
+    C23hPushStr(outBuf, endS);
+    C23hEmitLn(outBuf, ");");
+
+    C23hEmitIndent(outBuf, inInd);
+    C23hPushStr(outBuf, "while (");
+    C23hPushStr(outBuf, hasS);
+    C23hEmitLn(outBuf, ") {");
+    u32 bodyInd = AddU32(inInd, 1);
+    u32 loopDepth = AddU32(depth, 1);
+    C23hEmitIndent(outBuf, bodyInd);
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED ");
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        s.TypeSlot,
+        iterTy,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 32);
+    C23hPushStr(outBuf, text.Get(s.LoopVar));
+    C23hPushStr(outBuf, " = ");
+    C23hPushStr(outBuf, curS);
+    C23hEmitLn(outBuf, ";");
+
+    // Advance iterator BEFORE body so `continue;` never infinite-loops!
+    C23hEmitIndent(outBuf, bodyInd);
+    if (inclusive) {
+        C23hPushStr(outBuf, "if (");
+        C23hPushStr(outBuf, curS);
+        C23hPushStr(outBuf, " == ");
+        C23hPushStr(outBuf, endS);
+        C23hPushStr(outBuf, ") { ");
+        C23hPushStr(outBuf, hasS);
+        C23hPushStr(outBuf, " = false; } else { ");
+        C23hPushStr(outBuf, curS);
+        C23hEmitLn(outBuf, " += 1; }");
+    } else {
+        C23hPushStr(outBuf, curS);
+        C23hPushStr(outBuf, " += 1; ");
+        C23hPushStr(outBuf, hasS);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, curS);
+        C23hPushStr(outBuf, " < ");
+        C23hPushStr(outBuf, endS);
+        C23hEmitLn(outBuf, ");");
+    }
+
+    C23fPushLoopDepth(loops, loopDepth);
+    C23fPushVarFull(
+        vars,
+        s.LoopVar,
+        1,
+        iterTy,
+        s.TypeSlot,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        u32.MaxValue,
+        u32.MaxValue,
+        loopDepth,
+    );
+
+    C23fEmitBlockWithCleanup(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        defers,
+        loops,
+        snaps,
+        hoisted,
+        tenv,
+        st,
+        s.BodyFirst,
+        loopDepth,
+        bodyInd,
+        text,
+        trampBuf,
+        outBuf,
+    );
+
+    C23fPopLoopDepth(loops);
+
+    C23hEmitIndent(outBuf, inInd);
+    C23hEmitLn(outBuf, "}");
+    C23hEmitIndent(outBuf, indent);
+    C23hEmitLn(outBuf, "}");
+    C23fEmitEphemArenaCleanup(hoisted, hMark, indent, text, outBuf);
+}
+
+void C23fEmitWithStmt(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 stmtSlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    u32 hMark = hoisted.LiveCount;
+
+    // 1. `with (var e = r.Get(id)) { ... } [else { ... }]`
+    if (exprs.TryGetAt(s.InitExpr, out var ie)) {
+        if (ie.Tag == ExprsTag.Call) {
+            if (ie.ArgCount == 1) {
+                if (exprs.TryGetAt(ie.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Field) {
+                        if (StrEq(text.Get(ce.FieldName), "Get")) {
+                            if (exprs.TryGetAt(ce.BaseExpr, out var rb)) {
+                                if (rb.Tag == ExprsTag.Ident) {
+                                    u32 rvSlot = C23fFindActiveVar(vars, rb.Sym);
+                                    if (rvSlot != u32.MaxValue) {
+                                        if (vars.TryGetAt(rvSlot, out var rv)) {
+                                            if (rv.Kind == 2 || rv.Kind == 3 || rv.Kind == 20) {
+                                                u32 idArg = GetArgExprAt(args, ie.ArgFirst, 0);
+                                                C23fHoistExpr(
+                                                    decls,
+                                                    params,
+                                                    members,
+                                                    args,
+                                                    arms,
+                                                    stmts,
+                                                    exprs,
+                                                    attrs,
+                                                    typeNodes,
+                                                    consts,
+                                                    aliases,
+                                                    reachCols,
+                                                    monoSpecs,
+                                                    provenElide,
+                                                    vars,
+                                                    defers,
+                                                    loops,
+                                                    snaps,
+                                                    hoisted,
+                                                    tenv,
+                                                    st,
+                                                    idArg,
+                                                    0,
+                                                    u32.MaxValue,
+                                                    depth,
+                                                    indent,
+                                                    text,
+                                                    trampBuf,
+                                                    outBuf,
+                                                );
+
+                                                TextId slVar = C23fMakeTmpSym(st, text, "dk_wsl_");
+                                                C23hEmitIndent(outBuf, indent);
+                                                C23hPushStr(outBuf, "uint32_t ");
+                                                C23hPushStr(outBuf, text.Get(slVar));
+                                                C23hEmitLn(outBuf, " = 0u;");
+                                                C23hEmitIndent(outBuf, indent);
+                                                C23hPushStr(outBuf, "if (dk_region_try_get(");
+                                                C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+                                                C23hPushStr(outBuf, ", ");
+                                                C23fEmitExpr(
+                                                    decls,
+                                                    params,
+                                                    members,
+                                                    args,
+                                                    arms,
+                                                    exprs,
+                                                    attrs,
+                                                    typeNodes,
+                                                    consts,
+                                                    aliases,
+                                                    reachCols,
+                                                    monoSpecs,
+                                                    provenElide,
+                                                    vars,
+                                                    hoisted,
+                                                    tenv,
+                                                    st,
+                                                    idArg,
+                                                    text,
+                                                    outBuf,
+                                                );
+
+                                                C23hPushStr(outBuf, ", &");
+                                                C23hPushStr(outBuf, text.Get(slVar));
+                                                C23hEmitLn(outBuf, ")) {");
+                                                u32 rIsPtr = 0;
+                                                if (rv.Kind == 3) {
+                                                    rIsPtr = 1;
+                                                }
+                                                u32 bodyDepth = AddU32(depth, 1);
+                                                C23fPushVarFull(
+                                                    vars,
+                                                    s.VarName,
+                                                    8,
+                                                    0,
+                                                    u32.MaxValue,
+                                                    rv.RegionName,
+                                                    rb.Sym,
+                                                    rIsPtr,
+                                                    rv.IsConst,
+                                                    0,
+                                                    slVar,
+                                                    rv.OrigDeclSlot,
+                                                    rv.MonoIdx,
+                                                    bodyDepth,
+                                                );
+
