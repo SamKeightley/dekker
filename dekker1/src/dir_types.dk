@@ -11897,9 +11897,298 @@ pub u32 DtypAnalyzeTypes(
     Text text,
     Diagnostics diags,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ text.Count ^ diags.LiveCount;
-    if (sink == u32.MaxValue) {
-        return 0;
+    using var st = DtypState.Init();
+    var stId = st.Spawn();
+    if (st.TryGet(stId, out var initSt)) {
+        initSt.ErrorCount = 0;
+        initSt.HasUsings = 0;
+        initSt.DeferDepth = 0;
+        initSt.LoopDepth = 0;
+        initSt.DeferLoopBase = 0;
+        initSt.GhostDepth = 0;
+        initSt.InContract = 0;
+        initSt.ScopeDepth = 1;
+        initSt.AllowInterpSlot = u32.MaxValue;
+        initSt.LocLen = 0;
+        initSt.LvalLen = 0;
+    }
+
+    using var consts = DtypConsts.Init();
+    using var udecls = DtypUnitDecls.Init();
+    using var dims = DtypDimPool.Init();
+    using var aliases = DtypAliases.Init();
+    using var wcache = DtypWireCache.Init();
+    using var locals = DtypLocals.Init();
+    using var lvals = DtypLocalVals.Init();
+    using var gparams = DtypGenericParams.Init();
+    using var vis = DtypCycleVis.Init();
+    using var retBox = DtypFnRetBox.Init();
+    var rbId = retBox.Spawn();
+    if (retBox.TryGet(rbId, out var initRb)) {
+        initRb.Kind = 1;
+        initRb.Bits = 0;
+        initRb.Signed = 0;
+        initRb.Name = 0;
+        initRb.ErrName = 0;
+        initRb.TypeSlot = u32.MaxValue;
+        initRb.UnitDimSlot = u32.MaxValue;
+        initRb.InnerKind = 0;
+        initRb.Flags = 0;
+    }
+
+    // Pass 0: Detect `using` imports
+    u32 idx = 0;
+    while (idx < decls.LiveCount) {
+        if (decls.TryGetAt(idx, out var d)) {
+            if (d.Tag == DeclsTag.UsingDecl) {
+                if (st.TryGetAt(0, out var ust)) {
+                    ust.HasUsings = 1;
+                }
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+
+    // Pass 1: Physical unit declarations & cycle check (DK-E312)
+    DtypResolveAllUnits(decls, udecls, dims, text, st, diags);
+
+    // Pass 2: Type alias declarations & cycle check (DK-E301)
+    DtypResolveAllAliases(decls, typeNodes, aliases, text, st, diags);
+
+    // Pass 3: Module `const` declarations & cycle/non-comptime call checks (DK-E303)
+    DtypEvalAllModuleConsts(decls, exprs, consts, locals, lvals, text, st, diags);
+
+    // Pass 4: Structural checks (wire structs DK-E314, struct cycles DK-E303, closure escapes DK-E303,
+    //         interfaces DK-E307, replicated/lattice columns DK-E325)
+    DtypCheckAllWireStructs(decls, members, attrs, typeNodes, aliases, wcache, text, st, diags);
+    DtypCheckStructCycles(decls, members, typeNodes, vis, text, st, diags);
+    DtypCheckClosureFieldEscapes(decls, members, typeNodes, aliases, text, st, diags);
+    DtypCheckInterfaces(decls, members, text, st, diags);
+    DtypCheckReplicatedRegions(decls, members, attrs, text, st, diags);
+
+    // Pass 5: Validate generic instantiations & refinement predicates on type aliases, structs, regions, columns, consts
+    idx = 0;
+    while (idx < decls.LiveCount) {
+        if (decls.TryGetAt(idx, out var d2)) {
+            if (d2.Tag == DeclsTag.TypeAliasDecl) {
+                DtypClearLocals(st, locals, lvals);
+                DtypLoadGenericParams(typeNodes, d2.GenericFirst, 0, gparams);
+                if (d2.RetTypeSlot != u32.MaxValue) {
+                    DtypValidateGenericTypeInst(
+                        decls,
+                        typeNodes,
+                        consts,
+                        gparams,
+                        text,
+                        st,
+                        diags,
+                        d2.RetTypeSlot,
+                        d2.Line,
+                        0,
+                    );
+
+                    u32 aIdx = DtypFindAliasIdx(aliases, text, d2.Name);
+                    bool aliasOk = true;
+                    if (aIdx != u32.MaxValue) {
+                        if (aliases.TryGetAt(aIdx, out var aa)) {
+                            if (aa.EvalState == 3) {
+                                aliasOk = false;
+                            }
+                        }
+                    }
+                    if (aliasOk) {
+                        DtypCheckRefinementOnTypeSlot(
+                            d2.RetTypeSlot,
+                            d2.Line,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            0,
+                        );
+                    }
+                }
+            } else if (
+                d2.Tag == DeclsTag.StructDecl
+                || d2.Tag == DeclsTag.RegionDecl
+                || d2.Tag == DeclsTag.ColumnsDecl
+            ) {
+                DtypClearLocals(st, locals, lvals);
+                DtypLoadGenericParams(typeNodes, d2.GenericFirst, 0, gparams);
+                u32 curM = d2.MemberFirst;
+                u32 mSteps = 0;
+                while (curM != u32.MaxValue && mSteps < 512) {
+                    if (!members.TryGetAt(curM, out var m)) {
+                        break;
+                    }
+                    if (m.IsCase == 0 && m.IsInclude == 0 && m.TypeSlot != u32.MaxValue) {
+                        DtypValidateGenericTypeInst(
+                            decls,
+                            typeNodes,
+                            consts,
+                            gparams,
+                            text,
+                            st,
+                            diags,
+                            m.TypeSlot,
+                            m.Line,
+                            0,
+                        );
+                    }
+
+                    curM = m.NextMember;
+                    mSteps = AddU32(mSteps, 1);
+                }
+            } else if (d2.Tag == DeclsTag.ConstDecl) {
+                DtypClearLocals(st, locals, lvals);
+                DtypLoadGenericParams(typeNodes, u32.MaxValue, 0, gparams);
+                if (d2.RetTypeSlot != u32.MaxValue) {
+                    DtypValidateGenericTypeInst(
+                        decls,
+                        typeNodes,
+                        consts,
+                        gparams,
+                        text,
+                        st,
+                        diags,
+                        d2.RetTypeSlot,
+                        d2.Line,
+                        0,
+                    );
+                }
+
+                u32 cIdx = DtypFindConstIdx(consts, text, d2.Name);
+                bool cValid = false;
+                if (cIdx != u32.MaxValue) {
+                    if (consts.TryGetAt(cIdx, out var cv)) {
+                        cValid = (cv.EvalState == 2);
+                    }
+                }
+                if (cValid) {
+                    DtypTy cWant = DtypResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        d2.RetTypeSlot,
+                        d2.RetType,
+                        d2.Line,
+                        0,
+                    );
+
+                    DtypTy cGot = DtypCheckExpr(
+                        d2.BodyFirst,
+                        cWant,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        consts,
+                        aliases,
+                        locals,
+                        lvals,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        0,
+                    );
+
+                    if (cWant.Kind != 0) {
+                        DtypCheckAssignCompat(
+                            cWant,
+                            cGot,
+                            d2.BodyFirst,
+                            d2.Line,
+                            exprs,
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                        );
+                    }
+                }
+            }
+        }
+
+        idx = AddU32(idx, 1);
+    }
+
+    // Pass 6: Type-check all functions, methods, pipelines, and lattice functions
+    idx = 0;
+    while (idx < decls.LiveCount) {
+        if (decls.TryGetAt(idx, out var d3)) {
+            if (
+                d3.Tag == DeclsTag.FnDecl
+                || d3.Tag == DeclsTag.PipelineDecl
+                || d3.Tag == DeclsTag.LatticeDecl
+            ) {
+                DtypCheckOneFnDecl(
+                    idx,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                );
+            }
+        }
+
+        idx = AddU32(idx, 1);
+    }
+
+    if (st.TryGetAt(0, out var fin)) {
+        return fin.ErrorCount;
     }
     return 0;
 }
