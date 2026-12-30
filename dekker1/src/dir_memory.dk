@@ -7990,6 +7990,386 @@ bool DmemCheckStmtChain(
                     defers,
                     snapStack,
                     ms,
+                    text,
+                    diags,
+                    s.ValueExpr,
+                    AddU32(depth, 1),
+                );
+
+                u32 rfDepth = AddU32(curDepth, 1);
+                if (fnCtx.TryGetAt(0, out var crfPush)) {
+                    crfPush.ScopeDepth = rfDepth;
+                }
+                DmemBindLocal(
+                    locals,
+                    s.LoopVar,
+                    rfDepth,
+                    s.Line,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                );
+
+                bool rfExits = DmemCheckStmtChain(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.BodyFirst,
+                    AddU32(depth, 1),
+                );
+
+                if (!rfExits) {
+                    DmemRunScopeDefers(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        rfDepth,
+                        AddU32(depth, 1),
+                    );
+
+                    DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, rfDepth, s.Line);
+                }
+                DmemDeactivateScope(locals, defers, rfDepth);
+                if (fnCtx.TryGetAt(0, out var crfPop)) {
+                    crfPop.ScopeDepth = curDepth;
+                }
+            }
+            case StmtsTag.ForeachStmt: {
+                var regVal = DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.RegionExpr,
+                    AddU32(depth, 1),
+                );
+
+                u32 feDepth = AddU32(curDepth, 1);
+                if (fnCtx.TryGetAt(0, out var cfePush)) {
+                    cfePush.ScopeDepth = feDepth;
+                    cfePush.ForeachDepth = AddU32(cfePush.ForeachDepth, 1);
+                    if (s.IsParallel == 1) {
+                        cfePush.ParallelDepth = AddU32(cfePush.ParallelDepth, 1);
+                    }
+                }
+                if (regVal.VarKind == 1) {
+                    DmemBindLocal(
+                        locals,
+                        s.LoopVar,
+                        feDepth,
+                        s.Line,
+                        6,
+                        regVal.RegName,
+                        regVal.IsReadOnly,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        regVal.SourceVar,
+                    );
+                } else if (regVal.VarKind == 7) {
+                    u32 prf = DmemRegFlags(regInfo, regVal.RegName);
+                    u32 hfPool = 0;
+                    if ((prf & 1) != 0) {
+                        hfPool = 1;
+                    }
+                    DmemBindLocal(
+                        locals,
+                        s.LoopVar,
+                        feDepth,
+                        s.Line,
+                        2,
+                        regVal.RegName,
+                        0,
+                        hfPool,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                    );
+                } else {
+                    DmemBindLocal(
+                        locals,
+                        s.LoopVar,
+                        feDepth,
+                        s.Line,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                    );
+                }
+
+                bool feExits = DmemCheckStmtChain(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.BodyFirst,
+                    AddU32(depth, 1),
+                );
+
+                if (!feExits) {
+                    DmemRunScopeDefers(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        feDepth,
+                        AddU32(depth, 1),
+                    );
+
+                    DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, feDepth, s.Line);
+                }
+                DmemDeactivateScope(locals, defers, feDepth);
+                if (fnCtx.TryGetAt(0, out var cfePop)) {
+                    cfePop.ScopeDepth = curDepth;
+                    cfePop.ForeachDepth = SubU32(cfePop.ForeachDepth, 1);
+                    if (s.IsParallel == 1) {
+                        cfePop.ParallelDepth = SubU32(cfePop.ParallelDepth, 1);
+                    }
+                }
+            }
+            case StmtsTag.ParallelStmt: {
+                u32 parDepth = AddU32(curDepth, 1);
+                if (fnCtx.TryGetAt(0, out var cpPush)) {
+                    cpPush.ScopeDepth = parDepth;
+                    cpPush.ParallelDepth = AddU32(cpPush.ParallelDepth, 1);
+                }
+                bool pExits = DmemCheckStmtChain(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.BodyFirst,
+                    AddU32(depth, 1),
+                );
+
+                if (!pExits) {
+                    DmemRunScopeDefers(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        regInfo,
+                        regDeps,
+                        protoStates,
+                        fnCtx,
+                        locals,
+                        snaps,
+                        defers,
+                        snapStack,
+                        ms,
+                        text,
+                        diags,
+                        parDepth,
+                        AddU32(depth, 1),
+                    );
+
+                    DmemCheckLeaksInScope(locals, protoStates, ms, text, diags, parDepth, s.Line);
+                }
+                DmemDeactivateScope(locals, defers, parDepth);
+                if (fnCtx.TryGetAt(0, out var cpPop)) {
+                    cpPop.ScopeDepth = curDepth;
+                    cpPop.ParallelDepth = SubU32(cpPop.ParallelDepth, 1);
+                }
+            }
+            case StmtsTag.WithStmt: {
+                var wInit = DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    s.InitExpr,
+                    AddU32(depth, 1),
+                );
+
+                u32 preW = DmemSaveBranchSnap(locals, snaps);
+                u32 preWEnd = snaps.LiveCount;
+                u32 wDepth2 = AddU32(curDepth, 1);
+                if (fnCtx.TryGetAt(0, out var cwiPush)) {
+                    cwiPush.ScopeDepth = wDepth2;
+                }
+                u32 wHf = wInit.HandleFlags;
+                bool wWasProv = (wHf & 1024) != 0 || (wHf & 1) != 0;
+                u32 wCleanHf = wHf & (8 | 16 | 64 | 128 | 256 | 512);
+                if (wWasProv && (wCleanHf & (128 | 256 | 512)) == 0) {
+                    wCleanHf = wCleanHf | 1;
+                }
+                u32 wMove = 0;
+                u32 wAuto = 1;
+                if (wInit.AffineKind == 1 || wInit.AffineKind == 2 || wInit.AffineKind == 4) {
+                    wMove = 1;
+                    wAuto = 0;
+                }
+                DmemBindLocal(
+                    locals,
+                    s.LoopVar,
+                    wDepth2,
+                    s.Line,
+                    wInit.VarKind,
+                    wInit.RegName,
+                    wInit.IsReadOnly,
+                    wCleanHf,
+                    wMove,
+                    wInit.AffineKind,
+                    wInit.ProtoName,
+                    wInit.ProtoState,
+                    wAuto,
+                    wInit.SpanOwnerDepth,
+                    wInit.SpanOwnerVar,
+                    wInit.SpanInvalidated,
+                    wInit.SourceVar,
+                );
+
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
