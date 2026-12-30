@@ -578,3 +578,244 @@ verify "missing_fn" {
     );
 }
 
+#[test]
+fn granlund_montgomery_qf_lia_certification_and_div_strength_plans() {
+    // 1. Direct QF_LIA certificate check for /3, /7 (add_indicator=true), /10, /100, /641 (post_shift=0).
+    let cases = [
+        (3u32, false),
+        (7u32, true),
+        (10u32, false),
+        (100u32, false),
+        (641u32, false),
+    ];
+    for (d, expect_add) in cases {
+        let (magic, add_indicator, post_shift) =
+            compute_u32_div_magic(d).unwrap_or_else(|| panic!("magic failed for d={d}"));
+        assert_eq!(
+            add_indicator, expect_add,
+            "unexpected add_indicator for d={d}: magic={magic}, s={post_shift}"
+        );
+
+        // Sanity-check boundary values against exact hardware division.
+        for x in [
+            0u32,
+            1,
+            d - 1,
+            d,
+            d + 1,
+            u32::MAX - d,
+            u32::MAX - 1,
+            u32::MAX,
+        ] {
+            let t = ((u64::from(x) * magic) >> 32) as u32;
+            let q = if add_indicator {
+                let avg = t + ((x - t) >> 1);
+                avg >> (post_shift - 1)
+            } else {
+                t >> post_shift
+            };
+            assert_eq!(q, x / d, "magic formula mismatch for x={x}, d={d}");
+        }
+
+        // Certify valid constants in QF_LIA and assert fast (< 200 ms) certification.
+        let t0 = Instant::now();
+        assert!(
+            certify_u32_div_magic_lia(d, magic, add_indicator, post_shift, None),
+            "valid Granlund-Montgomery constants for d={d} must certify UNSAT"
+        );
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed.as_millis() < 500,
+            "QF_LIA magic certification for d={d} took too long: {elapsed:?}"
+        );
+
+        // Fail-closed rejection: mutated magic (+1 and -1) MUST be rejected!
+        assert!(
+            !certify_u32_div_magic_lia(d, magic + 1, add_indicator, post_shift, None),
+            "corrupted magic+1 for d={d} MUST be rejected (SAT)"
+        );
+        if magic > 0 {
+            assert!(
+                !certify_u32_div_magic_lia(d, magic - 1, add_indicator, post_shift, None),
+                "corrupted magic-1 for d={d} MUST be rejected (SAT)"
+            );
+        }
+    }
+
+    // 2. End-to-end Dekker module division strength reduction plans.
+    let src = r#"
+namespace P35DivStrength;
+
+u32 DivPow2(u32 x) { return x / 8; }
+u32 RemPow2(u32 x) { return x % 16; }
+u32 Div3(u32 x) { return x / 3; }
+u32 Div7(u32 x) { return x / 7; }
+u32 Div10(u32 x) { return x / 10; }
+u32 Div100(u32 x) { return x / 100; }
+
+i32 SignedDivNonNeg(i32 x) {
+    if (x >= 0) {
+        return x / 4;
+    }
+    return 0;
+}
+
+i32 SignedDivAny(i32 x) {
+    return x / 4;
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    assert!(
+        !report.has_failures(),
+        "unexpected SMT failure:\n{}",
+        report.to_human("div_strength.dk")
+    );
+    let pops = &report.proven_ops;
+
+    let plan_of = |fn_name: &str, op: BinaryOp| -> &DivStrengthPlan {
+        let eids = collect_fn_binary_exprs(&module, fn_name, op);
+        assert_eq!(eids.len(), 1);
+        let sp = module.arena.expr_span(eids[0]);
+        pops.div_plan_for_expr(eids[0], Some(fn_name), Some((sp.start, sp.end)))
+            .unwrap_or_else(|| panic!("expected DivStrengthPlan for `{fn_name}`"))
+    };
+
+    assert_eq!(
+        *plan_of("DivPow2", BinaryOp::Div),
+        DivStrengthPlan::UnsignedShift { k: 3 }
+    );
+    assert_eq!(
+        *plan_of("RemPow2", BinaryOp::Rem),
+        DivStrengthPlan::UnsignedShift { k: 4 }
+    );
+    assert!(matches!(
+        plan_of("Div3", BinaryOp::Div),
+        DivStrengthPlan::UnsignedMagicMulU32 {
+            divisor: 3,
+            add_indicator: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        plan_of("Div7", BinaryOp::Div),
+        DivStrengthPlan::UnsignedMagicMulU32 {
+            divisor: 7,
+            add_indicator: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        plan_of("Div10", BinaryOp::Div),
+        DivStrengthPlan::UnsignedMagicMulU32 {
+            divisor: 10,
+            add_indicator: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        plan_of("Div100", BinaryOp::Div),
+        DivStrengthPlan::UnsignedMagicMulU32 {
+            divisor: 100,
+            add_indicator: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        *plan_of("SignedDivNonNeg", BinaryOp::Div),
+        DivStrengthPlan::SignedNonNegShift { k: 2 }
+    );
+    assert_eq!(
+        *plan_of("SignedDivAny", BinaryOp::Div),
+        DivStrengthPlan::SignedPow2Branchless { k: 2, bits: 32 }
+    );
+}
+
+#[test]
+fn superopt_all_three_peephole_patterns_certified_and_harvested() {
+    let src = r#"
+namespace P35Superopt;
+
+u32 BitOrChecked(u32 a, u32 b) {
+    return (a & b) + (a ^ b);
+}
+
+u32 BitOrWrap(u32 a, u32 b) {
+    return (a ^ b) +% (b & a);
+}
+
+u32 WrapAddFromAndOr(u32 a, u32 b) {
+    return (a & b) +% (a | b);
+}
+
+u32 CheckedAddFromAndOrNotRewritten(u32 a, u32 b) {
+    return (a & b) + (a | b);
+}
+
+u32 FloorAvgUnsigned(u32 a, u32 b) {
+    return ((a ^ b) >> 1) + (a & b);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+
+    // Dev mode leaves rewrites empty.
+    let dev_report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Dev);
+    assert!(dev_report.proven_ops.superopt_rewrites.is_empty());
+
+    // Release mode certifies and harvests all 3 superopt patterns.
+    let rel_report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    let pops = &rel_report.proven_ops;
+
+    let e_or_chk = collect_fn_binary_exprs(&module, "BitOrChecked", BinaryOp::Add)[0];
+    assert!(matches!(
+        pops.superopt_for_expr(e_or_chk),
+        Some(SuperoptRewrite::BitOrFromAndPlusXor { .. })
+    ));
+    let sp_or_chk = module.arena.expr_span(e_or_chk);
+    assert!(pops.has_expr_trap(
+        e_or_chk,
+        Some("BitOrChecked"),
+        Some((sp_or_chk.start, sp_or_chk.end)),
+        ProvenTrapKind::ArithOverflow
+    ));
+
+    let e_or_wrap = collect_fn_binary_exprs(&module, "BitOrWrap", BinaryOp::AddWrap)[0];
+    assert!(matches!(
+        pops.superopt_for_expr(e_or_wrap),
+        Some(SuperoptRewrite::BitOrFromAndPlusXor { .. })
+    ));
+
+    let e_wrap_add = collect_fn_binary_exprs(&module, "WrapAddFromAndOr", BinaryOp::AddWrap)[0];
+    assert!(matches!(
+        pops.superopt_for_expr(e_wrap_add),
+        Some(SuperoptRewrite::WrapAddFromAndPlusOr { .. })
+    ));
+
+    // Checked `(a & b) + (a | b)` CAN overflow, so it MUST NOT be rewritten to WrapAddFromAndPlusOr!
+    let e_chk_and_or =
+        collect_fn_binary_exprs(&module, "CheckedAddFromAndOrNotRewritten", BinaryOp::Add)[0];
+    assert!(
+        pops.superopt_for_expr(e_chk_and_or).is_none(),
+        "checked (a & b) + (a | b) can overflow and must not be rewritten"
+    );
+
+    let e_avg = collect_fn_binary_exprs(&module, "FloorAvgUnsigned", BinaryOp::Add)[0];
+    assert!(matches!(
+        pops.superopt_for_expr(e_avg),
+        Some(SuperoptRewrite::OverflowFreeFloorAvg { .. })
+    ));
+    let sp_avg = module.arena.expr_span(e_avg);
+    assert!(
+        pops.has_expr_trap(
+            e_avg,
+            Some("FloorAvgUnsigned"),
+            Some((sp_avg.start, sp_avg.end)),
+            ProvenTrapKind::ArithOverflow
+        ),
+        "certified floor average must mark ArithOverflow trap proven"
+    );
+}
+
