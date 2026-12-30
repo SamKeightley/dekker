@@ -63,6 +63,19 @@ struct DtypShapeInfo {
     u32 Dim3;
 }
 
+struct DtypSelfTrack {
+    TextId Alias0;
+    TextId Alias1;
+    TextId Row0;
+    TextId Row1;
+    TextId Row2;
+    TextId Row3;
+    TextId Row4;
+    TextId Row5;
+    TextId Row6;
+    TextId Row7;
+}
+
 // Single-slot mutable pass state
 [Static]
 region DtypState[4] {
@@ -3547,7 +3560,19 @@ void DtypCheckAllDynTypeNodes(
     u32 i = 0;
     while (i < typeNodes.LiveCount) {
         if (typeNodes.TryGetAt(i, out var tn)) {
-            if (tn.Kind == 15) {
+            if (tn.Kind == 0 && tn.Name != 0 && StrEq(text.Get(tn.Name), "Dyn")) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E330",
+                    "brand",
+                    tn.Line,
+                    "bounded `Dyn<Proto, @G>` requires explicit protocol and `@Brand` parameters",
+                    "annotate `Dyn` with both a protocol interface and an explicit `@Brand`, such as `Dyn<Proto, @G>`",
+                    "replace bare `Dyn` with `Dyn<Proto, @G>`",
+                );
+            } else if (tn.Kind == 15) {
                 u32 line = tn.Line;
                 TextId protoSym = 0;
                 if (tn.InnerSlot != u32.MaxValue) {
@@ -6388,6 +6413,23 @@ DtypTy DtypCheckFieldAccess(
     Diagnostics diags,
 ) {
     str fStr = text.Get(fieldSym);
+
+    // Unforgeable bounded `Dyn<Proto, @G>` handles are opaque: forbid direct field read/write (DK-E328)
+    if (baseTy.Kind == 25) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "cannot access internal fields of unforgeable `Dyn<Proto, @G>` handle",
+            "`Dyn<Proto, @G>` handles are opaque; only declared interface method calls, copy, and equality are permitted",
+            "remove the direct field access on `Dyn<Proto, @G>`",
+        );
+
+        return DtypUnknownTy();
+    }
 
     // Size suffixes on integer literals (`16.KB`, `4.MB`, etc.)
     if (baseTy.Kind == 19) {
