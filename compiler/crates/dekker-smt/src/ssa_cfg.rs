@@ -2283,3 +2283,383 @@ impl<'a> Lowerer<'a> {
                     tag: format!("switch_unmatched_{}", eid.0),
                     sort: resolved_sort.clone(),
                 };
+                for (cond, is_default, val) in lowered_arms.into_iter().rev() {
+                    if is_default {
+                        last = val;
+                    } else {
+                        last = SsaExpr::Ite {
+                            cond: Box::new(cond),
+                            then_val: Box::new(val),
+                            else_val: Box::new(last),
+                            sort: resolved_sort.clone(),
+                        };
+                    }
+                }
+                Some(last)
+            }
+            Expr::Ref(inner) | Expr::Move(inner) | Expr::OptionalField { base: inner, .. } => {
+                self.lower_expr(inner)
+            }
+            Expr::Field { base, field } => {
+                let base_e = self.lower_expr(base)?;
+                let fname = self.module.arena.text.resolve(field);
+                if fname == "MaxValue" || fname == "MinValue" {
+                    if let Expr::Ident(sym) = self.module.arena.expr(base) {
+                        let ty = self.module.arena.text.resolve(*sym);
+                        if let Some(sort) = sort_of_type(ty) {
+                            if let Some((lo, hi)) = sort.int_bounds() {
+                                return Some(SsaExpr::IntConst(if fname == "MaxValue" {
+                                    hi
+                                } else {
+                                    lo
+                                }));
+                            }
+                        }
+                    }
+                }
+                if matches!(fname, "Len" | "Length" | "len") {
+                    if let SsaExpr::Var(v) = base_e {
+                        return Some(SsaExpr::SpanLen(v));
+                    }
+                }
+                if fname == "UsedBytes" {
+                    if let SsaExpr::Var(v) = base_e {
+                        return Some(SsaExpr::ArenaUsed(v));
+                    }
+                }
+                if fname == "CapacityBytes" {
+                    if let SsaExpr::Var(v) = base_e {
+                        return Some(SsaExpr::ArenaCap(v));
+                    }
+                }
+                let sort = self
+                    .dir
+                    .expr_types
+                    .get(&eid)
+                    .and_then(|t| sort_of_type(&t.name))
+                    .or_else(|| self.infer_field_expr_sort(eid))
+                    .unwrap_or(SsaSort::Opaque);
+                if sort.is_int() {
+                    let key = field_ssa_key(eid, &self.module.arena).unwrap_or_else(|| {
+                        let root = field_root_name(base, &self.module.arena)
+                            .unwrap_or_else(|| "anon".into());
+                        format!("col_{root}_{fname}")
+                    });
+                    self.record_col_meta_from_expr(&key, eid);
+                    if let Some(var) = self.current_var(&key) {
+                        return Some(SsaExpr::Var(var));
+                    }
+                    let var = self.fresh(&key, sort);
+                    self.emit_fixed_region_capacity_assume(base, fname, &var);
+                    return Some(SsaExpr::Var(var));
+                }
+                Some(SsaExpr::Uninterp {
+                    tag: fname.to_string(),
+                    sort,
+                })
+            }
+            _ => Some(SsaExpr::Uninterp {
+                tag: format!("expr_{}", eid.0),
+                sort: self
+                    .dir
+                    .expr_types
+                    .get(&eid)
+                    .and_then(|t| sort_of_type(&t.name))
+                    .unwrap_or(SsaSort::Opaque),
+            }),
+        }
+    }
+
+    fn lower_binary(
+        &mut self,
+        eid: ExprId,
+        op: dekker_front::ast::BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+    ) -> Option<SsaExpr> {
+        if op == dekker_front::ast::BinaryOp::And {
+            let l = self.lower_expr(lhs)?;
+            self.inline_guards.push(l.clone());
+            let r = self.lower_expr(rhs)?;
+            self.inline_guards.pop();
+            return Some(bin(SsaBinOp::And, l, r, SsaSort::Bool));
+        }
+        if op == dekker_front::ast::BinaryOp::Or {
+            let l = self.lower_expr(lhs)?;
+            self.inline_guards.push(not_expr(l.clone()));
+            let r = self.lower_expr(rhs)?;
+            self.inline_guards.pop();
+            return Some(bin(SsaBinOp::Or, l, r, SsaSort::Bool));
+        }
+        let ssa_op = map_bin_op(op)?;
+        let is_cmp_or_logic = matches!(
+            ssa_op,
+            SsaBinOp::Eq
+                | SsaBinOp::Ne
+                | SsaBinOp::Lt
+                | SsaBinOp::Le
+                | SsaBinOp::Gt
+                | SsaBinOp::Ge
+                | SsaBinOp::And
+                | SsaBinOp::Or
+                | SsaBinOp::Implies
+        );
+        let prev_expected = self.expected_sort.clone();
+        if is_cmp_or_logic {
+            self.expected_sort = None;
+        }
+        let l_opt = self.lower_expr(lhs);
+        let r_opt = if l_opt.is_some() {
+            if matches!(ssa_op, SsaBinOp::Shl | SsaBinOp::Shr) {
+                let saved = self.expected_sort.take();
+                let ro = self.lower_expr(rhs);
+                self.expected_sort = saved;
+                ro
+            } else {
+                self.lower_expr(rhs)
+            }
+        } else {
+            None
+        };
+        self.expected_sort = prev_expected.clone();
+        let l = l_opt?;
+        let r = r_opt?;
+        let lhs_bound_sort = type_bound_sort(lhs, &self.module.arena);
+        let rhs_bound_sort = if matches!(ssa_op, SsaBinOp::Shl | SsaBinOp::Shr) {
+            None
+        } else {
+            type_bound_sort(rhs, &self.module.arena)
+        };
+        let expr_int_sort = self
+            .dir
+            .expr_types
+            .get(&eid)
+            .and_then(|t| sort_of_type(&t.name))
+            .filter(|s| matches!(s, SsaSort::Int { .. }));
+        let sort = if matches!(l.sort(), SsaSort::Int { .. }) {
+            l.sort()
+        } else if let Some(s) = lhs_bound_sort {
+            s
+        } else if !matches!(ssa_op, SsaBinOp::Shl | SsaBinOp::Shr)
+            && matches!(r.sort(), SsaSort::Int { .. })
+        {
+            r.sort()
+        } else if let Some(s) = rhs_bound_sort {
+            s
+        } else if !is_cmp_or_logic && matches!(prev_expected, Some(SsaSort::Int { .. })) {
+            prev_expected.unwrap()
+        } else if let Some(s) = expr_int_sort {
+            s
+        } else {
+            self.dir
+                .expr_types
+                .get(&lhs)
+                .and_then(|t| sort_of_type(&t.name))
+                .unwrap_or_else(|| l.sort())
+        };
+        if self.ghost_depth == 0 {
+            if let Some(kind) = arith_check(&sort, ssa_op, &l, &r) {
+                self.emit(SsaInst::Check(SsaCheckSite {
+                    kind,
+                    lhs: l.clone(),
+                    rhs: Some(r.clone()),
+                    extra: None,
+                    inline_guard: self.inline_guards.clone(),
+                    source_expr: dekker_front::ast::format_expr_canonical(&self.module.arena, eid),
+                    expr_id: Some(eid),
+                    stmt_id: None,
+                }));
+            }
+        }
+        if self.ghost_depth == 0
+            && matches!(ssa_op, SsaBinOp::Div | SsaBinOp::Rem)
+            && matches!(sort, SsaSort::Int { .. })
+        {
+            self.emit(SsaInst::Check(SsaCheckSite {
+                kind: SafetyCheckKind::DivByZero {
+                    signed: matches!(sort, SsaSort::Int { signed: true, .. }),
+                    bits: int_bits(&sort),
+                    is_rem: ssa_op == SsaBinOp::Rem,
+                },
+                lhs: l.clone(),
+                rhs: Some(r.clone()),
+                extra: None,
+                inline_guard: self.inline_guards.clone(),
+                source_expr: dekker_front::ast::format_expr_canonical(&self.module.arena, eid),
+                expr_id: Some(eid),
+                stmt_id: None,
+            }));
+        }
+        if self.ghost_depth == 0 && matches!(ssa_op, SsaBinOp::Shl | SsaBinOp::Shr) {
+            self.emit(SsaInst::Check(SsaCheckSite {
+                kind: SafetyCheckKind::ShiftWidth {
+                    signed: matches!(sort, SsaSort::Int { signed: true, .. }),
+                    bits: int_bits(&sort),
+                    is_left: ssa_op == SsaBinOp::Shl,
+                },
+                lhs: l.clone(),
+                rhs: Some(r.clone()),
+                extra: None,
+                inline_guard: self.inline_guards.clone(),
+                source_expr: dekker_front::ast::format_expr_canonical(&self.module.arena, eid),
+                expr_id: Some(eid),
+                stmt_id: None,
+            }));
+        }
+        let out_sort = if matches!(
+            ssa_op,
+            SsaBinOp::Eq
+                | SsaBinOp::Ne
+                | SsaBinOp::Lt
+                | SsaBinOp::Le
+                | SsaBinOp::Gt
+                | SsaBinOp::Ge
+                | SsaBinOp::And
+                | SsaBinOp::Or
+                | SsaBinOp::Implies
+        ) {
+            SsaSort::Bool
+        } else {
+            sort
+        };
+        Some(bin(ssa_op, l, r, out_sort))
+    }
+
+    fn apply_call_frame(
+        &mut self,
+        callee: ExprId,
+        callee_name: &str,
+        params: &[dekker_front::ast::ParamDecl],
+        args: &[ExprId],
+    ) {
+        for (param, &arg) in params.iter().zip(args.iter()) {
+            if matches!(
+                param.mode,
+                dekker_front::ast::ParamMode::Ref
+                    | dekker_front::ast::ParamMode::Out
+                    | dekker_front::ast::ParamMode::Move
+            ) {
+                if let Some(name) = ident_name(arg, &self.module.arena) {
+                    if let Some(sort) = self.sorts.get(&name).cloned() {
+                        let _ = self.fresh(&name, sort);
+                    }
+                }
+            }
+        }
+        let effects = if let Some(&idx) = self.dir.fn_index.get(callee_name) {
+            self.dir.functions[idx].inferred_effects.clone()
+        } else {
+            self.dir
+                .impl_method_effects
+                .get(callee_name)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let region_args = self.call_region_args(callee, params, args);
+        for eff in effects {
+            let roots = self.roots_for_region_effect(&region_args, &eff.region);
+            match eff.access {
+                dekker_dir::ColumnAccess::Read => {}
+                dekker_dir::ColumnAccess::Write => {
+                    if eff.column == "*" {
+                        self.havoc_column_fields_for_roots(roots.as_deref(), false);
+                    } else {
+                        let col = format!("_{}", eff.column);
+                        self.havoc_column_fields_for_roots_matching(roots.as_deref(), |k| {
+                            k.ends_with(&col)
+                        });
+                    }
+                }
+                dekker_dir::ColumnAccess::Spawn | dekker_dir::ColumnAccess::Destroy => {
+                    self.havoc_column_fields_for_roots(roots.as_deref(), false);
+                }
+            }
+        }
+    }
+
+    fn call_region_args(
+        &self,
+        callee: ExprId,
+        params: &[dekker_front::ast::ParamDecl],
+        args: &[ExprId],
+    ) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if let Expr::Field { base, .. } = self.module.arena.expr(callee) {
+            if let Some(name) = ident_name(*base, &self.module.arena) {
+                if let Some(ty) = self.dir.expr_types.get(base) {
+                    let ty_name = ty.name.trim_end_matches('?');
+                    if self.dir.region_index.contains_key(ty_name) {
+                        out.entry(ty_name.to_string()).or_default().push(name);
+                    }
+                } else if let Some(self_ty) = self.self_ty {
+                    out.entry(self_ty.to_string()).or_default().push(name);
+                }
+            }
+        }
+        for (param, &arg) in params.iter().zip(args.iter()) {
+            let ty =
+                dekker_dir::refinement::unwrap_alias_type_ref(&param.ty, &self.dir.type_aliases);
+            if self.dir.region_index.contains_key(&ty.name) {
+                if let Some(name) = ident_name(arg, &self.module.arena) {
+                    out.entry(ty.name.clone()).or_default().push(name);
+                }
+            }
+        }
+        out
+    }
+
+    fn roots_for_region_effect(
+        &self,
+        region_args: &BTreeMap<String, Vec<String>>,
+        region: &str,
+    ) -> Option<Vec<String>> {
+        let args = region_args.get(region)?;
+        if args.is_empty() {
+            return None;
+        }
+        let mut roots = BTreeSet::new();
+        for arg in args {
+            roots.insert(arg.clone());
+            for (cursor, owner) in &self.cursor_of {
+                if owner == arg {
+                    roots.insert(cursor.clone());
+                }
+            }
+        }
+        Some(roots.into_iter().collect())
+    }
+
+    fn havoc_column_fields_for_roots(
+        &mut self,
+        roots: Option<&[String]>,
+        compact_only_retired: bool,
+    ) {
+        self.havoc_column_fields_for_roots_matching(roots, |k| {
+            if compact_only_retired {
+                k.contains("Retired")
+            } else {
+                true
+            }
+        });
+    }
+
+    fn havoc_column_fields_for_roots_matching(
+        &mut self,
+        roots: Option<&[String]>,
+        pred: impl Fn(&str) -> bool,
+    ) {
+        match roots {
+            Some(rs) if !rs.is_empty() => {
+                for root in rs {
+                    self.havoc_column_fields_matching(Some(root), &pred);
+                }
+            }
+            _ => self.havoc_column_fields_matching(None, pred),
+        }
+    }
+
+    fn havoc_column_fields(&mut self, root: Option<&str>, compact_only_retired: bool) {
+        self.havoc_column_fields_matching(root, |k| {
+            if compact_only_retired {
+                k.contains("Retired")
+            } else {
