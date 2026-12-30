@@ -1532,6 +1532,54 @@ void SchkCheckSingleConstRef(
                 SchkPushSubst(pSubst, selfSym, text.Intern(valBuf.AsStr()), isBoolFlag);
                 if (SchkLowerBoolExpr(
                     rp.PredExprSlot,
+                    decls,
+                    exprs,
+                    emptyVars,
+                    pSubst,
+                    text,
+                    pMentioned,
+                    goalBuf,
+                    0,
+                )) {
+                    SchkEmitMentionedDeclsAndDomains(pMentioned, text, smtBuf);
+                    SmtcPushStr(smtBuf, "(assert (not ");
+                    SmtcPushStr(smtBuf, goalBuf.AsStr());
+                    SmtcPushStr(smtBuf, "))\n");
+                } else {
+                    SmtcPushStr(smtBuf, "(assert true) ; fail-closed: unlowerable predicate\n");
+                }
+            } else {
+                SmtcPushStr(smtBuf, "(assert true) ; fail-closed: unlowerable const init\n");
+            }
+            SmtcPushStr(smtBuf, "(check-sat)\n");
+
+            SsolCheckVc(
+                smtBuf,
+                decls,
+                emptyParams,
+                members,
+                typeNodes,
+                declIdx,
+                constName,
+                "refinement_const",
+                descBuf.AsStr(),
+                initExpr,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+                0,
+                cexBuf.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        pIdx = AddU32(pIdx, 1);
+    }
+}
+
 pub void SchkVerifyConstRefinements(
     in Decls decls,
     in Members members,
