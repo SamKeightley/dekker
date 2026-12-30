@@ -685,3 +685,61 @@ pub bool BcastEncodeBinary(in BcastNodes nodes, Arena outBuf) {
     }
     return true;
 }
+
+pub bool BcastDecodeBinary(in Arena inBuf, BcastNodes outNodes) {
+    u32 len = inBuf.UsedBytes;
+    if (len < 16) {
+        return false;
+    }
+
+    // Verify exact magic "BCAST128" (66,67,65,83,84,49,50,56)
+    if (
+        inBuf.ByteAt(0) != 66
+        || inBuf.ByteAt(1) != 67
+        || inBuf.ByteAt(2) != 65
+        || inBuf.ByteAt(3) != 83
+        || inBuf.ByteAt(4) != 84
+        || inBuf.ByteAt(5) != 49
+        || inBuf.ByteAt(6) != 50
+        || inBuf.ByteAt(7) != 56
+    ) {
+        return false;
+    }
+    u32 ver = BcirReadLe32(inBuf, 8);
+    if (ver != 1) {
+        return false;
+    }
+    u32 count = BcirReadLe32(inBuf, 12);
+    if (count > 262_144) {
+        return false;
+    }
+    u64 expectedLen = 16 + count.ProvenTo<u64>() * 16;
+    if (len.ProvenTo<u64>() != expectedLen) {
+        return false;
+    }
+    u32 i = 0;
+    u32 off = 16;
+    while (i < count) {
+        if (AddU32(off, 16) > len) {
+            return false;
+        }
+        u8 op = inBuf.ByteAt(off);
+        if (op > 31) {
+            return false;
+        }
+        u8 fl = inBuf.ByteAt(AddU32(off, 1));
+        u16 ty = BcirReadLe16(inBuf, AddU32(off, 2));
+        u32 a = BcirReadLe32(inBuf, AddU32(off, 4));
+        u32 b = BcirReadLe32(inBuf, AddU32(off, 8));
+        u32 c = BcirReadLe32(inBuf, AddU32(off, 12));
+        if (BcastPushNode(outNodes, op, fl, ty, a, b, c) == u32.MaxValue) {
+            return false;
+        }
+        off = AddU32(off, 16);
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+// ============================================================================
+// Canonical Deterministic Textual & JSON Formatters
