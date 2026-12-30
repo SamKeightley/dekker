@@ -4993,11 +4993,41 @@ void CheckFnBodyTypes(
     ClearLocals(locals);
     DirTy retTy = MakeTy(1, 0);
     if (d.Tag == DeclsTag.FnDecl) {
-        CheckUnknownTypeSym(decls, text, d.RetType, d.TypeParam, d.Line, dc, diags);
+        CheckUnknownTypeSym(
+            decls,
+            typeNodes,
+            text,
+            d.RetType,
+            d.TypeParam,
+            d.GenericFirst,
+            d.Line,
+            dc,
+            diags,
+        );
+
         if (d.RetErrType != 0) {
-            CheckUnknownTypeSym(decls, text, d.RetErrType, d.TypeParam, d.Line, dc, diags);
+            CheckUnknownTypeSym(
+                decls,
+                typeNodes,
+                text,
+                d.RetErrType,
+                d.TypeParam,
+                d.GenericFirst,
+                d.Line,
+                dc,
+                diags,
+            );
         }
-        retTy = ResolveFnRetTy(decls, text, d.RetType, d.RetErrType, d.TypeParam);
+
+        retTy = ResolveFnRetTy(
+            decls,
+            typeNodes,
+            text,
+            d.RetType,
+            d.RetErrType,
+            d.TypeParam,
+            d.GenericFirst,
+        );
     }
 
     if (ctx.TryGetAt(0, out var st)) {
@@ -5010,6 +5040,7 @@ void CheckFnBodyTypes(
         st.TypeParam = 0;
         st.HasSchema = 0;
         st.ImplTarget = 0;
+        st.GenericFirst = d.GenericFirst;
         if (d.Tag == DeclsTag.FnDecl) {
             st.TypeParam = d.TypeParam;
             st.HasSchema = d.HasSchema;
@@ -5032,8 +5063,19 @@ void CheckFnBodyTypes(
                 tp = d.TypeParam;
             }
 
-            CheckUnknownTypeSym(decls, text, p.TypeName, tp, p.Line, dc, diags);
-            DirTy pty = ResolveTypeSym(decls, text, p.TypeName, tp);
+            CheckUnknownTypeSym(
+                decls,
+                typeNodes,
+                text,
+                p.TypeName,
+                tp,
+                d.GenericFirst,
+                p.Line,
+                dc,
+                diags,
+            );
+
+            DirTy pty = ResolveTypeSym(decls, typeNodes, text, p.TypeName, tp, d.GenericFirst);
             u32 mut = 1;
             if (p.IsIn == 1) {
                 mut = 0;
@@ -5056,6 +5098,7 @@ void CheckFnBodyTypes(
         arms,
         stmts,
         exprs,
+        typeNodes,
         text,
         d.BodyFirst,
         locals,
@@ -5092,6 +5135,7 @@ void TypeCheckModule(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in TypeNodes typeNodes,
     Text text,
     DirCounters dc,
     DirLocals locals,
@@ -5119,7 +5163,18 @@ void TypeCheckModule(
                 u32 curF = d2.MemberFirst;
                 while (curF != u32.MaxValue) {
                     if (members.TryGetAt(curF, out var f)) {
-                        CheckUnknownTypeSym(decls, text, f.TypeName, 0, f.Line, dc, diags);
+                        CheckUnknownTypeSym(
+                            decls,
+                            typeNodes,
+                            text,
+                            f.TypeName,
+                            0,
+                            d2.GenericFirst,
+                            f.Line,
+                            dc,
+                            diags,
+                        );
+
                         curF = f.NextMember;
                     } else {
                         break;
@@ -5130,8 +5185,19 @@ void TypeCheckModule(
                 while (curM != u32.MaxValue) {
                     if (members.TryGetAt(curM, out var m)) {
                         if (m.IsCase == 0 && m.IsInclude == 0) {
-                            CheckUnknownTypeSym(decls, text, m.TypeName, 0, m.Line, dc, diags);
+                            CheckUnknownTypeSym(
+                                decls,
+                                typeNodes,
+                                text,
+                                m.TypeName,
+                                0,
+                                d2.GenericFirst,
+                                m.Line,
+                                dc,
+                                diags,
+                            );
                         }
+
                         curM = m.NextMember;
                     } else {
                         break;
@@ -5155,6 +5221,7 @@ void TypeCheckModule(
                     arms,
                     stmts,
                     exprs,
+                    typeNodes,
                     text,
                     idx,
                     locals,
@@ -5398,8 +5465,23 @@ pub DirSummary AnalyzeModuleDirFull(
         ctxInit.TypeParam = 0;
         ctxInit.HasSchema = 0;
         ctxInit.ImplTarget = 0;
+        ctxInit.GenericFirst = u32.MaxValue;
     }
-    TypeCheckModule(decls, params, members, args, arms, stmts, exprs, text, dc, locals, ctx, diags);
+    TypeCheckModule(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        dc,
+        locals,
+        ctx,
+        diags,
+    );
 
     u32 dtypErrs = DtypAnalyzeTypes(
         decls,
