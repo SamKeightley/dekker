@@ -7487,3 +7487,196 @@ pub void CastFormatLatticeSpec(
         outBuf.AppendByte(32);
     }
 }
+
+void CastAppendBinOpStr(u32 op, Arena outBuf) {
+    switch (op) {
+        case 0: {
+            outBuf.AppendByte(43);
+        }
+        case 1: {
+            outBuf.AppendByte(45);
+        }
+        case 2: {
+            outBuf.AppendByte(42);
+        }
+        case 3: {
+            outBuf.AppendByte(47);
+        }
+        case 4: {
+            outBuf.AppendByte(37);
+        }
+        case 5: {
+            outBuf.AppendStr("+%");
+        }
+        case 6: {
+            outBuf.AppendStr("-%");
+        }
+        case 7: {
+            outBuf.AppendStr("*%");
+        }
+        case 8: {
+            outBuf.AppendStr("+|");
+        }
+        case 9: {
+            outBuf.AppendStr("-|");
+        }
+        case 10: {
+            outBuf.AppendStr("*|");
+        }
+        case 11: {
+            outBuf.AppendStr("==");
+        }
+        case 12: {
+            outBuf.AppendStr("!=");
+        }
+        case 13: {
+            outBuf.AppendByte(60);
+        }
+        case 14: {
+            outBuf.AppendStr("<=");
+        }
+        case 15: {
+            outBuf.AppendByte(62);
+        }
+        case 16: {
+            outBuf.AppendStr(">=");
+        }
+        case 17: {
+            outBuf.AppendStr("&&");
+        }
+        case 18: {
+            outBuf.AppendStr("||");
+        }
+        case 19: {
+            outBuf.AppendByte(38);
+        }
+        case 20: {
+            outBuf.AppendByte(124);
+        }
+        case 21: {
+            outBuf.AppendByte(94);
+        }
+        case 22: {
+            outBuf.AppendStr("<<");
+        }
+        case 23: {
+            outBuf.AppendStr(">>");
+        }
+        case 24: {
+            outBuf.AppendStr("??");
+        }
+        default: {
+            outBuf.AppendStr("=>");
+        }
+    }
+}
+
+void CastAppendAssignOpStr(u32 op, Arena outBuf) {
+    switch (op) {
+        case 0: {
+            outBuf.AppendByte(61);
+        }
+        case 1: {
+            outBuf.AppendStr("+=");
+        }
+        case 2: {
+            outBuf.AppendStr("-=");
+        }
+        case 3: {
+            outBuf.AppendStr("*=");
+        }
+        default: {
+            outBuf.AppendStr("/=");
+        }
+    }
+}
+
+void CastAppendReduceOpStr(u32 op, Arena outBuf) {
+    switch (op) {
+        case 0: {
+            outBuf.AppendByte(43);
+        }
+        case 1: {
+            outBuf.AppendByte(42);
+        }
+        case 2: {
+            outBuf.AppendStr("min");
+        }
+        case 3: {
+            outBuf.AppendStr("max");
+        }
+        case 4: {
+            outBuf.AppendByte(38);
+        }
+        default: {
+            outBuf.AppendByte(124);
+        }
+    }
+}
+
+void CastAppendIdentList(in CastMeta meta, in Text text, u32 head, Arena outBuf) {
+    u32 cur = head;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (meta.TryGetAt(cur, out var m)) {
+            if (idx > 0) {
+                outBuf.AppendStr(", ");
+            }
+            outBuf.AppendStr(text.Get(m.Name));
+            idx = AddU32(idx, 1);
+            cur = m.NextNode;
+        } else {
+            break;
+        }
+    }
+}
+
+pub void CastFormatSwitchPattern(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in Text text,
+    u32 armSlot,
+    Arena outBuf,
+) {
+    if (!eaux.TryGetAt(armSlot, out var a)) {
+        return;
+    }
+    switch (a.TyOrPatKind) {
+        case 0: {
+            outBuf.AppendStr("case ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, a.Expr1, outBuf);
+        }
+        case 1: {
+            outBuf.AppendStr("case ok");
+            if ((a.Flags & 1) != 0) {
+                outBuf.AppendStr(" var ");
+                outBuf.AppendStr(text.Get(a.Sym1));
+            }
+        }
+        case 2: {
+            outBuf.AppendStr("case err");
+            if ((a.Flags & 1) != 0) {
+                outBuf.AppendStr(" var ");
+                outBuf.AppendStr(text.Get(a.Sym1));
+            }
+        }
+        case 3: {
+            outBuf.AppendStr("case some");
+            if ((a.Flags & 1) != 0) {
+                outBuf.AppendStr(" var ");
+                outBuf.AppendStr(text.Get(a.Sym1));
+            }
+        }
+        case 4: {
+            outBuf.AppendStr("case none");
+        }
+        default: {
+            outBuf.AppendStr("default");
+        }
+    }
+}
+
