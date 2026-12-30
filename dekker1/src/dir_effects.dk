@@ -9166,6 +9166,386 @@ u64 DeffHashStmtChain(
                 cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.CondExpr, 0);
                 cur = DeffHashStmtChain(
                     args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.ThenFirst,
+                    nextD,
+                );
+
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.ElseFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.SwitchStmt: {
+                cur = DeffHashU32(cur, 205);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ScrutineeExpr, 0);
+                u32 curA = s.ArmFirst;
+                u32 aG = 0;
+                while (curA != u32.MaxValue && aG < 256) {
+                    if (!arms.TryGetAt(curA, out var arm)) {
+                        break;
+                    }
+                    cur = DeffHashU32(cur, arm.PatKind);
+                    cur = DeffHashExpr(args, arms, exprs, text, st, cur, arm.PatExpr, 0);
+                    cur = DeffHashStmtChain(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        st,
+                        cur,
+                        arm.BodyFirst,
+                        nextD,
+                    );
+
+                    curA = arm.NextArm;
+                    aG = AddU32(aG, 1);
+                }
+            }
+            case StmtsTag.WhileStmt: {
+                cur = DeffHashU32(cur, 206);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.CondExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.ForStmt: {
+                cur = DeffHashU32(cur, 207);
+                cur = DeffHashStmtChain(args, arms, stmts, exprs, text, st, cur, s.InitStmt, nextD);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.CondExpr, 0);
+                cur = DeffHashStmtChain(args, arms, stmts, exprs, text, st, cur, s.StepStmt, nextD);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.ForeachStmt: {
+                cur = DeffHashU32(cur, 208);
+                cur = DeffHashU32(cur, s.IsParallel);
+                cur = DeffHashStr(cur, text.Get(s.LoopVar));
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.RegionExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.ParallelStmt: {
+                cur = DeffHashU32(cur, 209);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.ReturnStmt: {
+                cur = DeffHashU32(cur, 210);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ValueExpr, 0);
+            }
+            case StmtsTag.BreakStmt: {
+                cur = DeffHashU32(cur, 211);
+            }
+            case StmtsTag.ContinueStmt: {
+                cur = DeffHashU32(cur, 212);
+            }
+            case StmtsTag.DeferStmt: {
+                cur = DeffHashU32(cur, 213);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.RangeForStmt: {
+                cur = DeffHashU32(cur, 214);
+                cur = DeffHashStr(cur, text.Get(s.LoopVar));
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.CondExpr, 0);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ValueExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.WithStmt: {
+                cur = DeffHashU32(cur, 215);
+                cur = DeffHashStr(cur, text.Get(s.LoopVar));
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.InitExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.ElseFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.GhostBlock: {
+                cur = DeffHashU32(cur, 216);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.SnapshotStmt: {
+                cur = DeffHashU32(cur, 217);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.RegionExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.MustElseStmt: {
+                cur = DeffHashU32(cur, 218);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.InitExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.ElseFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.WhenStmt: {
+                cur = DeffHashU32(cur, 219);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.CondExpr, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.ThenFirst,
+                    nextD,
+                );
+
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.ElseFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.HandleStmt: {
+                cur = DeffHashU32(cur, 220);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ExprSlot, 0);
+                cur = DeffHashStmtChain(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    st,
+                    cur,
+                    s.BodyFirst,
+                    nextD,
+                );
+            }
+            case StmtsTag.FailStmt: {
+                cur = DeffHashU32(cur, 221);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ValueExpr, 0);
+            }
+            case StmtsTag.CheckStmt: {
+                cur = DeffHashU32(cur, 222);
+                cur = DeffHashExpr(args, arms, exprs, text, st, cur, s.ExprSlot, 0);
+            }
+            default: {
+                cur = DeffHashU32(cur, 299);
+            }
+        }
+        sIdx = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return cur;
+}
+
+void DeffComputeFnHashes(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    DeffFnHashes fnHashes,
+    DeffState st,
+    in Text text,
+) {
+    u32 fnCount = fnEffects.LiveCount;
+    u32 fIdx = 0;
+    while (fIdx < fnCount && fnHashes.LiveCount < 4_096) {
+        u32 fnDecl = u32.MaxValue;
+        TextId fnName = 0;
+        u64 rMask = 0;
+        u64 wMask = 0;
+        u64 lMask = 0;
+        if (fnEffects.TryGetAt(fIdx, out var fe)) {
+            fnDecl = fe.DeclSlot;
+            fnName = fe.FnName;
+            rMask = fe.ReadMask;
+            wMask = fe.WriteMask;
+            lMask = fe.LayoutMask;
+        }
+        u64 bodyH = DeffFnv1aOffset();
+        u64 effH = DeffFnv1aOffset();
+        if (st.TryGetAt(0, out var stReset)) {
+            stReset.HashNodes = 0;
+        }
+        if (fnDecl != u32.MaxValue) {
+            if (decls.TryGetAt(fnDecl, out var fd)) {
+                if (fd.Tag == DeclsTag.FnDecl) {
+                    bodyH = DeffHashStr(bodyH, text.Get(fd.Name));
+                    bodyH = DeffHashStr(bodyH, text.Get(fd.RetType));
+                    bodyH = DeffHashStr(bodyH, text.Get(fd.RetErrType));
+                    bodyH = DeffHashStr(bodyH, text.Get(fd.ImplTarget));
+                    bodyH = DeffHashStr(bodyH, text.Get(fd.ImplInterface));
+                    bodyH = DeffHashU32(bodyH, fd.DeclFlags);
+                    bodyH = DeffHashU32(bodyH, fd.HasCapFs);
+                    bodyH = DeffHashU32(bodyH, fd.IsTodo);
+                    u32 curP = fd.ParamFirst;
+                    u32 pG = 0;
+                    while (curP != u32.MaxValue && pG < 128) {
+                        if (!params.TryGetAt(curP, out var p)) {
+                            break;
+                        }
+                        bodyH = DeffHashU32(bodyH, p.ParamMode);
+                        bodyH = DeffHashU32(bodyH, p.IsIn);
+                        bodyH = DeffHashStr(bodyH, text.Get(p.Name));
+                        bodyH = DeffHashStr(bodyH, text.Get(p.TypeName));
+                        curP = p.NextParam;
+                        pG = AddU32(pG, 1);
+                    }
+                    if (fd.IsTodo == 0) {
+                        bodyH = DeffHashStmtChain(
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            text,
+                            st,
+                            bodyH,
+                            fd.BodyFirst,
+                            0,
+                        );
+                    }
+
+                    u32 cCount = contracts.LiveCount;
+                    u32 ci = 0;
+                    while (ci < cCount) {
+                        if (contracts.TryGetAt(ci, out var c)) {
+                            if (c.OwnerKind == 0 && c.OwnerSlot == fnDecl) {
+                                bodyH = DeffHashU32(bodyH, c.Kind);
+                                bodyH = DeffHashStr(bodyH, text.Get(c.RawText));
+                            }
+                        }
+                        ci = AddU32(ci, 1);
+                    }
+                    effH = DeffHashStr(effH, text.Get(fd.Name));
+                    effH = DeffHashStr(effH, text.Get(fd.ImplTarget));
+                    effH = DeffHashU64(effH, rMask);
+                    effH = DeffHashU64(effH, wMask);
+                    effH = DeffHashU64(effH, lMask);
+                    effH = DeffHashU32(effH, fd.HasCapFs);
+                    effH = DeffHashU32(effH, fd.DeclFlags);
+                }
+            }
+        }
+        var hid = fnHashes.Spawn();
+        if (fnHashes.TryGet(hid, out var fh)) {
+            fh.DeclSlot = fnDecl;
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
