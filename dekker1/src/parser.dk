@@ -6207,7 +6207,22 @@ u32 ParseStmtInner(
             Advance(ps);
         }
         EatWord(ps, tokens, text, "in");
-        u32 regE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        u32 regE = ParseExpr(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            1,
+        );
+
         ExpectKindDiag(
             ps,
             tokens,
@@ -6217,28 +6232,80 @@ u32 ParseStmtInner(
             "expected `)` closing foreach header",
         );
 
-        ClsParseReduceClauses(ps, tokens, text, diags);
-        ClsParseContractClauses(ps, tokens, text, args, arms, stmts, exprs, diags, aux, true);
+        bool hasReduce = ClsParseReduceClauses(ps, tokens, text, diags);
+        u32 feLcMark = ClsGetPendingContractLen(aux);
+        ClsParseContractClauses(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            true,
+        );
+
         u32 bStart = stmts.LiveCount;
-        u32 bFirst = ClsParseControlBody(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+        u32 bFirst = ClsParseControlBody(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+        );
+
         var bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
         var sId = stmts.Spawn(StmtsTag.ForeachStmt);
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
+            if (hasReduce) {
+                s.StmtFlags = 8;
+            } else {
+                s.StmtFlags = 0;
+            }
+            s.TypeSlot = u32.MaxValue;
             s.LoopVar = lVar;
             s.RegionExpr = regE;
             s.IsParallel = 0;
             s.BodyFirst = bFirst;
             s.LoopBody = bodyR;
         }
+        ClsFlushPendingContracts(pendContracts, aux, contracts, feLcMark, 2, sId.Slot);
         return sId.Slot;
     }
     if (EatWord(ps, tokens, text, "return")) {
         u32 valE = u32.MaxValue;
         if (PeekKind(ps, tokens) != TokenKind.Semi) {
-            valE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+            valE = ParseExpr(
+                ps,
+                tokens,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                pendContracts,
+                diags,
+                aux,
+                1,
+            );
         }
+
         ExpectKindDiag(
             ps,
             tokens,
@@ -6252,6 +6319,8 @@ u32 ParseStmtInner(
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
+            s.StmtFlags = 0;
+            s.TypeSlot = u32.MaxValue;
             s.ValueExpr = valE;
         }
         return sId.Slot;
@@ -6262,6 +6331,8 @@ u32 ParseStmtInner(
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
+            s.StmtFlags = 0;
+            s.TypeSlot = u32.MaxValue;
             s.Kind = 1;
         }
         return sId.Slot;
@@ -6272,12 +6343,29 @@ u32 ParseStmtInner(
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
+            s.StmtFlags = 0;
+            s.TypeSlot = u32.MaxValue;
             s.Kind = 1;
         }
         return sId.Slot;
     }
     if (EatWord(ps, tokens, text, "using")) {
-        u32 uSlot = ParseSimpleStmt(ps, tokens, text, args, arms, stmts, exprs, diags, aux, true);
+        u32 uSlot = ParseSimpleStmt(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            true,
+        );
+
         ExpectKindDiag(
             ps,
             tokens,
@@ -6289,7 +6377,22 @@ u32 ParseStmtInner(
 
         return uSlot;
     }
-    u32 smSlot = ParseSimpleStmt(ps, tokens, text, args, arms, stmts, exprs, diags, aux, false);
+    u32 smSlot = ParseSimpleStmt(
+        ps,
+        tokens,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        pendContracts,
+        diags,
+        aux,
+        false,
+    );
+
     ExpectKindDiag(ps, tokens, text, diags, TokenKind.Semi, "expected `;` after statement");
     return smSlot;
 }
@@ -6302,6 +6405,9 @@ u32 ParseStmt(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
 ) {
@@ -6327,7 +6433,21 @@ u32 ParseStmt(
         ClsLeaveDepth(aux);
         return u32.MaxValue;
     }
-    u32 res = ParseStmtInner(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    u32 res = ParseStmtInner(
+        ps,
+        tokens,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        pendContracts,
+        diags,
+        aux,
+    );
+
     ClsLeaveDepth(aux);
     return res;
 }
@@ -6339,8 +6459,14 @@ u32 ParseParamList(
     Params params,
     ArgLinks args,
     SwitchArms arms,
+    Decls decls,
     Stmts stmts,
     Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingAttrs pendAttrs,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
 ) {
@@ -6356,24 +6482,45 @@ u32 ParseParamList(
     u32 head = u32.MaxValue;
     u32 tail = u32.MaxValue;
     while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+        u32 pAttrMark = ClsGetPendingAttrLen(aux);
+        if (PeekKind(ps, tokens) == TokenKind.LBracket) {
+            ParseAttrLists(ps, tokens, text, decls, attrs, pendAttrs, aux);
+        }
         u32 pLine = PeekLine(ps, tokens);
         u32 isIn = 0;
+        u32 paramMode = 0;
         if (EatWord(ps, tokens, text, "in")) {
             isIn = 1;
-        } else if (
-            IsKw(ps, tokens, text, "ref")
-            || IsKw(ps, tokens, text, "out")
-            || IsKw(ps, tokens, text, "move")
-        ) {
-            Advance(ps);
+            paramMode = 1;
+        } else if (EatWord(ps, tokens, text, "ref")) {
+            paramMode = 2;
+        } else if (EatWord(ps, tokens, text, "out")) {
+            paramMode = 3;
+        } else if (EatWord(ps, tokens, text, "move")) {
+            paramMode = 4;
         }
-        var pTy = ParseTypeRef(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+        var pTyRes = ClsParseTypeRef(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+        );
+
         u32 namePos = GetPos(ps);
         var pName = PeekLexeme(ps, tokens);
         if (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
             Advance(ps);
         }
         if (params.LiveCount >= 16384) {
+            ClsSetPendingAttrLen(aux, pAttrMark);
             ClsEmitDiagAt(
                 ps,
                 tokens,
@@ -6394,8 +6541,10 @@ u32 ParseParamList(
         u32 pSlot = pId.Slot;
         if (params.TryGet(pId, out var p)) {
             p.Name = pName;
-            p.TypeName = pTy;
+            p.TypeName = pTyRes.Name;
             p.IsIn = isIn;
+            p.ParamMode = paramMode;
+            p.TypeSlot = pTyRes.TypeSlot;
             p.Line = pLine;
             if (tokens.TryGetAt(namePos, out var nameTok)) {
                 p.NameLine = nameTok.Line;
@@ -6405,6 +6554,7 @@ u32 ParseParamList(
             }
             p.NextParam = u32.MaxValue;
         }
+        ClsFlushPendingAttrs(pendAttrs, aux, attrs, pAttrMark, 3, pSlot);
         if (head == u32.MaxValue) {
             head = pSlot;
         } else if (tail != u32.MaxValue) {
@@ -6451,6 +6601,9 @@ void SkipFnClauses(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
 ) {
@@ -6482,13 +6635,74 @@ void SkipFnClauses(
             }
             continue;
         }
-        if (
-            IsKw(ps, tokens, text, "reads")
-            || IsKw(ps, tokens, text, "writes")
-            || IsKw(ps, tokens, text, "mutates_layout")
-        ) {
+        u32 effKind = 99;
+        if (IsKw(ps, tokens, text, "reads")) {
+            effKind = 4;
+        } else if (IsKw(ps, tokens, text, "writes")) {
+            effKind = 5;
+        } else if (IsKw(ps, tokens, text, "mutates_layout")) {
+            effKind = 6;
+        }
+        if (effKind != 99) {
+            u32 eLine = PeekLine(ps, tokens);
             Advance(ps);
-            SkipBalanced(ps, tokens, TokenKind.LParen, TokenKind.RParen);
+            if (ExpectKindDiag(
+                ps,
+                tokens,
+                text,
+                diags,
+                TokenKind.LParen,
+                "expected `(` after effect clause",
+            )) {
+                u32 innerStart = GetPos(ps);
+                u32 targetCount = 0;
+                u32 firstTargetExpr = u32.MaxValue;
+                while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+                    u32 beforeT = GetPos(ps);
+                    u32 tExpr = ParseExpr(
+                        ps,
+                        tokens,
+                        text,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        pendContracts,
+                        diags,
+                        aux,
+                        1,
+                    );
+
+                    if (targetCount == 0) {
+                        firstTargetExpr = tExpr;
+                    }
+                    targetCount = AddU32(targetCount, 1);
+                    if (!EatKind(ps, tokens, TokenKind.Comma)) {
+                        if (GetPos(ps) == beforeT && PeekKind(ps, tokens) != TokenKind.RParen) {
+                            Advance(ps);
+                        }
+                        break;
+                    }
+                }
+                u32 innerEnd = GetPos(ps);
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.RParen,
+                    "expected `)` after effect targets",
+                );
+
+                TextId rawTargets = ClsFormatTokenRange(tokens, text, innerStart, innerEnd);
+                u32 effExprSlot = u32.MaxValue;
+                if (targetCount == 1) {
+                    effExprSlot = firstTargetExpr;
+                }
+                ClsPushPendingContract(pendContracts, aux, effKind, effExprSlot, rawTargets, eLine);
+            }
             continue;
         }
         if (
@@ -6497,7 +6711,22 @@ void SkipFnClauses(
             || IsKw(ps, tokens, text, "invariant")
             || (IsKw(ps, tokens, text, "decreases") && PeekKindAt(tokens, AddU32(GetPos(ps), 1)) == TokenKind.LParen)
         ) {
-            ClsParseContractClauses(ps, tokens, text, args, arms, stmts, exprs, diags, aux, false);
+            ClsParseContractClauses(
+                ps,
+                tokens,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                pendContracts,
+                diags,
+                aux,
+                false,
+            );
+
             continue;
         }
         break;
@@ -6514,25 +6743,55 @@ void ParseFnDecl(
     Decls decls,
     Stmts stmts,
     Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingAttrs pendAttrs,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
+    u32 attrMark,
     u32 attrCount,
     u32 hasCapFs,
+    u32 pubFlag,
+    TextId implInterface,
     TextId implTarget,
 ) {
     u32 line = PeekLine(ps, tokens);
+    u32 declFlags = pubFlag;
     while (
         IsKw(ps, tokens, text, "ghost")
         || IsKw(ps, tokens, text, "comptime")
         || IsKw(ps, tokens, text, "async")
     ) {
+        if (IsKw(ps, tokens, text, "ghost")) {
+            declFlags = declFlags | 2;
+        } else if (IsKw(ps, tokens, text, "comptime")) {
+            declFlags = declFlags | 4;
+        } else if (IsKw(ps, tokens, text, "async")) {
+            declFlags = declFlags | 8;
+        }
         Advance(ps);
     }
     if (ps.TryGetAt(0, out var stClr)) {
         stClr.LastTypeParam = 0;
         stClr.LastHasSchema = 0;
     }
-    var retTy = ParseTypeRef(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    var retRes = ClsParseTypeRef(
+        ps,
+        tokens,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        pendContracts,
+        diags,
+        aux,
+    );
+
     TextId retErrTy = 0;
     if (ps.TryGetAt(0, out var stRe)) {
         retErrTy = stRe.LastErrType;
@@ -6542,13 +6801,61 @@ void ParseFnDecl(
         Advance(ps);
     }
     TextId typeParam = 0;
+    u32 genFirst = u32.MaxValue;
     if (PeekKind(ps, tokens) == TokenKind.LAngle) {
         typeParam = PeekLexemeAt(tokens, AddU32(GetPos(ps), 1));
-        SkipGenericAngles(ps, tokens);
+        genFirst = ClsParseGenericParamDeclList(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+        );
     }
-    u32 paramFirst = ParseParamList(ps, tokens, text, params, args, arms, stmts, exprs, diags, aux);
+
+    u32 paramFirst = ParseParamList(
+        ps,
+        tokens,
+        text,
+        params,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        pendAttrs,
+        pendContracts,
+        diags,
+        aux,
+    );
+
     u32 paramCount = CountParamChain(params, paramFirst);
-    SkipFnClauses(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    u32 fnContractMark = ClsGetPendingContractLen(aux);
+    SkipFnClauses(
+        ps,
+        tokens,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        pendContracts,
+        diags,
+        aux,
+    );
+
     TextId hasSchema = 0;
     if (ps.TryGetAt(0, out var stHs)) {
         hasSchema = stHs.LastHasSchema;
@@ -6561,7 +6868,21 @@ void ParseFnDecl(
         isTodo = 1;
     } else {
         u32 bStart = stmts.LiveCount;
-        bodyFirst = ParseBlock(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+        bodyFirst = ParseBlock(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+        );
+
         bodyR = SliceRange.New(bStart, SubU32(stmts.LiveCount, bStart));
     }
     if (decls.LiveCount < 16384) {
