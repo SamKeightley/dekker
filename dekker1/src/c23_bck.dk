@@ -6470,6 +6470,386 @@ u32 C23bCurScopeDepth(in C23bCtx ctx) {
 void C23bSetScopeDepth(C23bCtx ctx, u32 d) {
     if (ctx.TryGetAt(0, out var c)) {
         c.ScopeDepth = d;
+    }
+}
+
+void C23bDeactivateScope(C23bLocals locals, C23bSecrets secrets, C23bDefers defers, u32 minDepth) {
+    u32 i = 0;
+    while (i < locals.LiveCount) {
+        if (locals.TryGetAt(i, out var lv)) {
+            if (lv.Active == 1 && lv.ScopeDepth >= minDepth) {
+                lv.Active = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 j = 0;
+    while (j < secrets.LiveCount) {
+        if (secrets.TryGetAt(j, out var sc)) {
+            if (sc.Active == 1 && sc.ScopeDepth >= minDepth) {
+                sc.Active = 0;
+            }
+        }
+        j = AddU32(j, 1);
+    }
+    u32 k = 0;
+    while (k < defers.LiveCount) {
+        if (defers.TryGetAt(k, out var df)) {
+            if (df.Active == 1 && df.ScopeDepth >= minDepth) {
+                df.Active = 0;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+}
+
+void C23bEmitZeroizeFromDepth(
+    in C23bSecrets secrets,
+    in Text text,
+    u32 minDepth,
+    u32 indent,
+    Arena outBuf,
+) {
+    u32 count = secrets.LiveCount;
+    if (count == 0) {
+        return;
+    }
+    u32 i = count;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (secrets.TryGetAt(i, out var sc)) {
+            if (sc.Active == 1 && sc.ScopeDepth >= minDepth) {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "dk_bck_zeroize(");
+                if (sc.DropKind == 0) {
+                    C23hPushByte(outBuf, 38);
+                }
+                C23hPushStr(outBuf, text.Get(sc.CName));
+                C23hPushStr(outBuf, ", sizeof(");
+                C23hPushStr(outBuf, text.Get(sc.CName));
+                C23hEmitLn(outBuf, "));");
+            }
+        }
+    }
+}
+
+C23bArmHit C23bResolveVariantArm(
+    in C23bTypes types,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in Text text,
+    str armName,
+    u32 expectedTy,
+) {
+    if (expectedTy != u32.MaxValue && C23bTypeKind(types, expectedTy) == 10) {
+        str vName = text.Get(C23bTypeName(types, expectedTy));
+        u32 vIdx = C23bFindVariantByName(variants, text, vName);
+        if (vIdx != u32.MaxValue) {
+            u32 aCur = u32.MaxValue;
+            if (variants.TryGetAt(vIdx, out var vr)) {
+                aCur = vr.ArmFirst;
+            }
+            u32 guard = 0;
+            while (aCur != u32.MaxValue && guard < 256) {
+                if (!varms.TryGetAt(aCur, out var va)) {
+                    break;
+                }
+                if (StrEq(text.Get(va.Name), armName)) {
+                    return C23bArmHit { Found = 1, VariantIdx = vIdx, ArmIdx = aCur };
+                }
+                aCur = va.NextArm;
+                guard = AddU32(guard, 1);
+            }
+        }
+    }
+    u32 foundV = u32.MaxValue;
+    u32 foundA = u32.MaxValue;
+    u32 vi = 0;
+    while (vi < variants.LiveCount) {
+        if (variants.TryGetAt(vi, out var vr2)) {
+            if (vr2.IsGenericTemplate == 0) {
+                u32 aCur2 = vr2.ArmFirst;
+                u32 guard2 = 0;
+                while (aCur2 != u32.MaxValue && guard2 < 256) {
+                    if (!varms.TryGetAt(aCur2, out var va2)) {
+                        break;
+                    }
+                    if (StrEq(text.Get(va2.Name), armName)) {
+                        if (foundV != u32.MaxValue) {
+                            return C23bArmHit { Found = 0, VariantIdx = 0, ArmIdx = 0 };
+                        }
+                        foundV = vi;
+                        foundA = aCur2;
+                    }
+                    aCur2 = va2.NextArm;
+                    guard2 = AddU32(guard2, 1);
+                }
+            }
+        }
+        vi = AddU32(vi, 1);
+    }
+    if (foundV != u32.MaxValue) {
+        return C23bArmHit { Found = 1, VariantIdx = foundV, ArmIdx = foundA };
+    }
+    return C23bArmHit { Found = 0, VariantIdx = 0, ArmIdx = 0 };
+}
+
+u32 C23bFindSchemaField(
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in Text text,
+    str schemaName,
+    str fieldName,
+) {
+    u32 sIdx = C23bFindSchemaByName(schemas, text, schemaName);
+    if (sIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 fCur = u32.MaxValue;
+    if (schemas.TryGetAt(sIdx, out var sc)) {
+        fCur = sc.FieldFirst;
+    }
+    u32 guard = 0;
+    while (fCur != u32.MaxValue && guard < 256) {
+        if (!sfields.TryGetAt(fCur, out var sf)) {
+            break;
+        }
+        if (StrEq(text.Get(sf.Name), fieldName)) {
+            return fCur;
+        }
+        fCur = sf.NextField;
+        guard = AddU32(guard, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId C23bLocalPtrExpr(in C23bLocals locals, Text text, u32 lIdx) {
+    if (!locals.TryGetAt(lIdx, out var lv)) {
+        return text.Intern("NULL");
+    }
+    if (lv.IsPtr == 1) {
+        return lv.CName;
+    }
+    using var buf = Arena.Scratch(256);
+    C23hPushStr(buf, "(&");
+    C23hPushStr(buf, text.Get(lv.CName));
+    C23hPushByte(buf, 41);
+    return text.Intern(buf.AsStr());
+}
+
+C23bTopoHit C23bFindMatchingTopology(
+    in C23bTypes types,
+    in C23bLocals locals,
+    Text text,
+    str targetSchema,
+    str brandStr,
+    bool requireMut,
+) {
+    // Pass 1: exact (schema, brand) match
+    if (StrLen(brandStr) > 0) {
+        u32 i = locals.LiveCount;
+        while (i > 0) {
+            i = SubU32(i, 1);
+            if (locals.TryGetAt(i, out var lv)) {
+                if (lv.Active == 1 && C23bTypeKind(types, lv.TyId) == 16) {
+                    str el = text.Get(C23bTypeName(types, lv.TyId));
+                    str br = text.Get(C23bTypeBrand(types, lv.TyId));
+                    bool schOk = StrLen(targetSchema) == 0 || StrEq(el, targetSchema);
+                    bool mutOk = !requireMut || lv.IsMut == 1;
+                    if (schOk && StrEq(br, brandStr) && mutOk) {
+                        return C23bTopoHit {
+                            Found = 1,
+                            PtrSym = C23bLocalPtrExpr(locals, text, i),
+                            ElemName = C23bTypeName(types, lv.TyId),
+                            Cap = C23bTypeCap(types, lv.TyId),
+                            IsMut = lv.IsMut,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: schema match (preferring unbranded or any brand)
+    if (StrLen(targetSchema) > 0) {
+        u32 j = locals.LiveCount;
+        while (j > 0) {
+            j = SubU32(j, 1);
+            if (locals.TryGetAt(j, out var lv2)) {
+                if (lv2.Active == 1 && C23bTypeKind(types, lv2.TyId) == 16) {
+                    str el2 = text.Get(C23bTypeName(types, lv2.TyId));
+                    bool mutOk2 = !requireMut || lv2.IsMut == 1;
+                    if (StrEq(el2, targetSchema) && mutOk2) {
+                        return C23bTopoHit {
+                            Found = 1,
+                            PtrSym = C23bLocalPtrExpr(locals, text, j),
+                            ElemName = C23bTypeName(types, lv2.TyId),
+                            Cap = C23bTypeCap(types, lv2.TyId),
+                            IsMut = lv2.IsMut,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 3: unique topology in scope
+    u32 candCount = 0;
+    u32 candIdx = u32.MaxValue;
+    u32 k = 0;
+    while (k < locals.LiveCount) {
+        if (locals.TryGetAt(k, out var lv3)) {
+            if (lv3.Active == 1 && C23bTypeKind(types, lv3.TyId) == 16) {
+                if (!requireMut || lv3.IsMut == 1) {
+                    candCount = AddU32(candCount, 1);
+                    candIdx = k;
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    if (candCount == 1 && candIdx != u32.MaxValue) {
+        if (locals.TryGetAt(candIdx, out var lv4)) {
+            return C23bTopoHit {
+                Found = 1,
+                PtrSym = C23bLocalPtrExpr(locals, text, candIdx),
+                ElemName = C23bTypeName(types, lv4.TyId),
+                Cap = C23bTypeCap(types, lv4.TyId),
+                IsMut = lv4.IsMut,
+            };
+        }
+    }
+    return C23bTopoHit { Found = 0, PtrSym = 0, ElemName = 0, Cap = 256, IsMut = 0 };
+}
+
+u32 C23bInferExprTyDepth(
+    in Decls decls,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bConsts consts,
+    in C23bFnSpecs fnSpecs,
+    in C23bLocals locals,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    Text text,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 20) {
+        return u32.MaxValue;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return u32.MaxValue;
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            return u32.MaxValue;
+        }
+        case ExprsTag.FloatLit: {
+            return u32.MaxValue;
+        }
+        case ExprsTag.BoolLit: {
+            return C23bMkScalar(types, 1);
+        }
+        case ExprsTag.CharLit: {
+            return C23bMkScalar(types, 2);
+        }
+        case ExprsTag.StrLit: {
+            return C23bMkStr(types);
+        }
+        case ExprsTag.InterpStr: {
+            return C23bMkStr(types);
+        }
+        case ExprsTag.MoveExpr: {
+            return C23bInferExprTyDepth(
+                decls,
+                exprs,
+                typeNodes,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                fnSpecs,
+                locals,
+                capSub,
+                types,
+                text,
+                e.InnerExpr,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.MorphExpr: {
+            return C23bInferExprTyDepth(
+                decls,
+                exprs,
+                typeNodes,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                fnSpecs,
+                locals,
+                capSub,
+                types,
+                text,
+                e.BaseExpr,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.Ident: {
+            str nm = text.Get(e.Sym);
+            u32 lIdx = C23bLookupLocal(locals, text, nm);
+            if (lIdx != u32.MaxValue) {
+                if (locals.TryGetAt(lIdx, out var lv)) {
+                    return lv.TyId;
+                }
+            }
+            u32 cIdx = C23bFindConstByName(consts, text, nm);
+            if (cIdx != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx, out var cs)) {
+                    return cs.TyId;
+                }
+            }
+            var ah = C23bResolveVariantArm(types, variants, varms, text, nm, u32.MaxValue);
+            if (ah.Found == 1) {
+                if (variants.TryGetAt(ah.VariantIdx, out var vr)) {
+                    return C23bInternType(types, 10, 0, vr.Name, 0, 0, 0, 0, vr.DeclSlot);
+                }
+            }
+            return u32.MaxValue;
+        }
+        case ExprsTag.Field: {
+            str fnm = text.Get(e.FieldName);
+            if (StrEq(fnm, "len") || StrEq(fnm, "count")) {
+                return C23bMkScalar(types, 6);
+            }
+            u32 bTy = C23bInferExprTyDepth(
+                decls,
+                exprs,
+                typeNodes,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                fnSpecs,
+                locals,
+                capSub,
+                types,
+                text,
+                e.BaseExpr,
+                AddU32(depth, 1),
+            );
+
+            if (bTy != u32.MaxValue && C23bTypeKind(types, bTy) == 9) {
+                u32 fIdx = C23bFindSchemaField(
+                    schemas,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
