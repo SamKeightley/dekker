@@ -1410,7 +1410,7 @@ u32 AppLoadAndVerifyDep(
 }
 
 // Unified multi-module package pipeline:
-// mode: 0 = check, 1 = build-pkg (C23), 2 = build --emit=dmeta (DKMETA01), 3 = prove
+// mode: 0 = check, 1 = build-pkg (C23), 2 = build --emit=dmeta (DKMETA01), 3 = prove, 4 = quiet check
 [Capability(Fs)]
 i32 AppProcessPackageEx(
     str manifestPath,
@@ -1780,6 +1780,10 @@ i32 AppProcessPackageEx(
         PrintU64("C5 fn hashes", fnHashes.LiveCount);
         PrintU64("C7 live decls", AppCountLiveReachable(reachable));
         PrintStr("[PASS] dekker1 verified package with zero malloc!");
+        return 0;
+    }
+
+    if (mode == 4) {
         return 0;
     }
 
@@ -3020,7 +3024,7 @@ void AppPrintExactArena(Arena buf) {
     PrintStr(buf.AsStr());
 }
 
-void AppAppendSanitizedStem(str rawPath, Arena outBuf) {
+bool AppAppendSanitizedStem(str rawPath, Arena outBuf) {
     outBuf.Reset();
     u32 n = StrLen(rawPath);
     u32 baseStart = 0;
@@ -3033,7 +3037,7 @@ void AppAppendSanitizedStem(str rawPath, Arena outBuf) {
         i = AddU32(i, 1);
     }
     u32 baseEnd = n;
-    u32 j = baseStart;
+    u32 j = AddU32(baseStart, 1);
     while (j < n) {
         if (StrByteAt(rawPath, j) == 46) {
             baseEnd = j;
@@ -3041,11 +3045,18 @@ void AppAppendSanitizedStem(str rawPath, Arena outBuf) {
         j = AddU32(j, 1);
     }
     if (baseEnd <= baseStart) {
+        if (AddU32(10, 1) >= outBuf.CapacityBytes) {
+            return false;
+        }
         outBuf.AppendStr("dekker_doc");
-        return;
+        return true;
     }
     u32 k = baseStart;
-    while (k < baseEnd && AddU32(outBuf.UsedBytes, 1) < outBuf.CapacityBytes) {
+    while (k < baseEnd) {
+        if (AddU32(outBuf.UsedBytes, 1) >= outBuf.CapacityBytes) {
+            outBuf.Reset();
+            return false;
+        }
         u8 c = StrByteAt(rawPath, k);
         if (
             (c >= 65 && c <= 90)
@@ -3053,6 +3064,7 @@ void AppAppendSanitizedStem(str rawPath, Arena outBuf) {
             || (c >= 48 && c <= 57)
             || c == 45
             || c == 95
+            || c == 46
         ) {
             outBuf.AppendByte(c);
         } else {
@@ -3060,16 +3072,25 @@ void AppAppendSanitizedStem(str rawPath, Arena outBuf) {
         }
         k = AddU32(k, 1);
     }
-    if (outBuf.UsedBytes == 0) {
+    if (outBuf.UsedBytes == 0 || StrEq(outBuf.AsStr(), ".") || StrEq(outBuf.AsStr(), "..")) {
+        outBuf.Reset();
+        if (AddU32(10, 1) >= outBuf.CapacityBytes) {
+            return false;
+        }
         outBuf.AppendStr("dekker_doc");
     }
+    return true;
 }
 
-void AppAppendSanitizedPkgStem(str nameStr, Arena outBuf) {
+bool AppAppendSanitizedPkgStem(str nameStr, Arena outBuf) {
     outBuf.Reset();
     u32 n = StrLen(nameStr);
     u32 i = 0;
-    while (i < n && AddU32(outBuf.UsedBytes, 1) < outBuf.CapacityBytes) {
+    while (i < n) {
+        if (AddU32(outBuf.UsedBytes, 1) >= outBuf.CapacityBytes) {
+            outBuf.Reset();
+            return false;
+        }
         u8 c = StrByteAt(nameStr, i);
         if (
             (c >= 65 && c <= 90)
@@ -3085,8 +3106,12 @@ void AppAppendSanitizedPkgStem(str nameStr, Arena outBuf) {
         i = AddU32(i, 1);
     }
     if (outBuf.UsedBytes == 0) {
+        if (AddU32(10, 1) >= outBuf.CapacityBytes) {
+            return false;
+        }
         outBuf.AppendStr("dekker_doc");
     }
+    return true;
 }
 
 // Style value parser: 1=classic, 2=clean, 0=invalid
@@ -3145,6 +3170,10 @@ bool AppExpandManifestTargets(
         PrintStr("[ERROR] Failed to read dekker.toml manifest");
         return false;
     }
+    if (AppBufTruncated(manifestBuf)) {
+        PrintStr("[ERROR] Manifest exceeds 64 KB buffer");
+        return false;
+    }
     using var pkg = MfstPackage.Init();
     using var mods = MfstModules.Init();
     using var deps = MfstDeps.Init();
@@ -3173,17 +3202,28 @@ bool AppExpandManifestTargets(
         var pkgName = text.Get(p0.Name);
         var pkgVer = text.Get(p0.Version);
         if (StrLen(pkgName) > 0) {
+            str effVer = "0.1.0";
+            if (StrLen(pkgVer) > 0) {
+                effVer = pkgVer;
+            }
+            if (AddU32(StrLen(pkgName), AddU32(StrLen(effVer), 4)) >= outTitle.CapacityBytes) {
+                PrintStr("[ERROR] Package title exceeds output buffer");
+                return false;
+            }
             outTitle.AppendStr(pkgName);
             outTitle.AppendStr(" v");
-            if (StrLen(pkgVer) > 0) {
-                outTitle.AppendStr(pkgVer);
-            } else {
-                outTitle.AppendStr("0.1.0");
+            outTitle.AppendStr(effVer);
+            if (!AppAppendSanitizedPkgStem(pkgName, outStem)) {
+                PrintStr("[ERROR] Package stem exceeds output buffer");
+                return false;
             }
-            AppAppendSanitizedPkgStem(pkgName, outStem);
         }
     }
     if (outTitle.UsedBytes == 0) {
+        if (AddU32(13, 1) >= outTitle.CapacityBytes || AddU32(6, 1) >= outStem.CapacityBytes) {
+            PrintStr("[ERROR] Package title exceeds output buffer");
+            return false;
+        }
         outTitle.AppendStr("dekker v0.1.0");
         outStem.AppendStr("dekker");
     }
@@ -3302,7 +3342,7 @@ bool AppValidateClassicSource(in Arena cleanSrc, str filePath, bool runDir) {
 }
 
 // Frame-isolated Classic `.dk` canonical formatter (`Cast*` slabs isolated from `Dekker1.Ast`)
-bool AppFormatClassicChecked(in Arena cleanSrc, Arena outBuf) {
+bool AppFormatClassicChecked(in Arena cleanSrc, bool stripComments, Arena outBuf) {
     using var text = Text.Init(8_388_608);
     using var tokens = Tokens.Init();
     using var diags = Diagnostics.Init();
@@ -3322,8 +3362,10 @@ bool AppFormatClassicChecked(in Arena cleanSrc, Arena outBuf) {
     if (lexStats.UnknownCount > 0 || DiagErrorCount(diags) > 0) {
         return false;
     }
-    if (!CastExtractComments(cleanSrc, cmts)) {
-        return false;
+    if (!stripComments) {
+        if (!CastExtractComments(cleanSrc, cmts)) {
+            return false;
+        }
     }
     var cmod = CastParseClassic(
         cleanSrc,
@@ -3345,6 +3387,30 @@ bool AppFormatClassicChecked(in Arena cleanSrc, Arena outBuf) {
     if (!cmod.Ok) {
         return false;
     }
+    if (stripComments) {
+        if (!cmod.HasNamespace && StrLen(text.Get(cmod.NamespaceSym)) > 0) {
+            cmod.HasNamespace = true;
+        }
+        using var emptySrc = Arena.Scratch(64);
+        return FmtFormatClassic(
+            emptySrc,
+            cmod,
+            cmts,
+            cAttrs,
+            cAargs,
+            cTypes,
+            cMeta,
+            cContracts,
+            cDecls,
+            cMembers,
+            cStmts,
+            cExprs,
+            cEaux,
+            text,
+            outBuf,
+        );
+    }
+
     return FmtFormatClassic(
         cleanSrc,
         cmod,
@@ -3545,7 +3611,7 @@ bool AppFormatOrConvertFile(str filePath, bool heal, u32 targetStyle, Arena rawS
                 PrintStr("[ERROR] Classic-to-clean conversion failed");
                 return false;
             }
-        } else if (!AppFormatClassicChecked(cleanSrc, outBuf)) {
+        } else if (!AppFormatClassicChecked(cleanSrc, targetStyle == 1, outBuf)) {
             PrintStr("[ERROR] Formatter failed");
             return false;
         }
