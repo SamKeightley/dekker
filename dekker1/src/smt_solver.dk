@@ -11791,6 +11791,386 @@ SsolBvVec SsolBvOpBitwise(
         if (bits.TryGet(bid, out var be)) {
             be.Lit = lo;
         }
+        i = AddU32(i, 1);
+    }
+    return SsolBvVec { Valid = 1, Start = start, Width = a.Width };
+}
+
+SsolBvVec SsolBvOpAddSub(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolBvBits bits,
+    SsolBvVec a,
+    SsolBvVec b,
+    bool isSub,
+) {
+    if (
+        a.Valid == 0
+        || b.Valid == 0
+        || a.Width != b.Width
+        || a.Width > SubU32(131_072, bits.LiveCount)
+    ) {
+        return SsolBvInvalid();
+    }
+    if (isSub && SsolBvSameSlice(bits, a, b)) {
+        return SsolBvAllocRepeatLit(bits, a.Width, 4_294_967_295);
+    }
+    u32 start = bits.LiveCount;
+    u32 carry = 4_294_967_295;
+    if (isSub) {
+        carry = 4_294_967_294;
+    }
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 la = SsolBvBitAt(bits, a, i);
+        u32 lb = SsolBvBitAt(bits, b, i);
+        if (isSub) {
+            lb = SsolLitNeg(lb);
+        }
+        u32 axb = SsolTseitinXor(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, la, lb);
+        u32 sum = SsolTseitinXor(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            axb,
+            carry,
+        );
+
+        if (sum == 4_294_967_293) {
+            return SsolBvInvalid();
+        }
+        var bid = bits.Spawn();
+        if (bits.TryGet(bid, out var be)) {
+            be.Lit = sum;
+        }
+        if (AddU32(i, 1) < a.Width) {
+            carry = SsolTseitinMaj3(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                la,
+                lb,
+                carry,
+            );
+
+            if (carry == 4_294_967_293) {
+                return SsolBvInvalid();
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return SsolBvVec { Valid = 1, Start = start, Width = a.Width };
+}
+
+SsolBvVec SsolBvOpNeg(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolBvBits bits,
+    SsolBvVec a,
+) {
+    SsolBvVec zero = SsolBvAllocRepeatLit(bits, a.Width, 4_294_967_295);
+    return SsolBvOpAddSub(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        zero,
+        a,
+        true,
+    );
+}
+
+SsolBvVec SsolBvOpIte(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolBvBits bits,
+    u32 cLit,
+    SsolBvVec t,
+    SsolBvVec e,
+) {
+    if (cLit == 4_294_967_293 || t.Valid == 0 || e.Valid == 0 || t.Width != e.Width) {
+        return SsolBvInvalid();
+    }
+    if (cLit == 4_294_967_294) {
+        return t;
+    }
+    if (cLit == 4_294_967_295) {
+        return e;
+    }
+    if (SsolBvSameSlice(bits, t, e)) {
+        return t;
+    }
+    if (t.Width > SubU32(131_072, bits.LiveCount)) {
+        return SsolBvInvalid();
+    }
+    u32 start = bits.LiveCount;
+    u32 i = 0;
+    while (i < t.Width) {
+        u32 lt = SsolBvBitAt(bits, t, i);
+        u32 le = SsolBvBitAt(bits, e, i);
+        u32 lo = SsolTseitinIte(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            cLit,
+            lt,
+            le,
+        );
+
+        if (lo == 4_294_967_293) {
+            return SsolBvInvalid();
+        }
+        var bid = bits.Spawn();
+        if (bits.TryGet(bid, out var be)) {
+            be.Lit = lo;
+        }
+        i = AddU32(i, 1);
+    }
+    return SsolBvVec { Valid = 1, Start = start, Width = t.Width };
+}
+
+u32 SsolBvOpEq(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    in SsolBvBits bits,
+    SsolBvVec a,
+    SsolBvVec b,
+) {
+    if (a.Valid == 0 || b.Valid == 0 || a.Width != b.Width) {
+        return 4_294_967_293;
+    }
+    if (SsolBvSameSlice(bits, a, b)) {
+        return 4_294_967_294;
+    }
+    u32 acc = 4_294_967_294;
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 la = SsolBvBitAt(bits, a, i);
+        u32 lb = SsolBvBitAt(bits, b, i);
+        u32 eqB = SsolLitNeg(SsolTseitinXor(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, la, lb));
+
+        acc = SsolTseitinAnd(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, acc, eqB);
+        if (acc == 4_294_967_293 || acc == 4_294_967_295) {
+            return acc;
+        }
+        i = AddU32(i, 1);
+    }
+    return acc;
+}
+
+// Unsigned a >= b via single carry chain of a + ~b + 1 (1 var per bit!)
+u32 SsolBvOpUge(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    in SsolBvBits bits,
+    SsolBvVec a,
+    SsolBvVec b,
+) {
+    if (a.Valid == 0 || b.Valid == 0 || a.Width != b.Width) {
+        return 4_294_967_293;
+    }
+    if (SsolBvSameSlice(bits, a, b)) {
+        return 4_294_967_294;
+    }
+    u32 carry = 4_294_967_294;
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 la = SsolBvBitAt(bits, a, i);
+        u32 lb = SsolLitNeg(SsolBvBitAt(bits, b, i));
+        carry = SsolTseitinMaj3(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            la,
+            lb,
+            carry,
+        );
+
+        if (carry == 4_294_967_293) {
+            return 4_294_967_293;
+        }
+        i = AddU32(i, 1);
+    }
+    return carry;
+}
+
+u32 SsolBvOpUlt(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    in SsolBvBits bits,
+    SsolBvVec a,
+    SsolBvVec b,
+) {
+    return SsolLitNeg(SsolBvOpUge(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, a, b));
+}
+
+u32 SsolBvOpSlt(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    in SsolBvBits bits,
+    SsolBvVec a,
+    SsolBvVec b,
+) {
+    if (a.Valid == 0 || b.Valid == 0 || a.Width != b.Width) {
+        return 4_294_967_293;
+    }
+    if (SsolBvSameSlice(bits, a, b)) {
+        return 4_294_967_295;
+    }
+    u32 msb = SubU32(a.Width, 1);
+    u32 carry = 4_294_967_294;
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 la = SsolBvBitAt(bits, a, i);
+        u32 lb = SsolBvBitAt(bits, b, i);
+        if (i == msb) {
+            la = SsolLitNeg(la);
+            lb = SsolLitNeg(lb);
+        }
+        carry = SsolTseitinMaj3(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            la,
+            SsolLitNeg(lb),
+            carry,
+        );
+
+        if (carry == 4_294_967_293) {
+            return 4_294_967_293;
+        }
+        i = AddU32(i, 1);
+    }
+    return SsolLitNeg(carry);
+}
+
+SsolBvVec SsolBvOpShiftConst(SsolBvBits bits, SsolBvVec a, u32 shiftAmt, u32 mode) {
+    // mode: 0=shl, 1=lshr, 2=ashr
+    if (a.Valid == 0 || a.Width > SubU32(131_072, bits.LiveCount)) {
+        return SsolBvInvalid();
+    }
+    if (shiftAmt == 0) {
+        return a;
+    }
+    u32 fill = 4_294_967_295;
+    if (mode == 2) {
+        fill = SsolBvBitAt(bits, a, SubU32(a.Width, 1));
+    }
+    if (shiftAmt >= a.Width) {
+        return SsolBvAllocRepeatLit(bits, a.Width, fill);
+    }
+    u32 start = bits.LiveCount;
+    u32 i = 0;
+    while (i < a.Width) {
+        u32 outLit = fill;
+        if (mode == 0) {
+            if (i >= shiftAmt) {
+                outLit = SsolBvBitAt(bits, a, SubU32(i, shiftAmt));
+            }
+        } else {
+            u32 srcIdx = AddU32(i, shiftAmt);
+            if (srcIdx < a.Width) {
+                outLit = SsolBvBitAt(bits, a, srcIdx);
+            }
+        }
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
