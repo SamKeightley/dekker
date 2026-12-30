@@ -5697,3 +5697,383 @@ pub void EmitC23Module(
         EmitLn(outBuf, "}");
     }
 }
+
+// ============================================================================
+// Stage 1 Full Tier-2 C23 Backend Orchestrator (Phase 4 PR C — Wave 1 W5)
+// EmitC23ModuleFull + EmitC23HeaderFull
+// ============================================================================
+// Section A: Private SoA State & Tracking Helpers (domain tables declared above)
+void C23fInitState(C23fState st, in C23hOpts opts, TextId nsSym, u32 detectedMain) {
+    u32 libMode = 0;
+    u32 proveElide = 0;
+    u32 hasMain = detectedMain;
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            libMode = o.LibraryMode;
+            proveElide = o.ProveElide;
+            if (o.HasMain != 0) {
+                hasMain = 1;
+            }
+        }
+    }
+    if (st.LiveCount == 0 && st.LiveCount < 64) {
+        var id = st.Spawn();
+        if (st.TryGet(id, out var s)) {
+            s.TmpSeq = 1;
+            s.RetTypeSlot = u32.MaxValue;
+            s.RetType = 0;
+            s.RetErrType = 0;
+            s.ProveElide = proveElide;
+            s.LibraryMode = libMode;
+            s.HasMain = hasMain;
+            s.InStreamWrite = 0;
+            s.InClosure = 0;
+            s.NsSym = nsSym;
+            s.HoistDepth = 0;
+            s.ClosureDepth = 0;
+            s.DeferRunning = 0;
+        }
+    }
+}
+
+u32 C23fNextSeq(C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        u32 cur = s.TmpSeq;
+        s.TmpSeq = AddU32(cur, 1);
+        return cur;
+    }
+    return 1;
+}
+
+TextId C23fMakeTmpSym(C23fState st, Text text, str prefix) {
+    u32 seq = C23fNextSeq(st);
+    using var buf = Arena.Scratch(256);
+    C23hPushStr(buf, prefix);
+    C23hPushU64(buf, seq.ProvenTo<u64>());
+    return text.Intern(buf.AsStr());
+}
+
+void C23fSetFnCtx(
+    C23fState st,
+    TextId retTy,
+    TextId retErrTy,
+    u32 retTySlot,
+    u32 inStreamWrite,
+    u32 inClosure,
+) {
+    if (st.TryGetAt(0, out var s)) {
+        s.RetType = retTy;
+        s.RetErrType = retErrTy;
+        s.RetTypeSlot = retTySlot;
+        s.InStreamWrite = inStreamWrite;
+        s.InClosure = inClosure;
+    }
+}
+
+bool C23fStProveElide(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.ProveElide != 0;
+    }
+    return false;
+}
+
+bool C23fStInStreamWrite(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.InStreamWrite != 0;
+    }
+    return false;
+}
+
+TextId C23fStNsSym(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.NsSym;
+    }
+    return 0;
+}
+
+TextId C23fStRetType(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.RetType;
+    }
+    return 0;
+}
+
+TextId C23fStRetErrType(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.RetErrType;
+    }
+    return 0;
+}
+
+u32 C23fStRetTypeSlot(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.RetTypeSlot;
+    }
+    return u32.MaxValue;
+}
+
+void C23fPushVarFull(
+    C23fVars vars,
+    TextId vname,
+    u32 kind,
+    TextId dkType,
+    u32 typeSlot,
+    TextId regName,
+    TextId regVar,
+    u32 regIsPtr,
+    u32 isConst,
+    u32 needsFree,
+    TextId slotVar,
+    u32 origDeclSlot,
+    u32 monoIdx,
+    u32 depth,
+) {
+    if (vname == 0 || vars.LiveCount >= 2_048) {
+        return;
+    }
+    var id = vars.Spawn();
+    if (vars.TryGet(id, out var v)) {
+        v.Name = vname;
+        v.Kind = kind;
+        v.DkType = dkType;
+        v.TypeSlot = typeSlot;
+        v.RegionName = regName;
+        v.RegionVar = regVar;
+        v.RegionIsPtr = regIsPtr;
+        v.IsConst = isConst;
+        v.NeedsFree = needsFree;
+        v.SlotVar = slotVar;
+        v.OrigDeclSlot = origDeclSlot;
+        v.MonoIdx = monoIdx;
+        v.Depth = depth;
+        v.Active = 1;
+    }
+}
+
+u32 C23fFindActiveVar(in C23fVars vars, TextId vname) {
+    u32 count = vars.LiveCount;
+    u32 found = u32.MaxValue;
+    u32 i = 0;
+    while (i < count) {
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.Active == 1 && v.Name == vname) {
+                found = i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return found;
+}
+
+void C23fDeactivateVarsFrom(C23fVars vars, u32 minDepth) {
+    u32 count = vars.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.Active == 1 && v.Depth >= minDepth) {
+                v.Active = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23fPushDefer(C23fDefers defers, u32 bodyFirst, u32 depth) {
+    if (bodyFirst == u32.MaxValue || defers.LiveCount >= 512) {
+        return;
+    }
+    var id = defers.Spawn();
+    if (defers.TryGet(id, out var d)) {
+        d.BodyFirst = bodyFirst;
+        d.Depth = depth;
+        d.Active = 1;
+    }
+}
+
+void C23fDeactivateDefersFrom(C23fDefers defers, u32 minDepth) {
+    u32 count = defers.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (defers.TryGetAt(i, out var d)) {
+            if (d.Active == 1 && d.Depth >= minDepth) {
+                d.Active = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23fPushLoopDepth(C23fLoops loops, u32 loopDepth) {
+    if (loops.LiveCount >= 128) {
+        return;
+    }
+    var id = loops.Spawn();
+    if (loops.TryGet(id, out var l)) {
+        l.LoopDepth = loopDepth;
+        l.Active = 1;
+    }
+}
+
+void C23fPopLoopDepth(C23fLoops loops) {
+    u32 idx = loops.LiveCount;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (loops.TryGetAt(idx, out var l)) {
+            if (l.Active == 1) {
+                l.Active = 0;
+                return;
+            }
+        }
+    }
+}
+
+u32 C23fCurrentLoopDepth(in C23fLoops loops) {
+    u32 idx = loops.LiveCount;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (loops.TryGetAt(idx, out var l)) {
+            if (l.Active == 1) {
+                return l.LoopDepth;
+            }
+        }
+    }
+    return 0;
+}
+
+void C23fPushSnapshot(C23fSnapshots snaps, TextId regVar, TextId snapVar, u32 depth) {
+    if (snaps.LiveCount >= 128) {
+        return;
+    }
+    var id = snaps.Spawn();
+    if (snaps.TryGet(id, out var s)) {
+        s.RegionVar = regVar;
+        s.SnapVar = snapVar;
+        s.Depth = depth;
+        s.Active = 1;
+    }
+}
+
+TextId C23fFindActiveSnapshot(in C23fSnapshots snaps, TextId regVar) {
+    u32 idx = snaps.LiveCount;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (snaps.TryGetAt(idx, out var s)) {
+            if (s.Active == 1 && s.RegionVar == regVar) {
+                return s.SnapVar;
+            }
+        }
+    }
+    return 0;
+}
+
+void C23fDeactivateSnapshotsFrom(C23fSnapshots snaps, u32 minDepth) {
+    u32 count = snaps.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (snaps.TryGetAt(i, out var s)) {
+            if (s.Active == 1 && s.Depth >= minDepth) {
+                s.Active = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23fPushTypeEnv(C23fTypeEnv tenv, TextId paramName, TextId argVal, u32 isConst) {
+    if (paramName == 0 || argVal == 0 || tenv.LiveCount >= 64) {
+        return;
+    }
+    var id = tenv.Spawn();
+    if (tenv.TryGet(id, out var te)) {
+        te.ParamName = paramName;
+        te.ArgVal = argVal;
+        te.IsConst = isConst;
+        te.Active = 1;
+    }
+}
+
+u32 C23fFindTypeEnv(in C23fTypeEnv tenv, TextId sym) {
+    if (sym == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = tenv.LiveCount;
+    while (idx > 0) {
+        idx = SubU32(idx, 1);
+        if (tenv.TryGetAt(idx, out var te)) {
+            if (te.Active == 1 && te.ParamName == sym) {
+                return idx;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+void C23fDeactivateTypeEnvFrom(C23fTypeEnv tenv, u32 mark) {
+    u32 i = mark;
+    while (i < tenv.LiveCount) {
+        if (tenv.TryGetAt(i, out var te)) {
+            te.Active = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23fBindTypeEnvFromMono(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hMonoSpecs monoSpecs,
+    u32 monoIdx,
+    C23fTypeEnv tenv,
+) {
+    if (!monoSpecs.TryGetAt(monoIdx, out var ms)) {
+        return;
+    }
+    if (!decls.TryGetAt(ms.DeclSlot, out var d)) {
+        return;
+    }
+    u32 curG = d.GenericFirst;
+    u32 k = 0;
+    while (curG != u32.MaxValue && k < 4) {
+        if (!typeNodes.TryGetAt(curG, out var gp)) {
+            break;
+        }
+        TextId argVal = 0;
+        if (k == 0) {
+            argVal = ms.TypeArg0;
+        } else if (k == 1) {
+            argVal = ms.TypeArg1;
+        } else if (k == 2) {
+            argVal = ms.TypeArg2;
+        } else if (k == 3) {
+            argVal = ms.TypeArg3;
+        }
+        u32 isC = 0;
+        if ((gp.Flags & 32) != 0) {
+            isC = 1;
+        }
+        if (argVal != 0) {
+            C23fPushTypeEnv(tenv, gp.Name, argVal, isC);
+        }
+        curG = gp.NextType;
+        k = AddU32(k, 1);
+    }
+}
+
+void C23fPushHoisted(
+    C23fHoisted hoisted,
+    u32 exprSlot,
+    TextId tempName,
+    TextId dkType,
+    u32 typeSlot,
+    u32 tempKind,
+    TextId regName,
+) {
+    if (hoisted.LiveCount >= 4_096) {
+        return;
+    }
+    var id = hoisted.Spawn();
+    if (hoisted.TryGet(id, out var h)) {
+        h.ExprSlot = exprSlot;
+        h.TempName = tempName;
+        h.DkType = dkType;
+        h.TypeSlot = typeSlot;
