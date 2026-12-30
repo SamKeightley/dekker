@@ -7494,6 +7494,168 @@ u32 BckParseEffectDecl(
     return dId.Slot;
 }
 
+u32 BckParseImplementDecl(
+    ParseState ps,
+    BckParseExtra ex,
+    BckPendingAttrs subPend,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Params params,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    u32 attrCount,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var iName = BckParseDottedPath(
+        ps,
+        tokens,
+        diags,
+        text,
+        "expected protocol/effect identifier after `implement`",
+    );
+
+    if (!BckParseEatKw(ps, tokens, text, "for")) {
+        BckParseEmitAtCur(
+            ps,
+            tokens,
+            diags,
+            text,
+            "DK-E100",
+            "E_PARSE",
+            "parse",
+            "expected `for` in `implement Proto for Target`",
+            "write `implement Proto for Target { fn ... }`",
+            "insert `for`",
+        );
+    }
+
+    var tName = BckParseDottedPath(
+        ps,
+        tokens,
+        diags,
+        text,
+        "expected target schema identifier after `for`",
+    );
+
+    BckParseSkipNewlines(ps, tokens);
+    if (!BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.LBrace,
+        "expected `{` opening `implement` body",
+    )) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return u32.MaxValue;
+    }
+    u32 mCount = 0;
+    while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        if (decls.LiveCount >= 16383 || stmts.LiveCount >= 524280 || exprs.LiveCount >= 1048568) {
+            BckParseEmitSlabFull(ps, tokens, diags, text);
+            break;
+        }
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
+            break;
+        }
+        BckParseClearPendingAttrs(ex);
+        u32 mAttrCount = BckParseDeclAttrs(ps, ex, subPend, 0, tokens, diags, text);
+        BckParseRejectPendingProfiles(ps, ex, diags, text);
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
+            break;
+        }
+        if (!BckParseIsKw(ps, tokens, text, "fn")) {
+            BckParseEmitAtCur(
+                ps,
+                tokens,
+                diags,
+                text,
+                "DK-E100",
+                "E_PARSE",
+                "parse",
+                "expected `fn` inside `implement` block",
+                "declare methods inside `implement` using `fn name(...) -> Ret { ... }`",
+                "insert `fn`",
+            );
+
+            BckParseSyncToLineOrBrace(ps, tokens);
+            continue;
+        }
+        u32 fnSlot = BckParseFnDecl(
+            ps,
+            ex,
+            subPend,
+            ranges,
+            tokens,
+            diags,
+            text,
+            params,
+            args,
+            arms,
+            decls,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            mAttrCount,
+        );
+
+        if (fnSlot != u32.MaxValue) {
+            if (decls.TryGetAt(fnSlot, out var fd)) {
+                fd.ImplInterface = iName;
+                fd.ImplTarget = tName;
+            }
+            if (mAttrCount > 0) {
+                BckParseAttachPendingAttrs(subPend, mAttrCount, attrs, 1, fnSlot);
+            }
+            mCount = AddU32(mCount, 1);
+        }
+    }
+    BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.RBrace,
+        "expected `}` closing `implement` body",
+    );
+
+    BckParseEatTerminator(ps, tokens, diags, text);
+    if (decls.LiveCount >= 16384) {
+        BckParseEmitSlabFull(ps, tokens, diags, text);
+        return u32.MaxValue;
+    }
+    var dId = decls.Spawn(DeclsTag.ImplementDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = iName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.DeclFlags = 0;
+        d.RetTypeSlot = u32.MaxValue;
+        d.GenericFirst = u32.MaxValue;
+        d.ImplInterface = iName;
+        d.TargetType = tName;
+        d.MethodCount = mCount;
+    }
+    if (ps.TryGetAt(0, out var stImp)) {
+        stImp.ImplementCount = AddU32(stImp.ImplementCount, 1);
+    }
+    return dId.Slot;
+}
+
 u32 BckParseFnDecl(
     ParseState ps,
     BckParseExtra ex,
@@ -8032,7 +8194,10 @@ void BckParseFile(
                 typeNodes,
                 attrCount,
             );
-        } else if (BckParseIsKw(ps, tokens, text, "effect")) {
+        } else if (
+            BckParseIsKw(ps, tokens, text, "effect")
+            || (BckParseIsRealIdentAt(tokens, text, before) && StrEq(text.Get(BckParsePeekLexAt(tokens, before)), "interface") && BckParseIsRealIdentAt(tokens, text, AddU32(before, 1)))
+        ) {
             BckParseRejectPendingProfiles(ps, ex, diags, text);
             declSlot = BckParseEffectDecl(
                 ps,
@@ -8044,6 +8209,31 @@ void BckParseFile(
                 text,
                 params,
                 members,
+                args,
+                arms,
+                decls,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                attrCount,
+            );
+        } else if (
+            BckParseIsRealIdentAt(tokens, text, before)
+            && StrEq(text.Get(BckParsePeekLexAt(tokens, before)), "implement")
+            && BckParseIsRealIdentAt(tokens, text, AddU32(before, 1))
+        ) {
+            BckParseRejectPendingProfiles(ps, ex, diags, text);
+            declSlot = BckParseImplementDecl(
+                ps,
+                ex,
+                subPend,
+                ranges,
+                tokens,
+                diags,
+                text,
+                params,
                 args,
                 arms,
                 decls,
