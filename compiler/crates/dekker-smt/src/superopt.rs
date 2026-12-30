@@ -4894,3 +4894,328 @@ fn encode_bv_sat_mul(l: &str, r: &str, bits: u32, signed: bool) -> String {
         format!("(ite (bvugt {prod} {max_ext}) {max_v} (bvmul {l} {r}))")
     }
 }
+
+fn build_equivalence_smt2(
+    description: &str,
+    ref_fn: &FnDecl,
+    opt_fn: &FnDecl,
+    module: &Module,
+    dir: &DirModule,
+) -> Result<EquivBuilt, EquivEncodeErr> {
+    let ret_ty = EquivTy::from_type_ref(&ref_fn.ret_ty, dir).ok_or_else(|| {
+        EquivEncodeErr::Unsupported(format!(
+            "unsupported return type `{}` in equivalence check",
+            ref_fn.ret_ty.format_dekker()
+        ))
+    })?;
+
+    let mut enc = EquivEncoder::new(module, dir);
+    let mut shared_params = Vec::with_capacity(ref_fn.params.len());
+    let mut input_vars = Vec::new();
+
+    for (idx, p) in ref_fn.params.iter().enumerate() {
+        let pty = EquivTy::from_type_ref(&p.ty, dir).ok_or_else(|| {
+            EquivEncodeErr::Unsupported(format!(
+                "unsupported parameter type `{}` for `{}` in equivalence check",
+                p.ty.format_dekker(),
+                p.name
+            ))
+        })?;
+        match &pty {
+            EquivTy::Int { signed, bits } => {
+                let smt_name = format!("in_{idx}_{}", sanitize_smt_ident(&p.name));
+                enc.declare(&smt_name, &format!("(_ BitVec {bits})"));
+                shared_params.push(SymVal::Bv {
+                    smt: smt_name.clone(),
+                    signed: *signed,
+                    bits: *bits,
+                    const_val: None,
+                });
+                input_vars.push((p.name.clone(), smt_name, pty));
+            }
+            EquivTy::Bool => {
+                let smt_name = format!("in_{idx}_{}", sanitize_smt_ident(&p.name));
+                enc.declare(&smt_name, "Bool");
+                shared_params.push(SymVal::Bool {
+                    smt: smt_name.clone(),
+                    const_val: None,
+                });
+                input_vars.push((p.name.clone(), smt_name, pty));
+            }
+            EquivTy::Id(reg) => {
+                let smt_name = format!("in_{idx}_{}", sanitize_smt_ident(&p.name));
+                enc.declare(&smt_name, "(_ BitVec 32)");
+                shared_params.push(SymVal::Id {
+                    smt: smt_name.clone(),
+                    region: reg.clone(),
+                });
+                input_vars.push((p.name.clone(), smt_name, pty));
+            }
+            EquivTy::Region(reg) => {
+                enc.param_regions.insert(idx, reg.clone());
+                shared_params.push(SymVal::Region(idx));
+            }
+            EquivTy::Unit => {
+                shared_params.push(SymVal::Unit);
+            }
+        }
+    }
+
+    let (req_ref, req_ref_c) = enc.eval_requires_for_fn(ref_fn, &shared_params)?;
+    let (req_opt, req_opt_c) = enc.eval_requires_for_fn(opt_fn, &shared_params)?;
+
+    let ref_stack = BTreeSet::from([ref_fn.name.clone()]);
+    let opt_stack = BTreeSet::from([opt_fn.name.clone()]);
+    let empty_cols = BTreeMap::new();
+    let ref_res = enc.eval_fn_body(ref_fn, &shared_params, &ret_ty, &empty_cols, &ref_stack, 0)?;
+    let opt_res = enc.eval_fn_body(opt_fn, &shared_params, &ret_ty, &empty_cols, &opt_stack, 0)?;
+
+    let mut diff_terms: Vec<String> = Vec::new();
+    if req_opt_c != Some(true) {
+        diff_terms.push(format!("(not {req_opt})"));
+    }
+
+    let any_may_trap = ref_res.trapped_const != Some(false) || opt_res.trapped_const != Some(false);
+    enc.declare("ref_trapped", "Bool");
+    enc.declare("opt_trapped", "Bool");
+    enc.assert_eq("ref_trapped", &ref_res.trapped);
+    enc.assert_eq("opt_trapped", &opt_res.trapped);
+    if any_may_trap {
+        diff_terms.push("(not (= ref_trapped opt_trapped))".to_string());
+    }
+
+    let guard_diff = |eq_neg: String| -> String {
+        if any_may_trap {
+            format!("(and (not ref_trapped) (not opt_trapped) {eq_neg})")
+        } else {
+            eq_neg
+        }
+    };
+
+    if let Some(ret_sort) = ret_ty.smt_sort() {
+        let ref_val = ref_res.ret_val.ok_or_else(|| {
+            EquivEncodeErr::Unsupported(
+                "missing symbolic return value for reference function".into(),
+            )
+        })?;
+        let opt_val = opt_res.ret_val.ok_or_else(|| {
+            EquivEncodeErr::Unsupported(
+                "missing symbolic return value for optimized function".into(),
+            )
+        })?;
+        let ref_s = ref_val
+            .smt_expr()
+            .ok_or_else(|| EquivEncodeErr::Unsupported("non-scalar return value".into()))?;
+        let opt_s = opt_val
+            .smt_expr()
+            .ok_or_else(|| EquivEncodeErr::Unsupported("non-scalar return value".into()))?;
+        enc.declare("ref_out", &ret_sort);
+        enc.declare("opt_out", &ret_sort);
+        enc.assert_eq("ref_out", ref_s);
+        enc.assert_eq("opt_out", opt_s);
+        diff_terms.push(guard_diff("(not (= ref_out opt_out))".to_string()));
+    }
+
+    let mut written_cols = Vec::new();
+    let all_col_keys: BTreeSet<(usize, String)> = ref_res
+        .final_cols
+        .keys()
+        .chain(opt_res.final_cols.keys())
+        .cloned()
+        .collect();
+    for k in all_col_keys {
+        let init_v = enc.get_or_init_col(k.0, &k.1)?;
+        let rv = ref_res
+            .final_cols
+            .get(&k)
+            .cloned()
+            .unwrap_or_else(|| init_v.clone());
+        let ov = opt_res.final_cols.get(&k).cloned().unwrap_or(init_v);
+        let cty = rv
+            .equiv_ty()
+            .ok_or_else(|| EquivEncodeErr::Unsupported("non-scalar column value".into()))?;
+        let csort = cty
+            .smt_sort()
+            .ok_or_else(|| EquivEncodeErr::Unsupported("unsorted column value".into()))?;
+        let r_name = format!("ref_col_{}_{}", k.0, sanitize_smt_ident(&k.1));
+        let o_name = format!("opt_col_{}_{}", k.0, sanitize_smt_ident(&k.1));
+        enc.declare(&r_name, &csort);
+        enc.declare(&o_name, &csort);
+        enc.assert_eq(&r_name, rv.smt_expr().unwrap());
+        enc.assert_eq(&o_name, ov.smt_expr().unwrap());
+        diff_terms.push(guard_diff(format!("(not (= {r_name} {o_name}))")));
+        let reg_label = enc
+            .param_regions
+            .get(&k.0)
+            .cloned()
+            .unwrap_or_else(|| format!("r{}", k.0));
+        written_cols.push((format!("{reg_label}.{}", k.1), r_name, o_name, cty));
+    }
+
+    let mut out_params = Vec::new();
+    for (idx, rp) in ref_fn.params.iter().enumerate() {
+        if !matches!(rp.mode, ParamMode::Ref | ParamMode::Out) {
+            continue;
+        }
+        let (Some(rv), Some(ov)) = (
+            ref_res.final_out_params.get(&idx),
+            opt_res.final_out_params.get(&idx),
+        ) else {
+            continue;
+        };
+        let pty = rv
+            .equiv_ty()
+            .ok_or_else(|| EquivEncodeErr::Unsupported("non-scalar ref/out parameter".into()))?;
+        let Some(psort) = pty.smt_sort() else {
+            continue;
+        };
+        let r_name = format!("ref_param_{idx}_{}", sanitize_smt_ident(&rp.name));
+        let o_name = format!("opt_param_{idx}_{}", sanitize_smt_ident(&rp.name));
+        enc.declare(&r_name, &psort);
+        enc.declare(&o_name, &psort);
+        enc.assert_eq(&r_name, rv.smt_expr().unwrap());
+        enc.assert_eq(&o_name, ov.smt_expr().unwrap());
+        diff_terms.push(guard_diff(format!("(not (= {r_name} {o_name}))")));
+        out_params.push((rp.name.clone(), r_name, o_name, pty));
+    }
+
+    let divergence = if diff_terms.is_empty() {
+        "false".to_string()
+    } else if diff_terms.len() == 1 {
+        diff_terms.remove(0)
+    } else {
+        format!("(or {})", diff_terms.join(" "))
+    };
+
+    // Include initial region columns in input witness list for clear counterexamples.
+    for ((r_idx, col_name), init_val) in &enc.init_cols {
+        if let (Some(smt_name), Some(ty)) = (init_val.smt_expr(), init_val.equiv_ty()) {
+            let reg_label = enc
+                .param_regions
+                .get(r_idx)
+                .cloned()
+                .unwrap_or_else(|| format!("r{r_idx}"));
+            input_vars.push((format!("{reg_label}.{col_name}"), smt_name.to_string(), ty));
+        }
+    }
+
+    let mut smt2 = String::new();
+    let _ = writeln!(
+        smt2,
+        "; Dekker Equivalence Claim: {}",
+        sanitize_smt_comment(description)
+    );
+    let _ = writeln!(
+        smt2,
+        "; verify equivalence({}, {})",
+        sanitize_smt_comment(&ref_fn.name),
+        sanitize_smt_comment(&opt_fn.name)
+    );
+    smt2.push_str("(set-logic QF_BV)\n");
+    for d in &enc.decls {
+        let _ = writeln!(smt2, "{d}");
+    }
+    for a in &enc.asserts {
+        let _ = writeln!(smt2, "{a}");
+    }
+    if req_ref_c != Some(true) {
+        let _ = writeln!(smt2, "(assert {req_ref})");
+    }
+    let _ = writeln!(smt2, "(assert {divergence})");
+    smt2.push_str("(check-sat)\n");
+
+    Ok(EquivBuilt {
+        smt2,
+        input_vars,
+        ret_ty,
+        written_cols,
+        out_params,
+    })
+}
+
+fn format_model_val(raw: &str, ty: &EquivTy) -> String {
+    match ty {
+        EquivTy::Int { signed, bits } => parse_bv_model_value(raw, *signed, *bits)
+            .map_or_else(|| raw.to_string(), |v| v.to_string()),
+        EquivTy::Id(_) => {
+            parse_bv_model_value(raw, false, 32).map_or_else(|| raw.to_string(), |v| v.to_string())
+        }
+        EquivTy::Bool | EquivTy::Unit | EquivTy::Region(_) => raw.to_string(),
+    }
+}
+
+fn format_equiv_counterexample(
+    ref_name: &str,
+    opt_name: &str,
+    built: &EquivBuilt,
+    model: Option<&BTreeMap<String, String>>,
+    detail: Option<&str>,
+) -> String {
+    let Some(m) = model else {
+        if let Some(d) = detail {
+            return format!("equivalence violated for `{ref_name}` vs `{opt_name}`: {d}");
+        }
+        return format!("equivalence violated for `{ref_name}` vs `{opt_name}`");
+    };
+    let mut inputs = Vec::new();
+    for (disp, smt_name, ty) in &built.input_vars {
+        if let Some(raw) = m.get(smt_name) {
+            inputs.push(format!("{disp} = {}", format_model_val(raw, ty)));
+        }
+    }
+    let mut parts = Vec::new();
+    if !inputs.is_empty() {
+        parts.push(format!("inputs ({})", inputs.join(", ")));
+    }
+    let r_trap = m.get("ref_trapped").map(String::as_str);
+    let o_trap = m.get("opt_trapped").map(String::as_str);
+    let trap_diverged = matches!(
+        (r_trap, o_trap),
+        (Some("true"), Some("false")) | (Some("false"), Some("true"))
+    );
+    if trap_diverged {
+        parts.push(format!(
+            "ref_trapped = {}, opt_trapped = {}",
+            r_trap.unwrap_or("false"),
+            o_trap.unwrap_or("false")
+        ));
+    } else {
+        if let (Some(r_raw), Some(o_raw)) = (m.get("ref_out"), m.get("opt_out")) {
+            parts.push(format!(
+                "ref_out = {}, opt_out = {}",
+                format_model_val(r_raw, &built.ret_ty),
+                format_model_val(o_raw, &built.ret_ty)
+            ));
+        }
+        for (label, r_smt, o_smt, cty) in &built.written_cols {
+            if let (Some(r_raw), Some(o_raw)) = (m.get(r_smt), m.get(o_smt)) {
+                let rv = format_model_val(r_raw, cty);
+                let ov = format_model_val(o_raw, cty);
+                if rv != ov {
+                    parts.push(format!("{label}: ref = {rv}, opt = {ov}"));
+                }
+            }
+        }
+        for (label, r_smt, o_smt, pty) in &built.out_params {
+            if let (Some(r_raw), Some(o_raw)) = (m.get(r_smt), m.get(o_smt)) {
+                let rv = format_model_val(r_raw, pty);
+                let ov = format_model_val(o_raw, pty);
+                if rv != ov {
+                    parts.push(format!("param {label}: ref = {rv}, opt = {ov}"));
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(d) = detail {
+            format!("equivalence violated for `{ref_name}` vs `{opt_name}`: {d}")
+        } else {
+            format!("equivalence violated for `{ref_name}` vs `{opt_name}`")
+        }
+    } else {
+        format!(
+            "equivalence violated for `{ref_name}` vs `{opt_name}`: {}",
+            parts.join("; ")
+        )
+    }
+}
