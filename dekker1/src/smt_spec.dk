@@ -7598,6 +7598,386 @@ SspcEqExprRes SspcEqEvalExpr(
             st,
             hintBits,
             hintSigned,
+            AddU32(depth, 1),
+        );
+
+        st = sr.St;
+        if (sr.Val.Valid == 0) {
+            return sr;
+        }
+        SmtcIntRange dstR = SmtcIntTypeRange(text.Get(e.ConversionTarget));
+        if (dstR.Valid == 0) {
+            return SspcEqExprRes {
+                Val = SspcEqValErr(1, text.Intern("unsupported conversion target in equivalence")),
+                St = st,
+            };
+        }
+        if (e.ConversionKind == 3) {
+            // ProvenTo: record range check trap if narrowing / sign change
+            if (sr.Val.Kind == 0 && sr.Val.Bits > dstR.Bits && dstR.Bits < 64) {
+                using var trC = Arena.Scratch(256);
+                if (dstR.IsSigned == 0) {
+                    u64 maxD = SspcMaskBitsU64(dstR.Bits);
+                    if (sr.Val.IsSigned == 1) {
+                        SmtcPushStr(trC, "(or (bvslt ");
+                        SmtcPushStr(trC, text.Get(sr.Val.SmtExpr));
+                        SmtcPushByte(trC, 32);
+                        SspcEqPushBvConst(trC, 0, sr.Val.Bits);
+                        SmtcPushStr(trC, ") (bvsgt ");
+                        SmtcPushStr(trC, text.Get(sr.Val.SmtExpr));
+                        SmtcPushByte(trC, 32);
+                        SspcEqPushBvConst(trC, maxD.ClampTo<i64>(), sr.Val.Bits);
+                        SmtcPushStr(trC, "))");
+                    } else {
+                        SmtcPushStr(trC, "(bvugt ");
+                        SmtcPushStr(trC, text.Get(sr.Val.SmtExpr));
+                        SmtcPushByte(trC, 32);
+                        SspcEqPushBvConst(trC, maxD.ClampTo<i64>(), sr.Val.Bits);
+                        SmtcPushByte(trC, 41);
+                    }
+                    SspcEqBool trB = SspcEqBindBool(
+                        meta,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        trC.AsStr(),
+                        0,
+                        0,
+                    );
+
+                    st = SspcEqRecordTrap(meta, declBuf, assertBuf, text, st, trB);
+                }
+            }
+            SspcEqVal cv = SspcEqCoerceInt(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                sr.Val,
+                dstR.IsSigned,
+                dstR.Bits,
+            );
+
+            return SspcEqExprRes { Val = cv, St = st };
+        }
+        if (e.ConversionKind == 1) {
+            // ClampTo
+            SspcEqVal cv2 = SspcEqCoerceInt(
+                meta,
+                declBuf,
+                assertBuf,
+                text,
+                sr.Val,
+                dstR.IsSigned,
+                dstR.Bits,
+            );
+
+            return SspcEqExprRes { Val = cv2, St = st };
+        }
+        return SspcEqExprRes {
+            Val = SspcEqValErr(1, text.Intern("unsupported conversion kind in equivalence")),
+            St = st,
+        };
+    }
+    if (e.Tag == ExprsTag.Call) {
+        return SspcEqEvalCallExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            meta,
+            locals,
+            retLocals,
+            cols,
+            cursors,
+            handles,
+            snapLocals,
+            snapCols,
+            snapRets,
+            declBuf,
+            assertBuf,
+            text,
+            e.CalleeExpr,
+            e.ArgCount,
+            e.ArgFirst,
+            st,
+            depth,
+        );
+    }
+
+    return SspcEqExprRes {
+        Val = SspcEqValErr(1, text.Intern("unsupported expression in equivalence check")),
+        St = st,
+    };
+}
+
+SspcEqExprRes SspcEqEvalCallExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    SspcEqMeta meta,
+    SspcEqLocals locals,
+    SspcEqRetLocals retLocals,
+    SspcEqCols cols,
+    SspcEqCursors cursors,
+    SspcEqHandles handles,
+    SspcEqSnapLocals snapLocals,
+    SspcEqSnapCols snapCols,
+    SspcEqSnapRets snapRets,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    u32 calleeExpr,
+    u32 argCount,
+    u32 argFirst,
+    SspcEqExecState stIn,
+    u32 depth,
+) {
+    SspcEqExecState st = stIn;
+
+    // 1. Region cursor lookup: r.TryGet(id, out var e) / r.TryGetAt(idx, out var e)
+    if (exprs.TryGetAt(calleeExpr, out var ceField)) {
+        if (ceField.Tag == ExprsTag.Field) {
+            str mName = text.Get(ceField.FieldName);
+            if ((StrEq(mName, "TryGet") || StrEq(mName, "TryGetAt")) && argCount == 2) {
+                u32 a0Expr = u32.MaxValue;
+                u32 a1Expr = u32.MaxValue;
+                if (args.TryGetAt(argFirst, out var al0)) {
+                    a0Expr = al0.ExprSlot;
+                    if (al0.NextArg != u32.MaxValue) {
+                        if (args.TryGetAt(al0.NextArg, out var al1)) {
+                            a1Expr = al1.ExprSlot;
+                        }
+                    }
+                }
+                TextId regVarSym = 0;
+                TextId outCursorSym = 0;
+                if (exprs.TryGetAt(ceField.BaseExpr, out var rBase)) {
+                    if (rBase.Tag == ExprsTag.Ident) {
+                        regVarSym = rBase.Sym;
+                    }
+                }
+                if (exprs.TryGetAt(a1Expr, out var outE)) {
+                    if (outE.Tag == ExprsTag.OutVar || outE.Tag == ExprsTag.Ident) {
+                        outCursorSym = outE.Sym;
+                    }
+                }
+                SspcEqVal regV = SspcEqLookupLocal(meta, locals, regVarSym);
+                if (regV.Valid == 1 && regV.Kind == 3 && outCursorSym != 0) {
+                    SspcEqExprRes hRes = SspcEqEvalExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        meta,
+                        locals,
+                        retLocals,
+                        cols,
+                        cursors,
+                        handles,
+                        snapLocals,
+                        snapCols,
+                        snapRets,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        a0Expr,
+                        st,
+                        32,
+                        0,
+                        AddU32(depth, 1),
+                    );
+
+                    st = hRes.St;
+                    if (hRes.Val.Valid == 0) {
+                        return hRes;
+                    }
+                    TextId okSym = 0;
+                    u32 hLen = 0;
+                    if (meta.TryGetAt(0, out var mh)) {
+                        hLen = mh.HandleLen;
+                    }
+                    u32 hi = 0;
+                    while (hi < hLen && hi < handles.LiveCount) {
+                        if (handles.TryGetAt(hi, out var h)) {
+                            if (h.RegIdx == regV.RegIdx) {
+                                if (h.TryGetOkSmt == 0) {
+                                    using var okN = Arena.Scratch(64);
+                                    SmtcPushStr(okN, "tryget_ok_");
+                                    SmtcPushU64(okN, regV.RegIdx.ClampTo<u64>());
+                                    SspcEqDeclare(declBuf, okN.AsStr(), "Bool");
+                                    h.TryGetOkSmt = text.Intern(okN.AsStr());
+                                }
+                                okSym = h.TryGetOkSmt;
+                                break;
+                            }
+                        }
+                        hi = AddU32(hi, 1);
+                    }
+                    if (okSym != 0) {
+                        SspcEqSetCursor(meta, cursors, outCursorSym, regV.RegIdx);
+                        return SspcEqExprRes {
+                            Val = SspcEqVal {
+                                Valid = 1,
+                                IsUnsupported = 0,
+                                Kind = 1,
+                                SmtExpr = okSym,
+                                Bits = 1,
+                                IsSigned = 0,
+                                HasConst = 0,
+                                ConstVal = 0,
+                                RegIdx = u32.MaxValue,
+                                ErrMsg = 0,
+                            },
+                            St = st,
+                        };
+                    }
+                }
+            }
+            return SspcEqExprRes {
+                Val = SspcEqValErr(1, text.Intern("unsupported method call in equivalence check")),
+                St = st,
+            };
+        }
+    }
+
+    // 2. Direct function or scalar cast call
+    if (exprs.TryGetAt(calleeExpr, out var ceIdent)) {
+        if (ceIdent.Tag == ExprsTag.Ident) {
+            str cname = text.Get(ceIdent.Sym);
+            SmtcIntRange castR = SmtcIntTypeRange(cname);
+            if (castR.Valid == 1 && argCount == 1 && argFirst != u32.MaxValue) {
+                if (args.TryGetAt(argFirst, out var ca0)) {
+                    SspcEqExprRes cr = SspcEqEvalExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        meta,
+                        locals,
+                        retLocals,
+                        cols,
+                        cursors,
+                        handles,
+                        snapLocals,
+                        snapCols,
+                        snapRets,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        ca0.ExprSlot,
+                        st,
+                        castR.Bits,
+                        castR.IsSigned,
+                        AddU32(depth, 1),
+                    );
+
+                    st = cr.St;
+                    if (cr.Val.Valid == 0) {
+                        return cr;
+                    }
+                    SspcEqVal coerced = SspcEqCoerceInt(
+                        meta,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        cr.Val,
+                        castR.IsSigned,
+                        castR.Bits,
+                    );
+
+                    return SspcEqExprRes { Val = coerced, St = st };
+                }
+            }
+
+            // Pure in-module helper function call (depth-guarded <= 6)
+            u32 helperDecl = SspcFindFreeFnByName(decls, ceIdent.Sym);
+            if (helperDecl != u32.MaxValue && depth < 12) {
+                if (decls.TryGetAt(helperDecl, out var hd)) {
+                    if (hd.IsTodo == 0 && hd.ParamCount == argCount) {
+                        SspcEqVal hRetTy = SspcEqClassifyType(
+                            decls,
+                            typeNodes,
+                            text,
+                            hd.RetType,
+                            hd.RetTypeSlot,
+                        );
+
+                        if (hRetTy.Valid == 1) {
+                            u32 savedLocalLen = SspcEqGetLocalLen(meta);
+                            u32 savedSnapBase = 0;
+                            if (meta.TryGetAt(0, out var ms0)) {
+                                savedSnapBase = ms0.SnapLocalLen;
+                            }
+
+                            u32 copyI = 0;
+                            while (copyI < savedLocalLen && copyI < locals.LiveCount) {
+                                u32 dstIdx = AddU32(savedSnapBase, copyI);
+                                if (locals.TryGetAt(copyI, out var sl)) {
+                                    if (dstIdx < snapLocals.LiveCount) {
+                                        if (snapLocals.TryGetAt(dstIdx, out var dl)) {
+                                            dl.Name = sl.Name;
+                                            dl.Kind = sl.Kind;
+                                            dl.SmtExpr = sl.SmtExpr;
+                                            dl.Bits = sl.Bits;
+                                            dl.IsSigned = sl.IsSigned;
+                                            dl.HasConst = sl.HasConst;
+                                            dl.ConstVal = sl.ConstVal;
+                                            dl.RegIdx = sl.RegIdx;
+                                            dl.IsOutParam = sl.IsOutParam;
+                                            dl.ParamIdx = sl.ParamIdx;
+                                        }
+                                    } else if (snapLocals.LiveCount < 2_048) {
+                                        var sid = snapLocals.Spawn();
+                                        if (snapLocals.TryGet(sid, out var ndl)) {
+                                            ndl.Name = sl.Name;
+                                            ndl.Kind = sl.Kind;
+                                            ndl.SmtExpr = sl.SmtExpr;
+                                            ndl.Bits = sl.Bits;
+                                            ndl.IsSigned = sl.IsSigned;
+                                            ndl.HasConst = sl.HasConst;
+                                            ndl.ConstVal = sl.ConstVal;
+                                            ndl.RegIdx = sl.RegIdx;
+                                            ndl.IsOutParam = sl.IsOutParam;
+                                            ndl.ParamIdx = sl.ParamIdx;
+                                        }
+                                    }
+                                }
+                                copyI = AddU32(copyI, 1);
+                            }
+                            if (meta.TryGetAt(0, out var ms1)) {
+                                ms1.SnapLocalLen = AddU32(savedSnapBase, savedLocalLen);
+                            }
+
+                            u32 argBaseSnap = AddU32(savedSnapBase, savedLocalLen);
+                            u32 pCur = hd.ParamFirst;
+                            u32 aCur = argFirst;
+                            u32 argOk = 1;
+                            u32 aIdx = 0;
+                            while (pCur != u32.MaxValue && aCur != u32.MaxValue && aIdx < 32) {
+                                if (!params.TryGetAt(pCur, out var pr)) {
+                                    break;
+                                }
+                                if (!args.TryGetAt(aCur, out var al)) {
+                                    break;
+                                }
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
