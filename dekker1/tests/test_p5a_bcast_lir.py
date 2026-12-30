@@ -375,3 +375,113 @@ def main():
 
         # ------------------------------------------------------------------
         # 5. Negative Fail-Closed Dyn & CLI Corpus (.dk + .bck)
+        # ------------------------------------------------------------------
+        neg_cases = [
+            (
+                "neg_lower_dyn.dk",
+                "namespace Neg;\nvoid F() { dyn x = 1; }\n",
+                "DK-T007",
+            ),
+            (
+                "neg_unknown_proto.dk",
+                "namespace Neg;\nvoid F(Dyn<NoSuchProto, @G> h) { }\n",
+                "DK-E220",
+            ),
+            (
+                "neg_missing_brand.dk",
+                "namespace Neg;\ninterface P { u32 Run(); }\n[Static]\nregion R[4] { u32 X; }\nimplement P for R { u32 Run() { return self.X; } }\nvoid F(Dyn<P> h) { }\n",
+                "DK-E330",
+            ),
+            (
+                "neg_brand_mismatch.dk",
+                "namespace Neg;\ninterface P { u32 Run(); }\n[Static]\nregion R[4] { u32 X; }\nimplement P for R { u32 Run() { return self.X; } }\nvoid TakeB(Dyn<P, @B> h) { }\nvoid F(Dyn<P, @A> h) { TakeB(h); }\n",
+                "DK-E330",
+            ),
+            (
+                "neg_zero_impls.dk",
+                "namespace Neg;\ninterface EmptyP { u32 Run(); }\nvoid F(Dyn<EmptyP, @G> h) { }\n",
+                "DK-E307",
+            ),
+            (
+                "neg_unimpl_pack.dk",
+                "namespace Neg;\ninterface P { u32 Run(); }\n[Static]\nregion Good[4] { u32 X; }\n[Static]\nregion Bad[4] { u32 Y; }\nimplement P for Good { u32 Run() { return self.X; } }\nvoid F(Bad b, Id<Bad> id) { Dyn<P, @G> h = DynPack<P, @G>(b, id); }\n",
+                "DK-E307",
+            ),
+            (
+                "neg_bad_method.dk",
+                "namespace Neg;\ninterface P { u32 Run(); }\n[Static]\nregion Good[4] { u32 X; }\nimplement P for Good { u32 Run() { return self.X; } }\nvoid F(Dyn<P, @G> h) { h.NoSuch(); }\n",
+                "DK-E307",
+            ),
+            (
+                "neg_forge_int.dk",
+                "namespace Neg;\ninterface P { u32 Run(); }\n[Static]\nregion Good[4] { u32 X; }\nimplement P for Good { u32 Run() { return self.X; } }\nvoid F() { Dyn<P, @G> h = 1; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_arith.dk",
+                "namespace Neg;\ninterface P { u32 Run(); }\n[Static]\nregion Good[4] { u32 X; }\nimplement P for Good { u32 Run() { return self.X; } }\nvoid F(Dyn<P, @G> h) { var y = h + 1; }\n",
+                "DK-E328",
+            ),
+            (
+                "neg_lower_dyn.bck",
+                "module neg\nfn F(x : dyn) -> u32 {\n    return 0\n}\n",
+                "DK-T007",
+            ),
+            (
+                "neg_unknown_proto.bck",
+                "module neg\nfn F(h : Dyn[Missing @G]) -> u32 {\n    return 0\n}\n",
+                "DK-E220",
+            ),
+            (
+                "neg_brand_mismatch.bck",
+                "module neg\neffect P { fn Run() -> u32 }\nschema S { X : u32 }\nimplement P for S { fn Run() -> u32 { return self.X } }\nfn TakeB(h : Dyn[P @B]) -> u32 { return 0 }\nfn F(h : Dyn[P @A]) -> u32 { return TakeB(h) }\n",
+                "DK-E330",
+            ),
+            (
+                "neg_forge.bck",
+                "module neg\neffect P { fn Run() -> u32 }\nschema S { X : u32 }\nimplement P for S { fn Run() -> u32 { return self.X } }\nfn F() -> u32 {\n    let h : Dyn[P @G] := 42\n    return 0\n}\n",
+                "DK-E328",
+            ),
+        ]
+
+        for fname, src, expect_code in neg_cases:
+            nf = tmp / fname
+            nf.write_text(src, encoding="utf-8")
+            rn = run_cmd(d1, "check", nf)
+            combined = rn.stdout + "\n" + rn.stderr
+            assert rn.returncode != 0, f"Negative case {fname} unexpectedly passed!\n{combined}"
+            assert expect_code in combined, f"Negative case {fname} missing expected code {expect_code}:\n{combined}"
+
+        # CLI negative guards
+        assert run_cmd(d1, "inspect").returncode == 2
+        assert run_cmd(d1, "inspect", "--bogus-flag", rich_dk).returncode == 2
+        assert run_cmd(d1, "inspect", rich_dk, dyn_dk).returncode == 2
+        print(f"[PASS] 5. All {len(neg_cases)} fail-closed Dyn negative tests + CLI guards rejected with exact codes")
+
+        # ------------------------------------------------------------------
+        # 6. Full 36-Module dekker1/dekker.toml Self-Lowering (BCAST128 + SSA LIR + LirVerify!)
+        # ------------------------------------------------------------------
+        self_bin = tmp / "dekker1_self.bcastbin"
+        r_sb = run_cmd(d1, "build", "dekker1/dekker.toml", "--emit=bcast-bin", "-o", self_bin, timeout=240)
+        assert r_sb.returncode == 0, f"dekker1 self BCAST128 failed:\n{r_sb.stdout}\n{r_sb.stderr}"
+        self_nodes = verify_bcast_binary(self_bin)
+        assert self_nodes > 500_000, f"Expected >500k BCAST nodes for 36-module dekker1, got {self_nodes}"
+
+        r_si = run_cmd(d1, "inspect", "dekker1/dekker.toml", "--json", timeout=240)
+        assert r_si.returncode == 0, f"dekker1 self inspect failed:\n{r_si.stdout}\n{r_si.stderr}"
+        j_self = json.loads(r_si.stdout.strip())
+        assert j_self["bcast"]["ok"] is True and j_self["bcast"]["nodes"] == self_nodes
+        assert j_self["lir"]["ok"] is True and j_self["lir"]["verify"]["ok"] is True
+        assert j_self["lir"]["verify"]["errors"] == 0
+        print(
+            f"[PASS] 6. Full 36-module dekker1 self-lowered & verified "
+            f"(BCAST={self_nodes} x 16B nodes, LIR={j_self['lir']['fns']} fns / "
+            f"{j_self['lir']['blocks']} blocks / {j_self['lir']['insts']} insts, verify.ok=true)"
+        )
+
+    print("\nALL PHASE 5 PR A (P5.1) BCAST / LIR / DYN CHECKS PASSED!")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
