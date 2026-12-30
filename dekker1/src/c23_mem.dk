@@ -4540,6 +4540,386 @@ void C23mEmitOneColAccessors(
     C23hPushStr(outBuf, "_get_");
     C23hPushStr(outBuf, cName);
     C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+    C23mEmitMteVerify(meta, outBuf);
+    C23hPushStr(outBuf, "    return ((");
+    C23hPushStr(outBuf, cptr);
+    C23hPushStr(outBuf, ")dk_region_col_ptr(p, DK_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_COL_");
+    C23hPushStr(outBuf, cName);
+    C23hEmitLn(outBuf, "))[slot];");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_set_");
+    C23hPushStr(outBuf, cName);
+    C23hPushStr(outBuf, "(DkRegion * restrict p, uint32_t slot, ");
+    C23hPushStr(outBuf, cty);
+    C23hEmitLn(outBuf, " val) {");
+    C23mEmitMteVerify(meta, outBuf);
+    C23mEmitMpkWriteEnter(c.ColFlags, rName, "_COL_", cName, outBuf);
+    C23hPushStr(outBuf, "    ((");
+    C23hPushStr(outBuf, cty);
+    C23hPushStr(outBuf, " *)dk_region_col_ptr(p, DK_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_COL_");
+    C23hPushStr(outBuf, cName);
+    C23hEmitLn(outBuf, "))[slot] = val;");
+    C23mEmitMpkWriteExit(c.ColFlags, outBuf);
+    C23hEmitLn(outBuf, "}");
+
+    // ColumnSpan / RoColumnSpan guarded by #ifdef DK_SPAN_<M>_DEFINED
+    if ((c.ColFlags & 8192) == 0) {
+        using var mangledBuf = Arena.Scratch(256);
+        C23hMangleTypeAtom(aliases, text, text.Get(c.TypeName), mangledBuf);
+        str mangled = mangledBuf.AsStr();
+        if (StrLen(mangled) > 0) {
+            C23hPushStr(outBuf, "#ifdef DK_SPAN_");
+            C23hPushStr(outBuf, mangled);
+            C23hEmitLn(outBuf, "_DEFINED");
+            C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkSpan_");
+            C23hPushStr(outBuf, mangled);
+            C23hPushStr(outBuf, " dk_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_col_span_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, "(DkRegion * restrict p) {");
+            C23hPushStr(outBuf, "    return (DkSpan_");
+            C23hPushStr(outBuf, mangled);
+            C23hPushStr(outBuf, "){ p->live_count > 0u ? (");
+            C23hPushStr(outBuf, cty);
+            C23hPushStr(outBuf, " *)dk_region_col_ptr(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ") : NULL, p->live_count };");
+            C23hEmitLn(outBuf, "}");
+            C23hEmitLn(outBuf, "#endif");
+
+            C23hPushStr(outBuf, "#ifdef DK_ROSPAN_");
+            C23hPushStr(outBuf, mangled);
+            C23hEmitLn(outBuf, "_DEFINED");
+            C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkRoSpan_");
+            C23hPushStr(outBuf, mangled);
+            C23hPushStr(outBuf, " dk_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_ro_col_span_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, "(const DkRegion * restrict p) {");
+            C23hPushStr(outBuf, "    return (DkRoSpan_");
+            C23hPushStr(outBuf, mangled);
+            C23hPushStr(outBuf, "){ p->live_count > 0u ? (");
+            C23hPushStr(outBuf, cptr);
+            C23hPushStr(outBuf, ")dk_region_col_ptr(p, DK_");
+            C23hPushStr(outBuf, rName);
+            C23hPushStr(outBuf, "_COL_");
+            C23hPushStr(outBuf, cName);
+            C23hEmitLn(outBuf, ") : NULL, p->live_count };");
+            C23hEmitLn(outBuf, "}");
+            C23hEmitLn(outBuf, "#endif");
+        }
+    }
+}
+
+void C23mEmitDerivedCols(
+    C23mRegMeta meta,
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23mRegCols cols,
+    C23mSubst subst,
+    in Text text,
+    Arena outBuf,
+) {
+    str rName = text.Get(meta.EmitName);
+    u32 derivedCount = 0;
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if ((c.ColFlags & 1024) != 0) {
+                derivedCount = AddU32(derivedCount, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (derivedCount == 0) {
+        return;
+    }
+
+    // Forward prototypes allow derived columns to reference each other in any order
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if ((c.ColFlags & 1024) != 0) {
+                using var ctyBuf = Arena.Scratch(256);
+                C23mEmitCTypeSubst(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    subst,
+                    c.TypeSlot,
+                    c.TypeName,
+                    ctyBuf,
+                );
+
+                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+                C23hPushStr(outBuf, ctyBuf.AsStr());
+                C23hPushStr(outBuf, " dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_get_");
+                C23hPushStr(outBuf, text.Get(c.ColName));
+                C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot);");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Definitions
+    i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c2)) {
+            if ((c2.ColFlags & 1024) != 0) {
+                using var ctyBuf2 = Arena.Scratch(256);
+                C23mEmitCTypeSubst(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    text,
+                    subst,
+                    c2.TypeSlot,
+                    c2.TypeName,
+                    ctyBuf2,
+                );
+
+                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+                C23hPushStr(outBuf, ctyBuf2.AsStr());
+                C23hPushStr(outBuf, " dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_get_");
+                C23hPushStr(outBuf, text.Get(c2.ColName));
+                C23hEmitLn(outBuf, "(const DkRegion * restrict p, uint32_t slot) {");
+                C23hEmitLn(outBuf, "    (void)p; (void)slot;");
+                C23hPushStr(outBuf, "    return (");
+                C23hPushStr(outBuf, ctyBuf2.AsStr());
+                C23hPushStr(outBuf, ")(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    cols,
+                    rName,
+                    text,
+                    c2.DerivedExpr,
+                    0,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ");");
+                C23hEmitLn(outBuf, "}");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23mEmitLifecycleHelpers(
+    C23mRegMeta meta,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23mRegCols cols,
+    C23mSubst subst,
+    in Text text,
+    Arena outBuf,
+) {
+    str rName = text.Get(meta.EmitName);
+
+    // dk_<R>_try_spawn (enforces exact non-64-aligned capacity when non-resizable!)
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn(DkRegion * restrict p) {");
+    if (meta.IsResizable == 0 && (meta.CapVal % 64) != 0) {
+        C23hPushStr(outBuf, "    if (!p || (p->live_count + p->retired_count) >= ");
+        C23hPushU64(outBuf, meta.CapVal);
+        C23hEmitLn(outBuf, "u) { return DK_ID_NONE; }");
+    }
+    C23hEmitLn(outBuf, "    return dk_region_try_spawn(p);");
+    C23hEmitLn(outBuf, "}");
+
+    // dk_<R>_spawn (traps exit 1 when full)
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_spawn(DkRegion * restrict p) { return dk_spawn_or_trap(dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn(p)); }");
+
+    // Check if region has sub-byte / packed / compressed / append-delta / mpk columns
+    bool needCustomZero = meta.IsAppendDelta == 1 || meta.IsMpk == 1;
+    u32 ci = 0;
+    while (ci < cols.LiveCount) {
+        if (cols.TryGetAt(ci, out var c)) {
+            if ((c.ColFlags & 654) != 0) {
+                needCustomZero = true;
+                break;
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    // dk_<R>_try_spawn_default & dk_<R>_spawn_default
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn_default(DkRegion * restrict p) {");
+    C23hPushStr(outBuf, "    DkId id = dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn(p);");
+    C23hEmitLn(outBuf, "    if (id == DK_ID_NONE) { return DK_ID_NONE; }");
+    C23hEmitLn(
+        outBuf,
+        "    uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);",
+    );
+
+    if (needCustomZero) {
+        C23hEmitLn(outBuf, "    (void)slot;");
+        u32 zi = 0;
+        while (zi < cols.LiveCount) {
+            if (cols.TryGetAt(zi, out var zc)) {
+                if ((zc.ColFlags & 7168) == 0) {
+                    using var zCtyBuf = Arena.Scratch(256);
+                    if ((zc.ColFlags & 8192) != 0) {
+                        C23hPushStr(zCtyBuf, text.Get(zc.TypeName));
+                    } else {
+                        C23mEmitCTypeSubst(
+                            decls,
+                            typeNodes,
+                            aliases,
+                            text,
+                            subst,
+                            zc.TypeSlot,
+                            zc.TypeName,
+                            zCtyBuf,
+                        );
+                    }
+
+                    C23hPushStr(outBuf, "    { ");
+                    C23hPushStr(outBuf, zCtyBuf.AsStr());
+                    C23hPushStr(outBuf, " dk_z; memset(&dk_z, 0, sizeof(dk_z)); dk_");
+                    C23hPushStr(outBuf, rName);
+                    C23hPushStr(outBuf, "_set_");
+                    C23hPushStr(outBuf, text.Get(zc.ColName));
+                    C23hEmitLn(outBuf, "(p, slot, dk_z); }");
+                }
+            }
+            zi = AddU32(zi, 1);
+        }
+    } else {
+        C23hEmitLn(outBuf, "    for (uint32_t c = 0u; c < p->col_count; c++) {");
+        C23hEmitLn(outBuf, "        DkColMapping *col = &p->cols[c];");
+        C23hEmitLn(outBuf, "        uint32_t nb = (col->flags & DK_COL_TMR) ? 3u : 1u;");
+        C23hEmitLn(outBuf, "        for (uint32_t b = 0u; b < nb; b++) {");
+        C23hEmitLn(
+            outBuf,
+            "            memset(col->banks[b] + (size_t)slot * col->elem_size, 0, col->elem_size);",
+        );
+
+        C23hEmitLn(outBuf, "        }");
+        C23hEmitLn(outBuf, "    }");
+    }
+    C23hEmitLn(outBuf, "    return id;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_spawn_default(DkRegion * restrict p) { return dk_spawn_or_trap(dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn_default(p)); }");
+
+    // Variant case spawn helpers
+    if (meta.IsVariant == 1) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_try_spawn_case(DkRegion * restrict p, ");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "Tag tag) {");
+        C23hPushStr(outBuf, "    DkId id = dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "_try_spawn(p);");
+        C23hEmitLn(outBuf, "    if (id != DK_ID_NONE) {");
+        C23hEmitLn(
+            outBuf,
+            "        uint32_t slot = (p->is_monotonic || p->is_frame) ? dk_id_slot_monotonic(id) : dk_id_slot(id);",
+        );
+
+        C23hPushStr(outBuf, "        dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "_set_Tag(p, slot, tag);");
+        C23hEmitLn(outBuf, "    }");
+        C23hEmitLn(outBuf, "    return id;");
+        C23hEmitLn(outBuf, "}");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_spawn_case(DkRegion * restrict p, ");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "Tag tag) { return dk_spawn_or_trap(dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "_try_spawn_case(p, tag)); }");
+    }
+
+    // Affine OwnedId / OwnedIsland lifecycle helpers
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_try_acquire_owned(DkRegion * restrict p) { return dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn(p); }");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_acquire_owned(DkRegion * restrict p) { return dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_spawn(p); }");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_try_acquire_owned_default(DkRegion * restrict p) { return dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_try_spawn_default(p); }");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline DkId dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, "_acquire_owned_default(DkRegion * restrict p) { return dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_spawn_default(p); }");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(
+        outBuf,
+        "_release(DkRegion * restrict p, DkId * restrict id_slot) { dk_region_release_owned(p, id_slot); }",
+    );
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+    C23hPushStr(outBuf, rName);
+    C23hEmitLn(outBuf, "_drop(DkRegion * restrict p) { dk_region_free(p); }");
+
+    // [Frame] flip helper
+    if (meta.IsFrame == 1) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "_flip_frame(DkRegion * restrict p) { dk_region_frame_flip(p); }");
+    }
+
+    // [PageFlip] transfer & swap helpers
+    if (meta.IsPageFlip == 1) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
     }
 }
 
