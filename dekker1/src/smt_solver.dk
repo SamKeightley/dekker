@@ -14831,6 +14831,386 @@ u32 SsolBvElabBool(
 
             if (callLen == 4_294_967_294 || !SsolExpandPush(expSet, expLen, fnDecl)) {
                 return 4_294_967_293;
+            }
+            return SsolBvElabBool(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                0,
+                callLen,
+                AddU32(expLen, 1),
+                0,
+                fBody,
+                AddU32(recDepth, 1),
+            );
+        }
+    }
+
+    if (StrEq(op, "not") && listLen == 2) {
+        return SsolLitNeg(SsolBvElabBool(sexps, decls, funParams, declStart, text, bvVars, bvBools, bits, st, vars, heap, wh, wn, clauses, lits, trail, units, buf, locals, expSet, scopeBase, localLen, expLen, curDepth, SsolSexpChildAt(sexps, sexpIdx, 1), AddU32(recDepth, 1)));
+    }
+
+    if (StrEq(op, "and")) {
+        u32 acc = 4_294_967_294;
+        u32 i = 1;
+        while (i < listLen) {
+            u32 rhs = SsolBvElabBool(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinAnd(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                acc,
+                rhs,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "or")) {
+        u32 acc = 4_294_967_295;
+        u32 i = 1;
+        while (i < listLen) {
+            u32 rhs = SsolBvElabBool(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, acc, rhs);
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "=>") && listLen >= 3) {
+        u32 acc = SsolBvElabBool(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, SubU32(listLen, 1)),
+            AddU32(recDepth, 1),
+        );
+
+        u32 i = SubU32(listLen, 1);
+        while (i > 1) {
+            i = SubU32(i, 1);
+            u32 lhs = SsolBvElabBool(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinOr(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                SsolLitNeg(lhs),
+                acc,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+        }
+        return acc;
+    }
+    if (StrEq(op, "xor") && listLen >= 3) {
+        u32 acc = SsolBvElabBool(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        u32 i = 2;
+        while (i < listLen) {
+            u32 rhs = SsolBvElabBool(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinXor(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                acc,
+                rhs,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "ite") && listLen == 4) {
+        u32 c = SsolBvElabBool(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        u32 t = SsolBvElabBool(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 2),
+            AddU32(recDepth, 1),
+        );
+
+        u32 e = SsolBvElabBool(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
