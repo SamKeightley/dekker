@@ -2290,6 +2290,386 @@ DtypTy DtypResolveTypeNode(
             tn.Name,
             useLine,
             AddU32(depth, 1),
+        );
+
+        resolved.TypeSlot = tSlot;
+        return resolved;
+    }
+
+    // Kind 9: Slice/array `T[N]`
+    if (tn.Kind == 9) {
+        return DtypTy {
+            Kind = 24,
+            Bits = 0,
+            Signed = 0,
+            Name = tn.Name,
+            ErrName = 0,
+            TypeSlot = tSlot,
+            UnitDimSlot = u32.MaxValue,
+            InnerKind = 0,
+            Flags = 0,
+        };
+    }
+    return DtypResolveBaseScalarOrDecl(
+        decls,
+        typeNodes,
+        aliases,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        tn.Name,
+        useLine,
+        AddU32(depth, 1),
+    );
+}
+
+bool DtypTypeContainsClosure(
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    Text text,
+    u32 tSlot,
+    u32 depth,
+) {
+    if (tSlot == u32.MaxValue || depth >= 32) {
+        return false;
+    }
+    if (!typeNodes.TryGetAt(tSlot, out var tn)) {
+        return false;
+    }
+    if (tn.Kind == 3) {
+        return true;
+    }
+    if (tn.Kind == 0) {
+        u32 aIdx = DtypFindAliasIdx(aliases, text, tn.Name);
+        if (aIdx != u32.MaxValue) {
+            if (aliases.TryGetAt(aIdx, out var a)) {
+                if (a.EvalState == 2 && a.BaseTypeSlot != tSlot) {
+                    if (DtypTypeContainsClosure(
+                        typeNodes,
+                        aliases,
+                        text,
+                        a.BaseTypeSlot,
+                        AddU32(depth, 1),
+                    )) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    if (tn.InnerSlot != u32.MaxValue) {
+        if (DtypTypeContainsClosure(typeNodes, aliases, text, tn.InnerSlot, AddU32(depth, 1))) {
+            return true;
+        }
+    }
+    if (tn.ErrSlot != u32.MaxValue) {
+        if (DtypTypeContainsClosure(typeNodes, aliases, text, tn.ErrSlot, AddU32(depth, 1))) {
+            return true;
+        }
+    }
+    u32 argCur = tn.ArgFirst;
+    u32 steps = 0;
+    while (argCur != u32.MaxValue && steps < 32) {
+        if (typeNodes.TryGetAt(argCur, out var atn)) {
+            if (DtypTypeContainsClosure(typeNodes, aliases, text, argCur, AddU32(depth, 1))) {
+                return true;
+            }
+            argCur = atn.NextType;
+            steps = AddU32(steps, 1);
+        } else {
+            break;
+        }
+    }
+    return false;
+}
+
+void DtypValidateGenericTypeInst(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DtypConsts consts,
+    in DtypGenericParams gparams,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 tSlot,
+    u32 line,
+    u32 depth,
+) {
+    if (tSlot == u32.MaxValue || depth >= 32) {
+        return;
+    }
+    if (!typeNodes.TryGetAt(tSlot, out var tn)) {
+        return;
+    }
+    u32 useLine = tn.Line;
+    if (useLine == 0) {
+        useLine = line;
+    }
+    if (tn.Kind == 4) {
+        str gStr = text.Get(tn.Name);
+        if (!DtypIsBuiltinGenericName(gStr)) {
+            u32 targetDecl = DtypFindStructDecl(decls, text, tn.Name);
+            bool isReg = false;
+            if (targetDecl == u32.MaxValue) {
+                targetDecl = DtypFindRegionDecl(decls, text, tn.Name);
+                if (targetDecl != u32.MaxValue) {
+                    isReg = true;
+                }
+            }
+            if (targetDecl == u32.MaxValue) {
+                targetDecl = DtypFindFnDecl(decls, text, tn.Name);
+            }
+            if (targetDecl == u32.MaxValue) {
+                targetDecl = DtypFindColumnsDecl(decls, text, tn.Name);
+            }
+            if (targetDecl != u32.MaxValue) {
+                if (decls.TryGetAt(targetDecl, out var td)) {
+                    u32 wantCount = DtypCountGenericParams(typeNodes, td.GenericFirst);
+                    u32 gotCount = AstTypeArgCount(typeNodes, tSlot);
+                    if (gotCount != wantCount) {
+                        DtypEmitErrSym(
+                            st,
+                            diags,
+                            text,
+                            "DK-E304",
+                            "type",
+                            useLine,
+                            "generic instantiation of `",
+                            td.Name,
+                            "` has wrong number of generic arguments",
+                            "pass every declared generic type and const parameter in order",
+                            "match the generic argument count to the declaration",
+                        );
+                    } else if (isReg && wantCount > 0) {
+                        // Validate const-generic capacity parameters on generic RegionDecl (> 0)
+                        u32 pCur = td.GenericFirst;
+                        u32 aCur = tn.ArgFirst;
+                        u32 idx = 0;
+                        while (pCur != u32.MaxValue && aCur != u32.MaxValue && idx < 32) {
+                            if (!typeNodes.TryGetAt(pCur, out var ptn)) {
+                                break;
+                            }
+                            if (!typeNodes.TryGetAt(aCur, out var atn)) {
+                                break;
+                            }
+                            if ((ptn.Flags & 32) != 0) {
+                                str aRaw = text.Get(atn.Name);
+                                if (!DtypIsActiveGenericConstParam(gparams, atn.Name)) {
+                                    if (StrLen(aRaw) > 0 && StrByteAt(aRaw, 0) == 45) {
+                                        DtypEmitErrSym(
+                                            st,
+                                            diags,
+                                            text,
+                                            "DK-E303",
+                                            "type",
+                                            useLine,
+                                            "const-generic capacity for `",
+                                            td.Name,
+                                            "` must be positive (> 0)",
+                                            "use a positive integer capacity >= 1",
+                                            "replace the non-positive capacity argument with a positive constant",
+                                        );
+                                    } else {
+                                        var parsed = DtypParseIntInfo(aRaw);
+                                        if (parsed.Valid == 1) {
+                                            if (parsed.Mag == 0) {
+                                                DtypEmitErrSym(
+                                                    st,
+                                                    diags,
+                                                    text,
+                                                    "DK-E303",
+                                                    "type",
+                                                    useLine,
+                                                    "const-generic capacity for `",
+                                                    td.Name,
+                                                    "` must be positive (> 0)",
+                                                    "use a positive integer capacity >= 1",
+                                                    "replace the zero capacity with a positive integer",
+                                                );
+                                            }
+                                        } else {
+                                            u32 cIdx = DtypFindConstIdx(consts, text, atn.Name);
+                                            if (cIdx != u32.MaxValue) {
+                                                if (consts.TryGetAt(cIdx, out var cv)) {
+                                                    if (
+                                                        cv.EvalState == 2
+                                                        && cv.ValKind == 1
+                                                        && cv.IntVal <= 0
+                                                    ) {
+                                                        DtypEmitErrSym(
+                                                            st,
+                                                            diags,
+                                                            text,
+                                                            "DK-E303",
+                                                            "type",
+                                                            useLine,
+                                                            "const-generic capacity for `",
+                                                            td.Name,
+                                                            "` must be positive (> 0)",
+                                                            "use a positive integer capacity >= 1",
+                                                            "replace the non-positive constant capacity",
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            pCur = ptn.NextType;
+                            aCur = atn.NextType;
+                            idx = AddU32(idx, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (tn.InnerSlot != u32.MaxValue) {
+        DtypValidateGenericTypeInst(
+            decls,
+            typeNodes,
+            consts,
+            gparams,
+            text,
+            st,
+            diags,
+            tn.InnerSlot,
+            useLine,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (tn.ErrSlot != u32.MaxValue) {
+        DtypValidateGenericTypeInst(
+            decls,
+            typeNodes,
+            consts,
+            gparams,
+            text,
+            st,
+            diags,
+            tn.ErrSlot,
+            useLine,
+            AddU32(depth, 1),
+        );
+    }
+
+    u32 argCur = tn.ArgFirst;
+    u32 steps = 0;
+    while (argCur != u32.MaxValue && steps < 32) {
+        if (typeNodes.TryGetAt(argCur, out var atn2)) {
+            DtypValidateGenericTypeInst(
+                decls,
+                typeNodes,
+                consts,
+                gparams,
+                text,
+                st,
+                diags,
+                argCur,
+                useLine,
+                AddU32(depth, 1),
+            );
+
+            argCur = atn2.NextType;
+            steps = AddU32(steps, 1);
+        } else {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Module-Level Checks: Wire Structs, Struct Cycles, Closures, Interfaces, Replicated
+// ---------------------------------------------------------------------------
+u32 DtypFindWireCacheIdx(in DtypWireCache wcache, TextId nameSym) {
+    u32 i = 0;
+    while (i < wcache.LiveCount) {
+        if (wcache.TryGetAt(i, out var w)) {
+            if (w.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+DtypWireInfo DtypValidateOneWireStruct(
+    u32 declSlot,
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    DtypWireCache wcache,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return DtypWireInfo { Valid = 0, TotalBytes = 0, Align = 1, IsPacked = 0 };
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return DtypWireInfo { Valid = 0, TotalBytes = 0, Align = 1, IsPacked = 0 };
+    }
+    u32 cIdx = DtypFindWireCacheIdx(wcache, d.Name);
+    if (cIdx != u32.MaxValue) {
+        if (wcache.TryGetAt(cIdx, out var cw)) {
+            if (cw.EvalState == 2) {
+                return DtypWireInfo {
+                    Valid = 1,
+                    TotalBytes = cw.TotalBytes,
+                    Align = cw.Align,
+                    IsPacked = cw.IsPacked,
+                };
+            }
+            if (cw.EvalState == 3) {
+                return DtypWireInfo { Valid = 0, TotalBytes = 0, Align = 1, IsPacked = 0 };
+            }
+            if (cw.EvalState == 1) {
+                cw.EvalState = 3;
+                DtypEmitErrSym(
+                    st,
+                    diags,
+                    text,
+                    "DK-E314",
+                    "wire",
+                    d.Line,
+                    "cyclic `wire struct` layout involving `",
+                    d.Name,
+                    "`",
+                    "break the cycle between `wire struct` definitions",
+                    "remove the cyclic nested `wire struct` field",
+                );
+
+                return DtypWireInfo { Valid = 0, TotalBytes = 0, Align = 1, IsPacked = 0 };
+            }
+        }
+    } else if (wcache.LiveCount < 508) {
+        var wid = wcache.Spawn();
+        cIdx = wid.Slot;
+        if (wcache.TryGet(wid, out var nw)) {
+            nw.Name = d.Name;
+            nw.DeclSlot = declSlot;
+            nw.EvalState = 1;
+            nw.TotalBytes = 0;
+            nw.Align = 1;
+            nw.IsPacked = 0;
+        }
+    }
+
+    bool allValid = true;
+    u32 endianSlot = AstFindDeclAttr(attrs, text, declSlot, "Endian");
+    if (endianSlot == u32.MaxValue) {
+        DtypEmitErrSym(
+            st,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
