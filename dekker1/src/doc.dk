@@ -13174,6 +13174,386 @@ u32 DocRenderClassicTypeAliases(
 
                 itemCount = DocEmitSearchEntry(
                     searchBuf,
+                    itemCount,
+                    nm,
+                    "type",
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                rhs.Reset();
+                CastFormatTypeRef(types, text, d.RetTySlot, rhs);
+                DocBufPushStr(mdBuf, "#### `type ");
+                DocBufPushStr(mdBuf, nm);
+                DocBufPushStr(mdBuf, " = ");
+                DocBufPushRange(mdBuf, rhs, 0, rhs.UsedBytes);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\"><div class=\"card-head\"><span class=\"kw\">type</span> <code class=\"sym\">",
+                );
+
+                DocAppendHtmlEscStr(mainHtmlBuf, nm);
+                DocBufPushStr(mainHtmlBuf, " = ");
+                DocAppendHtmlEscRange(mainHtmlBuf, rhs, 0, rhs.UsedBytes);
+                DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+                DocBufPushStr(mainHtmlBuf, "  </article>\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    return itemCount;
+}
+
+u32 DocRenderClassicEnums(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var anc = Arena.Scratch(1.KB);
+    using var back = Arena.Scratch(256);
+    using var vHtml = Arena.Scratch(4.KB);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 4) {
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "enum", nm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, nm);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    nm,
+                    "enum",
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                back.Reset();
+                if ((d.Flags & 1) != 0) {
+                    DocBufPushStr(back, " : ");
+                    DocBufPushStr(back, text.Get(d.AuxSym));
+                }
+
+                DocBufPushStr(mdBuf, "#### `enum ");
+                DocBufPushStr(mdBuf, nm);
+                DocBufPushRange(mdBuf, back, 0, back.UsedBytes);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+                DocBufPushStr(mdBuf, "Variants: `");
+                vHtml.Reset();
+                u32 vCur = d.MemberFirst;
+                u32 vIdx = 0;
+                while (vCur != u32.MaxValue) {
+                    if (members.TryGetAt(vCur, out var vm)) {
+                        if (vIdx > 0) {
+                            DocBufPushStr(mdBuf, "`, `");
+                            DocBufPushStr(vHtml, ", ");
+                        }
+                        var vNm = text.Get(vm.Name);
+                        DocBufPushStr(mdBuf, vNm);
+                        DocBufPushStr(vHtml, vNm);
+                        if ((vm.Flags & 1) != 0) {
+                            DocBufPushStr(mdBuf, " = ");
+                            DocAppendI64Dec(mdBuf, vm.I64Val);
+                            DocBufPushStr(vHtml, " = ");
+                            DocAppendI64Dec(vHtml, vm.I64Val);
+                        }
+                        vIdx = AddU32(vIdx, 1);
+                        vCur = vm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(mdBuf, "`\n\n");
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\"><div class=\"card-head\"><span class=\"kw\">enum</span> <code class=\"sym\">",
+                );
+
+                DocAppendHtmlEscStr(mainHtmlBuf, nm);
+                DocAppendHtmlEscRange(mainHtmlBuf, back, 0, back.UsedBytes);
+                DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+                DocBufPushStr(mainHtmlBuf, "    <pre><code>");
+                DocAppendHtmlEscRange(mainHtmlBuf, vHtml, 0, vHtml.UsedBytes);
+                DocBufPushStr(mainHtmlBuf, "</code></pre></article>\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    return itemCount;
+}
+
+u32 DocRenderClassicStructs(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var anc = Arena.Scratch(1.KB);
+    using var fTy = Arena.Scratch(1.KB);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 5) {
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var nm = text.Get(d.Name);
+                str kw = "struct";
+                if ((d.Flags & 1) != 0) {
+                    kw = "wire struct";
+                }
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "struct", nm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, nm);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    nm,
+                    kw,
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                DocBufPushStr(mdBuf, "#### `");
+                DocBufPushStr(mdBuf, kw);
+                DocBufPushByte(mdBuf, 32);
+                DocBufPushStr(mdBuf, nm);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+                u32 fCur = d.MemberFirst;
+                while (fCur != u32.MaxValue) {
+                    if (members.TryGetAt(fCur, out var fm)) {
+                        fTy.Reset();
+                        CastFormatTypeRef(types, text, fm.TySlot, fTy);
+                        DocBufPushStr(mdBuf, "- `");
+                        DocBufPushStr(mdBuf, text.Get(fm.Name));
+                        DocBufPushStr(mdBuf, "`: `");
+                        DocBufPushRange(mdBuf, fTy, 0, fTy.UsedBytes);
+                        DocBufPushStr(mdBuf, "`\n");
+                        fCur = fm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushByte(mdBuf, 10);
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(mainHtmlBuf, "\"><div class=\"card-head\"><span class=\"kw\">");
+                DocBufPushStr(mainHtmlBuf, kw);
+                DocBufPushStr(mainHtmlBuf, "</span> <code class=\"sym\">");
+                DocAppendHtmlEscStr(mainHtmlBuf, nm);
+                DocBufPushStr(mainHtmlBuf, "</code></div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+                DocBufPushStr(mainHtmlBuf, "    <ul class=\"field-list\">");
+                fCur = d.MemberFirst;
+                while (fCur != u32.MaxValue) {
+                    if (members.TryGetAt(fCur, out var fm2)) {
+                        fTy.Reset();
+                        CastFormatTypeRef(types, text, fm2.TySlot, fTy);
+                        DocBufPushStr(mainHtmlBuf, "<li><code>");
+                        DocAppendHtmlEscRange(mainHtmlBuf, fTy, 0, fTy.UsedBytes);
+                        DocBufPushByte(mainHtmlBuf, 32);
+                        DocAppendHtmlEscStr(mainHtmlBuf, text.Get(fm2.Name));
+                        DocBufPushStr(mainHtmlBuf, "</code>;</li>");
+                        fCur = fm2.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(mainHtmlBuf, "</ul></article>\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    return itemCount;
+}
+
+u32 DocRenderClassicColumns(
+    str nsStr,
+    str nsSlug,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocItemStarts starts,
+    in DocExtBlocks extBlocks,
+    in Arena docTextBuf,
+    in DocLinks links,
+    Text text,
+    u32 itemCount,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+    Arena searchBuf,
+) {
+    using var anc = Arena.Scratch(1.KB);
+    using var fTy = Arena.Scratch(1.KB);
+    using var exBuf = Arena.Scratch(4.KB);
+    using var latBuf = Arena.Scratch(1.KB);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 6) {
+                u32 startOff = DocClassicDeclBindStart(decls, attrs, di);
+                var docRange = DocLookupBoundDoc(starts, extBlocks, startOff);
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "columns", nm);
+                var ancStr = anc.AsStr();
+
+                DocBufPushStr(sidebarBuf, "<li><a href=\"#");
+                DocBufPushStr(sidebarBuf, ancStr);
+                DocBufPushStr(sidebarBuf, "\">");
+                DocAppendHtmlEscStr(sidebarBuf, nm);
+                DocBufPushStr(sidebarBuf, "</a></li>");
+
+                itemCount = DocEmitSearchEntry(
+                    searchBuf,
+                    itemCount,
+                    nm,
+                    "columns",
+                    nsStr,
+                    ancStr,
+                    docTextBuf,
+                    docRange,
+                );
+
+                DocBufPushStr(mdBuf, "#### `columns ");
+                DocBufPushStr(mdBuf, nm);
+                DocBufPushStr(mdBuf, "`\n\n");
+                if (docRange.Len > 0) {
+                    DocBufPushRange(
+                        mdBuf,
+                        docTextBuf,
+                        docRange.Off,
+                        AddU32(docRange.Off, docRange.Len),
+                    );
+
+                    DocBufPushStr(mdBuf, "\n\n");
+                }
+                u32 cCur = d.MemberFirst;
+                while (cCur != u32.MaxValue) {
+                    if (members.TryGetAt(cCur, out var cm)) {
+                        fTy.Reset();
+                        CastFormatTypeRef(types, text, cm.TySlot, fTy);
+                        TextId cascSym = DocAttrFirstVal(
+                            attrs,
+                            aargs,
+                            text,
+                            cm.AttrFirst,
+                            "CascadeFrom",
+                        );
+
+                        DocBufPushStr(mdBuf, "- `");
+                        DocBufPushStr(mdBuf, text.Get(cm.Name));
+                        DocBufPushStr(mdBuf, "`: `");
+                        if ((cm.Flags & 2) != 0 && cm.ExprSlot != u32.MaxValue) {
+                            exBuf.Reset();
+                            CastFormatExprCanonical(exprs, eaux, meta, text, cm.ExprSlot, exBuf);
+                            DocBufPushStr(mdBuf, "derived ");
+                            DocBufPushRange(mdBuf, fTy, 0, fTy.UsedBytes);
+                            DocBufPushStr(mdBuf, " = ");
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
