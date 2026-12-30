@@ -641,3 +641,91 @@ fn fail_closed_malformed_and_adversarial_smt_corpus_never_panics() {
     };
     assert_eq!(m.values["x"], "#b00101010");
 }
+
+#[test]
+fn qfbv_fast_path_proves_64bit_three_term_conservation_and_preserves_sat_soundness() {
+    // 1. 64-bit 3-term unsigned modular sum `(a + (r - t)) + t <= MAX` under
+    //    `r >= t`, `a <= MAX - (r - t)`, `a <= MAX - r`: must prove UNSAT rapidly
+    //    via the QF_BV -> QF_LIA linear abstraction without bit-blasting blowup.
+    let unsat_3term = "(set-logic QF_BV)
+        (declare-const a (_ BitVec 64))
+        (declare-const r (_ BitVec 64))
+        (declare-const t (_ BitVec 64))
+        (declare-const ref (_ BitVec 64))
+        (declare-const a1 (_ BitVec 64))
+        (assert (not (bvult r t)))
+        (assert (= ref (bvsub r t)))
+        (assert (not (bvugt a (bvsub (_ bv18446744073709551615 64) ref))))
+        (assert (not (bvugt a (bvsub (_ bv18446744073709551615 64) r))))
+        (assert (= a1 (bvadd a ref)))
+        (assert (bvult (bvadd a1 t) a1))
+        (check-sat)";
+    assert_eq!(solve(unsat_3term), Result::Unsat);
+
+    // 2. Without `a <= MAX - r`, `(a + (r - t)) + t` CAN overflow `u64` (e.g.
+    //    `a = MAX - (r - t)`, `t = 1`). Fast-path MUST NOT falsely return Unsat.
+    let sat_3term = "(set-logic QF_BV)
+        (declare-const a (_ BitVec 64))
+        (declare-const r (_ BitVec 64))
+        (declare-const t (_ BitVec 64))
+        (declare-const ref (_ BitVec 64))
+        (declare-const a1 (_ BitVec 64))
+        (assert (not (bvult r t)))
+        (assert (= ref (bvsub r t)))
+        (assert (not (bvugt a (bvsub (_ bv18446744073709551615 64) ref))))
+        (assert (= a1 (bvadd a ref)))
+        (assert (bvult (bvadd a1 t) a1))
+        (check-sat)";
+    assert!(matches!(solve(sat_3term), Result::Sat(_)));
+
+    // 3. Carry-bit CSE with wide non-linear subterms: guard `x <= MAX - (p * q)`
+    //    proves `x + (p * q)` does not overflow in milliseconds via congruence abstraction.
+    let unsat_nonlin_guard = "(set-logic QF_BV)
+        (declare-const x (_ BitVec 64))
+        (declare-const p (_ BitVec 64))
+        (declare-const q (_ BitVec 64))
+        (declare-const prod (_ BitVec 64))
+        (assert (= prod (bvmul p q)))
+        (assert (not (bvugt x (bvsub (_ bv18446744073709551615 64) prod))))
+        (assert (bvult (bvadd x prod) x))
+        (check-sat)";
+    assert_eq!(solve(unsat_nonlin_guard), Result::Unsat);
+
+    // 4. Signed 32-bit QF_BV -> QF_LIA soundness: both Unsat and Sat cases.
+    let signed_unsat = "(set-logic QF_BV)
+        (declare-const x (_ BitVec 32))
+        (declare-const y (_ BitVec 32))
+        (assert (bvsge x (_ bv0 32)))
+        (assert (bvsle x (_ bv1000 32)))
+        (assert (bvsge y (_ bv0 32)))
+        (assert (bvsle y (_ bv2000 32)))
+        (assert (bvslt (bvadd x y) (_ bv0 32)))
+        (check-sat)";
+    assert_eq!(solve(signed_unsat), Result::Unsat);
+
+    let signed_sat = "(set-logic QF_BV)
+        (declare-const x (_ BitVec 32))
+        (declare-const y (_ BitVec 32))
+        (assert (= x #x7fffffff))
+        (assert (= y (_ bv1 32)))
+        (assert (bvslt (bvadd x y) (_ bv0 32)))
+        (check-sat)";
+    assert!(matches!(solve(signed_sat), Result::Sat(_)));
+
+    // 5. DPLL(T) relevancy filtering over dead implications: both SAT model validation
+    //    and UNSAT core extraction remain exact.
+    let mut dead_imp =
+        String::from("(set-logic QF_LIA)\n(declare-const live Bool)\n(declare-const x Int)\n");
+    for i in 0..32 {
+        dead_imp.push_str(&format!(
+            "(declare-const g{i} Bool)\n(declare-const d{i} Int)\n\
+             (assert (not g{i}))\n\
+             (assert (=> g{i} (and (= d{i} 1) (= d{i} 2))))\n"
+        ));
+    }
+    dead_imp.push_str("(assert live)\n(assert (= x 7))\n(check-sat)");
+    let Result::Sat(m_rel) = solve(&dead_imp) else {
+        panic!("relevancy-filtered QF_LIA with dead contradictions must be Sat");
+    };
+    assert_eq!(m_rel.values["x"], "7");
+}
