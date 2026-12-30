@@ -5574,6 +5574,386 @@ void DocCollectExprEffects(
                 nd,
             );
         }
+
+        return;
+    }
+    if (
+        e.Kind == 11
+        || e.Kind == 14
+        || e.Kind == 15
+        || e.Kind == 20
+        || e.Kind == 23
+        || e.Kind == 24
+        || e.Kind == 28
+        || (e.Kind == 27 && (e.Flags & 1) != 0)
+    ) {
+        DocCollectExprEffects(
+            decls,
+            attrs,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            consts,
+            regs,
+            cols,
+            colAux,
+            colDeps,
+            fns,
+            text,
+            vm,
+            effs,
+            callEdges,
+            callRemaps,
+            ownerIdx,
+            callerFnIdx,
+            e.A,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 12 || e.Kind == 16) {
+        DocCollectExprEffects(
+            decls,
+            attrs,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            consts,
+            regs,
+            cols,
+            colAux,
+            colDeps,
+            fns,
+            text,
+            vm,
+            effs,
+            callEdges,
+            callRemaps,
+            ownerIdx,
+            callerFnIdx,
+            e.A,
+            nd,
+        );
+
+        DocCollectExprEffects(
+            decls,
+            attrs,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            consts,
+            regs,
+            cols,
+            colAux,
+            colDeps,
+            fns,
+            text,
+            vm,
+            effs,
+            callEdges,
+            callRemaps,
+            ownerIdx,
+            callerFnIdx,
+            e.B,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 13) {
+        DocCollectExprEffects(
+            decls,
+            attrs,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            consts,
+            regs,
+            cols,
+            colAux,
+            colDeps,
+            fns,
+            text,
+            vm,
+            effs,
+            callEdges,
+            callRemaps,
+            ownerIdx,
+            callerFnIdx,
+            e.A,
+            nd,
+        );
+
+        DocCollectExprEffects(
+            decls,
+            attrs,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            consts,
+            regs,
+            cols,
+            colAux,
+            colDeps,
+            fns,
+            text,
+            vm,
+            effs,
+            callEdges,
+            callRemaps,
+            ownerIdx,
+            callerFnIdx,
+            e.B,
+            nd,
+        );
+
+        DocCollectExprEffects(
+            decls,
+            attrs,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            consts,
+            regs,
+            cols,
+            colAux,
+            colDeps,
+            fns,
+            text,
+            vm,
+            effs,
+            callEdges,
+            callRemaps,
+            ownerIdx,
+            callerFnIdx,
+            e.C,
+            nd,
+        );
+
+        return;
+    }
+    if (e.Kind == 3) {
+        u32 ip = e.A;
+        while (ip != u32.MaxValue) {
+            if (eaux.TryGetAt(ip, out var ipr)) {
+                if ((ipr.Flags & 1) != 0) {
+                    DocCollectExprEffects(
+                        decls,
+                        attrs,
+                        types,
+                        meta,
+                        stmts,
+                        exprs,
+                        eaux,
+                        consts,
+                        regs,
+                        cols,
+                        colAux,
+                        colDeps,
+                        fns,
+                        text,
+                        vm,
+                        effs,
+                        callEdges,
+                        callRemaps,
+                        ownerIdx,
+                        callerFnIdx,
+                        ipr.Expr1,
+                        nd,
+                    );
+                }
+
+                ip = ipr.NextAux;
+            } else {
+                break;
+            }
+        }
+        return;
+    }
+    if (e.Kind == 18) {
+        u32 cf = e.B;
+        while (cf != u32.MaxValue) {
+            if (eaux.TryGetAt(cf, out var fx)) {
+                DocCollectExprEffects(
+                    decls,
+                    attrs,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    consts,
+                    regs,
+                    cols,
+                    colAux,
+                    colDeps,
+                    fns,
+                    text,
+                    vm,
+                    effs,
+                    callEdges,
+                    callRemaps,
+                    ownerIdx,
+                    callerFnIdx,
+                    fx.Expr1,
+                    nd,
+                );
+
+                cf = fx.NextAux;
+            } else {
+                break;
+            }
+        }
+        return;
+    }
+    if (e.Kind == 19) {
+        DocCollectExprEffects(
+            decls,
+            attrs,
+            types,
+            meta,
+            stmts,
+            exprs,
+            eaux,
+            consts,
+            regs,
+            cols,
+            colAux,
+            colDeps,
+            fns,
+            text,
+            vm,
+            effs,
+            callEdges,
+            callRemaps,
+            ownerIdx,
+            callerFnIdx,
+            e.A,
+            nd,
+        );
+
+        u32 sw = e.B;
+        while (sw != u32.MaxValue) {
+            if (eaux.TryGetAt(sw, out var swr)) {
+                if (swr.TyOrPatKind == 0) {
+                    DocCollectExprEffects(
+                        decls,
+                        attrs,
+                        types,
+                        meta,
+                        stmts,
+                        exprs,
+                        eaux,
+                        consts,
+                        regs,
+                        cols,
+                        colAux,
+                        colDeps,
+                        fns,
+                        text,
+                        vm,
+                        effs,
+                        callEdges,
+                        callRemaps,
+                        ownerIdx,
+                        callerFnIdx,
+                        swr.Expr1,
+                        nd,
+                    );
+                }
+
+                DocCollectExprEffects(
+                    decls,
+                    attrs,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    consts,
+                    regs,
+                    cols,
+                    colAux,
+                    colDeps,
+                    fns,
+                    text,
+                    vm,
+                    effs,
+                    callEdges,
+                    callRemaps,
+                    ownerIdx,
+                    callerFnIdx,
+                    swr.Expr2,
+                    nd,
+                );
+
+                sw = swr.NextAux;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+void DocAddRegionMergeEffects(
+    in DocRegions regs,
+    in DocCols cols,
+    Text text,
+    DocEffects effs,
+    u32 ownerIdx,
+    TextId regSym,
+) {
+    if (regSym == 0) {
+        return;
+    }
+    TextId starSym = text.Intern("*");
+    DocAddEffect(effs, ownerIdx, regSym, starSym, 2);
+    u32 rIdx = DocFindRegionIdx(regs, regSym);
+    if (rIdx != u32.MaxValue) {
+        if (regs.TryGetAt(rIdx, out var r)) {
+            bool anyPhys = false;
+            u32 ci = 0;
+            while (ci < r.ColCount) {
+                if (cols.TryGetAt(AddU32(r.ColStart, ci), out var c)) {
+                    if (c.PhysIdx != u32.MaxValue) {
+                        anyPhys = true;
+                        DocAddEffect(effs, ownerIdx, regSym, c.Name, 0);
+                        DocAddEffect(effs, ownerIdx, regSym, c.Name, 1);
+                    }
+                }
+                ci = AddU32(ci, 1);
+            }
+            if (!anyPhys) {
+                DocAddEffect(effs, ownerIdx, regSym, starSym, 0);
+                DocAddEffect(effs, ownerIdx, regSym, starSym, 1);
+            }
+        }
+    }
+}
+
+void DocHandleCallEffects(
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocConsts consts,
+    in DocRegions regs,
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
