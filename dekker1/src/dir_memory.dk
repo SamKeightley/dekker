@@ -9067,5 +9067,92 @@ pub u32 DmemAnalyzeMemory(
     if (contractSink == u32.MaxValue) {
         return 0;
     }
+
+    using var ms = DmemState.Init();
+    var msId = ms.Spawn();
+    if (ms.TryGet(msId, out var initSt)) {
+        initSt.ErrCount = 0;
+        initSt.PolicyNoDyn = policyNoDynGrowth;
+        initSt.PolicyDet = policyDeterministic;
+    }
+
+    using var phaseStages = DmemPhaseStage.Init();
+    using var protoStates = DmemProtoState.Init();
+    using var protoEdges = DmemProtoEdge.Init();
+    using var regInfo = DmemRegInfo.Init();
+    using var regDeps = DmemRegDep.Init();
+
+    // Pass A: Declarations, layouts, protocols, phases, derived cycles & migrations
+    DmemCollectPhases(decls, members, phaseStages, ms, text, diags);
+    DmemCollectProtocols(decls, members, attrs, protoStates, protoEdges, ms, text, diags);
+    DmemCollectRegions(
+        decls,
+        attrs,
+        phaseStages,
+        regInfo,
+        ms,
+        policyNoDynGrowth,
+        policyDeterministic,
+        text,
+        diags,
+    );
+
+    DmemValidateAllContainers(
+        decls,
+        members,
+        args,
+        exprs,
+        attrs,
+        typeNodes,
+        regInfo,
+        regDeps,
+        ms,
+        text,
+        diags,
+    );
+
+    DmemValidateMigrations(decls, members, regInfo, ms, text, diags);
+    DmemValidateFnSignatures(
+        decls,
+        params,
+        attrs,
+        typeNodes,
+        regInfo,
+        protoStates,
+        protoEdges,
+        ms,
+        text,
+        diags,
+    );
+
+    // Pass B: Per-function / pipeline / method dataflow analysis
+    u32 dCount = decls.LiveCount;
+    u32 dIdx = 0;
+    while (dIdx < dCount) {
+        DmemAnalyzeOneCallable(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            ms,
+            text,
+            diags,
+            dIdx,
+        );
+
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    if (ms.TryGetAt(0, out var fin)) {
+        return fin.ErrCount;
+    }
     return 0;
 }
