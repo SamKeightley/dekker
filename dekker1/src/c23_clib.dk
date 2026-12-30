@@ -8735,6 +8735,386 @@ void C23lSeedEnvForMonoSpec(
 bool C23lStructDependsOnUnemitted(
     in Decls decls,
     in Members members,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23lStructEmit sList,
+    C23lTypeEnv env,
+    C23lCursor envCur,
+    in Text text,
+    u32 itemIdx,
+) {
+    if (!sList.TryGetAt(itemIdx, out var item)) {
+        return false;
+    }
+    u32 stDeclSlot = item.SourceIdx;
+    C23lCurSet(envCur, 0);
+    if (item.IsMono == 1) {
+        if (!monoSpecs.TryGetAt(item.SourceIdx, out var ms)) {
+            return false;
+        }
+        stDeclSlot = ms.DeclSlot;
+        C23lSeedEnvForMonoSpec(decls, typeNodes, monoSpecs, env, envCur, item.SourceIdx);
+    }
+    if (!decls.TryGetAt(stDeclSlot, out var sd)) {
+        return false;
+    }
+    u32 curF = sd.MemberFirst;
+    u32 guard = 0;
+    while (curF != u32.MaxValue && guard < 256) {
+        if (!members.TryGetAt(curF, out var f)) {
+            break;
+        }
+        using var fTyBuf = Arena.Scratch(256);
+        C23lFormatSubstDkType(
+            decls,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            env,
+            envCur,
+            text,
+            f.TypeSlot,
+            text.Get(f.TypeName),
+            fTyBuf,
+            0,
+        );
+
+        str fTy = fTyBuf.AsStr();
+
+        // Strip trailing `?` for dependency check
+        using var baseBuf = Arena.Scratch(256);
+        if (C23lStrEndsWithByte(fTy, 63)) {
+            C23hPushSlice(baseBuf, fTy, 0, SubU32(StrLen(fTy), 1));
+        } else {
+            C23hPushStr(baseBuf, fTy);
+        }
+        using var tailBuf = Arena.Scratch(256);
+        C23hStripLastDotSegment(baseBuf.AsStr(), tailBuf);
+        str depName = tailBuf.AsStr();
+        u32 j = 0;
+        while (j < sList.LiveCount) {
+            if (j != itemIdx) {
+                if (sList.TryGetAt(j, out var other)) {
+                    if (other.Emitted == 0 && StrEq(text.Get(other.EmitName), depName)) {
+                        return true;
+                    }
+                }
+            }
+            j = AddU32(j, 1);
+        }
+        curF = f.NextMember;
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+void C23lEmitOneHeaderStruct(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    C23lOptSet optSet,
+    C23lTypeEnv env,
+    C23lCursor envCur,
+    in Text text,
+    u32 isMono,
+    u32 sourceIdx,
+    str emitName,
+    Arena outBuf,
+) {
+    u32 stDeclSlot = sourceIdx;
+    C23lCurSet(envCur, 0);
+    if (isMono == 1) {
+        if (!monoSpecs.TryGetAt(sourceIdx, out var ms)) {
+            return;
+        }
+        stDeclSlot = ms.DeclSlot;
+        C23lSeedEnvForMonoSpec(decls, typeNodes, monoSpecs, env, envCur, sourceIdx);
+    }
+    if (!decls.TryGetAt(stDeclSlot, out var sd)) {
+        return;
+    }
+    C23hPushStr(outBuf, "#ifndef DK_STRUCT_");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "#define DK_STRUCT_");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, "_DEFINED");
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, " {");
+    u32 curF = sd.MemberFirst;
+    u32 fCount = 0;
+    while (curF != u32.MaxValue && fCount < 256) {
+        if (!members.TryGetAt(curF, out var f)) {
+            break;
+        }
+        using var dkTyBuf = Arena.Scratch(256);
+        C23lFormatSubstDkType(
+            decls,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            env,
+            envCur,
+            text,
+            f.TypeSlot,
+            text.Get(f.TypeName),
+            dkTyBuf,
+            0,
+        );
+
+        C23hPushStr(outBuf, "    ");
+        C23lEmitHeaderCType(decls, aliases, monoSpecs, text, dkTyBuf.AsStr(), outBuf);
+        C23hPushByte(outBuf, 32);
+        C23hPushStr(outBuf, text.Get(f.Name));
+        C23hEmitLn(outBuf, ";");
+        curF = f.NextMember;
+        fCount = AddU32(fCount, 1);
+    }
+    if (fCount == 0) {
+        C23hEmitLn(outBuf, "    uint8_t _dk_empty;");
+    }
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, ";");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+
+    // Emit matching `DkOpt_<Struct>` immediately after struct definition if needed
+    u32 oi = 0;
+    while (oi < optSet.LiveCount) {
+        if (optSet.TryGetAt(oi, out var o)) {
+            if (o.IsStruct == 1 && o.Emitted == 0 && StrEq(text.Get(o.InnerRaw), emitName)) {
+                o.Emitted = 1;
+                C23lEmitOptTypedef(
+                    decls,
+                    aliases,
+                    monoSpecs,
+                    text,
+                    text.Get(o.InnerRaw),
+                    text.Get(o.Mangled),
+                    outBuf,
+                );
+            }
+        }
+
+        oi = AddU32(oi, 1);
+    }
+
+    // Wire struct size macros & external codec prototypes
+    if (isMono == 0 && sd.IsWire == 1) {
+        u32 wireBytes = C23lComputeWireStructBytes(
+            decls,
+            members,
+            attrs,
+            typeNodes,
+            aliases,
+            monoSpecs,
+            text,
+            stDeclSlot,
+            0,
+        );
+
+        C23hPushStr(outBuf, "#ifndef DK_");
+        C23hPushStr(outBuf, emitName);
+        C23hEmitLn(outBuf, "_WIRE_SIZE");
+        C23hPushStr(outBuf, "#define DK_");
+        C23hPushStr(outBuf, emitName);
+        C23hPushStr(outBuf, "_WIRE_SIZE (");
+        C23hPushU64(outBuf, wireBytes.ProvenTo<u64>());
+        C23hEmitLn(outBuf, "u)");
+        C23hEmitLn(outBuf, "#endif");
+        C23hPushStr(outBuf, "#ifndef DK_WIRE_SIZE_");
+        C23hPushStr(outBuf, emitName);
+        C23hEmitLn(outBuf, "");
+        C23hPushStr(outBuf, "#define DK_WIRE_SIZE_");
+        C23hPushStr(outBuf, emitName);
+        C23hPushStr(outBuf, " (");
+        C23hPushU64(outBuf, wireBytes.ProvenTo<u64>());
+        C23hEmitLn(outBuf, "u)");
+        C23hEmitLn(outBuf, "#endif");
+        C23hPushStr(outBuf, "bool dk_");
+        C23hPushStr(outBuf, emitName);
+        C23hPushStr(outBuf, "_encode(DkScratchArena * DK_RESTRICT buf, ");
+        C23hPushStr(outBuf, emitName);
+        C23hEmitLn(outBuf, " val);");
+        C23hPushStr(outBuf, "bool dk_");
+        C23hPushStr(outBuf, emitName);
+        C23hPushStr(
+            outBuf,
+            "_try_decode(const DkScratchArena * DK_RESTRICT buf, uint32_t offset, ",
+        );
+
+        C23hPushStr(outBuf, emitName);
+        C23hEmitLn(outBuf, " * DK_RESTRICT out_val);");
+        C23hEmitLn(outBuf, "");
+    }
+}
+
+void C23lEmitHeaderParamSig(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23lTypeEnv env,
+    in C23lCursor envCur,
+    in Text text,
+    TextId pName,
+    TextId pTypeName,
+    u32 pTypeSlot,
+    u32 isIn,
+    u32 paramMode,
+    Arena outBuf,
+) {
+    using var dkTyBuf = Arena.Scratch(256);
+    C23lFormatSubstDkType(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        env,
+        envCur,
+        text,
+        pTypeSlot,
+        text.Get(pTypeName),
+        dkTyBuf,
+        0,
+    );
+
+    str dkTy = dkTyBuf.AsStr();
+    bool isReadOnly = isIn == 1 || paramMode == 1;
+    if (C23lIsRegionOrMonoRegionName(decls, monoSpecs, text, dkTy)) {
+        if (paramMode == 4) {
+            C23hPushStr(outBuf, "DkRegion ");
+        } else if (isReadOnly) {
+            C23hPushStr(outBuf, "const DkRegion * DK_RESTRICT ");
+        } else {
+            C23hPushStr(outBuf, "DkRegion * DK_RESTRICT ");
+        }
+        C23hPushStr(outBuf, text.Get(pName));
+        return;
+    }
+    if (StrEq(dkTy, "Text")) {
+        if (isReadOnly) {
+            C23hPushStr(outBuf, "const DkTextPool * DK_RESTRICT ");
+        } else {
+            C23hPushStr(outBuf, "DkTextPool * DK_RESTRICT ");
+        }
+        C23hPushStr(outBuf, text.Get(pName));
+        return;
+    }
+    if (StrEq(dkTy, "Arena")) {
+        if (isReadOnly) {
+            C23hPushStr(outBuf, "const DkScratchArena * DK_RESTRICT ");
+        } else {
+            C23hPushStr(outBuf, "DkScratchArena * DK_RESTRICT ");
+        }
+        C23hPushStr(outBuf, text.Get(pName));
+        return;
+    }
+    if (C23lStartsWithPrefix(dkTy, "ChunkPool")) {
+        if (isReadOnly) {
+            C23hPushStr(outBuf, "const DkChunkPool * DK_RESTRICT ");
+        } else {
+            C23hPushStr(outBuf, "DkChunkPool * DK_RESTRICT ");
+        }
+        C23hPushStr(outBuf, text.Get(pName));
+        return;
+    }
+    if (C23lStartsWithPrefix(dkTy, "SliceBuilder")) {
+        if (isReadOnly) {
+            C23hPushStr(outBuf, "const DkSliceBuilder * DK_RESTRICT ");
+        } else {
+            C23hPushStr(outBuf, "DkSliceBuilder * DK_RESTRICT ");
+        }
+        C23hPushStr(outBuf, text.Get(pName));
+        return;
+    }
+    if (C23lStartsWithPrefix(dkTy, "Channel")) {
+        if (isReadOnly) {
+            C23hPushStr(outBuf, "const DkIdChannel * DK_RESTRICT ");
+        } else {
+            C23hPushStr(outBuf, "DkIdChannel * DK_RESTRICT ");
+        }
+        C23hPushStr(outBuf, text.Get(pName));
+        return;
+    }
+    C23lEmitHeaderCType(decls, aliases, monoSpecs, text, dkTy, outBuf);
+    if (paramMode == 2 || paramMode == 3) {
+        C23hPushStr(outBuf, " *");
+    } else {
+        C23hPushByte(outBuf, 32);
+    }
+    C23hPushStr(outBuf, text.Get(pName));
+}
+
+u32 C23lFindReachColsEntry(in C23hReachCols reachCols, u32 regDeclSlot) {
+    u32 count = reachCols.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (reachCols.TryGetAt(i, out var rc)) {
+            if (rc.RegionDeclSlot == regDeclSlot) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool C23lHeaderColIsKept(in C23hReachCols reachCols, u32 rcIdx, u32 colOrd, u32 isGhost) {
+    if (isGhost != 0) {
+        return false;
+    }
+    if (rcIdx == u32.MaxValue) {
+        return true;
+    }
+    if (reachCols.TryGetAt(rcIdx, out var rc)) {
+        if (rc.StripEligible == 0) {
+            return true;
+        }
+        if (colOrd < 60) {
+            return (rc.UsedColMask & C23lBitMask64(colOrd)) != 0;
+        }
+    }
+    return true;
+}
+
+void C23lEmitRegionHeaderDecl(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    C23lTypeEnv env,
+    C23lCursor envCur,
+    in Text text,
+    u32 regDeclSlot,
+    str rName,
+    str capStr,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(regDeclSlot, out var rd)) {
+        return;
+    }
+    u32 rcIdx = C23lFindReachColsEntry(reachCols, regDeclSlot);
+
+    C23hPushStr(outBuf, "/* Region ");
+    C23hPushStr(outBuf, rName);
+    C23hPushByte(outBuf, 91);
 }
 
 pub void C23lEmitClassicHeader(
