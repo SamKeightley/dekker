@@ -8614,6 +8614,386 @@ void DocLowerPipelines(
                             } else {
                                 break;
                             }
+                        }
+                        u2 = AddU32(u2, 1);
+                    }
+                    waveIdx = AddU32(waveIdx, 1);
+                }
+
+                var pid = pipes.Spawn();
+                if (pipes.TryGet(pid, out var pr)) {
+                    pr.DeclSlot = di;
+                    pr.Name = pd.Name;
+                    pr.StepStart = sStart;
+                    pr.StepCount = sLocal;
+                    pr.WaveStart = wStart;
+                    pr.WaveCount = SubU32(pipeWaves.LiveCount, wStart);
+                    pr.OvStart = 0;
+                    pr.OvCount = 0;
+                }
+                DocComputeSinglePipeOverlays(
+                    decls,
+                    members,
+                    types,
+                    meta,
+                    regs,
+                    cols,
+                    stepEffs,
+                    pipeSteps,
+                    pipeWaves,
+                    text,
+                    pipes,
+                    overlays,
+                    ovMembers,
+                    pipeIdx,
+                );
+            }
+        }
+
+        di = AddU32(di, 1);
+    }
+}
+
+// Pass 5: Automatic `[Monotonic]` inference with ALL 9 Stage 0 exclusion guards
+void DocInferMonotonicRegions(
+    in DocEffects fnEffs,
+    in DocEffects stepEffs,
+    in DocRegExtra regExtra,
+    Text text,
+    DocRegions regs,
+) {
+    TextId unkSym = text.Intern("<unknown>");
+    using var dest = DocStrTmp.Init();
+    bool hasUnknown = false;
+    u32 i = 0;
+    while (i < fnEffs.LiveCount) {
+        if (fnEffs.TryGetAt(i, out var ef)) {
+            if (ef.Access == 3) {
+                if (ef.RegSym == unkSym) {
+                    hasUnknown = true;
+                } else if (dest.LiveCount < 512) {
+                    var did = dest.Spawn();
+                    if (dest.TryGet(did, out var dr)) {
+                        dr.Val = ef.RegSym;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    i = 0;
+    while (i < stepEffs.LiveCount) {
+        if (stepEffs.TryGetAt(i, out var sf)) {
+            if (sf.Access == 3) {
+                if (sf.RegSym == unkSym) {
+                    hasUnknown = true;
+                } else if (dest.LiveCount < 512) {
+                    var sid = dest.Spawn();
+                    if (dest.TryGet(sid, out var sr)) {
+                        sr.Val = sf.RegSym;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    u32 ri = 0;
+    while (ri < regs.LiveCount) {
+        if (regs.TryGetAt(ri, out var r)) {
+            // 9 exclusion guards: Frame(32), ExplicitMono(8), StrictEpoch(64), PageFlip(128),
+            // OwnedIsland(256), Snapshot(512), Interned(1024), AppendDelta(2048), HasCascadeCols(4096)
+            u32 exclMask = 8 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096;
+            if ((r.Flags1 & exclMask) == 0) {
+                bool isDest = hasUnknown;
+                if (!isDest) {
+                    u32 di = 0;
+                    while (di < dest.LiveCount) {
+                        if (dest.TryGetAt(di, out var dr)) {
+                            if (dr.Val == r.Name) {
+                                isDest = true;
+                                break;
+                            }
+                        }
+                        di = AddU32(di, 1);
+                    }
+                }
+                if (!isDest) {
+                    u32 ei = 0;
+                    while (ei < regExtra.LiveCount && !isDest) {
+                        if (regExtra.TryGetAt(ei, out var ex)) {
+                            if (ex.Kind == 1 && ex.RegIdx == ri) {
+                                u32 di2 = 0;
+                                while (di2 < dest.LiveCount) {
+                                    if (dest.TryGetAt(di2, out var dr2)) {
+                                        if (dr2.Val == ex.Name) {
+                                            isDest = true;
+                                            break;
+                                        }
+                                    }
+                                    di2 = AddU32(di2, 1);
+                                }
+                            }
+                        }
+                        ei = AddU32(ei, 1);
+                    }
+                }
+                if (!isDest) {
+                    r.Flags1 = r.Flags1 | 4 | 16;
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+}
+
+// Pass 5c: U1 write-only streaming columns (`WriteMask \ ReadMask`) per dense `foreach` StmtId
+void DocScanStmtsForStreamWrites(
+    in CastDecls decls,
+    in CastAttrs attrs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocConsts consts,
+    in DocRegions regs,
+    in DocCols cols,
+    in DocColAux colAux,
+    in DocColDeps colDeps,
+    in DocFns fns,
+    in DocEffects fnEffs,
+    Text text,
+    DocVarMap vm,
+    u32 fnIdx,
+    bool fnHasStream,
+    u32 stmtHead,
+    DocStreamCols streamCols,
+    u32 depth,
+) {
+    if (depth >= 48) {
+        return;
+    }
+    u32 nd = AddU32(depth, 1);
+    TextId starSym = text.Intern("*");
+    TextId unkSym = text.Intern("<unknown>");
+    u32 cur = stmtHead;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.Flags & 4) == 0 && s.Kind != 15) {
+            if (s.Kind == 0) {
+                TextId ctorR = DocExtractRegionInitName(exprs, eaux, text, s.A, true);
+                if (ctorR != 0) {
+                    TextId resR = DocResolveRegionAliasSym(decls, types, ctorR);
+                    if (DocFindRegionIdx(regs, resR) != u32.MaxValue) {
+                        DocVarSet(vm, 0, s.Sym, resR);
+                    }
+                }
+            } else if (s.Kind == 13) {
+                TextId tgtR = DocResolveRegionName(exprs, vm, text, s.A);
+                u32 rIdx = DocFindRegionIdx(regs, tgtR);
+                if (rIdx != u32.MaxValue) {
+                    if (regs.TryGetAt(rIdx, out var r)) {
+                        bool isDense = (r.Flags1 & 4) != 0 || (r.Flags1 & 32) != 0;
+                        bool regHasStream = false;
+                        if (decls.TryGetAt(r.DeclSlot, out var rd)) {
+                            regHasStream = DocHasAttr(attrs, text, rd.AttrFirst, "StreamWrite");
+                        }
+                        bool expStream = fnHasStream || regHasStream;
+                        if (
+                            (isDense || expStream)
+                            && (r.Flags1 & 2048) == 0
+                            && (r.Flags1 & 8_388_608) == 0
+                        ) {
+                            using var bVm = DocVarMap.Init();
+                            u32 vi = 0;
+                            while (vi < vm.LiveCount) {
+                                if (vm.TryGetAt(vi, out var vr)) {
+                                    DocVarSet(bVm, vr.Kind, vr.VarSym, vr.RegSym);
+                                }
+                                vi = AddU32(vi, 1);
+                            }
+                            DocVarSet(bVm, 1, s.Sym, tgtR);
+                            using var bEffs = DocEffects.Init();
+                            using var bEdges = DocCallEdges.Init();
+                            using var bRemaps = DocCallRemaps.Init();
+                            DocCollectStmtListEffects(
+                                decls,
+                                attrs,
+                                types,
+                                meta,
+                                stmts,
+                                exprs,
+                                eaux,
+                                consts,
+                                regs,
+                                cols,
+                                colAux,
+                                colDeps,
+                                fns,
+                                text,
+                                bVm,
+                                bEffs,
+                                bEdges,
+                                bRemaps,
+                                0,
+                                0,
+                                s.BodyFirst,
+                                nd,
+                            );
+
+                            u32 ei = 0;
+                            while (ei < bEdges.LiveCount) {
+                                u32 calleeIdx = 0;
+                                u32 rmStart = 0;
+                                u32 rmCount = 0;
+                                if (bEdges.TryGetAt(ei, out var edge)) {
+                                    calleeIdx = edge.CalleeFnIdx;
+                                    rmStart = edge.RemapStart;
+                                    rmCount = edge.RemapCount;
+                                }
+                                u32 fei = 0;
+                                while (fei < fnEffs.LiveCount) {
+                                    if (fnEffs.TryGetAt(fei, out var fe)) {
+                                        if (fe.OwnerIdx == calleeIdx) {
+                                            TextId mReg = fe.RegSym;
+                                            u32 rmi = 0;
+                                            while (rmi < rmCount) {
+                                                if (bRemaps.TryGetAt(
+                                                    AddU32(rmStart, rmi),
+                                                    out var rm,
+                                                )) {
+                                                    if (rm.FromReg == fe.RegSym) {
+                                                        mReg = rm.ToReg;
+                                                        break;
+                                                    }
+                                                }
+                                                rmi = AddU32(rmi, 1);
+                                            }
+                                            DocAddEffect(bEffs, 0, mReg, fe.ColSym, fe.Access);
+                                        }
+                                    }
+                                    fei = AddU32(fei, 1);
+                                }
+                                ei = AddU32(ei, 1);
+                            }
+                            bool hasUnkRead = false;
+                            u32 bi = 0;
+                            while (bi < bEffs.LiveCount) {
+                                if (bEffs.TryGetAt(bi, out var be)) {
+                                    if (
+                                        (be.RegSym == r.Name || be.RegSym == unkSym)
+                                        && be.ColSym == starSym
+                                        && be.Access == 0
+                                    ) {
+                                        hasUnkRead = true;
+                                        break;
+                                    }
+                                }
+                                bi = AddU32(bi, 1);
+                            }
+                            if (!hasUnkRead) {
+                                u32 ci = 0;
+                                while (ci < r.ColCount) {
+                                    u32 absC = AddU32(r.ColStart, ci);
+                                    if (cols.TryGetAt(absC, out var c)) {
+                                        if (
+                                            c.PhysIdx != u32.MaxValue
+                                            && (c.ColFlags & 1) == 0
+                                            && (c.ColFlags & 4) == 0
+                                            && (c.ColFlags & 8) == 0
+                                            && (c.ColFlags & 16) == 0
+                                            && (c.ColFlags & 64) == 0
+                                        ) {
+                                            bool colExp = false;
+                                            if (colAux.TryGetAt(absC, out var ca)) {
+                                                colExp = DocHasAttr(
+                                                    attrs,
+                                                    text,
+                                                    ca.AttrFirst,
+                                                    "StreamWrite",
+                                                );
+                                            }
+
+                                            if (r.Capacity >= 4096 || expStream || colExp) {
+                                                bool scalarOk = false;
+                                                if (c.TySlot != u32.MaxValue) {
+                                                    if (
+                                                        !DocTypeIsOptionalUnwrapped(decls, types, c.TySlot)
+                                                        && DocTypeErrSlotUnwrapped(decls, types, c.TySlot) == u32.MaxValue
+                                                    ) {
+                                                        u32 bs = DocUnwrapAliasTypeSlot(
+                                                            decls,
+                                                            types,
+                                                            c.TySlot,
+                                                        );
+
+                                                        if (types.TryGetAt(bs, out var bt)) {
+                                                            var tnm = text.Get(bt.Name);
+                                                            scalarOk = StrEq(tnm, "i32") || StrEq(tnm, "i64") || StrEq(tnm, "u32") || StrEq(tnm, "u64") || StrEq(tnm, "f32") || StrEq(tnm, "f64");
+                                                        }
+                                                    }
+                                                } else if (c.SynthTyName != 0) {
+                                                    var stnm = text.Get(c.SynthTyName);
+                                                    scalarOk = StrEq(stnm, "f32") || StrEq(stnm, "f64");
+                                                }
+                                                if (scalarOk) {
+                                                    bool wrote = false;
+                                                    bool wasRead = false;
+                                                    u32 ek = 0;
+                                                    while (ek < bEffs.LiveCount) {
+                                                        if (bEffs.TryGetAt(ek, out var bef)) {
+                                                            if (
+                                                                bef.RegSym == r.Name
+                                                                && bef.ColSym == c.Name
+                                                            ) {
+                                                                if (bef.Access == 1) {
+                                                                    wrote = true;
+                                                                } else if (bef.Access == 0) {
+                                                                    wasRead = true;
+                                                                }
+                                                            }
+                                                        }
+                                                        ek = AddU32(ek, 1);
+                                                    }
+                                                    if (
+                                                        wrote
+                                                        && !wasRead
+                                                        && streamCols.LiveCount < 4_096
+                                                    ) {
+                                                        var scid = streamCols.Spawn();
+                                                        if (streamCols.TryGet(scid, out var scr)) {
+                                                            scr.FnIdx = fnIdx;
+                                                            scr.StmtSlot = cur;
+                                                            scr.RegSym = r.Name;
+                                                            scr.ColSym = c.Name;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    ci = AddU32(ci, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                TextId prevC = DocVarSet(vm, 1, s.Sym, tgtR);
+                DocScanStmtsForStreamWrites(
+                    decls,
+                    attrs,
+                    types,
+                    meta,
+                    stmts,
+                    exprs,
+                    eaux,
+                    consts,
+                    regs,
+                    cols,
+                    colAux,
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
