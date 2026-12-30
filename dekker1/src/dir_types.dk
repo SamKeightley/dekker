@@ -4190,6 +4190,386 @@ DtypTy DtypUnwrapOptionalTy(
 ) {
     if (optTy.Kind != 16) {
         return DtypUnknownTy();
+    }
+    if (optTy.TypeSlot != u32.MaxValue) {
+        return DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            optTy.TypeSlot,
+            optTy.Name,
+            line,
+            0,
+        );
+    }
+
+    u32 innerK = optTy.InnerKind;
+    if (innerK == 0) {
+        return DtypUnknownTy();
+    }
+    return DtypTy {
+        Kind = innerK,
+        Bits = optTy.Bits,
+        Signed = optTy.Signed,
+        Name = optTy.Name,
+        ErrName = 0,
+        TypeSlot = u32.MaxValue,
+        UnitDimSlot = optTy.UnitDimSlot,
+        InnerKind = 0,
+        Flags = 0,
+    };
+}
+
+DtypTy DtypUnwrapResultOkTy(
+    DtypTy resTy,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 line,
+) {
+    if (resTy.Kind != 17) {
+        return DtypUnknownTy();
+    }
+    if (resTy.TypeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(resTy.TypeSlot, out var rtn)) {
+            if (rtn.Kind == 2) {
+                return DtypResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    rtn.InnerSlot,
+                    rtn.Name,
+                    line,
+                    0,
+                );
+            }
+        }
+    }
+
+    u32 innerK = resTy.InnerKind;
+    if (innerK == 0) {
+        return DtypUnknownTy();
+    }
+    return DtypTy {
+        Kind = innerK,
+        Bits = resTy.Bits,
+        Signed = resTy.Signed,
+        Name = resTy.Name,
+        ErrName = 0,
+        TypeSlot = u32.MaxValue,
+        UnitDimSlot = resTy.UnitDimSlot,
+        InnerKind = 0,
+        Flags = 0,
+    };
+}
+
+// Strict compatibility check emitting DK-E328 (handle forge), DK-E312 (unit), or DK-E303 (type/width/sign/range)
+void DtypCheckAssignCompat(
+    DtypTy want,
+    DtypTy got,
+    u32 valExprSlot,
+    u32 line,
+    in Exprs exprs,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    if (want.Kind == 0 || got.Kind == 0 || want.Kind == 23 || got.Kind == 23) {
+        return;
+    }
+
+    // Optional target: `none` is valid, `Optional(T)` checks inner, `T` wraps to `T?`
+    if (want.Kind == 16) {
+        if (got.Kind == 21) {
+            return;
+        }
+        DtypTy wantInner = DtypUnwrapOptionalTy(
+            want,
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            line,
+        );
+
+        if (got.Kind == 16) {
+            DtypTy gotInner = DtypUnwrapOptionalTy(
+                got,
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                line,
+            );
+
+            DtypCheckAssignCompat(
+                wantInner,
+                gotInner,
+                valExprSlot,
+                line,
+                exprs,
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+            );
+
+            return;
+        }
+        DtypCheckAssignCompat(
+            wantInner,
+            got,
+            valExprSlot,
+            line,
+            exprs,
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+        );
+
+        return;
+    }
+
+    // Unforgeable handle check (DK-E328): integer/float <-> Handle is strictly forbidden!
+    if (want.Kind == 10 && (got.Kind == 3 || got.Kind == 19 || got.Kind == 4 || got.Kind == 20)) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "cannot forge unforgeable handle (`Id<R>` / `ProvenId<R>` / `OwnedId<R>`) from an integer",
+            "handles are unforgeable and must come from `region.Spawn()` or `region.TrySpawn()`",
+            "obtain a handle from the region instead of an integer literal",
+        );
+
+        return;
+    }
+    if (
+        got.Kind == 10
+        && (want.Kind == 3 || want.Kind == 19 || want.Kind == 4 || want.Kind == 20)
+    ) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "cannot coerce unforgeable handle (`Id<R>` / `ProvenId<R>` / `OwnedId<R>`) to an integer",
+            "handles cannot be coerced to integers; use `.Slot` if an index is needed",
+            "use an explicit handle type or `.Slot`",
+        );
+
+        return;
+    }
+
+    // Handle vs Handle: allow Id/ProvenId/OwnedId of the same region
+    if (want.Kind == 10 && got.Kind == 10) {
+        if (want.Name != 0 && got.Name != 0 && want.Name != got.Name) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "handle region type mismatch",
+                "ensure the handle belongs to the expected region",
+                "use a handle from the matching region",
+            );
+        }
+
+        return;
+    }
+
+    // Strict integer width, sign, and literal range check
+    if (want.Kind == 3) {
+        if (got.Kind == 19) {
+            if (!DtypCheckIntLitExprFits(exprs, text, valExprSlot, want.Signed, want.Bits)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "integer literal is negative or out of range for target integer type",
+                    "use a value within the target integer range or a wider/signed integer type",
+                    "adjust the literal or target integer type",
+                );
+            }
+
+            return;
+        }
+        if (got.Kind == 3) {
+            if (want.Signed != got.Signed || want.Bits != got.Bits) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "strict integer width or signedness mismatch (implicit narrowing/widening/sign conversion is forbidden)",
+                    "use explicit `.ProvenTo<T>()`, `.ClampTo<T>()`, or `.TryTo<T>()` conversion",
+                    "convert explicitly to the target integer type",
+                );
+            }
+
+            return;
+        }
+        if (got.Kind == 9 && want.Signed == 0 && want.Bits == 32) {
+            return;
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: expected integer value",
+            "make the value type match the expected integer type",
+            "provide a value of the matching integer type",
+        );
+
+        return;
+    }
+
+    // Strict float width & physical unit check
+    if (want.Kind == 4) {
+        if (got.Kind == 4) {
+            if (want.Bits != got.Bits) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "strict float width mismatch (`f32` vs `f64` requires explicit conversion)",
+                    "match float widths (`f32` with `f32`, `f64` with `f64`) or convert explicitly",
+                    "use matching float precision",
+                );
+            } else if (!DtypDimEq(dims, want.UnitDimSlot, got.UnitDimSlot)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E312",
+                    "unit",
+                    line,
+                    "physical unit mismatch between floating-point values",
+                    "match physical unit dimensions on both sides",
+                    "use values with compatible physical units",
+                );
+            }
+
+            return;
+        }
+        if (got.Kind == 20) {
+            if (!DtypDimEq(dims, want.UnitDimSlot, got.UnitDimSlot)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E312",
+                    "unit",
+                    line,
+                    "physical unit mismatch on float literal",
+                    "annotate the literal with matching physical unit dimensions",
+                    "match the literal's unit annotation to the target type",
+                );
+            }
+
+            return;
+        }
+        if (got.Kind == 19) {
+            if (want.UnitDimSlot != u32.MaxValue) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E312",
+                    "unit",
+                    line,
+                    "dimensionless integer literal cannot be assigned to a physical-unit float",
+                    "annotate the literal with the required physical unit",
+                    "add a matching physical unit suffix",
+                );
+            }
+
+            return;
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "type mismatch: expected floating-point value",
+            "make the value type match the expected float type",
+            "provide a floating-point value",
+        );
+
+        return;
+    }
+
+    // TextId accepts TextId, IntLit, and u32
+    if (want.Kind == 9) {
+        if (
+            got.Kind == 9
+            || got.Kind == 19
+            || (got.Kind == 3 && got.Signed == 0 && got.Bits == 32)
+        ) {
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
