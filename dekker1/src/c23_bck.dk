@@ -11410,6 +11410,386 @@ C23bVal C23bEmitBinaryExpr(
         var lhsEv = C23bEmitExprDepth(
             decls,
             params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            lhsExpr,
+            u32.MaxValue,
+            indent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        u32 rhsCallee = rhsExpr;
+        u32 extraArgs = u32.MaxValue;
+        if (rhsExpr != u32.MaxValue) {
+            if (exprs.TryGetAt(rhsExpr, out var reP)) {
+                if (reP.Tag == ExprsTag.Call) {
+                    rhsCallee = reP.CalleeExpr;
+                    extraArgs = reP.ArgFirst;
+                }
+            }
+        }
+        return C23bEmitPipedTargetCall(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            lhsEv,
+            rhsCallee,
+            extraArgs,
+            expectedTy,
+            indent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+    }
+
+    // Short-circuiting boolean `and` (`&&`) / `or` (`||`)
+    if (op == TokenKind.AndAnd || op == TokenKind.OrOr) {
+        var lv = C23bEmitExprDepth(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            lhsExpr,
+            boolTy,
+            indent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        using var rhsPre = Arena.Scratch(16.KB);
+        var rv = C23bEmitExprDepth(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            rhsExpr,
+            boolTy,
+            AddU32(indent, 1),
+            rhsPre,
+            AddU32(depth, 1),
+        );
+
+        u32 isSecB = lv.IsSecret | rv.IsSecret;
+        if (rhsPre.UsedBytes == 0) {
+            using var lBuf = Arena.Scratch(1.KB);
+            C23hPushStr(lBuf, "((");
+            C23hPushStr(lBuf, text.Get(lv.ExprSym));
+            if (op == TokenKind.AndAnd) {
+                C23hPushStr(lBuf, ") && (");
+            } else {
+                C23hPushStr(lBuf, ") || (");
+            }
+            C23hPushStr(lBuf, text.Get(rv.ExprSym));
+            C23hPushStr(lBuf, "))");
+            return C23bMakeVal(text.Intern(lBuf.AsStr()), boolTy, isSecB, 0);
+        }
+        TextId tmpL = C23bFreshTmp(ctx, text, "logic");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "bool ");
+        C23hPushStr(preBuf, text.Get(tmpL));
+        if (op == TokenKind.AndAnd) {
+            C23hEmitLn(preBuf, " = false;");
+            C23hEmitIndent(preBuf, indent);
+            C23hPushStr(preBuf, "if (");
+            C23hPushStr(preBuf, text.Get(lv.ExprSym));
+            C23hEmitLn(preBuf, ") {");
+        } else {
+            C23hEmitLn(preBuf, " = true;");
+            C23hEmitIndent(preBuf, indent);
+            C23hPushStr(preBuf, "if (!(");
+            C23hPushStr(preBuf, text.Get(lv.ExprSym));
+            C23hEmitLn(preBuf, ")) {");
+        }
+        C23hPushStr(preBuf, rhsPre.AsStr());
+        C23hEmitIndent(preBuf, AddU32(indent, 1));
+        C23hPushStr(preBuf, text.Get(tmpL));
+        C23hPushStr(preBuf, " = (bool)(");
+        C23hPushStr(preBuf, text.Get(rv.ExprSym));
+        C23hEmitLn(preBuf, ");");
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "}");
+        if (isSecB == 1) {
+            C23bRegisterSecret(secrets, 0, tmpL, scopeD);
+        }
+        return C23bMakeVal(tmpL, boolTy, isSecB, 0);
+    }
+
+    // Coalesce `opt ?? fallback`
+    if (op == TokenKind.Coalesce) {
+        var lvC = C23bEmitExprDepth(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            consts,
+            fnSpecs,
+            ctx,
+            types,
+            comps,
+            locals,
+            secrets,
+            defers,
+            loopBase,
+            capSub,
+            text,
+            lhsExpr,
+            u32.MaxValue,
+            indent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        if (C23bTypeKind(types, lvC.TyId) == 13) {
+            u32 inTy = C23bTypeInner(types, lvC.TyId);
+            TextId optTmp = C23bFreshTmp(ctx, text, "opt");
+            TextId resTmp = C23bFreshTmp(ctx, text, "coal");
+            C23hEmitIndent(preBuf, indent);
+            C23bEmitTypeC(types, text, lvC.TyId, preBuf);
+            C23hPushByte(preBuf, 32);
+            C23hPushStr(preBuf, text.Get(optTmp));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(lvC.ExprSym));
+            C23hEmitLn(preBuf, ";");
+            C23hEmitIndent(preBuf, indent);
+            C23bEmitTypeC(types, text, inTy, preBuf);
+            C23hPushByte(preBuf, 32);
+            C23hPushStr(preBuf, text.Get(resTmp));
+            C23hEmitLn(preBuf, ";");
+            C23hEmitIndent(preBuf, indent);
+            C23hPushStr(preBuf, "if (");
+            C23hPushStr(preBuf, text.Get(optTmp));
+            C23hEmitLn(preBuf, ".has_value) {");
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, text.Get(resTmp));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(optTmp));
+            C23hEmitLn(preBuf, ".value;");
+            C23hEmitIndent(preBuf, indent);
+            C23hEmitLn(preBuf, "} else {");
+            var rvC = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                rhsExpr,
+                inTy,
+                AddU32(indent, 1),
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            TextId rcC = C23bCoerceVal(schemas, variants, types, comps, text, rvC, inTy);
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, text.Get(resTmp));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(rcC));
+            C23hEmitLn(preBuf, ";");
+            C23hEmitIndent(preBuf, indent);
+            C23hEmitLn(preBuf, "}");
+            u32 isSecC = lvC.IsSecret | rvC.IsSecret;
+            if (isSecC == 1) {
+                C23bRegisterSecret(secrets, 0, optTmp, scopeD);
+                C23bRegisterSecret(secrets, 0, resTmp, scopeD);
+            }
+            return C23bMakeVal(resTmp, inTy, isSecC, 0);
+        }
+    }
+
+    // Infer common scalar width across LHS, RHS, and expected type
+    u32 lhsHint = C23bInferExprTyDepth(
+        decls,
+        exprs,
+        typeNodes,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        consts,
+        fnSpecs,
+        locals,
+        capSub,
+        types,
+        text,
+        lhsExpr,
+        0,
+    );
+
+    u32 rhsHint = C23bInferExprTyDepth(
+        decls,
+        exprs,
+        typeNodes,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        consts,
+        fnSpecs,
+        locals,
+        capSub,
+        types,
+        text,
+        rhsExpr,
+        0,
+    );
+
+    u32 lhsSk = 0;
+    if (lhsHint != u32.MaxValue && C23bTypeKind(types, lhsHint) == 1) {
+        lhsSk = C23bTypeSubKind(types, lhsHint);
+    }
+    u32 rhsSk = 0;
+    if (rhsHint != u32.MaxValue && C23bTypeKind(types, rhsHint) == 1) {
+        rhsSk = C23bTypeSubKind(types, rhsHint);
+    }
+    u32 expSk = 0;
+    if (expectedTy != u32.MaxValue && C23bTypeKind(types, expectedTy) == 1) {
+        expSk = C23bTypeSubKind(types, expectedTy);
+    }
+    u32 commonSk = C23bChooseCommonScalar(lhsSk, rhsSk, expSk);
+    u32 opHint = u32.MaxValue;
+    if (commonSk != 0) {
+        opHint = C23bMkScalar(types, commonSk);
+    } else if (lhsHint != u32.MaxValue) {
+        opHint = lhsHint;
+    } else if (rhsHint != u32.MaxValue) {
+        opHint = rhsHint;
+    }
+
+    var lv2 = C23bEmitExprDepth(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
