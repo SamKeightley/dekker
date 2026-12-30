@@ -181,7 +181,8 @@ region BcstVarScope[4_096] {
 }
 
 // WorkKind: 0=fn body, 1=stmt chain, 2=single stmt, 3=single expr,
-//           4=pipeline waves, 5=switch-stmt arm chain, 6=switch-expr arm chain
+//           4=pipeline waves, 5=switch-stmt arm chain, 6=switch-expr arm chain,
+//           7=range-for IV step
 [Static]
 region BcstRegWork[4_096] {
     u32 RegionId;
@@ -224,6 +225,31 @@ region BcstColIncStack[64] {
 region BcstPipeSteps[256] {
     u32 StmtSlot;
     u32 WaveIdx;
+}
+
+[Static]
+region BcstTypeScanStack[64] {
+    u32 TypeSlot;
+}
+
+[Static]
+region BcstBodyStmtStack[512] {
+    u32 StmtSlot;
+}
+
+[Static]
+region BcstBodyExprStack[256] {
+    u32 ExprSlot;
+}
+
+[Static]
+region BcstVerifyNodeBits[16_384] {
+    u64 Bits;
+}
+
+[Static]
+region BcstVerifyDynSeen[2_048] {
+    u32 Mark;
 }
 
 // ============================================================================
@@ -590,7 +616,11 @@ u32 BcstFindInterfaceDecl(in Decls decls, in Text text, TextId protoSym) {
     u32 i = 0;
     while (i < decls.LiveCount) {
         if (decls.TryGetAt(i, out var d)) {
-            if (d.Tag == DeclsTag.InterfaceDecl && BcstSymMatches(text, d.Name, protoSym)) {
+            if (
+                (d.DeclFlags & 2) == 0
+                && d.Tag == DeclsTag.InterfaceDecl
+                && BcstSymMatches(text, d.Name, protoSym)
+            ) {
                 return i;
             }
         }
@@ -612,6 +642,10 @@ u32 BcstFindConcreteDynTarget(
     u32 i = 0;
     while (i < decls.LiveCount) {
         if (decls.TryGetAt(i, out var d)) {
+            if ((d.DeclFlags & 2) != 0) {
+                i = AddU32(i, 1);
+                continue;
+            }
             bool kindOk = d.Tag == DeclsTag.RegionDecl;
             if (
                 !kindOk
@@ -646,7 +680,8 @@ u32 BcstFindImplMethodDecl(
     while (i < decls.LiveCount) {
         if (decls.TryGetAt(i, out var d)) {
             if (
-                d.Tag == DeclsTag.FnDecl
+                (d.DeclFlags & 2) == 0
+                && d.Tag == DeclsTag.FnDecl
                 && BcstSymMatches(text, d.Name, methodSym)
                 && BcstSymMatches(text, d.ImplTarget, targetSym)
             ) {
@@ -834,14 +869,74 @@ u32 BcstRegisterOneDynTable(
                 if (
                     ((mm.MemberFlags & 256) != 0 || (mm.IsCase == 0 && mm.IsInclude == 0))
                     && mm.Name != 0
-                    && methodCount < 128
                 ) {
+                    if (methodCount >= 128) {
+                        if (diags.LiveCount < 4_096) {
+                            EmitDiag(
+                                diags,
+                                text,
+                                "DK-E140",
+                                "bcast",
+                                ln,
+                                1,
+                                0,
+                                1,
+                                "BCAST interface method capacity exceeded (max 128)",
+                                "reduce interface method count below 128",
+                                "",
+                            );
+                        }
+
+                        errs = AddU32(errs, 1);
+                        validFlag = 0;
+                        break;
+                    }
                     BcstIfaceMethodPush(ifaceMeths, methodCount, mm.Name, mm.TypeName, mm.TypeSlot);
                     methodCount = AddU32(methodCount, 1);
                 }
                 curM = mm.NextMember;
                 mGuard = AddU32(mGuard, 1);
             }
+            if (curM != u32.MaxValue && mGuard >= 128) {
+                if (diags.LiveCount < 4_096) {
+                    EmitDiag(
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        ln,
+                        1,
+                        0,
+                        1,
+                        "BCAST interface method capacity exceeded (max 128)",
+                        "reduce interface member count below 128",
+                        "",
+                    );
+                }
+
+                errs = AddU32(errs, 1);
+                validFlag = 0;
+            }
+        }
+        if (methodCount == 0 && validFlag == 1) {
+            if (diags.LiveCount < 4_096) {
+                EmitDiag(
+                    diags,
+                    text,
+                    "DK-E307",
+                    "interface",
+                    ln,
+                    1,
+                    0,
+                    1,
+                    "`Dyn<Proto, @G>` interface has zero methods",
+                    "declare at least one method in the interface",
+                    "",
+                );
+            }
+
+            errs = AddU32(errs, 1);
+            validFlag = 0;
         }
     }
 
@@ -868,7 +963,7 @@ u32 BcstRegisterOneDynTable(
     u32 di = 0;
     while (di < decls.LiveCount) {
         if (decls.TryGetAt(di, out var d)) {
-            if (d.Tag == DeclsTag.ImplementDecl && d.TargetType != 0) {
+            if ((d.DeclFlags & 2) == 0 && d.Tag == DeclsTag.ImplementDecl && d.TargetType != 0) {
                 if (
                     BcstSymMatches(text, d.ImplInterface, protoSym)
                     || BcstSymMatches(text, d.Name, protoSym)
@@ -888,6 +983,26 @@ u32 BcstRegisterOneDynTable(
                         if (seenCount < 256) {
                             BcstDynSeenPush(seenTargets, seenCount, regSlot, d.TargetType);
                             seenCount = AddU32(seenCount, 1);
+                        } else {
+                            if (diags.LiveCount < 4_096) {
+                                EmitDiag(
+                                    diags,
+                                    text,
+                                    "DK-E140",
+                                    "bcast",
+                                    ln,
+                                    1,
+                                    0,
+                                    1,
+                                    "BCAST Dyn concrete impl capacity exceeded (max 256)",
+                                    "reduce concrete Dyn implementations for this interface",
+                                    "",
+                                );
+                            }
+
+                            errs = AddU32(errs, 1);
+                            validFlag = 0;
+                            break;
                         }
                     }
                 }
@@ -901,7 +1016,8 @@ u32 BcstRegisterOneDynTable(
         while (di < decls.LiveCount) {
             if (decls.TryGetAt(di, out var df)) {
                 if (
-                    df.Tag == DeclsTag.FnDecl
+                    (df.DeclFlags & 2) == 0
+                    && df.Tag == DeclsTag.FnDecl
                     && df.ImplInterface != 0
                     && df.ImplTarget != 0
                     && BcstSymMatches(text, df.ImplInterface, protoSym)
@@ -921,6 +1037,26 @@ u32 BcstRegisterOneDynTable(
                         if (seenCount < 256) {
                             BcstDynSeenPush(seenTargets, seenCount, regSlot2, df.ImplTarget);
                             seenCount = AddU32(seenCount, 1);
+                        } else {
+                            if (diags.LiveCount < 4_096) {
+                                EmitDiag(
+                                    diags,
+                                    text,
+                                    "DK-E140",
+                                    "bcast",
+                                    ln,
+                                    1,
+                                    0,
+                                    1,
+                                    "BCAST Dyn concrete impl capacity exceeded (max 256)",
+                                    "reduce concrete Dyn implementations for this interface",
+                                    "",
+                                );
+                            }
+
+                            errs = AddU32(errs, 1);
+                            validFlag = 0;
+                            break;
                         }
                     }
                 }
@@ -930,6 +1066,7 @@ u32 BcstRegisterOneDynTable(
     }
 
     u32 implCount = 0;
+    bool implOverflow = false;
     u32 ti = 0;
     while (ti < seenCount) {
         u32 curRegSlot = u32.MaxValue;
@@ -998,6 +1135,7 @@ u32 BcstRegisterOneDynTable(
 
                     errs = AddU32(errs, 1);
                     validFlag = 0;
+                    implOverflow = true;
                     break;
                 } else {
                     var iid = dynImpls.Spawn();
@@ -1014,12 +1152,15 @@ u32 BcstRegisterOneDynTable(
                 }
                 mi = AddU32(mi, 1);
             }
+            if (implOverflow) {
+                break;
+            }
             implCount = AddU32(implCount, 1);
         }
         ti = AddU32(ti, 1);
     }
 
-    if (implCount == 0) {
+    if (implCount == 0 && !implOverflow) {
         if (diags.LiveCount < 4_096) {
             EmitDiag(
                 diags,
@@ -1047,6 +1188,187 @@ u32 BcstRegisterOneDynTable(
     return errs;
 }
 
+void BcstTypeScanPush(BcstTypeScanStack stk, u32 sp, u32 typeSlot) {
+    if (sp >= 64) {
+        return;
+    }
+    if (sp < stk.LiveCount) {
+        if (stk.TryGetAt(sp, out var e)) {
+            e.TypeSlot = typeSlot;
+        }
+    } else {
+        var id = stk.Spawn();
+        if (stk.TryGet(id, out var ne)) {
+            ne.TypeSlot = typeSlot;
+        }
+    }
+}
+
+u32 BcstScanDynTypeSlot(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffReachable reachable,
+    u32 syntaxKind,
+    u32 rootTypeSlot,
+    BcstIfaceMethods ifaceMeths,
+    BcstDynSeenTarget seenTargets,
+    BcstTypeScanStack tyStk,
+    Text text,
+    Diagnostics diags,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    if (rootTypeSlot == u32.MaxValue) {
+        return 0;
+    }
+    u32 totalErrs = 0;
+    BcstTypeScanPush(tyStk, 0, rootTypeSlot);
+    u32 sp = 1;
+    u32 guard = 0;
+    while (sp > 0 && guard < 256) {
+        guard = AddU32(guard, 1);
+        sp = SubU32(sp, 1);
+        u32 curSlot = u32.MaxValue;
+        if (tyStk.TryGetAt(sp, out var topItem)) {
+            curSlot = topItem.TypeSlot;
+        }
+        if (curSlot == u32.MaxValue) {
+            continue;
+        }
+        if (!typeNodes.TryGetAt(curSlot, out var tn)) {
+            continue;
+        }
+        var pair = BcstExtractDynProtoBrand(typeNodes, curSlot, text);
+        if (pair.Valid == 1) {
+            totalErrs = AddU32(
+                totalErrs,
+                BcstRegisterOneDynTable(
+                    decls,
+                    members,
+                    attrs,
+                    reachable,
+                    syntaxKind,
+                    pair.ProtoSym,
+                    pair.BrandSym,
+                    tn.Line,
+                    ifaceMeths,
+                    seenTargets,
+                    text,
+                    diags,
+                    dynTables,
+                    dynImpls,
+                ),
+            );
+        }
+
+        if (tn.InnerSlot != u32.MaxValue) {
+            if (sp < 64) {
+                BcstTypeScanPush(tyStk, sp, tn.InnerSlot);
+                sp = AddU32(sp, 1);
+            } else {
+                if (diags.LiveCount < 4_096) {
+                    EmitDiag(
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        tn.Line,
+                        1,
+                        0,
+                        1,
+                        "BCAST TypeNode scan stack exceeded (max 64)",
+                        "",
+                        "",
+                    );
+                }
+
+                totalErrs = AddU32(totalErrs, 1);
+                break;
+            }
+        }
+        if (tn.ErrSlot != u32.MaxValue) {
+            if (sp < 64) {
+                BcstTypeScanPush(tyStk, sp, tn.ErrSlot);
+                sp = AddU32(sp, 1);
+            } else {
+                if (diags.LiveCount < 4_096) {
+                    EmitDiag(
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        tn.Line,
+                        1,
+                        0,
+                        1,
+                        "BCAST TypeNode scan stack exceeded (max 64)",
+                        "",
+                        "",
+                    );
+                }
+
+                totalErrs = AddU32(totalErrs, 1);
+                break;
+            }
+        }
+        u32 curArg = tn.ArgFirst;
+        u32 aGuard = 0;
+        while (curArg != u32.MaxValue && aGuard < 32) {
+            if (sp < 64) {
+                BcstTypeScanPush(tyStk, sp, curArg);
+                sp = AddU32(sp, 1);
+            } else {
+                if (diags.LiveCount < 4_096) {
+                    EmitDiag(
+                        diags,
+                        text,
+                        "DK-E140",
+                        "bcast",
+                        tn.Line,
+                        1,
+                        0,
+                        1,
+                        "BCAST TypeNode scan stack exceeded (max 64)",
+                        "",
+                        "",
+                    );
+                }
+
+                totalErrs = AddU32(totalErrs, 1);
+                break;
+            }
+            if (typeNodes.TryGetAt(curArg, out var argTn)) {
+                curArg = argTn.NextType;
+            } else {
+                break;
+            }
+            aGuard = AddU32(aGuard, 1);
+        }
+    }
+    if (sp > 0 && totalErrs == 0) {
+        if (diags.LiveCount < 4_096) {
+            EmitDiag(
+                diags,
+                text,
+                "DK-E140",
+                "bcast",
+                1,
+                1,
+                0,
+                1,
+                "BCAST TypeNode scan guard exceeded (max 256)",
+                "",
+                "",
+            );
+        }
+
+        totalErrs = AddU32(totalErrs, 1);
+    }
+    return totalErrs;
+}
+
 pub u32 BcastBuildDynTables(
     in Decls decls,
     in Params params,
@@ -1062,6 +1384,7 @@ pub u32 BcastBuildDynTables(
 ) {
     using var ifaceMeths = BcstIfaceMethods.Init();
     using var seenTargets = BcstDynSeenTarget.Init();
+    using var tyStk = BcstTypeScanStack.Init();
     u32 totalErrs = 0;
     u32 idx = 0;
     u32 line = 1;
