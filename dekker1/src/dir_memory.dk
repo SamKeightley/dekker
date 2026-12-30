@@ -6090,6 +6090,386 @@ DmemExprVal DmemCheckExpr(
                 snapStack,
                 ms,
                 text,
+                diags,
+                e.InnerExpr,
+                AddU32(depth, 1),
+            );
+
+            return innerT;
+        }
+        case ExprsTag.IsPat: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.ScrutineeExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.OptField: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.BaseExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.TryFallbackExpr: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.LhsExpr,
+                AddU32(depth, 1),
+            );
+
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.BitSliceExpr: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.LhsExpr,
+                AddU32(depth, 1),
+            );
+
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.RhsExpr,
+                AddU32(depth, 1),
+            );
+
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.InnerExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.StructLit: {
+            u32 fCur = e.FieldFirst;
+            u32 steps = 0;
+            while (fCur != u32.MaxValue && steps < 128) {
+                if (!args.TryGetAt(fCur, out var fl)) {
+                    break;
+                }
+                DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    fl.ExprSlot,
+                    AddU32(depth, 1),
+                );
+
+                fCur = fl.NextArg;
+                steps = AddU32(steps, 1);
+            }
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 fCur2 = e.FieldFirst;
+            u32 steps2 = 0;
+            while (fCur2 != u32.MaxValue && steps2 < 128) {
+                if (!args.TryGetAt(fCur2, out var fl2)) {
+                    break;
+                }
+                DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    fl2.ExprSlot,
+                    AddU32(depth, 1),
+                );
+
+                fCur2 = fl2.NextArg;
+                steps2 = AddU32(steps2, 1);
+            }
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.InterpStr: {
+            u32 iCur = e.ArgFirst;
+            u32 steps3 = 0;
+            while (iCur != u32.MaxValue && steps3 < 128) {
+                if (!args.TryGetAt(iCur, out var il)) {
+                    break;
+                }
+                DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
+                    snaps,
+                    defers,
+                    snapStack,
+                    ms,
+                    text,
+                    diags,
+                    il.ExprSlot,
+                    AddU32(depth, 1),
+                );
+
+                iCur = il.NextArg;
+                steps3 = AddU32(steps3, 1);
+            }
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.Query: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.SourceExpr,
+                AddU32(depth, 1),
+            );
+
+            return DmemEmptyExprVal();
+        }
+        case ExprsTag.SwitchExpr: {
+            DmemCheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                regInfo,
+                regDeps,
+                protoStates,
+                fnCtx,
+                locals,
+                snaps,
+                defers,
+                snapStack,
+                ms,
+                text,
+                diags,
+                e.ScrutineeExpr,
+                AddU32(depth, 1),
+            );
+
+            u32 armCur = e.ArgFirst;
+            u32 steps4 = 0;
+            while (armCur != u32.MaxValue && steps4 < 128) {
+                if (!arms.TryGetAt(armCur, out var ar)) {
+                    break;
+                }
+                DmemCheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    regInfo,
+                    regDeps,
+                    protoStates,
+                    fnCtx,
+                    locals,
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
