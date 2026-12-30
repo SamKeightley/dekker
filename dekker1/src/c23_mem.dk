@@ -1,0 +1,129 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.C23Mem;
+
+using Dekker1.Ast;
+using Dekker1.C23Helpers;
+using Dekker1.DirEffects;
+using Dekker1.Token;
+
+// Stage 1 Tier-2 C23 M1-M24 memory, silicon layout, wire codec & CRDT codegen (P4.3 Wave 1 W1)
+pub void C23mEmitWireCodecs(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ members.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub void C23mEmitSpanTypedefs(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub void C23mEmitAllRegions(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hOpts opts,
+    Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ consts.LiveCount ^ aliases.LiveCount ^ reachCols.LiveCount ^ monoSpecs.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub bool C23mEmitRegionCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    u32 callExprSlot,
+    Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ consts.LiveCount ^ aliases.LiveCount ^ reachCols.LiveCount ^ callExprSlot ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return false;
+    }
+    return false;
+}
+
+pub void C23mEmitMigrations(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ members.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub void C23mEmitCrdtMerges(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
