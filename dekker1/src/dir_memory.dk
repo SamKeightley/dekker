@@ -1150,6 +1150,386 @@ bool DmemIsPointerFreeFixedType(
                     tn.InnerSlot,
                     0,
                     AddU32(depth, 1),
+                );
+
+                bool errPart = DmemIsPointerFreeFixedType(
+                    decls,
+                    members,
+                    typeNodes,
+                    text,
+                    tn.ErrSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+
+                return okPart && errPart;
+            }
+            if (tn.Kind == 3 || tn.Kind == 11 || tn.Kind == 12 || tn.Kind == 13) {
+                return false;
+            }
+            if (tn.Kind == 9) {
+                return DmemIsPointerFreeFixedType(
+                    decls,
+                    members,
+                    typeNodes,
+                    text,
+                    tn.InnerSlot,
+                    0,
+                    AddU32(depth, 1),
+                );
+            }
+
+            baseSym = tn.Name;
+        }
+    }
+    if (baseSym == 0) {
+        return true;
+    }
+    var s = text.Get(baseSym);
+    if (
+        StrEq(s, "bool")
+        || StrEq(s, "f32")
+        || StrEq(s, "f64")
+        || StrEq(s, "TextId")
+        || StrEq(s, "SliceRange")
+    ) {
+        return true;
+    }
+    if (DmemIntBitWidth(s) > 0) {
+        return true;
+    }
+    if (StrEq(s, "Id") || StrEq(s, "ProvenId") || StrEq(s, "OwnedId")) {
+        return true;
+    }
+    if (
+        StrEq(s, "str")
+        || StrEq(s, "fn")
+        || StrEq(s, "Span")
+        || StrEq(s, "ReadOnlySpan")
+        || StrEq(s, "Arena")
+    ) {
+        return false;
+    }
+    if (
+        StrEq(s, "Text")
+        || StrEq(s, "Region")
+        || StrEq(s, "OwnedRegion")
+        || StrEq(s, "ChunkPool")
+        || StrEq(s, "SliceBuilder")
+    ) {
+        return false;
+    }
+    if (StrEq(s, "ChunkRange")) {
+        return false;
+    }
+    u32 aDecl = DmemFindTypeAliasDecl(decls, baseSym);
+    if (aDecl != u32.MaxValue) {
+        if (decls.TryGetAt(aDecl, out var ad)) {
+            return DmemIsPointerFreeFixedType(
+                decls,
+                members,
+                typeNodes,
+                text,
+                ad.RetTypeSlot,
+                ad.TargetType,
+                AddU32(depth, 1),
+            );
+        }
+    }
+
+    if (DmemFindEnumDecl(decls, baseSym) != u32.MaxValue || DmemEndsWithTag(s)) {
+        return true;
+    }
+    u32 sDecl = DmemFindStructDecl(decls, baseSym);
+    if (sDecl != u32.MaxValue) {
+        if (decls.TryGetAt(sDecl, out var sd)) {
+            u32 fCur = sd.MemberFirst;
+            u32 steps = 0;
+            while (fCur != u32.MaxValue && steps < 512) {
+                if (!members.TryGetAt(fCur, out var fm)) {
+                    break;
+                }
+                if (!DmemIsPointerFreeFixedType(
+                    decls,
+                    members,
+                    typeNodes,
+                    text,
+                    fm.TypeSlot,
+                    fm.TypeName,
+                    AddU32(depth, 1),
+                )) {
+                    return false;
+                }
+                fCur = fm.NextMember;
+                steps = AddU32(steps, 1);
+            }
+            return true;
+        }
+    }
+    return true;
+}
+
+// ============================================================================
+// Pass A: Phase, Protocol, Region, Column, Layout, Derived & Migrate Checks
+// ============================================================================
+void DmemCollectPhases(
+    in Decls decls,
+    in Members members,
+    DmemPhaseStage phaseStages,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.PhaseDecl) {
+                if (DmemHasPhaseDecl(phaseStages, d.Name)) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E321",
+                        "phase",
+                        d.Line,
+                        "duplicate `phase` declaration `",
+                        d.Name,
+                        "`",
+                        "rename or remove the duplicate phase declaration",
+                        "",
+                    );
+                } else {
+                    u32 curM = d.MemberFirst;
+                    u32 orderIdx = 0;
+                    while (curM != u32.MaxValue && orderIdx < 256) {
+                        if (!members.TryGetAt(curM, out var m)) {
+                            break;
+                        }
+                        if (DmemFindPhaseStageOrder(phaseStages, d.Name, m.Name) != u32.MaxValue) {
+                            DmemEmitSym(
+                                ms,
+                                diags,
+                                text,
+                                "DK-E321",
+                                "phase",
+                                m.Line,
+                                "duplicate stage `",
+                                m.Name,
+                                "` in `phase` declaration",
+                                "use unique stage names in each `phase` declaration",
+                                "",
+                            );
+                        } else if (phaseStages.LiveCount < 512) {
+                            var psId = phaseStages.Spawn();
+                            if (phaseStages.TryGet(psId, out var ps)) {
+                                ps.PhaseName = d.Name;
+                                ps.StageName = m.Name;
+                                ps.OrderIdx = orderIdx;
+                            }
+                        }
+                        orderIdx = AddU32(orderIdx, 1);
+                        curM = m.NextMember;
+                    }
+                    if (orderIdx == 0) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E321",
+                            "phase",
+                            d.Line,
+                            "`phase ",
+                            d.Name,
+                            "` must declare at least one stage",
+                            "add one or more stages separated by `->`",
+                            "",
+                        );
+                    }
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemCollectProtocols(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    DmemProtoState protoStates,
+    DmemProtoEdge protoEdges,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ProtocolDecl) {
+                u32 stateStart = protoStates.LiveCount;
+                u32 curM = d.MemberFirst;
+                u32 curStateIdx = u32.MaxValue;
+                TextId curStateName = 0;
+                u32 initCount = 0;
+                u32 steps = 0;
+                while (curM != u32.MaxValue && steps < 2_048) {
+                    if (!members.TryGetAt(curM, out var m)) {
+                        break;
+                    }
+                    if (m.IsCase == 1) {
+                        u32 isInit = 0;
+                        u32 isTerm = 0;
+                        if (AstFindMemberAttr(attrs, text, curM, "Initial") != u32.MaxValue) {
+                            isInit = 1;
+                            initCount = AddU32(initCount, 1);
+                        }
+                        if (AstFindMemberAttr(attrs, text, curM, "Terminal") != u32.MaxValue) {
+                            isTerm = 1;
+                        }
+                        curStateName = m.Name;
+                        if (protoStates.LiveCount < 1_024) {
+                            var sId = protoStates.Spawn();
+                            curStateIdx = sId.Slot;
+                            if (protoStates.TryGet(sId, out var ps)) {
+                                ps.ProtoName = d.Name;
+                                ps.StateName = m.Name;
+                                ps.IsInitial = isInit;
+                                ps.IsTerminal = isTerm;
+                                ps.OutEdgeCount = 0;
+                                ps.Line = m.Line;
+                            }
+                        }
+                    } else if (curStateName != 0) {
+                        TextId tgtState = m.ExtraSym;
+                        if (tgtState == 0) {
+                            tgtState = m.TypeName;
+                        }
+                        if (protoEdges.LiveCount < 2_048) {
+                            var eId = protoEdges.Spawn();
+                            if (protoEdges.TryGet(eId, out var pe)) {
+                                pe.ProtoName = d.Name;
+                                pe.FromState = curStateName;
+                                pe.EventName = m.Name;
+                                pe.ToState = tgtState;
+                                pe.Line = m.Line;
+                            }
+                        }
+                        if (curStateIdx != u32.MaxValue) {
+                            if (protoStates.TryGetAt(curStateIdx, out var ps2)) {
+                                ps2.OutEdgeCount = AddU32(ps2.OutEdgeCount, 1);
+                                if (ps2.IsTerminal == 1) {
+                                    DmemEmitSym(
+                                        ms,
+                                        diags,
+                                        text,
+                                        "DK-E317",
+                                        "protocol",
+                                        m.Line,
+                                        "`[Terminal]` protocol state `",
+                                        curStateName,
+                                        "` cannot declare outgoing transitions",
+                                        "remove `[Terminal]` or remove outgoing `on` transitions",
+                                        "",
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    curM = m.NextMember;
+                    steps = AddU32(steps, 1);
+                }
+                u32 stateEnd = protoStates.LiveCount;
+                if (stateEnd == stateStart) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E317",
+                        "protocol",
+                        d.Line,
+                        "`protocol ",
+                        d.Name,
+                        "` must declare at least one `state`",
+                        "add at least one state to the protocol",
+                        "",
+                    );
+                } else {
+                    if (initCount == 0) {
+                        if (protoStates.TryGetAt(stateStart, out var firstSt)) {
+                            firstSt.IsInitial = 1;
+                        }
+                    }
+                    u32 k = stateStart;
+                    while (k < stateEnd) {
+                        if (protoStates.TryGetAt(k, out var stRow)) {
+                            if (stRow.OutEdgeCount == 0) {
+                                stRow.IsTerminal = 1;
+                            }
+                        }
+                        k = AddU32(k, 1);
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 DmemCollectRegionAttrFlags(in Attrs attrs, in Text text, u32 declSlot) {
+    u32 flags = 0;
+    u32 n = attrs.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (a.OwnerKind == 1 && a.OwnerSlot == declSlot) {
+                var an = text.Get(a.Name);
+                if (StrEq(an, "Monotonic")) {
+                    flags = flags | 1;
+                } else if (StrEq(an, "Frame")) {
+                    flags = flags | 2;
+                } else if (StrEq(an, "StrictEpoch")) {
+                    flags = flags | 4;
+                } else if (StrEq(an, "Resizable")) {
+                    flags = flags | 8;
+                } else if (StrEq(an, "Static")) {
+                    flags = flags | 16;
+                } else if (StrEq(an, "PageFlip")) {
+                    flags = flags | 32;
+                } else if (StrEq(an, "Interned")) {
+                    flags = flags | 64;
+                } else if (StrEq(an, "Snapshot")) {
+                    flags = flags | 128;
+                } else if (StrEq(an, "Persistent")) {
+                    flags = flags | 256;
+                } else if (StrEq(an, "SharedMem")) {
+                    flags = flags | 512;
+                } else if (StrEq(an, "SharedCap")) {
+                    flags = flags | 1024;
+                } else if (StrEq(an, "HardenedGuard")) {
+                    flags = flags | 2048;
+                } else if (StrEq(an, "DeterministicAddr")) {
+                    flags = flags | 4096;
+                } else if (StrEq(an, "AppendDelta")) {
+                    flags = flags | 8192;
+                } else if (StrEq(an, "Tmr")) {
+                    flags = flags | 16384;
+                } else if (StrEq(an, "BitPacked")) {
+                    flags = flags | 32768;
+                } else if (StrEq(an, "AoSoA")) {
+                    flags = flags | 131072;
+                } else if (StrEq(an, "Tcm")) {
+                    flags = flags | 262144;
+                } else if (StrEq(an, "OwnedIsland")) {
+                    flags = flags | 1048576;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
