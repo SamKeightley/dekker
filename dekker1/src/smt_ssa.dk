@@ -7998,6 +7998,386 @@ void SssaScanModifiedTargetExpr(
                 return;
             }
         }
+
+        // Nested field `a.b.c`: peel to root Ident and record its materialized fields
+        u32 rootE = e.BaseExpr;
+        u32 pGuard = 0;
+        while (rootE != u32.MaxValue && pGuard < 16) {
+            if (!exprs.TryGetAt(rootE, out var re)) {
+                break;
+            }
+            if (re.Tag == ExprsTag.Ident) {
+                SssaScanModifiedTargetExpr(
+                    exprs,
+                    st,
+                    vars,
+                    modVars,
+                    text,
+                    startMark,
+                    outerVarLimit,
+                    rootE,
+                );
+
+                return;
+            }
+            if (re.Tag == ExprsTag.Field) {
+                rootE = re.BaseExpr;
+            } else {
+                break;
+            }
+            pGuard = AddU32(pGuard, 1);
+        }
+    }
+}
+
+void SssaScanModExpr(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in Exprs exprs,
+    SssaState st,
+    in SssaVars vars,
+    SssaModVars modVars,
+    in Text text,
+    u32 startMark,
+    u32 outerVarLimit,
+    u32 exprIdx,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 24) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return;
+    }
+    if (e.Tag == ExprsTag.Call) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.CalleeExpr,
+            AddU32(depth, 1),
+        );
+
+        u32 calleeSlot = u32.MaxValue;
+        bool isMethod = false;
+        u32 baseExprSlot = u32.MaxValue;
+        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+            if (ce.Tag == ExprsTag.Ident) {
+                calleeSlot = SssaFindFreeFn(decls, ce.Sym);
+            } else if (ce.Tag == ExprsTag.Field) {
+                isMethod = true;
+                baseExprSlot = ce.BaseExpr;
+                if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                    if (be.Tag == ExprsTag.Ident) {
+                        u32 bvIdx = SssaFindVar(st, vars, be.Sym, 0);
+                        if (bvIdx != u32.MaxValue) {
+                            if (vars.TryGetAt(bvIdx, out var bv)) {
+                                if (bv.TypeSym != 0) {
+                                    calleeSlot = SssaFindImplFn(decls, bv.TypeSym, ce.FieldName);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        u32 pCur = u32.MaxValue;
+        if (calleeSlot != u32.MaxValue) {
+            if (decls.TryGetAt(calleeSlot, out var cfd)) {
+                pCur = cfd.ParamFirst;
+            }
+        }
+        if (isMethod && pCur != u32.MaxValue) {
+            if (params.TryGetAt(pCur, out var sp0)) {
+                if (StrEq(text.Get(sp0.Name), "self")) {
+                    if (
+                        (sp0.ParamMode == 2 || sp0.ParamMode == 3)
+                        && baseExprSlot != u32.MaxValue
+                    ) {
+                        SssaScanModifiedTargetExpr(
+                            exprs,
+                            st,
+                            vars,
+                            modVars,
+                            text,
+                            startMark,
+                            outerVarLimit,
+                            baseExprSlot,
+                        );
+                    }
+
+                    pCur = sp0.NextParam;
+                }
+            }
+        }
+        u32 aCur = e.ArgFirst;
+        u32 aGuard = 0;
+        while (aCur != u32.MaxValue && aGuard < 32) {
+            if (!args.TryGetAt(aCur, out var al)) {
+                break;
+            }
+            SssaScanModExpr(
+                decls,
+                params,
+                args,
+                exprs,
+                st,
+                vars,
+                modVars,
+                text,
+                startMark,
+                outerVarLimit,
+                al.ExprSlot,
+                AddU32(depth, 1),
+            );
+
+            bool isRefOut = (al.ArgFlags & 1) != 0;
+            if (pCur != u32.MaxValue) {
+                if (params.TryGetAt(pCur, out var pr)) {
+                    if (pr.ParamMode == 2 || pr.ParamMode == 3) {
+                        isRefOut = true;
+                    }
+                    pCur = pr.NextParam;
+                }
+            }
+            if (!isRefOut) {
+                if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                    if (ae.Tag == ExprsTag.OutVar) {
+                        isRefOut = true;
+                    }
+                }
+            }
+            if (isRefOut) {
+                SssaScanModifiedTargetExpr(
+                    exprs,
+                    st,
+                    vars,
+                    modVars,
+                    text,
+                    startMark,
+                    outerVarLimit,
+                    al.ExprSlot,
+                );
+            }
+
+            aCur = al.NextArg;
+            aGuard = AddU32(aGuard, 1);
+        }
+        return;
+    }
+    if (
+        e.Tag == ExprsTag.Binary
+        || e.Tag == ExprsTag.IndexExpr
+        || e.Tag == ExprsTag.TryFallbackExpr
+    ) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.LhsExpr,
+            AddU32(depth, 1),
+        );
+
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.RhsExpr,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.RhsExpr,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.BaseExpr,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.ConversionSource,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if (
+        e.Tag == ExprsTag.OkVal
+        || e.Tag == ExprsTag.ErrVal
+        || e.Tag == ExprsTag.MoveExpr
+        || e.Tag == ExprsTag.TryOp
+    ) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.InnerExpr,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if (e.Tag == ExprsTag.IsPat) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.ScrutineeExpr,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if (e.Tag == ExprsTag.StructLit || e.Tag == ExprsTag.AnonStructLit) {
+        u32 fCur = e.FieldFirst;
+        u32 fGuard = 0;
+        while (fCur != u32.MaxValue && fGuard < 128) {
+            if (!args.TryGetAt(fCur, out var fal)) {
+                break;
+            }
+            SssaScanModExpr(
+                decls,
+                params,
+                args,
+                exprs,
+                st,
+                vars,
+                modVars,
+                text,
+                startMark,
+                outerVarLimit,
+                fal.ExprSlot,
+                AddU32(depth, 1),
+            );
+
+            fCur = fal.NextArg;
+            fGuard = AddU32(fGuard, 1);
+        }
+        return;
+    }
+    if (e.Tag == ExprsTag.BitSliceExpr) {
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.LhsExpr,
+            AddU32(depth, 1),
+        );
+
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.RhsExpr,
+            AddU32(depth, 1),
+        );
+
+        SssaScanModExpr(
+            decls,
+            params,
+            args,
+            exprs,
+            st,
+            vars,
+            modVars,
+            text,
+            startMark,
+            outerVarLimit,
+            e.InnerExpr,
+            AddU32(depth, 1),
+        );
+        }
     }
 }
 
