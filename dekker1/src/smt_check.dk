@@ -3111,19 +3111,169 @@ void SchkAssumeCalleeReturnInfo(
                 typeNodes,
                 text,
                 pr.TypeName,
+                pr.TypeSlot,
+            );
+
+            bool pIsBool = ptw.IsOpt == 0 && ptw.IsRes == 0 && StrEq(text.Get(ptw.BaseName), "bool");
+            using var aBuf = Arena.Scratch(2.KB);
+            bool lowered = false;
+            if (argExpr != u32.MaxValue) {
+                if (pIsBool) {
+                    lowered = SchkLowerBoolExpr(
+                        argExpr,
+                        decls,
+                        exprs,
+                        vars,
+                        emptySubst,
+                        text,
+                        argMentioned,
+                        aBuf,
+                        0,
+                    );
+                } else {
+                    lowered = SchkLowerIntExpr(
+                        argExpr,
+                        decls,
+                        exprs,
+                        vars,
+                        emptySubst,
+                        text,
+                        argMentioned,
+                        aBuf,
+                        0,
+                    );
+                }
+            }
+
+            u32 boolFlag = 0;
+            if (pIsBool) {
+                boolFlag = 1;
+            }
+            if (lowered) {
+                SchkPushSubst(argSubst, pr.Name, text.Intern(aBuf.AsStr()), boolFlag);
+            } else {
+                u32 fId = SchkNextTmpId(tmpState);
+                using var fNameBuf = Arena.Scratch(1.KB);
+                SmtcPushStr(fNameBuf, "__dk_ret_arg_");
+                SmtcPushU64(fNameBuf, fId.ProvenTo<u64>());
+                TextId freshSym = text.Intern(fNameBuf.AsStr());
+                u32 pIsInt = 0;
+                if (
+                    ptw.IsOpt == 0
+                    && ptw.IsRes == 0
+                    && SmtcIntTypeRange(text.Get(ptw.BaseName)).Valid == 1
+                ) {
+                    pIsInt = 1;
+                }
+                SchkPushVar(
+                    vars,
+                    freshSym,
+                    ptw.BaseName,
+                    pr.TypeName,
+                    pr.TypeSlot,
+                    boolFlag,
+                    pIsInt,
+                    0,
+                    0,
+                    ptw.IsOpt,
+                    ptw.IsRes,
+                    0,
+                );
+
+                SchkAddMentioned(argMentioned, freshSym, boolFlag, ptw.BaseName, 0);
+                using var fSmtBuf = Arena.Scratch(1.KB);
+                SchkPushSmtVarName(fSmtBuf, text.Get(freshSym));
+                SchkPushSubst(argSubst, pr.Name, text.Intern(fSmtBuf.AsStr()), boolFlag);
+            }
+        }
+        pCur = pr.NextParam;
+        pIdx = AddU32(pIdx, 1);
+    }
+
+    using var dstSmtBuf = Arena.Scratch(1.KB);
+    SchkPushSmtVarName(dstSmtBuf, text.Get(dstVarName));
+    TextId dstSmtSym = text.Intern(dstSmtBuf.AsStr());
+    SchkTypeWrap retTw = SchkInspectTypeWrap(
+        decls,
+        typeNodes,
+        text,
+        callee.RetType,
+        callee.RetTypeSlot,
+    );
+
+    u32 retIsBool = 0;
+    if (retTw.IsOpt == 0 && retTw.IsRes == 0 && StrEq(text.Get(retTw.BaseName), "bool")) {
+        retIsBool = 1;
+    }
+    u32 retIsInt = 0;
     if (
-        decls.LiveCount == 0
-        && members.LiveCount == 0
-        && args.LiveCount == 0
-        && exprs.LiveCount == 0
-        && typeNodes.LiveCount == 0
-        && obs.LiveCount == 0
-        && scratchModel.LiveCount == 0
-        && opts.Mode == 99
+        retTw.IsOpt == 0
+        && retTw.IsRes == 0
+        && SmtcIntTypeRange(text.Get(retTw.BaseName)).Valid == 1
     ) {
-        TextId k = text.Intern("");
-        if (k == 0) {
-            return;
+        retIsInt = 1;
+    }
+
+    TextId selfSym = text.Intern("self");
+    TextId resultSym = text.Intern("result");
+
+    // (A) Declared return-type refinements of callee
+    if (retTw.IsOpt == 0 && retTw.IsRes == 0) {
+        using var retPreds = SmtcRefPreds.Init();
+        SmtcCollectTypeRefinements(
+            decls,
+            typeNodes,
+            text,
+            callee.RetType,
+            callee.RetTypeSlot,
+            retPreds,
+        );
+
+        u32 rpi = 0;
+        while (rpi < retPreds.LiveCount) {
+            if (retPreds.TryGetAt(rpi, out var rp)) {
+                if (rp.PredExprSlot != u32.MaxValue) {
+                    using var pSubst = SchkSubst.Init();
+                    SchkPushSubst(pSubst, selfSym, dstSmtSym, retIsBool);
+                    u32 si = 0;
+                    while (si < argSubst.LiveCount) {
+                        if (argSubst.TryGetAt(si, out var asr)) {
+                            SchkPushSubst(pSubst, asr.Key, asr.SmtText, asr.IsBool);
+                        }
+                        si = AddU32(si, 1);
+                    }
+                    using var pMent = SchkMentioned.Init();
+                    u32 mi = 0;
+                    while (mi < argMentioned.LiveCount) {
+                        if (argMentioned.TryGetAt(mi, out var am)) {
+                            SchkAddMentioned(
+                                pMent,
+                                am.VarName,
+                                am.IsBool,
+                                am.ScalarType,
+                                am.IsGhost,
+                            );
+                        }
+
+                        mi = AddU32(mi, 1);
+                    }
+                    using var pBuf = Arena.Scratch(4.KB);
+                    if (SchkLowerBoolExpr(
+                        rp.PredExprSlot,
+                        decls,
+                        exprs,
+                        vars,
+                        pSubst,
+                        text,
+                        pMent,
+                        pBuf,
+                        0,
+                    )) {
+                        SchkPushPremise(prems, premVars, pMent, text.Intern(pBuf.AsStr()));
+                    }
+                }
+            }
+            rpi = AddU32(rpi, 1);
         }
     }
 }
