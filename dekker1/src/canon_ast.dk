@@ -362,3 +362,264 @@ pub u32 CastAdvanceLineComment(in Arena srcBuf, u32 len, u32 pos) {
     }
     return cur;
 }
+
+pub u32 CastAdvanceBlockComment(in Arena srcBuf, u32 len, u32 pos) {
+    u32 cur = AddU32(pos, 2);
+    u32 depth = 1;
+    while (cur < len && depth > 0) {
+        u8 c0 = srcBuf.ByteAt(cur);
+        u8 c1 = 0;
+        if (AddU32(cur, 1) < len) {
+            c1 = srcBuf.ByteAt(AddU32(cur, 1));
+        }
+        if (c0 == 47 && c1 == 42) {
+            depth = AddU32(depth, 1);
+            cur = AddU32(cur, 2);
+        } else if (c0 == 42 && c1 == 47) {
+            depth = SubU32(depth, 1);
+            cur = AddU32(cur, 2);
+        } else {
+            cur = AddU32(cur, 1);
+        }
+    }
+    return cur;
+}
+
+// Returns: 1=ModuleDoc (//!), 2=OuterDoc (/// excl ////), 3=Line (// or ////)
+pub u32 CastClassifyLineComment(in Arena srcBuf, u32 start, u32 end) {
+    u32 p2 = AddU32(start, 2);
+    if (p2 < end) {
+        u8 c2 = srcBuf.ByteAt(p2);
+        if (c2 == 33) {
+            return 1;
+        }
+        if (c2 == 47) {
+            u32 p3 = AddU32(start, 3);
+            if (p3 >= end || srcBuf.ByteAt(p3) != 47) {
+                return 2;
+            }
+        }
+    }
+    return 3;
+}
+
+pub bool CastExtractComments(in Arena srcBuf, CastComments comments) {
+    u32 len = srcBuf.UsedBytes;
+    u32 pos = CastSkipBom(srcBuf);
+    while (pos < len) {
+        u8 b = srcBuf.ByteAt(pos);
+        if (b == 39 || b == 34) {
+            pos = CastAdvanceQuoted(srcBuf, len, pos, b);
+            continue;
+        }
+        if (b == 47 && AddU32(pos, 1) < len && srcBuf.ByteAt(AddU32(pos, 1)) == 47) {
+            u32 start = pos;
+            pos = CastAdvanceLineComment(srcBuf, len, pos);
+            u32 kind = CastClassifyLineComment(srcBuf, start, pos);
+            if (comments.LiveCount >= 8_192) {
+                return false;
+            }
+            var cid = comments.Spawn();
+            if (comments.TryGet(cid, out var cmt)) {
+                cmt.StartOff = start;
+                cmt.EndOff = pos;
+                cmt.Kind = kind;
+            } else {
+                return false;
+            }
+            continue;
+        }
+        if (b == 47 && AddU32(pos, 1) < len && srcBuf.ByteAt(AddU32(pos, 1)) == 42) {
+            u32 startB = pos;
+            pos = CastAdvanceBlockComment(srcBuf, len, pos);
+            if (comments.LiveCount >= 8_192) {
+                return false;
+            }
+            var bid = comments.Spawn();
+            if (comments.TryGet(bid, out var bcmt)) {
+                bcmt.StartOff = startB;
+                bcmt.EndOff = pos;
+                bcmt.Kind = 4;
+            } else {
+                return false;
+            }
+            continue;
+        }
+        pos = AddU32(pos, 1);
+    }
+    return true;
+}
+
+pub bool CastHasBlankLineBetween(in Arena srcBuf, u32 prevEnd, u32 nextStart) {
+    u32 len = srcBuf.UsedBytes;
+    if (prevEnd >= nextStart || nextStart > len) {
+        return false;
+    }
+    u32 newlines = 0;
+    u32 i = prevEnd;
+    while (i < nextStart) {
+        if (srcBuf.ByteAt(i) == 10) {
+            newlines = AddU32(newlines, 1);
+            if (newlines >= 2) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+// ============================================================================
+// Part 2: Cursor, Keyword, Unescape, and Token-Fragment Helpers
+// ============================================================================
+void CastInitState(CastState st, u32 tokCount) {
+    if (st.LiveCount >= 4) {
+        return;
+    }
+    var sid = st.Spawn();
+    if (st.TryGet(sid, out var s)) {
+        s.Pos = 0;
+        s.TokenCount = tokCount;
+        s.InContract = 0;
+        s.Depth = 0;
+        s.Failed = 0;
+        s.PendingRAngle = 0;
+        s.AngleDepth = 0;
+    }
+}
+
+u32 CastGetPos(in CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.Pos;
+    }
+    return 0;
+}
+
+bool CastHasFailed(in CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.Failed != 0;
+    }
+    return true;
+}
+
+void CastMarkFail(CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.Failed = 1;
+    }
+}
+
+bool CastInContract(in CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.InContract != 0;
+    }
+    return false;
+}
+
+u32 CastSetInContract(CastState st, u32 v) {
+    u32 prev = 0;
+    if (st.TryGetAt(0, out var s)) {
+        prev = s.InContract;
+        s.InContract = v;
+    }
+    return prev;
+}
+
+bool CastEnterDepth(CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.Depth >= 128) {
+            s.Failed = 1;
+            return false;
+        }
+        s.Depth = AddU32(s.Depth, 1);
+        return true;
+    }
+    return false;
+}
+
+void CastLeaveDepth(CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.Depth = SubU32(s.Depth, 1);
+    }
+}
+
+void CastAdvance(CastState st) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.Pos < s.TokenCount) {
+            s.Pos = AddU32(s.Pos, 1);
+        }
+    }
+}
+
+TokenKind CastKindAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var t)) {
+        return t.Kind;
+    }
+    return TokenKind.Eof;
+}
+
+TextId CastLexAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var t)) {
+        return t.Lexeme;
+    }
+    return 0;
+}
+
+u32 CastStartAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var t)) {
+        return t.Offset;
+    }
+    return 0;
+}
+
+u32 CastEndAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var t)) {
+        return AddU32(t.Offset, t.Len);
+    }
+    return 0;
+}
+
+TokenKind CastPeekKind(in CastState st, in Tokens tokens) {
+    return CastKindAt(tokens, CastGetPos(st));
+}
+
+TokenKind CastPeekKindRel(in CastState st, in Tokens tokens, u32 off) {
+    return CastKindAt(tokens, AddU32(CastGetPos(st), off));
+}
+
+TextId CastPeekLex(in CastState st, in Tokens tokens) {
+    return CastLexAt(tokens, CastGetPos(st));
+}
+
+TextId CastPeekLexRel(in CastState st, in Tokens tokens, u32 off) {
+    return CastLexAt(tokens, AddU32(CastGetPos(st), off));
+}
+
+u32 CastPeekStart(in CastState st, in Tokens tokens) {
+    return CastStartAt(tokens, CastGetPos(st));
+}
+
+u32 CastPeekEnd(in CastState st, in Tokens tokens) {
+    return CastEndAt(tokens, CastGetPos(st));
+}
+
+bool CastIsEof(in CastState st, in Tokens tokens) {
+    return CastPeekKind(st, tokens) == TokenKind.Eof;
+}
+
+bool CastEatKind(CastState st, in Tokens tokens, TokenKind k) {
+    if (CastPeekKind(st, tokens) == k) {
+        CastAdvance(st);
+        return true;
+    }
+    return false;
+}
+
+bool CastExpectKind(CastState st, in Tokens tokens, TokenKind k) {
+    if (CastPeekKind(st, tokens) == k) {
+        CastAdvance(st);
+        return true;
+    }
+    CastMarkFail(st);
+    return false;
+}
+
