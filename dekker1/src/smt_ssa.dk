@@ -8753,6 +8753,386 @@ void SssaWalkLoop(
                         if (st.TryGetAt(0, out var sc2)) {
                             sc2.InContract = prevInC;
                         }
+                        u32 ltCur = SssaMkBin(terms, 8, postT, preT);
+                        u32 branchOk = SssaMkBin(terms, 12, eqPrefix, ltCur);
+                        lexDecrease = SssaMkBin(terms, 13, lexDecrease, branchOk);
+                        u32 eqCur = SssaMkBin(terms, 6, postT, preT);
+                        eqPrefix = SssaMkBin(terms, 12, eqPrefix, eqCur);
+                    }
+                }
+                li = AddU32(li, 1);
+            }
+
+            using var decDesc = Arena.Scratch(1.KB);
+            SmtcPushStr(decDesc, "loop measure `decreases(");
+            SmtcPushStr(decDesc, text.Get(decRaw2));
+            SmtcPushStr(decDesc, ")` strictly decreases");
+
+            SssaEmitLiaVc(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                SssaMkNot(terms, lexDecrease),
+                false,
+                u32.MaxValue,
+                "loop_decreases_step",
+                decDesc.AsStr(),
+                decFirstExpr2,
+                stmtSlot,
+                u32.MaxValue,
+                0,
+                0,
+                "loop decreases measure does not strictly decrease",
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+    }
+
+    // 9. Post-loop exit state: restore scope, havoc modified outer vars, assume invariants && !cond
+    SssaSetVarCount(st, outerVars);
+    SssaSetFactCount(st, savedFacts);
+    if (st.TryGetAt(0, out var sExit)) {
+        sExit.Terminated = 0;
+        sExit.BreakHit = 0;
+        sExit.ContHit = 0;
+    }
+
+    mi = savedMod;
+    while (mi < endMod) {
+        if (modVars.TryGetAt(mi, out var mv)) {
+            SssaBumpVar(st, vars, ssaDecls, text, mv.VarIdx, u32.MaxValue);
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    // Assume all invariants at post-loop exit
+    li = savedLtc;
+    while (li < curLtc) {
+        if (loopCtcs.TryGetAt(li, out var lc)) {
+            if (lc.Kind == 2 && lc.ExprSlot != u32.MaxValue) {
+                u32 prevInC = 0;
+                if (st.TryGetAt(0, out var sc1)) {
+                    prevInC = sc1.InContract;
+                    sc1.InContract = 1;
+                }
+                SssaIncGhostDepth(st);
+                u32 invExit = SssaLowerExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    st,
+                    terms,
+                    ssaDecls,
+                    vars,
+                    facts,
+                    deltas,
+                    pureCalls,
+                    subst,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    lc.ExprSlot,
+                    SssaBoolType(text),
+                    AddU32(depth, 1),
+                );
+
+                SssaDecGhostDepth(st);
+                if (st.TryGetAt(0, out var sc2)) {
+                    sc2.InContract = prevInC;
+                }
+                SssaPushFactFlattened(terms, st, vars, facts, invExit, 1, 0);
+            }
+        }
+        li = AddU32(li, 1);
+    }
+
+    // If loop has condition and no `break`, post-loop exit satisfies `!cond`
+    if (condExpr != u32.MaxValue && !SssaBodyHasBreak(arms, stmts, bodyFirst, 0)) {
+        SssaIncGhostDepth(st);
+        u32 condExit = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            condExpr,
+            SssaBoolType(text),
+            AddU32(depth, 1),
+        );
+
+        SssaDecGhostDepth(st);
+        SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, condExit), 1, 0);
+    }
+
+    // Pop loop scratch stacks
+    if (st.TryGetAt(0, out var sPop)) {
+        sPop.ModCount = savedMod;
+        sPop.LoopCtcCount = savedLtc;
+    }
+    u32 keepInv = invCount;
+    if (keepInv == u32.MaxValue) {
+        return;
+    }
+}
+
+void SssaWalkRangeFor(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaFacts facts,
+    SssaSnaps snaps,
+    SssaSumDelta deltas,
+    SssaPureCalls pureCalls,
+    SssaSubst subst,
+    SssaModVars modVars,
+    SssaLoopContracts loopCtcs,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 stmtSlot,
+    TextId loopVarSym,
+    u32 startExpr,
+    u32 endExpr,
+    u32 bodyFirst,
+    bool isInclusive,
+    u32 depth,
+) {
+    SssaTypeInfo sTy = SssaInferExprType(
+        decls,
+        members,
+        exprs,
+        typeNodes,
+        st,
+        vars,
+        text,
+        startExpr,
+        0,
+    );
+
+    if (sTy.Kind != 1) {
+        SssaTypeInfo eTy = SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            endExpr,
+            0,
+        );
+
+        if (eTy.Kind == 1) {
+            sTy = eTy;
+        } else {
+            sTy = SssaIntTypeFromName(text, "u64");
+        }
+    }
+    u32 startT = SssaLowerExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        st,
+        terms,
+        ssaDecls,
+        vars,
+        facts,
+        deltas,
+        pureCalls,
+        subst,
+        opts,
+        text,
+        obs,
+        scratchModel,
+        startExpr,
+        sTy,
+        AddU32(depth, 1),
+    );
+
+    u32 endT = SssaLowerExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        st,
+        terms,
+        ssaDecls,
+        vars,
+        facts,
+        deltas,
+        pureCalls,
+        subst,
+        opts,
+        text,
+        obs,
+        scratchModel,
+        endExpr,
+        sTy,
+        AddU32(depth, 1),
+    );
+
+    u32 outerVars = SssaGetVarCount(st);
+    u32 savedFacts = SssaGetFactCount(st);
+    u32 savedMod = 0;
+    if (st.TryGetAt(0, out var sm0)) {
+        savedMod = sm0.ModCount;
+    }
+    SssaScanModStmts(arms, stmts, exprs, st, vars, modVars, savedMod, outerVars, bodyFirst, 0);
+    u32 endMod = 0;
+    if (st.TryGetAt(0, out var sm1)) {
+        endMod = sm1.ModCount;
+    }
+    u32 mi = savedMod;
+    while (mi < endMod) {
+        if (modVars.TryGetAt(mi, out var mv)) {
+            SssaBumpVar(st, vars, ssaDecls, text, mv.VarIdx, u32.MaxValue);
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    // Bind range loop var with exact [start, end - 1] (or [start, end] if inclusive)
+    u32 lvIdx = SssaPushVar(st, vars, ssaDecls, text, loopVarSym, 0, sTy, 0, 1, 0, u32.MaxValue);
+    if (lvIdx != u32.MaxValue) {
+        if (vars.TryGetAt(lvIdx, out var lv)) {
+            u32 lvTerm = SssaMkVar(terms, ssaDecls, lv.CurSsaId);
+            SssaPushFactFlattened(
+                terms,
+                st,
+                vars,
+                facts,
+                SssaMkBin(terms, 11, lvTerm, startT),
+                1,
+                0,
+            );
+
+            if (isInclusive) {
+                SssaPushFactFlattened(
+                    terms,
+                    st,
+                    vars,
+                    facts,
+                    SssaMkBin(terms, 9, lvTerm, endT),
+                    1,
+                    0,
+                );
+            } else {
+                SssaPushFactFlattened(
+                    terms,
+                    st,
+                    vars,
+                    facts,
+                    SssaMkBin(terms, 8, lvTerm, endT),
+                    1,
+                    0,
+                );
+            }
+
+            SmtcI128Parse sc = SssaTryConstI128(terms, ssaDecls, startT, u32.MaxValue, 0);
+            SmtcI128Parse ec = SssaTryConstI128(terms, ssaDecls, endT, u32.MaxValue, 0);
+            if (sc.Valid == 1 && ec.Valid == 1) {
+                SmtcI128 hiVal = ec.Val;
+                if (!isInclusive) {
+                    hiVal = SmtcI128Sub(hiVal, SmtcI128FromU64(1));
+                }
+                if (SmtcI128Cmp(sc.Val, hiVal) <= 0) {
+                    SssaSetSsaRange(ssaDecls, lv.CurSsaId, sc.Val, hiVal);
+                }
+            }
+        }
+    }
+
+    SssaWalkStmts(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        st,
+        terms,
+        ssaDecls,
+        vars,
+        facts,
+        snaps,
+        deltas,
+        pureCalls,
+        subst,
+        modVars,
+        loopCtcs,
+        opts,
+        text,
+        obs,
+        scratchModel,
+        bodyFirst,
+        AddU32(depth, 1),
+    );
+
+    SssaSetVarCount(st, outerVars);
+    SssaSetFactCount(st, savedFacts);
+    if (st.TryGetAt(0, out var sExit)) {
+        sExit.Terminated = 0;
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
