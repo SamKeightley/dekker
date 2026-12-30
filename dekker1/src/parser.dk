@@ -3812,8 +3812,27 @@ u32 ParsePrimary(
                     }
 
                     if (qIsCallOrMem) {
-                        ClsSetPos(ps, qAfterArgs);
-                        return EmitIdentExpr(exprs, qualSym, line);
+                        u32 qGenTy = ClsParseGenericInstTypeNode(
+                            ps,
+                            tokens,
+                            text,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            contracts,
+                            pendContracts,
+                            diags,
+                            aux,
+                            qualSym,
+                            qAfterArgs,
+                            line,
+                        );
+
+                        u32 qIdent = EmitIdentExpr(exprs, qualSym, line);
+                        ClsSetExprTypeSlot(exprs, qIdent, qGenTy);
+                        return qIdent;
                     }
                     return ClsParseStructLitBody(
                         ps,
@@ -3823,9 +3842,13 @@ u32 ParsePrimary(
                         arms,
                         stmts,
                         exprs,
+                        typeNodes,
+                        contracts,
+                        pendContracts,
                         diags,
                         aux,
                         qualSym,
+                        u32.MaxValue,
                         false,
                         line,
                     );
@@ -3838,7 +3861,24 @@ u32 ParsePrimary(
         u32 afterArgs = ClsScanGenericArgsEnd(tokens, curP);
         if (afterArgs != u32.MaxValue) {
             if (ClsLooksLikeStructLitAt(tokens, text, afterArgs)) {
-                ClsSetPos(ps, afterArgs);
+                u32 genTy = ClsParseGenericInstTypeNode(
+                    ps,
+                    tokens,
+                    text,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    pendContracts,
+                    diags,
+                    aux,
+                    lex,
+                    afterArgs,
+                    line,
+                );
+
                 return ClsParseStructLitBody(
                     ps,
                     tokens,
@@ -3847,9 +3887,13 @@ u32 ParsePrimary(
                     arms,
                     stmts,
                     exprs,
+                    typeNodes,
+                    contracts,
+                    pendContracts,
                     diags,
                     aux,
                     lex,
+                    genTy,
                     false,
                     line,
                 );
@@ -3860,8 +3904,27 @@ u32 ParsePrimary(
                 afterK == TokenKind.LParen
                 || (afterK == TokenKind.Dot && ClsIsNameTokenAt(tokens, text, AddU32(afterArgs, 1)))
             ) {
-                ClsSetPos(ps, afterArgs);
-                return EmitIdentExpr(exprs, lex, line);
+                u32 genTy = ClsParseGenericInstTypeNode(
+                    ps,
+                    tokens,
+                    text,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    pendContracts,
+                    diags,
+                    aux,
+                    lex,
+                    afterArgs,
+                    line,
+                );
+
+                u32 gIdent = EmitIdentExpr(exprs, lex, line);
+                ClsSetExprTypeSlot(exprs, gIdent, genTy);
+                return gIdent;
             }
         }
 
@@ -3875,9 +3938,13 @@ u32 ParsePrimary(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
+                contracts,
+                pendContracts,
                 diags,
                 aux,
                 lex,
+                u32.MaxValue,
                 false,
                 line,
             );
@@ -3919,10 +3986,27 @@ u32 ParsePostfix(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
 ) {
-    u32 lhs = ParsePrimary(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    u32 lhs = ParsePrimary(
+        ps,
+        tokens,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        pendContracts,
+        diags,
+        aux,
+    );
+
     while (!IsAtEof(ps, tokens)) {
         if (exprs.LiveCount >= 262136) {
             break;
@@ -4003,6 +4087,8 @@ u32 ParsePostfix(
                 var conversionId = exprs.Spawn(ExprsTag.NumericConversion);
                 if (exprs.TryGet(conversionId, out var conversion)) {
                     conversion.Line = line;
+                    conversion.UnitSym = 0;
+                    conversion.TypeSlot = u32.MaxValue;
                     conversion.ConversionSource = lhs;
                     conversion.ConversionTarget = target;
                     conversion.ConversionOptional = optionalType;
@@ -4011,9 +4097,38 @@ u32 ParsePostfix(
                 lhs = conversionId.Slot;
                 continue;
             }
+            u32 fieldTypeSlot = u32.MaxValue;
+            if (PeekKind(ps, tokens) == TokenKind.LAngle) {
+                u32 mAfterArgs = ClsScanGenericArgsEnd(tokens, GetPos(ps));
+                if (
+                    mAfterArgs != u32.MaxValue
+                    && PeekKindAt(tokens, mAfterArgs) == TokenKind.LParen
+                ) {
+                    fieldTypeSlot = ClsParseGenericInstTypeNode(
+                        ps,
+                        tokens,
+                        text,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        pendContracts,
+                        diags,
+                        aux,
+                        fname,
+                        mAfterArgs,
+                        line,
+                    );
+                }
+            }
+
             var id = exprs.Spawn(ExprsTag.Field);
             if (exprs.TryGet(id, out var e)) {
                 e.Line = line;
+                e.UnitSym = 0;
+                e.TypeSlot = fieldTypeSlot;
                 e.BaseExpr = lhs;
                 e.FieldName = fname;
             }
@@ -4024,9 +4139,32 @@ u32 ParsePostfix(
             u32 aHead = u32.MaxValue;
             u32 aTail = u32.MaxValue;
             while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
-                EatWord(ps, tokens, text, "ref");
-                u32 argE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+                u32 argFlags = 0;
+                if (EatWord(ps, tokens, text, "ref")) {
+                    argFlags = 1;
+                } else if (IsKw(ps, tokens, text, "move")) {
+                    argFlags = 2;
+                }
+                u32 argE = ParseExpr(
+                    ps,
+                    tokens,
+                    text,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    pendContracts,
+                    diags,
+                    aux,
+                    1,
+                );
+
                 u32 linkSlot = AppendArgLink(args, aHead, aTail, 0, argE);
+                if (argFlags != 0) {
+                    ClsSetArgFlags(args, linkSlot, argFlags);
+                }
                 if (aHead == u32.MaxValue) {
                     aHead = linkSlot;
                 }
@@ -4048,6 +4186,8 @@ u32 ParsePostfix(
             var id = exprs.Spawn(ExprsTag.Call);
             if (exprs.TryGet(id, out var e)) {
                 e.Line = line;
+                e.UnitSym = 0;
+                e.TypeSlot = u32.MaxValue;
                 e.CalleeExpr = lhs;
                 e.ArgCount = argCount;
                 e.ArgFirst = aHead;
@@ -4055,9 +4195,39 @@ u32 ParsePostfix(
             lhs = id.Slot;
         } else if (k == TokenKind.LBracket) {
             Advance(ps);
-            u32 idxExpr = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+            u32 idxExpr = ParseExpr(
+                ps,
+                tokens,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                pendContracts,
+                diags,
+                aux,
+                1,
+            );
+
             if (EatKind(ps, tokens, TokenKind.DotDot)) {
-                u32 loExpr = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+                u32 loExpr = ParseExpr(
+                    ps,
+                    tokens,
+                    text,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    pendContracts,
+                    diags,
+                    aux,
+                    1,
+                );
+
                 ExpectKindDiag(
                     ps,
                     tokens,
@@ -4070,6 +4240,8 @@ u32 ParsePostfix(
                 var bsId = exprs.Spawn(ExprsTag.BitSliceExpr);
                 if (exprs.TryGet(bsId, out var bse)) {
                     bse.Line = line;
+                    bse.UnitSym = 0;
+                    bse.TypeSlot = u32.MaxValue;
                     bse.LhsExpr = lhs;
                     bse.RhsExpr = idxExpr;
                     bse.InnerExpr = loExpr;
@@ -4088,6 +4260,8 @@ u32 ParsePostfix(
                 var ixId = exprs.Spawn(ExprsTag.IndexExpr);
                 if (exprs.TryGet(ixId, out var ixe)) {
                     ixe.Line = line;
+                    ixe.UnitSym = 0;
+                    ixe.TypeSlot = u32.MaxValue;
                     ixe.LhsExpr = lhs;
                     ixe.RhsExpr = idxExpr;
                 }
@@ -4104,6 +4278,8 @@ u32 ParsePostfix(
                 var ofId = exprs.Spawn(ExprsTag.OptField);
                 if (exprs.TryGet(ofId, out var ofe)) {
                     ofe.Line = line;
+                    ofe.UnitSym = 0;
+                    ofe.TypeSlot = u32.MaxValue;
                     ofe.BaseExpr = lhs;
                     ofe.FieldName = optFieldName;
                 }
@@ -4113,6 +4289,8 @@ u32 ParsePostfix(
                 var id = exprs.Spawn(ExprsTag.TryOp);
                 if (exprs.TryGet(id, out var e)) {
                     e.Line = line;
+                    e.UnitSym = 0;
+                    e.TypeSlot = u32.MaxValue;
                     e.InnerExpr = lhs;
                 }
                 lhs = id.Slot;
@@ -4132,6 +4310,9 @@ u32 ParseExpr(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
     u32 minPrec,
@@ -4167,7 +4348,21 @@ u32 ParseExpr(
         ClsLeaveDepth(aux);
         return u32.MaxValue;
     }
-    u32 lhs = ParsePostfix(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    u32 lhs = ParsePostfix(
+        ps,
+        tokens,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        pendContracts,
+        diags,
+        aux,
+    );
+
     bool lhsGrouped = (lhs == ClsGetLastGrouped(aux));
     while (!IsAtEof(ps, tokens)) {
         if (exprs.LiveCount >= 262136) {
@@ -4223,6 +4418,8 @@ u32 ParseExpr(
             var id = exprs.Spawn(ExprsTag.IsPat);
             if (exprs.TryGet(id, out var e)) {
                 e.Line = line;
+                e.UnitSym = 0;
+                e.TypeSlot = u32.MaxValue;
                 e.ScrutineeExpr = lhs;
                 e.PatKind = patKind;
                 e.BindVar = bindVar;
@@ -4241,7 +4438,22 @@ u32 ParseExpr(
         if (k == TokenKind.FatArrow || k == TokenKind.DoubleFatArrow) {
             nextMinPrec = prec;
         }
-        u32 rhs = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, nextMinPrec);
+        u32 rhs = ParseExpr(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            nextMinPrec,
+        );
+
         bool rhsGrouped = (rhs == ClsGetLastGrouped(aux));
         ClsCheckPartialPrec(
             ps,
@@ -4260,6 +4472,8 @@ u32 ParseExpr(
         var bId = exprs.Spawn(ExprsTag.Binary);
         if (exprs.TryGet(bId, out var be)) {
             be.Line = line;
+            be.UnitSym = 0;
+            be.TypeSlot = u32.MaxValue;
             be.OpKind = k;
             be.LhsExpr = lhs;
             be.RhsExpr = rhs;
@@ -4280,13 +4494,30 @@ u32 ParseSimpleStmt(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
     bool isUsing,
 ) {
     u32 line = PeekLine(ps, tokens);
     if (EatWord(ps, tokens, text, "const")) {
-        var cTy = ParseTypeRef(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+        var cTyRes = ClsParseTypeRef(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+        );
+
         var cName = PeekLexeme(ps, tokens);
         if (!IsAtEof(ps, tokens)) {
             Advance(ps);
@@ -4300,13 +4531,30 @@ u32 ParseSimpleStmt(
             "expected `=` in constant declaration",
         );
 
-        u32 cInit = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        u32 cInit = ParseExpr(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            1,
+        );
+
         var cId = stmts.Spawn(StmtsTag.VarDecl);
         if (stmts.TryGet(cId, out var cs)) {
             cs.Line = line;
             cs.NextStmt = u32.MaxValue;
+            cs.StmtFlags = 1;
+            cs.TypeSlot = cTyRes.TypeSlot;
             cs.VarName = cName;
-            cs.VarType = cTy;
+            cs.VarType = cTyRes.Name;
             cs.IsUsing = 0;
             cs.InitExpr = cInit;
         }
@@ -4326,11 +4574,28 @@ u32 ParseSimpleStmt(
             "expected `=` in variable declaration",
         );
 
-        u32 initE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        u32 initE = ParseExpr(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            1,
+        );
+
         var sId = stmts.Spawn(StmtsTag.VarDecl);
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
+            s.StmtFlags = 0;
+            s.TypeSlot = u32.MaxValue;
             s.VarName = vname;
             s.VarType = 0;
             if (isUsing) {
@@ -4345,7 +4610,21 @@ u32 ParseSimpleStmt(
 
     // Typed local variable declaration: `u32 x = ...;`, `fn(u32) -> u32 f = ...;`, `u32 where self > 0 x = ...;`
     if (LooksLikeTypedLocal(ps, tokens, text)) {
-        var vTy = ParseTypeRef(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+        var vTyRes = ClsParseTypeRef(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+        );
+
         var vname = PeekLexeme(ps, tokens);
         if (!IsAtEof(ps, tokens)) {
             Advance(ps);
@@ -4359,13 +4638,30 @@ u32 ParseSimpleStmt(
             "expected `=` in local declaration",
         );
 
-        u32 initE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        u32 initE = ParseExpr(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            1,
+        );
+
         var sId = stmts.Spawn(StmtsTag.VarDecl);
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
+            s.StmtFlags = 0;
+            s.TypeSlot = vTyRes.TypeSlot;
             s.VarName = vname;
-            s.VarType = vTy;
+            s.VarType = vTyRes.Name;
             if (isUsing) {
                 s.IsUsing = 1;
             } else {
@@ -4376,15 +4672,47 @@ u32 ParseSimpleStmt(
         return sId.Slot;
     }
 
-    u32 lhs = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+    u32 lhs = ParseExpr(
+        ps,
+        tokens,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        pendContracts,
+        diags,
+        aux,
+        1,
+    );
+
     var opK = PeekKind(ps, tokens);
     if (IsAssignOp(opK)) {
         Advance(ps);
-        u32 rhs = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+        u32 rhs = ParseExpr(
+            ps,
+            tokens,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            pendContracts,
+            diags,
+            aux,
+            1,
+        );
+
         var sId = stmts.Spawn(StmtsTag.Assign);
         if (stmts.TryGet(sId, out var s)) {
             s.Line = line;
             s.NextStmt = u32.MaxValue;
+            s.StmtFlags = 0;
+            s.TypeSlot = u32.MaxValue;
             s.TargetExpr = lhs;
             s.AssignOp = opK;
             s.ValueExpr = rhs;
@@ -4396,6 +4724,8 @@ u32 ParseSimpleStmt(
     if (stmts.TryGet(eId, out var es)) {
         es.Line = line;
         es.NextStmt = u32.MaxValue;
+        es.StmtFlags = 0;
+        es.TypeSlot = u32.MaxValue;
         es.ExprSlot = lhs;
     }
     return eId.Slot;
@@ -4410,6 +4740,9 @@ u32 ParseBlock(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    ClsPendingContracts pendContracts,
     Diagnostics diags,
     ClsAux aux,
 ) {
