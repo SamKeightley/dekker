@@ -1530,6 +1530,386 @@ bool C23bTypeNodeHasSecretDepth(
             tn.ErrSlot,
             AddU32(depth, 1),
         )) {
+            return true;
+        }
+    }
+    u32 arg = tn.ArgFirst;
+    u32 k = 0;
+    while (arg != u32.MaxValue && k < 16) {
+        if (C23bTypeNodeHasSecretDepth(typeNodes, schemas, variants, text, arg, AddU32(depth, 1))) {
+            return true;
+        }
+        if (typeNodes.TryGetAt(arg, out var an)) {
+            arg = an.NextType;
+        } else {
+            break;
+        }
+        k = AddU32(k, 1);
+    }
+    return false;
+}
+
+bool C23bTyContainsSecretDepth(
+    in C23bTypes types,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in Text text,
+    u32 tyId,
+    u32 depth,
+) {
+    if (depth >= 16) {
+        return false;
+    }
+    if (!types.TryGetAt(tyId, out var t)) {
+        return false;
+    }
+    if (t.Kind == 9 || t.Kind == 16) {
+        u32 sIdx = C23bFindSchemaByName(schemas, text, text.Get(t.Name));
+        if (sIdx != u32.MaxValue) {
+            if (schemas.TryGetAt(sIdx, out var sc)) {
+                return sc.IsSecret == 1;
+            }
+        }
+        return false;
+    }
+    if (t.Kind == 10) {
+        u32 vIdx = C23bFindVariantByName(variants, text, text.Get(t.Name));
+        if (vIdx != u32.MaxValue) {
+            if (variants.TryGetAt(vIdx, out var vr)) {
+                return vr.IsSecret == 1;
+            }
+        }
+        return false;
+    }
+    if (t.Kind == 13 || t.Kind == 15 || t.Kind == 17) {
+        return C23bTyContainsSecretDepth(
+            types,
+            schemas,
+            variants,
+            text,
+            t.InnerTy,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (t.Kind == 14) {
+        if (C23bTyContainsSecretDepth(
+            types,
+            schemas,
+            variants,
+            text,
+            t.InnerTy,
+            AddU32(depth, 1),
+        )) {
+            return true;
+        }
+        return C23bTyContainsSecretDepth(types, schemas, variants, text, t.ErrTy, AddU32(depth, 1));
+    }
+    return false;
+}
+
+u32 C23bResolveNamedAtom(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    Text text,
+    str name,
+    u32 depth,
+) {
+    if (StrLen(name) == 0 || StrEq(name, "unit") || StrEq(name, "void")) {
+        return 0;
+    }
+    u32 sk = C23bScalarFromName(name);
+    if (sk != 0) {
+        return C23bMkScalar(types, sk);
+    }
+    if (
+        StrEq(name, "Text")
+        || StrEq(name, "Str")
+        || StrEq(name, "str")
+        || StrEq(name, "string")
+        || StrEq(name, "String")
+    ) {
+        return C23bMkStr(types);
+    }
+    if (StrEq(name, "ReadFile")) {
+        return C23bInternType(types, 5, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+    }
+    if (StrEq(name, "WriteDir")) {
+        return C23bInternType(types, 6, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+    }
+    if (StrEq(name, "Lines")) {
+        return C23bInternType(types, 7, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+    }
+    if (StrEq(name, "Mmio")) {
+        return C23bInternType(types, 4, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+    }
+    if (StrEq(name, "Link")) {
+        return C23bMkLink(types, 0, 0);
+    }
+    u32 vIdx = C23bFindVariantByName(variants, text, name);
+    if (vIdx != u32.MaxValue) {
+        if (variants.TryGetAt(vIdx, out var vr)) {
+            return C23bInternType(types, 10, 0, vr.Name, 0, 0, 0, 0, vr.DeclSlot);
+        }
+    }
+    u32 sIdx = C23bFindSchemaByName(schemas, text, name);
+    if (sIdx != u32.MaxValue) {
+        if (schemas.TryGetAt(sIdx, out var sc)) {
+            return C23bInternType(types, 9, 0, sc.Name, 0, 0, 0, 0, sc.DeclSlot);
+        }
+    }
+    if (StrEq(name, "IoErr")) {
+        return C23bInternType(types, 8, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+    }
+    u32 eDecl = C23bFindEnumOrStateDecl(decls, text, name);
+    if (eDecl != u32.MaxValue) {
+        if (decls.TryGetAt(eDecl, out var ed)) {
+            return C23bInternType(types, 11, 0, ed.Name, 0, 0, 0, 0, eDecl);
+        }
+    }
+    if (depth < 16) {
+        u32 aDecl = C23bFindAliasDecl(decls, text, name);
+        if (aDecl != u32.MaxValue) {
+            if (decls.TryGetAt(aDecl, out var ad)) {
+                return C23bResolveTypeNodeDepth(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    ad.RetTypeSlot,
+                    ad.TargetType,
+                    AddU32(depth, 1),
+                );
+            }
+        }
+    }
+
+    // Check raw decls table (during pass 1 before schemas/variants finish indexing)
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (StrEq(text.Get(d.Name), name)) {
+                if (d.Tag == DeclsTag.SchemaDecl || d.Tag == DeclsTag.StructDecl) {
+                    return C23bInternType(types, 9, 0, d.Name, 0, 0, 0, 0, di);
+                }
+                if (d.Tag == DeclsTag.VariantDecl) {
+                    return C23bInternType(types, 10, 0, d.Name, 0, 0, 0, 0, di);
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    return C23bMkScalar(types, 10);
+}
+
+u32 C23bResolveTypeNodeDepth(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    in C23bCapSub capSub,
+    C23bTypes types,
+    Text text,
+    u32 typeSlot,
+    TextId fallbackSym,
+    u32 depth,
+) {
+    if (depth >= 24) {
+        return 0;
+    }
+    if (typeSlot == u32.MaxValue) {
+        str fb = text.Get(fallbackSym);
+        u32 fbLen = StrLen(fb);
+        if (fbLen > 1 && StrByteAt(fb, SubU32(fbLen, 1)) == 63) {
+            using var inBuf = Arena.Scratch(256);
+            C23hPushSlice(inBuf, fb, 0, SubU32(fbLen, 1));
+            u32 inTy = C23bResolveNamedAtom(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                inBuf.AsStr(),
+                AddU32(depth, 1),
+            );
+
+            return C23bMkOption(types, inTy);
+        }
+        return C23bResolveNamedAtom(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            fb,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (!typeNodes.TryGetAt(typeSlot, out var tn)) {
+        return 0;
+    }
+
+    // Refined type -> unwrap
+    if (tn.Kind == 6 && tn.InnerSlot != u32.MaxValue) {
+        return C23bResolveTypeNodeDepth(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            tn.InnerSlot,
+            tn.Name,
+            AddU32(depth, 1),
+        );
+    }
+
+    // Optional `T?` / `Option[T]`
+    if (tn.Kind == 1) {
+        u32 inTy = C23bResolveTypeNodeDepth(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            tn.InnerSlot,
+            tn.Name,
+            AddU32(depth, 1),
+        );
+
+        return C23bMkOption(types, inTy);
+    }
+
+    // Result `T ! E`
+    if (tn.Kind == 2) {
+        u32 okTy = C23bResolveTypeNodeDepth(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            tn.InnerSlot,
+            tn.Name,
+            AddU32(depth, 1),
+        );
+
+        u32 errTy = C23bResolveTypeNodeDepth(
+            decls,
+            typeNodes,
+            schemas,
+            variants,
+            consts,
+            capSub,
+            types,
+            text,
+            tn.ErrSlot,
+            0,
+            AddU32(depth, 1),
+        );
+
+        return C23bMkResult(types, okTy, errTy);
+    }
+
+    str baseName = text.Get(tn.Name);
+    u32 arg0 = AstTypeArgAt(typeNodes, typeSlot, 0);
+    u32 arg1 = AstTypeArgAt(typeNodes, typeSlot, 1);
+
+    // Link[Target @G]
+    if (tn.Kind == 7 || StrEq(baseName, "Link")) {
+        TextId tgtName = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        if (arg0 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg0, out var a0)) {
+                tgtName = a0.Name;
+                if (StrLen(text.Get(brandSym)) == 0) {
+                    brandSym = a0.UnitOrBrand;
+                }
+            }
+        }
+        return C23bMkLink(types, tgtName, brandSym);
+    }
+
+    // topology[Elem, Cap?] @G
+    if (tn.Kind == 8 || StrEq(baseName, "topology") || StrEq(baseName, "Topology")) {
+        TextId elemName = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        if (arg0 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg0, out var a0)) {
+                elemName = a0.Name;
+                if (StrLen(text.Get(brandSym)) == 0) {
+                    brandSym = a0.UnitOrBrand;
+                }
+            }
+        }
+        u32 cap = 256;
+        if (arg1 != u32.MaxValue) {
+            if (typeNodes.TryGetAt(arg1, out var a1)) {
+                cap = C23bResolveCapVal(capSub, consts, text, text.Get(a1.Name));
+            }
+        }
+        return C23bMkTopology(types, elemName, cap, brandSym);
+    }
+
+    // Slice[T] / Span[T] / ReadOnlySpan[T]
+    if (
+        tn.Kind == 9
+        || tn.Kind == 11
+        || tn.Kind == 12
+        || StrEq(baseName, "Slice")
+        || StrEq(baseName, "Span")
+        || StrEq(baseName, "ReadOnlySpan")
+    ) {
+        u32 elemTy = C23bMkScalar(types, 2);
+        if (arg0 != u32.MaxValue) {
+            elemTy = C23bResolveTypeNodeDepth(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                arg0,
+                0,
+                AddU32(depth, 1),
+            );
+        }
+
+        return C23bMkSlice(types, elemTy);
+    }
+
+    // Columnar[T, N]
+    if (tn.Kind == 10 || StrEq(baseName, "Columnar")) {
+        u32 elemTy = C23bMkScalar(types, 2);
+        if (arg0 != u32.MaxValue) {
+            elemTy = C23bResolveTypeNodeDepth(
+                decls,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
