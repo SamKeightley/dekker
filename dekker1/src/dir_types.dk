@@ -10270,6 +10270,386 @@ void DtypCheckStmt(
                     decls,
                     exprs,
                     consts,
+                    locals,
+                    lvals,
+                    text,
+                    st,
+                    diags,
+                    false,
+                    0,
+                );
+
+                if (ev.ValKind != 2) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "`comptime if` condition must be a compile-time constant `bool` expression",
+                        "use `const` bindings and constant operators in `comptime if (...)`",
+                        "replace the condition with a compile-time constant `bool`",
+                    );
+
+                    return;
+                }
+                DtypPushScope(st);
+                if (ev.BoolVal == 1) {
+                    DtypCheckStmtChain(
+                        s.ThenFirst,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        consts,
+                        aliases,
+                        locals,
+                        lvals,
+                        gparams,
+                        udecls,
+                        dims,
+                        retBox,
+                        text,
+                        st,
+                        diags,
+                        AddU32(depth, 1),
+                    );
+                } else {
+                    DtypCheckStmtChain(
+                        s.ElseFirst,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        consts,
+                        aliases,
+                        locals,
+                        lvals,
+                        gparams,
+                        udecls,
+                        dims,
+                        retBox,
+                        text,
+                        st,
+                        diags,
+                        AddU32(depth, 1),
+                    );
+                }
+
+                DtypPopScope(st, locals, lvals);
+                return;
+            }
+
+            // Regular `if (cond)`: note `if (!r.TryGet(..., out var node)) { return; }` keeps out-var visible!
+            bool condNegated = false;
+            if (exprs.TryGetAt(s.CondExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Unary && ce.OpKind == TokenKind.Bang) {
+                    condNegated = true;
+                }
+            }
+            if (condNegated) {
+                DtypCheckExpr(
+                    s.CondExpr,
+                    DtypBoolTy(),
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPushScope(st);
+                DtypCheckStmtChain(
+                    s.ThenFirst,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPopScope(st, locals, lvals);
+                DtypPushScope(st);
+                DtypCheckStmtChain(
+                    s.ElseFirst,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPopScope(st, locals, lvals);
+            } else {
+                DtypPushScope(st);
+                DtypCheckExpr(
+                    s.CondExpr,
+                    DtypBoolTy(),
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypCheckStmtChain(
+                    s.ThenFirst,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPopScope(st, locals, lvals);
+                DtypPushScope(st);
+                DtypCheckStmtChain(
+                    s.ElseFirst,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPopScope(st, locals, lvals);
+            }
+        }
+        case StmtsTag.SwitchStmt: {
+            DtypTy scrutTy = DtypCheckExpr(
+                s.ScrutineeExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypCheckSwitchExhaustive(
+                scrutTy,
+                s.ArmFirst,
+                s.Line,
+                decls,
+                members,
+                arms,
+                exprs,
+                text,
+                st,
+                diags,
+            );
+
+            u32 curArm = s.ArmFirst;
+            u32 aSteps = 0;
+            while (curArm != u32.MaxValue && aSteps < 256) {
+                if (!arms.TryGetAt(curArm, out var arm)) {
+                    break;
+                }
+                DtypPushScope(st);
+                if (arm.BindVar != 0) {
+                    DtypTy bindTy = DtypUnknownTy();
+                    if (arm.PatKind == 4 && scrutTy.Kind == 16) {
+                        bindTy = DtypUnwrapOptionalTy(
+                            scrutTy,
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            s.Line,
+                        );
+                    } else if (arm.PatKind == 2 && scrutTy.Kind == 17) {
+                        bindTy = DtypUnwrapResultOkTy(
+                            scrutTy,
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            s.Line,
+                        );
+                    }
+
+                    DtypBindLocal(locals, st, arm.BindVar, bindTy, 0);
+                }
+                DtypCheckStmtChain(
+                    arm.BodyFirst,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    retBox,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                DtypPopScope(st, locals, lvals);
+                curArm = arm.NextArm;
+                aSteps = AddU32(aSteps, 1);
+            }
+        }
+        case StmtsTag.WhileStmt: {
+            DtypCheckOwnerContracts(
+                2,
+                stmtSlot,
+                DtypVoidTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
