@@ -1389,6 +1389,233 @@ pub u32 BcastBuildDynTables(
     u32 idx = 0;
     u32 line = 1;
 
+    if (reachable.LiveCount > 0) {
+        u32 di = 0;
+        while (di < decls.LiveCount) {
+            if (decls.TryGetAt(di, out var d)) {
+                if ((d.DeclFlags & 2) == 0 && BcstIsDeclInReachable(reachable, di)) {
+                    if (d.RetTypeSlot != u32.MaxValue) {
+                        totalErrs = AddU32(
+                            totalErrs,
+                            BcstScanDynTypeSlot(
+                                decls,
+                                members,
+                                attrs,
+                                typeNodes,
+                                reachable,
+                                syntaxKind,
+                                d.RetTypeSlot,
+                                ifaceMeths,
+                                seenTargets,
+                                tyStk,
+                                text,
+                                diags,
+                                dynTables,
+                                dynImpls,
+                            ),
+                        );
+                    }
+
+                    u32 curGen = d.GenericFirst;
+                    u32 gGuard = 0;
+                    while (curGen != u32.MaxValue && gGuard < 64) {
+                        totalErrs = AddU32(
+                            totalErrs,
+                            BcstScanDynTypeSlot(
+                                decls,
+                                members,
+                                attrs,
+                                typeNodes,
+                                reachable,
+                                syntaxKind,
+                                curGen,
+                                ifaceMeths,
+                                seenTargets,
+                                tyStk,
+                                text,
+                                diags,
+                                dynTables,
+                                dynImpls,
+                            ),
+                        );
+
+                        if (typeNodes.TryGetAt(curGen, out var gTn)) {
+                            curGen = gTn.NextType;
+                        } else {
+                            break;
+                        }
+                        gGuard = AddU32(gGuard, 1);
+                    }
+                    if (
+                        d.Tag == DeclsTag.FnDecl
+                        || d.Tag == DeclsTag.ConstDecl
+                        || d.Tag == DeclsTag.TypeAliasDecl
+                        || d.Tag == DeclsTag.LatticeDecl
+                    ) {
+                        if (d.RetTypeSlot == u32.MaxValue && d.RetType != 0) {
+                            var rPair = BcstParseDynFromStr(text, text.Get(d.RetType));
+                            if (rPair.Valid == 1) {
+                                totalErrs = AddU32(
+                                    totalErrs,
+                                    BcstRegisterOneDynTable(
+                                        decls,
+                                        members,
+                                        attrs,
+                                        reachable,
+                                        syntaxKind,
+                                        rPair.ProtoSym,
+                                        rPair.BrandSym,
+                                        d.Line,
+                                        ifaceMeths,
+                                        seenTargets,
+                                        text,
+                                        diags,
+                                        dynTables,
+                                        dynImpls,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+
+                    if (
+                        d.Tag == DeclsTag.FnDecl
+                        || d.Tag == DeclsTag.PipelineDecl
+                        || d.Tag == DeclsTag.LatticeDecl
+                    ) {
+                        u32 curP = d.ParamFirst;
+                        u32 pGuard = 0;
+                        while (curP != u32.MaxValue && pGuard < 256) {
+                            if (!params.TryGetAt(curP, out var p)) {
+                                break;
+                            }
+                            if (p.TypeSlot != u32.MaxValue) {
+                                totalErrs = AddU32(
+                                    totalErrs,
+                                    BcstScanDynTypeSlot(
+                                        decls,
+                                        members,
+                                        attrs,
+                                        typeNodes,
+                                        reachable,
+                                        syntaxKind,
+                                        p.TypeSlot,
+                                        ifaceMeths,
+                                        seenTargets,
+                                        tyStk,
+                                        text,
+                                        diags,
+                                        dynTables,
+                                        dynImpls,
+                                    ),
+                                );
+                            } else if (p.TypeName != 0) {
+                                var pPair = BcstParseDynFromStr(text, text.Get(p.TypeName));
+                                if (pPair.Valid == 1) {
+                                    totalErrs = AddU32(
+                                        totalErrs,
+                                        BcstRegisterOneDynTable(
+                                            decls,
+                                            members,
+                                            attrs,
+                                            reachable,
+                                            syntaxKind,
+                                            pPair.ProtoSym,
+                                            pPair.BrandSym,
+                                            p.Line,
+                                            ifaceMeths,
+                                            seenTargets,
+                                            text,
+                                            diags,
+                                            dynTables,
+                                            dynImpls,
+                                        ),
+                                    );
+                                }
+                            }
+
+                            curP = p.NextParam;
+                            pGuard = AddU32(pGuard, 1);
+                        }
+                    }
+                    if (
+                        d.Tag == DeclsTag.RegionDecl
+                        || d.Tag == DeclsTag.StructDecl
+                        || d.Tag == DeclsTag.ColumnsDecl
+                        || d.Tag == DeclsTag.InterfaceDecl
+                        || d.Tag == DeclsTag.SchemaDecl
+                        || d.Tag == DeclsTag.VariantDecl
+                        || d.Tag == DeclsTag.EnumDecl
+                        || d.Tag == DeclsTag.ProtocolDecl
+                        || d.Tag == DeclsTag.MigrateDecl
+                        || d.Tag == DeclsTag.PhaseDecl
+                        || d.Tag == DeclsTag.StateDecl
+                        || d.Tag == DeclsTag.ModuleHeaderDecl
+                    ) {
+                        u32 curM = d.MemberFirst;
+                        u32 mGuard = 0;
+                        while (curM != u32.MaxValue && mGuard < 1_024) {
+                            if (!members.TryGetAt(curM, out var m)) {
+                                break;
+                            }
+                            if ((m.MemberFlags & 2) == 0) {
+                                if (m.TypeSlot != u32.MaxValue) {
+                                    totalErrs = AddU32(
+                                        totalErrs,
+                                        BcstScanDynTypeSlot(
+                                            decls,
+                                            members,
+                                            attrs,
+                                            typeNodes,
+                                            reachable,
+                                            syntaxKind,
+                                            m.TypeSlot,
+                                            ifaceMeths,
+                                            seenTargets,
+                                            tyStk,
+                                            text,
+                                            diags,
+                                            dynTables,
+                                            dynImpls,
+                                        ),
+                                    );
+                                } else if (m.TypeName != 0) {
+                                    var mPair = BcstParseDynFromStr(text, text.Get(m.TypeName));
+                                    if (mPair.Valid == 1) {
+                                        totalErrs = AddU32(
+                                            totalErrs,
+                                            BcstRegisterOneDynTable(
+                                                decls,
+                                                members,
+                                                attrs,
+                                                reachable,
+                                                syntaxKind,
+                                                mPair.ProtoSym,
+                                                mPair.BrandSym,
+                                                m.Line,
+                                                ifaceMeths,
+                                                seenTargets,
+                                                text,
+                                                diags,
+                                                dynTables,
+                                                dynImpls,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+
+                            curM = m.NextMember;
+                            mGuard = AddU32(mGuard, 1);
+                        }
+                    }
+                }
+            }
+            di = AddU32(di, 1);
+        }
+        return totalErrs;
+    }
+
     while (idx < typeNodes.LiveCount) {
         var pair = BcstExtractDynProtoBrand(typeNodes, idx, text);
         if (pair.Valid == 1) {
@@ -1455,7 +1682,7 @@ pub u32 BcastBuildDynTables(
     idx = 0;
     while (idx < members.LiveCount) {
         if (members.TryGetAt(idx, out var m)) {
-            if (m.TypeSlot == u32.MaxValue && m.TypeName != 0) {
+            if ((m.MemberFlags & 2) == 0 && m.TypeSlot == u32.MaxValue && m.TypeName != 0) {
                 var mPair = BcstParseDynFromStr(text, text.Get(m.TypeName));
                 if (mPair.Valid == 1) {
                     totalErrs = AddU32(
