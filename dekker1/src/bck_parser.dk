@@ -5831,7 +5831,7 @@ u32 BckParseSchemaDecl(
         if (ps.TryGetAt(0, out var stP)) {
             stP.StructCount = AddU32(stP.StructCount, 1);
         }
-        return;
+        return sdId.Slot;
     }
 
     TextId baseTarget = text.Intern("");
@@ -5844,9 +5844,10 @@ u32 BckParseSchemaDecl(
         "expected `{` opening `schema` body",
     )) {
         BckParseSyncToLineOrBrace(ps, tokens);
-        return;
+        return u32.MaxValue;
     }
 
+    u32 invStart = contracts.LiveCount;
     u32 mHead = u32.MaxValue;
     u32 mTail = u32.MaxValue;
     u32 fCount = 0;
@@ -5856,14 +5857,33 @@ u32 BckParseSchemaDecl(
             break;
         }
         BckParseClearPendingAttrs(ex);
-        BckParseDeclAttrs(ps, ex, tokens, diags, text);
+        u32 fAttrCount = BckParseDeclAttrs(ps, ex, subPend, 0, tokens, diags, text);
         BckParseRejectPendingProfiles(ps, ex, diags, text);
         BckParseSkipNewlines(ps, tokens);
         if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
             break;
         }
-        if (BckParseEatKw(ps, tokens, text, "invariant")) {
-            BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+        if (BckParseIsKw(ps, tokens, text, "invariant")) {
+            u32 invLine = BckParsePeekLine(ps, tokens);
+            BckParseAdvance(ps);
+            u32 invTokStart = BckParseGetPos(ps);
+            u32 invExpr = BckParseExpr(
+                ps,
+                ex,
+                ranges,
+                tokens,
+                diags,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+            );
+
+            u32 invTokEnd = BckParseGetPos(ps);
+            var invRaw = BckParseFormatTokenRange(tokens, text, invTokStart, invTokEnd);
+            AstAddContract(contracts, 2, invExpr, invRaw, 0, u32.MaxValue, invLine);
             BckParseEatTerminator(ps, tokens, diags, text);
             continue;
         }
@@ -5937,24 +5957,51 @@ u32 BckParseSchemaDecl(
             BckParseSyncToLineOrBrace(ps, tokens);
             continue;
         }
-        var fTy = BckParseType(ps, ex, tokens, diags, text);
+        var fTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
+        u32 fTySlot = BckParseGetLastTypeSlot(ex);
 
-        // Backfill parsed type onto all fields declared in this comma-separated group
+        // Optional default initializer `:= expr`
+        u32 defExpr = u32.MaxValue;
+        u32 hasDef = 0;
+        if (BckParseEatBind(ps, tokens)) {
+            defExpr = BckParseExpr(
+                ps,
+                ex,
+                ranges,
+                tokens,
+                diags,
+                text,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+            );
+
+            hasDef = 1;
+        }
+
+        // Backfill parsed type, default expr, and field attrs onto all fields in this group
         u32 g = 0;
         while (g < groupCount) {
             u32 mIdx = AddU32(groupStartSlot, g);
             if (members.TryGetAt(mIdx, out var fm)) {
                 fm.TypeName = fTy;
+                fm.TypeSlot = fTySlot;
+                if (hasDef == 1) {
+                    fm.ExprSlot = defExpr;
+                    fm.HasVal = 1;
+                }
+            }
+            if (fAttrCount > 0) {
+                BckParseAttachPendingAttrs(subPend, fAttrCount, attrs, 2, mIdx);
             }
             g = AddU32(g, 1);
         }
 
-        // Optional default initializer `:= expr`
-        if (BckParseEatBind(ps, tokens)) {
-            BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
-        }
         BckParseEatTerminator(ps, tokens, diags, text);
     }
+    u32 invEnd = contracts.LiveCount;
     BckParseExpectKind(
         ps,
         tokens,
@@ -5972,16 +6019,22 @@ u32 BckParseSchemaDecl(
         d.Line = line;
         d.AttrCount = attrCount;
         d.HasCapFs = 0;
+        d.DeclFlags = 0;
+        d.RetTypeSlot = u32.MaxValue;
+        d.GenericFirst = genFirst;
+        d.ImplInterface = 0;
         d.FieldCount = fCount;
         d.MemberFirst = mHead;
         d.TargetType = baseTarget;
     }
+    BckParseBackfillContractOwner(contracts, invStart, invEnd, 0, dId.Slot);
     if (ps.TryGetAt(0, out var stS)) {
         stS.StructCount = AddU32(stS.StructCount, 1);
     }
+    return dId.Slot;
 }
 
-void BckParseVariantDecl(
+u32 BckParseVariantDecl(
     ParseState ps,
     BckParseExtra ex,
     in Tokens tokens,
@@ -5989,6 +6042,7 @@ void BckParseVariantDecl(
     Text text,
     Members members,
     Decls decls,
+    TypeNodes typeNodes,
     u32 attrCount,
 ) {
     u32 line = BckParsePeekLine(ps, tokens);
@@ -5996,9 +6050,10 @@ void BckParseVariantDecl(
     var vName = BckParsePeekLex(ps, tokens);
     if (!BckParseExpectIdent(ps, tokens, diags, text, "expected variant identifier")) {
         BckParseSyncToLineOrBrace(ps, tokens);
-        return;
+        return u32.MaxValue;
     }
-    BckParseDeclTypeParams(ps, ex, tokens, diags, text);
+    BckParseDeclTypeParams(ps, ex, tokens, diags, text, typeNodes);
+    u32 genFirst = BckParseGetLastGenericFirst(ex);
     if (!BckParseExpectKind(
         ps,
         tokens,
@@ -6008,7 +6063,7 @@ void BckParseVariantDecl(
         "expected `{` opening `variant` body",
     )) {
         BckParseSyncToLineOrBrace(ps, tokens);
-        return;
+        return u32.MaxValue;
     }
 
     u32 mHead = u32.MaxValue;
@@ -6028,22 +6083,42 @@ void BckParseVariantDecl(
             BckParseSyncToLineOrBrace(ps, tokens);
             continue;
         }
+        TextId payFirstSym = 0;
+        u32 payHead = u32.MaxValue;
+        u32 payTail = u32.MaxValue;
         if (BckParseEatKind(ps, tokens, TokenKind.LParen)) {
             while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RParen) {
                 u32 curP = BckParseGetPos(ps);
+                TextId payTy = 0;
+                u32 paySlot = u32.MaxValue;
                 if (
                     BckParseIsRealIdentAt(tokens, text, curP)
                     && BckParsePeekKindAt(tokens, AddU32(curP, 1)) == TokenKind.Colon
                 ) {
                     BckParseAdvance(ps);
                     BckParseAdvance(ps);
-                    BckParseType(ps, ex, tokens, diags, text);
+                    payTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
+                    paySlot = BckParseGetLastTypeSlot(ex);
                 } else {
                     u32 beforeT = BckParseGetPos(ps);
-                    BckParseType(ps, ex, tokens, diags, text);
+                    payTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
+                    paySlot = BckParseGetLastTypeSlot(ex);
                     if (BckParseGetPos(ps) == beforeT) {
                         break;
                     }
+                }
+                if (payFirstSym == 0) {
+                    payFirstSym = payTy;
+                }
+                if (paySlot != u32.MaxValue) {
+                    if (payHead == u32.MaxValue) {
+                        payHead = paySlot;
+                    } else if (payTail != u32.MaxValue) {
+                        if (typeNodes.TryGetAt(payTail, out var prevPay)) {
+                            prevPay.NextType = paySlot;
+                        }
+                    }
+                    payTail = paySlot;
                 }
                 if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
                     break;
@@ -6059,7 +6134,22 @@ void BckParseVariantDecl(
             );
         }
 
-        u32 mSlot = BckParseAppendMember(members, mHead, mTail, aName, 0, 0, 0, 1, 0, aLine);
+        u32 mSlot = BckParseAppendMember(
+            members,
+            mHead,
+            mTail,
+            aName,
+            payFirstSym,
+            0,
+            0,
+            1,
+            0,
+            aLine,
+        );
+
+        if (members.TryGetAt(mSlot, out var vm)) {
+            vm.TypeSlot = payHead;
+        }
         if (mHead == u32.MaxValue) {
             mHead = mSlot;
         }
@@ -6105,9 +6195,14 @@ void BckParseVariantDecl(
         d.Line = line;
         d.AttrCount = attrCount;
         d.HasCapFs = 0;
+        d.DeclFlags = 0;
+        d.RetTypeSlot = u32.MaxValue;
+        d.GenericFirst = genFirst;
+        d.ImplInterface = 0;
         d.MemberCount = armCount;
         d.MemberFirst = mHead;
     }
+    return dId.Slot;
 }
 
 void BckParseFnContracts(
@@ -6121,6 +6216,10 @@ void BckParseFnContracts(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    TypeNodes typeNodes,
+    Contracts contracts,
+    u32 ownerKind,
+    u32 ownerSlot,
 ) {
     while (true) {
         bool isContract = false;
@@ -6139,14 +6238,47 @@ void BckParseFnContracts(
         if (!isContract) {
             break;
         }
+        u32 cLine = BckParsePeekLine(ps, tokens);
+        u32 cKind = 0;
+        if (BckParseIsKw(ps, tokens, text, "ensure")) {
+            cKind = 1;
+        }
         BckParseAdvance(ps);
-        BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+        u32 exprStart = BckParseGetPos(ps);
+        u32 cExpr = BckParseExpr(
+            ps,
+            ex,
+            ranges,
+            tokens,
+            diags,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+        );
+
+        u32 exprEnd = BckParseGetPos(ps);
+        var rawSym = BckParseFormatTokenRange(tokens, text, exprStart, exprEnd);
+        AstAddContract(contracts, cKind, cExpr, rawSym, ownerKind, ownerSlot, cLine);
     }
+}
+
+bool BckParseIsParamAttr(str attrStr) {
+    if (StrEq(attrStr, "flag") || StrEq(attrStr, "short") || StrEq(attrStr, "help")) {
+        return true;
+    }
+    if (StrEq(attrStr, "env") || StrEq(attrStr, "default") || StrEq(attrStr, "unused")) {
+        return true;
+    }
+    return false;
 }
 
 u32 BckParseParamList(
     ParseState ps,
     BckParseExtra ex,
+    BckPendingAttrs subPend,
     BckParseRanges ranges,
     in Tokens tokens,
     Diagnostics diags,
@@ -6156,6 +6288,8 @@ u32 BckParseParamList(
     SwitchArms arms,
     Stmts stmts,
     Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
 ) {
     if (!BckParseExpectKind(
         ps,
@@ -6167,10 +6301,12 @@ u32 BckParseParamList(
     )) {
         return u32.MaxValue;
     }
+    var emptySym = text.Intern("");
     u32 head = u32.MaxValue;
     u32 tail = u32.MaxValue;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RParen) {
         u32 pLine = BckParsePeekLine(ps, tokens);
+        u32 pAttrCount = 0;
 
         // Parameter attributes: `@flag`, `@short`, `@help`, `@env`, `@default`, `@unused`
         // Distinguished from shorthand flag parameter `@min_bytes : usize` where `peek_at(2)` is `:`.
@@ -6193,18 +6329,29 @@ u32 BckParseParamList(
             )) {
                 break;
             }
+            TextId pArgsSym = emptySym;
             if (BckParseEatKind(ps, tokens, TokenKind.LParen)) {
+                u32 paStart = BckParseGetPos(ps);
                 BckParseSkipBalancedParens(ps, tokens);
+                u32 paEnd = BckParseGetPos(ps);
+                if (
+                    paEnd > paStart
+                    && BckParsePeekKindAt(tokens, SubU32(paEnd, 1)) == TokenKind.RParen
+                ) {
+                    paEnd = SubU32(paEnd, 1);
+                }
+                pArgsSym = BckParseFormatTokenRange(tokens, text, paStart, paEnd);
             }
             var attrStr = text.Get(attrSym);
-            if (
-                !StrEq(attrStr, "flag")
-                && !StrEq(attrStr, "short")
-                && !StrEq(attrStr, "help")
-                && !StrEq(attrStr, "env")
-                && !StrEq(attrStr, "default")
-                && !StrEq(attrStr, "unused")
-            ) {
+            if (BckParseIsParamAttr(attrStr)) {
+                pAttrCount = BckParsePushPendingAttr(
+                    subPend,
+                    pAttrCount,
+                    attrSym,
+                    pArgsSym,
+                    atLine,
+                );
+            } else {
                 BckParseEmitDiag(
                     ps,
                     diags,
@@ -6224,13 +6371,26 @@ u32 BckParseParamList(
         }
 
         // Shorthand flag parameter `@name : Type`
-        BckParseEatKind(ps, tokens, TokenKind.At);
+        if (BckParseEatKind(ps, tokens, TokenKind.At)) {
+            pAttrCount = BckParsePushPendingAttr(
+                subPend,
+                pAttrCount,
+                text.Intern("flag"),
+                emptySym,
+                pLine,
+            );
+        }
 
         u32 isIn = 1;
+        u32 paramMode = 1;
+        bool wasInout = false;
         if (BckParseEatKw(ps, tokens, text, "in")) {
             isIn = 1;
+            paramMode = 1;
         } else if (BckParseEatKw(ps, tokens, text, "inout")) {
             isIn = 0;
+            paramMode = 2;
+            wasInout = true;
         } else if (BckParseIsCapQualAt(tokens, text, BckParseGetPos(ps))) {
             BckParseEmitAtCur(
                 ps,
@@ -6284,12 +6444,26 @@ u32 BckParseParamList(
             BckParseRecoverInParens(ps, tokens);
             continue;
         }
-        if (BckParseIsKw(ps, tokens, text, "mut") || BckParseIsKw(ps, tokens, text, "iso")) {
-            isIn = 0;
+        var pTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
+        u32 pTySlot = BckParseGetLastTypeSlot(ex);
+        u32 pTyFlags = 0;
+        if (pTySlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(pTySlot, out var ptn)) {
+                if (wasInout) {
+                    ptn.Flags = ptn.Flags | 16;
+                }
+                pTyFlags = ptn.Flags;
+            }
         }
-        var pTy = BckParseType(ps, ex, tokens, diags, text);
+        if ((pTyFlags & 1) != 0) {
+            isIn = 0;
+            paramMode = 4;
+        } else if ((pTyFlags & 2) != 0 || (pTyFlags & 16) != 0) {
+            isIn = 0;
+            paramMode = 2;
+        }
         if (BckParseEatBind(ps, tokens)) {
-            BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+            BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs, typeNodes);
         }
 
         var pId = params.Spawn();
@@ -6298,6 +6472,8 @@ u32 BckParseParamList(
             p.Name = pName;
             p.TypeName = pTy;
             p.IsIn = isIn;
+            p.ParamMode = paramMode;
+            p.TypeSlot = pTySlot;
             p.Line = pLine;
             if (tokens.TryGetAt(namePos, out var nt)) {
                 p.NameLine = nt.Line;
@@ -6306,6 +6482,9 @@ u32 BckParseParamList(
                 p.NameLen = nt.Len;
             }
             p.NextParam = u32.MaxValue;
+        }
+        if (pAttrCount > 0) {
+            BckParseAttachPendingAttrs(subPend, pAttrCount, attrs, 3, pSlot);
         }
         if (head == u32.MaxValue) {
             head = pSlot;
@@ -6345,19 +6524,24 @@ u32 BckParseCountParams(in Params params, u32 head) {
     return count;
 }
 
-void BckParseEffectDecl(
+u32 BckParseEffectDecl(
     ParseState ps,
     BckParseExtra ex,
+    BckPendingAttrs subPend,
     BckParseRanges ranges,
     in Tokens tokens,
     Diagnostics diags,
     Text text,
     Params params,
+    Members members,
     ArgLinks args,
     SwitchArms arms,
     Decls decls,
     Stmts stmts,
     Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
     u32 attrCount,
 ) {
     u32 line = BckParsePeekLine(ps, tokens);
@@ -6365,9 +6549,10 @@ void BckParseEffectDecl(
     var eName = BckParsePeekLex(ps, tokens);
     if (!BckParseExpectIdent(ps, tokens, diags, text, "expected effect identifier")) {
         BckParseSyncToLineOrBrace(ps, tokens);
-        return;
+        return u32.MaxValue;
     }
-    BckParseDeclTypeParams(ps, ex, tokens, diags, text);
+    BckParseDeclTypeParams(ps, ex, tokens, diags, text, typeNodes);
+    u32 genFirst = BckParseGetLastGenericFirst(ex);
     if (!BckParseExpectKind(
         ps,
         tokens,
@@ -6377,8 +6562,10 @@ void BckParseEffectDecl(
         "expected `{` opening `effect` body",
     )) {
         BckParseSyncToLineOrBrace(ps, tokens);
-        return;
+        return u32.MaxValue;
     }
+    u32 mHead = u32.MaxValue;
+    u32 mTail = u32.MaxValue;
     u32 mCount = 0;
     while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
         BckParseSkipNewlines(ps, tokens);
@@ -6386,12 +6573,13 @@ void BckParseEffectDecl(
             break;
         }
         BckParseClearPendingAttrs(ex);
-        BckParseDeclAttrs(ps, ex, tokens, diags, text);
+        u32 opAttrCount = BckParseDeclAttrs(ps, ex, subPend, 0, tokens, diags, text);
         BckParseRejectPendingProfiles(ps, ex, diags, text);
         BckParseSkipNewlines(ps, tokens);
         if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
             break;
         }
+        u32 opLine = BckParsePeekLine(ps, tokens);
         if (!BckParseEatKw(ps, tokens, text, "fn")) {
             BckParseEmitAtCur(
                 ps,
@@ -6409,15 +6597,76 @@ void BckParseEffectDecl(
             BckParseSyncToLineOrBrace(ps, tokens);
             continue;
         }
+        var opName = BckParsePeekLex(ps, tokens);
         if (!BckParseExpectIdent(ps, tokens, diags, text, "expected effect operation name")) {
             BckParseSyncToLineOrBrace(ps, tokens);
             continue;
         }
-        BckParseParamList(ps, ex, ranges, tokens, diags, text, params, args, arms, stmts, exprs);
-        if (BckParseEatKind(ps, tokens, TokenKind.Arrow)) {
-            BckParseType(ps, ex, tokens, diags, text);
+        u32 mSlot = BckParseAppendMember(
+            members,
+            mHead,
+            mTail,
+            opName,
+            text.Intern("unit"),
+            0,
+            0,
+            0,
+            0,
+            opLine,
+        );
+
+        if (mHead == u32.MaxValue) {
+            mHead = mSlot;
         }
-        BckParseFnContracts(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+        mTail = mSlot;
+        if (opAttrCount > 0) {
+            BckParseAttachPendingAttrs(subPend, opAttrCount, attrs, 2, mSlot);
+        }
+        BckParseParamList(
+            ps,
+            ex,
+            subPend,
+            ranges,
+            tokens,
+            diags,
+            text,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+        );
+
+        TextId opRetTy = text.Intern("unit");
+        u32 opRetSlot = u32.MaxValue;
+        if (BckParseEatKind(ps, tokens, TokenKind.Arrow)) {
+            opRetTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
+            opRetSlot = BckParseGetLastTypeSlot(ex);
+        }
+        if (members.TryGetAt(mSlot, out var opM)) {
+            opM.TypeName = opRetTy;
+            opM.TypeSlot = opRetSlot;
+            opM.MemberFlags = 256;
+        }
+        BckParseFnContracts(
+            ps,
+            ex,
+            ranges,
+            tokens,
+            diags,
+            text,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            1,
+            mSlot,
+        );
+
         BckParseEatTerminator(ps, tokens, diags, text);
         mCount = AddU32(mCount, 1);
     }
@@ -6438,16 +6687,23 @@ void BckParseEffectDecl(
         d.Line = line;
         d.AttrCount = attrCount;
         d.HasCapFs = 0;
+        d.DeclFlags = 0;
+        d.RetTypeSlot = u32.MaxValue;
+        d.GenericFirst = genFirst;
+        d.ImplInterface = 0;
         d.MethodCount = mCount;
+        d.MemberFirst = mHead;
     }
     if (ps.TryGetAt(0, out var st)) {
         st.InterfaceCount = AddU32(st.InterfaceCount, 1);
     }
+    return dId.Slot;
 }
 
-void BckParseFnDecl(
+u32 BckParseFnDecl(
     ParseState ps,
     BckParseExtra ex,
+    BckPendingAttrs subPend,
     BckParseRanges ranges,
     in Tokens tokens,
     Diagnostics diags,
@@ -6458,6 +6714,9 @@ void BckParseFnDecl(
     Decls decls,
     Stmts stmts,
     Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
     u32 attrCount,
 ) {
     u32 line = BckParsePeekLine(ps, tokens);
@@ -6467,7 +6726,7 @@ void BckParseFnDecl(
         BckParseRejectPendingProfiles(ps, ex, diags, text);
         BckParseSyncToLineOrBrace(ps, tokens);
         BckParseSkipBalancedBracesIfOpen(ps, tokens);
-        return;
+        return u32.MaxValue;
     }
 
     if (StrEq(text.Get(fnName), "main")) {
@@ -6487,16 +6746,18 @@ void BckParseFnDecl(
             xP.PendingProfCount = 0;
         }
         if (hasPend > 0) {
-            BckParseApplyProfile(ps, ex, diags, text, pSym, pLine, pCol, pStart, pEnd);
+            BckParseApplyProfile(ps, ex, diags, text, attrs, pSym, pLine, pCol, pStart, pEnd);
         }
     } else {
         BckParseRejectPendingProfiles(ps, ex, diags, text);
     }
 
-    TextId typeParam = BckParseDeclTypeParams(ps, ex, tokens, diags, text);
+    TextId typeParam = BckParseDeclTypeParams(ps, ex, tokens, diags, text, typeNodes);
+    u32 genFirst = BckParseGetLastGenericFirst(ex);
     u32 paramFirst = BckParseParamList(
         ps,
         ex,
+        subPend,
         ranges,
         tokens,
         diags,
@@ -6506,25 +6767,49 @@ void BckParseFnDecl(
         arms,
         stmts,
         exprs,
+        attrs,
+        typeNodes,
     );
 
     u32 paramCount = BckParseCountParams(params, paramFirst);
 
     TextId retTy = text.Intern("unit");
+    u32 retTySlot = u32.MaxValue;
     TextId retErrTy = 0;
     if (BckParseEatKind(ps, tokens, TokenKind.Arrow)) {
-        retTy = BckParseType(ps, ex, tokens, diags, text);
+        retTy = BckParseType(ps, ex, tokens, diags, text, typeNodes);
+        retTySlot = BckParseGetLastTypeSlot(ex);
         if (ex.TryGetAt(0, out var xRe)) {
             retErrTy = xRe.LastTypeErr;
         }
     }
 
     u32 hasCapFs = 0;
+    u32 capAttrStart = attrs.LiveCount;
     if (BckParseIsKw(ps, tokens, text, "using")) {
-        hasCapFs = BckParseUsingClause(ps, ex, tokens, diags, text);
+        hasCapFs = BckParseUsingClause(ps, ex, tokens, diags, text, typeNodes, attrs, false);
     }
+    u32 capAttrEnd = attrs.LiveCount;
 
-    BckParseFnContracts(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+    u32 contractStart = contracts.LiveCount;
+    BckParseFnContracts(
+        ps,
+        ex,
+        ranges,
+        tokens,
+        diags,
+        text,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        0,
+        u32.MaxValue,
+    );
+
+    u32 contractEnd = contracts.LiveCount;
     BckParseSkipNewlines(ps, tokens);
 
     u32 bStart = stmts.LiveCount;
