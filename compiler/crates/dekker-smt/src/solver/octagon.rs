@@ -317,3 +317,151 @@ fn verify_int_constraints(
     }
     Some(true)
 }
+
+fn propagate_unary_only(
+    all_vars: &[String],
+    norm_constraints: &[NormConstraint],
+    orig_constraints: &[NamedLinConstraint],
+) -> DetailedOctagonCheck {
+    let n = all_vars.len();
+    let mut lo: Vec<Option<ProvenancedBound>> = vec![None; n];
+    let mut hi: Vec<Option<ProvenancedBound>> = vec![None; n];
+    let mut all_unary = true;
+
+    for nc in norm_constraints {
+        if nc.terms.len() == 1 {
+            let (var_idx, sign) = nc.terms[0];
+            if apply_unary_ineq(&mut lo, &mut hi, var_idx, sign, nc.rhs, nc.id).is_none() {
+                return DetailedOctagonCheck::Inconclusive;
+            }
+            if nc.kind == LinConstraintKind::EqZero {
+                let Some(neg_sign) = sign.checked_neg() else {
+                    return DetailedOctagonCheck::Inconclusive;
+                };
+                let Some(neg_rhs) = nc.rhs.checked_neg() else {
+                    return DetailedOctagonCheck::Inconclusive;
+                };
+                if apply_unary_ineq(&mut lo, &mut hi, var_idx, neg_sign, neg_rhs, nc.id).is_none() {
+                    return DetailedOctagonCheck::Inconclusive;
+                }
+            }
+        } else {
+            all_unary = false;
+        }
+    }
+
+    let mut best_conflict: Option<BTreeSet<usize>> = None;
+    for (l_opt, u_opt) in lo.iter().zip(hi.iter()) {
+        if let (Some(l), Some(u)) = (l_opt, u_opt) {
+            if l.val > u.val {
+                let mut core = l.reasons.clone();
+                core.extend(u.reasons.iter().copied());
+                let take = match &best_conflict {
+                    None => true,
+                    Some(cur) => (core.len(), &core) < (cur.len(), cur),
+                };
+                if take {
+                    best_conflict = Some(core);
+                }
+            }
+        }
+    }
+    if let Some(core) = best_conflict {
+        return DetailedOctagonCheck::Unsat(core.into_iter().collect());
+    }
+
+    let witness = if all_unary {
+        let mut assignment = BTreeMap::new();
+        for (idx, name) in all_vars.iter().enumerate() {
+            let Some(val) = clamp_toward_zero(
+                lo[idx].as_ref().map(|b| b.val),
+                hi[idx].as_ref().map(|b| b.val),
+            ) else {
+                return DetailedOctagonCheck::Inconclusive;
+            };
+            assignment.insert(name.clone(), val);
+        }
+        match verify_int_constraints(orig_constraints, &assignment) {
+            Some(true) => Some(assignment),
+            Some(false) | None => return DetailedOctagonCheck::Inconclusive,
+        }
+    } else {
+        None
+    };
+
+    let mut intervals = BTreeMap::new();
+    for (idx, name) in all_vars.iter().enumerate() {
+        intervals.insert(name.clone(), (lo[idx].clone(), hi[idx].clone()));
+    }
+
+    DetailedOctagonCheck::Consistent { intervals, witness }
+}
+
+fn add_dbm_edge(
+    dbm: &mut [Option<DbmEntry>],
+    num_nodes: usize,
+    u: usize,
+    v: usize,
+    weight: i128,
+    id: usize,
+) {
+    let cell = &mut dbm[u * num_nodes + v];
+    let replace = match cell {
+        None => true,
+        Some(cur) => weight < cur.weight || (weight == cur.weight && 1 < cur.prov.len()),
+    };
+    if replace {
+        let mut prov = BTreeSet::new();
+        prov.insert(id);
+        *cell = Some(DbmEntry { weight, prov });
+    }
+}
+
+fn add_dbm_unary_ineq(
+    dbm: &mut [Option<DbmEntry>],
+    num_nodes: usize,
+    i: usize,
+    sign: i128,
+    rhs: i128,
+    id: usize,
+) -> Option<()> {
+    let w2 = rhs.checked_mul(2)?;
+    let pos = if sign > 0 { 2 * i } else { 2 * i + 1 };
+    let neg = pos ^ 1;
+    add_dbm_edge(dbm, num_nodes, neg, pos, w2, id);
+    Some(())
+}
+
+fn add_dbm_binary_ineq(
+    dbm: &mut [Option<DbmEntry>],
+    num_nodes: usize,
+    terms: ((usize, i128), (usize, i128)),
+    rhs: i128,
+    id: usize,
+) {
+    let ((i, s_i), (j, s_j)) = terms;
+    let pos_i = if s_i > 0 { 2 * i } else { 2 * i + 1 };
+    let neg_i = pos_i ^ 1;
+    let pos_j = if s_j > 0 { 2 * j } else { 2 * j + 1 };
+    let neg_j = pos_j ^ 1;
+    add_dbm_edge(dbm, num_nodes, neg_j, pos_i, rhs, id);
+    add_dbm_edge(dbm, num_nodes, neg_i, pos_j, rhs, id);
+}
+
+fn best_negative_diagonal(dbm: &[Option<DbmEntry>], num_nodes: usize) -> Option<Vec<usize>> {
+    let mut best: Option<&BTreeSet<usize>> = None;
+    for u in 0..num_nodes {
+        if let Some(entry) = &dbm[u * num_nodes + u] {
+            if entry.weight < 0 {
+                let take = match best {
+                    None => true,
+                    Some(cur) => (entry.prov.len(), &entry.prov) < (cur.len(), cur),
+                };
+                if take {
+                    best = Some(&entry.prov);
+                }
+            }
+        }
+    }
+    best.map(|p| p.iter().copied().collect())
+}
