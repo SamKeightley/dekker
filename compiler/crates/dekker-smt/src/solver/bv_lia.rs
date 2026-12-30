@@ -3082,115 +3082,29 @@ impl<'a> LiaEnv<'a> {
         Some(call_locals)
     }
 
-    let mut equalities = Vec::new();
-    let mut inequalities = Vec::new();
-    let mut true_bools = BTreeSet::new();
-    let mut false_bools = BTreeSet::new();
-    if !collect_lia_lits(
-        formula,
-        &mut equalities,
-        &mut inequalities,
-        &mut true_bools,
-        &mut false_bools,
-    ) || true_bools.iter().any(|name| false_bools.contains(name))
-    {
-        return None;
-    }
-    let sample = lia_integer_witness(&equalities, &inequalities, branches, max_branches)?;
-    Some((sample, true_bools, false_bools))
-}
-
-fn lia_integer_witness(
-    equalities: &[Lin],
-    inequalities: &[Lin],
-    branches: &mut u32,
-    max_branches: u32,
-) -> Option<BTreeMap<String, Rat>> {
-    let mut constraints = inequalities.to_vec();
-    for equality in equalities {
-        constraints.push(equality.clone());
-        constraints.push(equality.checked_scale(Rat::int(-1))?);
-    }
-    lia_bnb_witness(&constraints, branches, max_branches)
-}
-
-fn lia_bnb_witness(
-    inequalities: &[Lin],
-    branches: &mut u32,
-    max_branches: u32,
-) -> Option<BTreeMap<String, Rat>> {
-    *branches += 1;
-    if *branches > max_branches {
-        return None;
-    }
-    let mut sample = match fm_sample(inequalities) {
-        FmResult::Sat(sample) => sample,
-        FmResult::Unsat | FmResult::Unknown => return None,
-    };
-    let fractional = sample
-        .iter()
-        .find(|(_, value)| !value.is_integer())
-        .map(|(name, value)| (name.clone(), *value));
-    let Some((name, value)) = fractional else {
-        return Some(sample);
-    };
-    let floor = value.floor()?;
-    let ceil = value.ceil()?;
-    let mut left = inequalities.to_vec();
-    left.push(Lin::var(&name).checked_sub(&Lin::constant(floor))?);
-    if let Some(witness) = lia_bnb_witness(&left, branches, max_branches) {
-        return Some(witness);
-    }
-    let mut right = inequalities.to_vec();
-    right.push(
-        Lin::var(&name)
-            .checked_scale(Rat::int(-1))?
-            .checked_add(&Lin::constant(ceil))?,
-    );
-    sample = lia_bnb_witness(&right, branches, max_branches)?;
-    Some(sample)
-}
-
-fn eval_lia_form(
-    formula: &LiaForm,
-    integers: &BTreeMap<String, Rat>,
-    booleans: &BTreeMap<String, bool>,
-) -> bool {
-    match formula {
-        LiaForm::True => true,
-        LiaForm::False => false,
-        LiaForm::AtomLe(expression) => expression
-            .eval(integers)
-            .and_then(|value| value.cmp_rat(Rat::zero()))
-            .is_some_and(|ordering| ordering != std::cmp::Ordering::Greater),
-        LiaForm::AtomEq(expression) => expression
-            .eval(integers)
-            .and_then(|value| value.cmp_rat(Rat::zero()))
-            .is_some_and(|ordering| ordering == std::cmp::Ordering::Equal),
-        LiaForm::BoolVar(name) => booleans.get(name).copied().unwrap_or(false),
-        LiaForm::Not(value) => !eval_lia_form(value, integers, booleans),
-        LiaForm::And(values) => values
-            .iter()
-            .all(|value| eval_lia_form(value, integers, booleans)),
-        LiaForm::Or(values) => values
-            .iter()
-            .any(|value| eval_lia_form(value, integers, booleans)),
-    }
-}
-
-impl LiaEnv<'_> {
     fn elab_form(&mut self, sexp: &Sexp) -> Option<LiaForm> {
         if let Some(a) = sexp.atom() {
             return match a {
                 "true" => Some(LiaForm::True),
                 "false" => Some(LiaForm::False),
                 name => {
-                    if self.defs.contains_key(name) {
+                    if let Some(local) = self.locals.get(name) {
+                        return match local {
+                            LiaLocal::Bool(f) => Some(f.clone()),
+                            LiaLocal::Int(_) => None,
+                        };
+                    }
+                    if let Some(def) = self.defs.get(name) {
+                        if def.sort != Sort::Bool || !def.params.is_empty() {
+                            return None;
+                        }
                         if !self.expanding.insert(name.to_string()) {
                             return None;
                         }
-                        let body = self.defs.get(name)?.body.clone();
+                        let body = def.body.clone();
+                        let saved = std::mem::take(&mut self.locals);
                         let out = self.elab_form(&body);
+                        self.locals = saved;
                         self.expanding.remove(name);
                         return out;
                     }
@@ -3206,9 +3120,34 @@ impl LiaEnv<'_> {
             return None;
         }
         if list[0].atom() == Some("let") {
-            return self.elab_form(&expand_let(list)?);
+            if list.len() != 3 {
+                return None;
+            }
+            let next = self.elab_let_bindings(&list[1])?;
+            let saved = std::mem::replace(&mut self.locals, next);
+            let out = self.elab_form(&list[2]);
+            self.locals = saved;
+            return out;
         }
         let op = list[0].atom()?;
+        if let Some(def) = self.defs.get(op) {
+            if !def.params.is_empty() {
+                if def.sort != Sort::Bool {
+                    return None;
+                }
+                let params = def.params.clone();
+                let body = def.body.clone();
+                let call_locals = self.prepare_call_locals(&params, &list[1..])?;
+                if !self.expanding.insert(op.to_string()) {
+                    return None;
+                }
+                let saved = std::mem::replace(&mut self.locals, call_locals);
+                let out = self.elab_form(&body);
+                self.locals = saved;
+                self.expanding.remove(op);
+                return out;
+            }
+        }
         match op {
             "not" if list.len() == 2 => Some(LiaForm::Not(Box::new(self.elab_form(&list[1])?))),
             "and" => {
@@ -3281,9 +3220,11 @@ impl LiaEnv<'_> {
     }
 
     fn elab_eq_pair(&mut self, a: &Sexp, b: &Sexp) -> Option<LiaForm> {
-        if let (Some(la), Some(lb)) = (self.try_lin(a), self.try_lin(b)) {
+        let snap = self.snapshot_ite();
+        if let (Some(la), Some(lb)) = (self.elab_lin(a), self.elab_lin(b)) {
             return Some(LiaForm::AtomEq(la.checked_sub(&lb)?));
         }
+        self.restore_ite(snap);
         self.bool_eq(a, b)
     }
 
@@ -3296,24 +3237,28 @@ impl LiaEnv<'_> {
         ]))
     }
 
-    fn try_lin(&mut self, sexp: &Sexp) -> Option<Lin> {
-        self.elab_lin(sexp)
-    }
-
     fn elab_lin(&mut self, sexp: &Sexp) -> Option<Lin> {
         if let Some(a) = sexp.atom() {
             if let Ok(n) = a.parse::<i128>() {
                 return Some(Lin::constant(n));
             }
-            if self.defs.contains_key(a) {
-                if self.defs.get(a)?.sort != Sort::Int {
+            if let Some(local) = self.locals.get(a) {
+                return match local {
+                    LiaLocal::Int(lin) => Some(lin.clone()),
+                    LiaLocal::Bool(_) => None,
+                };
+            }
+            if let Some(def) = self.defs.get(a) {
+                if def.sort != Sort::Int || !def.params.is_empty() {
                     return None;
                 }
                 if !self.expanding.insert(a.to_string()) {
                     return None;
                 }
-                let body = self.defs.get(a)?.body.clone();
+                let body = def.body.clone();
+                let saved = std::mem::take(&mut self.locals);
                 let out = self.elab_lin(&body);
+                self.locals = saved;
                 self.expanding.remove(a);
                 return out;
             }
@@ -3327,21 +3272,61 @@ impl LiaEnv<'_> {
             return None;
         }
         if list[0].atom() == Some("let") {
-            return self.elab_lin(&expand_let(list)?);
+            if list.len() != 3 {
+                return None;
+            }
+            let next = self.elab_let_bindings(&list[1])?;
+            let saved = std::mem::replace(&mut self.locals, next);
+            let out = self.elab_lin(&list[2]);
+            self.locals = saved;
+            return out;
         }
         let op = list[0].atom()?;
+        if let Some(def) = self.defs.get(op) {
+            if !def.params.is_empty() {
+                if def.sort != Sort::Int {
+                    return None;
+                }
+                let params = def.params.clone();
+                let body = def.body.clone();
+                let call_locals = self.prepare_call_locals(&params, &list[1..])?;
+                if !self.expanding.insert(op.to_string()) {
+                    return None;
+                }
+                let saved = std::mem::replace(&mut self.locals, call_locals);
+                let out = self.elab_lin(&body);
+                self.locals = saved;
+                self.expanding.remove(op);
+                return out;
+            }
+        }
         match op {
             "+" => {
-                let mut acc = Lin::zero();
                 if list.len() < 2 {
                     return None;
                 }
+                let mut acc = Lin::zero();
                 for x in &list[1..] {
                     acc = acc.checked_add(&self.elab_lin(x)?)?;
                 }
                 Some(acc)
             }
-            "-" if list.len() == 2 => self.elab_lin(&list[1])?.checked_scale(Rat::int(-1)),
+            "-" if list.len() == 2 => {
+                if list[1].atom() == Some("170141183460469231731687303715884105728")
+                    && !self
+                        .locals
+                        .contains_key("170141183460469231731687303715884105728")
+                    && !self
+                        .defs
+                        .contains_key("170141183460469231731687303715884105728")
+                    && !self
+                        .decls
+                        .contains_key("170141183460469231731687303715884105728")
+                {
+                    return Some(Lin::constant(i128::MIN));
+                }
+                self.elab_lin(&list[1])?.checked_scale(Rat::int(-1))
+            }
             "-" if list.len() >= 3 => {
                 let mut acc = self.elab_lin(&list[1])?;
                 for x in &list[2..] {
@@ -3360,7 +3345,26 @@ impl LiaEnv<'_> {
                 }
                 Some(acc)
             }
-            "ite" if list.len() == 4 => None, // Int ite is not linear in general
+            "ite" if list.len() == 4 => {
+                // Elaborate scoped `(ite cond then_int else_int)` in-place with lexical
+                // `let` bindings in scope, introducing a fresh auxiliary Int variable.
+                let cond = self.elab_form(&list[1])?;
+                let then_lin = self.elab_lin(&list[2])?;
+                let else_lin = self.elab_lin(&list[3])?;
+                if then_lin == else_lin {
+                    return Some(then_lin);
+                }
+                let aux = self.alloc_aux_int();
+                let aux_var = Lin::var(&aux);
+                let eq_then = LiaForm::AtomEq(aux_var.checked_sub(&then_lin)?);
+                let eq_else = LiaForm::AtomEq(aux_var.checked_sub(&else_lin)?);
+                self.side_constraints.push(LiaForm::Or(vec![
+                    LiaForm::Not(Box::new(cond.clone())),
+                    eq_then,
+                ]));
+                self.side_constraints.push(LiaForm::Or(vec![cond, eq_else]));
+                Some(aux_var)
+            }
             _ => None,
         }
     }
