@@ -1151,6 +1151,386 @@ bool SsolParseSexpBuf(in Arena buf, u32 rawLen, Text text, SsolSexps sexps) {
                     break;
                 }
                 if (!SmtcPushByte(tok, sc)) {
+                    return false;
+                }
+            }
+            if (!closedStr) {
+                return false;
+            }
+            u32 sIdx = SsolSpawnSexp(sexps, 2, text.Intern(tok.AsStr()));
+            if (sIdx == u32.MaxValue) {
+                return false;
+            }
+            SsolAttachChild(sexps, stk, depth, sIdx);
+            continue;
+        }
+
+        // Plain atom
+        tok.Reset();
+        while (pos < len) {
+            u8 ac = SsolBufByte(buf, pos);
+            if (SsolIsWs(ac) || ac == 40 || ac == 41 || ac == 59 || ac == 34 || ac == 124) {
+                break;
+            }
+            if (!SmtcPushByte(tok, ac)) {
+                return false;
+            }
+            pos = AddU32(pos, 1);
+        }
+        if (tok.UsedBytes == 0) {
+            return false;
+        }
+        u32 aIdx = SsolSpawnSexp(sexps, 0, text.Intern(tok.AsStr()));
+        if (aIdx == u32.MaxValue) {
+            return false;
+        }
+        SsolAttachChild(sexps, stk, depth, aIdx);
+    }
+    return depth == 0;
+}
+
+u32 SsolSexpChildAt(in SsolSexps sexps, u32 listIdx, u32 nth) {
+    if (!sexps.TryGetAt(listIdx, out var nd)) {
+        return u32.MaxValue;
+    }
+    if (nd.Kind != 1) {
+        return u32.MaxValue;
+    }
+    u32 cur = nd.FirstChild;
+    u32 k = 0;
+    while (cur != u32.MaxValue && k < nth) {
+        if (sexps.TryGetAt(cur, out var cn)) {
+            cur = cn.NextSibling;
+        } else {
+            return u32.MaxValue;
+        }
+        k = AddU32(k, 1);
+    }
+    return cur;
+}
+
+TextId SsolSexpAtom(in SsolSexps sexps, u32 idx) {
+    if (idx == u32.MaxValue) {
+        return 0;
+    }
+    if (sexps.TryGetAt(idx, out var nd)) {
+        if (nd.Kind == 0) {
+            return nd.Atom;
+        }
+    }
+    return 0;
+}
+
+u32 SsolSexpListLen(in SsolSexps sexps, u32 idx) {
+    if (idx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (sexps.TryGetAt(idx, out var nd)) {
+        if (nd.Kind == 1) {
+            return nd.ChildCount;
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolFindDecl(in SsolDecls decls, u32 declStart, TextId nameSym) {
+    u32 i = declStart;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind != 3 && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool SsolHasSortDecl(in SsolDecls decls, u32 declStart, TextId nameSym) {
+    u32 i = declStart;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 3 && d.Name == nameSym) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+SsolSort SsolParseSort(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    u32 declStart,
+    in Text text,
+    u32 idx,
+) {
+    TextId aSym = SsolSexpAtom(sexps, idx);
+    if (aSym != 0) {
+        str s = text.Get(aSym);
+        if (StrEq(s, "Bool")) {
+            return SsolSort { Valid = 1, Kind = 0, Param = 0, SortSym = 0 };
+        }
+        if (StrEq(s, "Int")) {
+            return SsolSort { Valid = 1, Kind = 1, Param = 0, SortSym = 0 };
+        }
+        if (SsolHasSortDecl(decls, declStart, aSym)) {
+            return SsolSort { Valid = 1, Kind = 3, Param = 0, SortSym = aSym };
+        }
+        return SsolSort { Valid = 0, Kind = 0, Param = 0, SortSym = 0 };
+    }
+    if (SsolSexpListLen(sexps, idx) == 3) {
+        TextId s0 = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, idx, 0));
+        TextId s1 = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, idx, 1));
+        TextId s2 = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, idx, 2));
+        if (s0 != 0 && s1 != 0 && s2 != 0) {
+            if (StrEq(text.Get(s0), "_") && StrEq(text.Get(s1), "BitVec")) {
+                SsolI128Res w = SsolParseDecU128Strict(text.Get(s2));
+                if (w.Valid == 1 && w.Val.Hi == 0 && w.Val.Lo >= 1 && w.Val.Lo <= 128) {
+                    return SsolSort {
+                        Valid = 1,
+                        Kind = 2,
+                        Param = w.Val.Lo.ClampTo<u32>(),
+                        SortSym = 0,
+                    };
+                }
+            }
+        }
+    }
+    return SsolSort { Valid = 0, Kind = 0, Param = 0, SortSym = 0 };
+}
+
+bool SsolIsReservedSmtName(str s) {
+    if (
+        StrEq(s, "true")
+        || StrEq(s, "false")
+        || StrEq(s, "not")
+        || StrEq(s, "and")
+        || StrEq(s, "or")
+        || StrEq(s, "xor")
+        || StrEq(s, "=>")
+        || StrEq(s, "=")
+    ) {
+        return true;
+    }
+    return StrEq(s, "distinct") || StrEq(s, "ite") || StrEq(s, "let");
+}
+
+SsolScriptMeta SsolParseCommands(
+    in SsolSexps sexps,
+    in Text text,
+    SsolDecls decls,
+    SsolFunParams funParams,
+    SsolAsserts asserts,
+) {
+    SsolScriptMeta meta = SsolScriptMeta {
+        Valid = 1,
+        LogicKind = 0,
+        SawCheckSat = 0,
+        DeclStart = 0,
+        AssertStart = 0,
+        HasBv = 0,
+        HasInt = 0,
+        HasUf = 0,
+    };
+    u32 curCmd = u32.MaxValue;
+    if (sexps.TryGetAt(0, out var rootNd)) {
+        curCmd = rootNd.FirstChild;
+    }
+    while (curCmd != u32.MaxValue) {
+        u32 nextCmd = u32.MaxValue;
+        if (sexps.TryGetAt(curCmd, out var cn)) {
+            nextCmd = cn.NextSibling;
+        }
+        u32 cLen = SsolSexpListLen(sexps, curCmd);
+        if (cLen == u32.MaxValue || cLen == 0) {
+            meta.Valid = 0;
+            return meta;
+        }
+        TextId headSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, curCmd, 0));
+        if (headSym == 0) {
+            meta.Valid = 0;
+            return meta;
+        }
+        str head = text.Get(headSym);
+        if (StrEq(head, "exit")) {
+            break;
+        }
+        if (StrEq(head, "set-info") || StrEq(head, "set-option") || StrEq(head, "get-model")) {
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "set-logic")) {
+            if (cLen != 2) {
+                meta.Valid = 0;
+                return meta;
+            }
+            TextId lgSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, curCmd, 1));
+            if (lgSym == 0) {
+                meta.Valid = 0;
+                return meta;
+            }
+            str lg = text.Get(lgSym);
+            if (StrEq(lg, "QF_BOOL")) {
+                meta.LogicKind = 1;
+            } else if (StrEq(lg, "QF_UF") || StrEq(lg, "QF_UF_BOOL")) {
+                meta.LogicKind = 2;
+            } else if (StrEq(lg, "QF_LIA")) {
+                meta.LogicKind = 3;
+            } else if (StrEq(lg, "QF_BV")) {
+                meta.LogicKind = 4;
+            } else if (StrEq(lg, "ALL")) {
+                meta.LogicKind = 0;
+            } else {
+                meta.Valid = 0;
+                return meta;
+            }
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "declare-sort")) {
+            if (cLen != 3) {
+                meta.Valid = 0;
+                return meta;
+            }
+            TextId sName = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, curCmd, 1));
+            TextId arSym = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, curCmd, 2));
+            if (sName == 0 || arSym == 0 || !StrEq(text.Get(arSym), "0")) {
+                meta.Valid = 0;
+                return meta;
+            }
+            if (SsolHasSortDecl(decls, meta.DeclStart, sName) || decls.LiveCount >= 2_048) {
+                meta.Valid = 0;
+                return meta;
+            }
+            var sdId = decls.Spawn();
+            if (decls.TryGet(sdId, out var sd)) {
+                sd.Kind = 3;
+                sd.Name = sName;
+                sd.RetSortKind = 3;
+                sd.RetSortParam = 0;
+                sd.RetSortSym = sName;
+                sd.ParamStart = 0;
+                sd.ParamCount = 0;
+                sd.BodySexp = u32.MaxValue;
+            }
+            meta.HasUf = 1;
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "declare-const")) {
+            if (cLen != 3) {
+                meta.Valid = 0;
+                return meta;
+            }
+            TextId cName = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, curCmd, 1));
+            if (cName == 0 || SsolIsReservedSmtName(text.Get(cName))) {
+                meta.Valid = 0;
+                return meta;
+            }
+            if (SsolFindDecl(decls, meta.DeclStart, cName) != u32.MaxValue) {
+                meta.Valid = 0;
+                return meta;
+            }
+            SsolSort srt = SsolParseSort(
+                sexps,
+                decls,
+                meta.DeclStart,
+                text,
+                SsolSexpChildAt(sexps, curCmd, 2),
+            );
+
+            if (srt.Valid == 0 || decls.LiveCount >= 2_048) {
+                meta.Valid = 0;
+                return meta;
+            }
+            var cdId = decls.Spawn();
+            if (decls.TryGet(cdId, out var cd)) {
+                cd.Kind = 0;
+                cd.Name = cName;
+                cd.RetSortKind = srt.Kind;
+                cd.RetSortParam = srt.Param;
+                cd.RetSortSym = srt.SortSym;
+                cd.ParamStart = 0;
+                cd.ParamCount = 0;
+                cd.BodySexp = u32.MaxValue;
+            }
+            if (srt.Kind == 1) {
+                meta.HasInt = 1;
+            } else if (srt.Kind == 2) {
+                meta.HasBv = 1;
+            } else if (srt.Kind == 3) {
+                meta.HasUf = 1;
+            }
+            curCmd = nextCmd;
+            continue;
+        }
+        if (StrEq(head, "declare-fun")) {
+            if (cLen != 4) {
+                meta.Valid = 0;
+                return meta;
+            }
+            TextId fName = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, curCmd, 1));
+            if (fName == 0 || SsolIsReservedSmtName(text.Get(fName))) {
+                meta.Valid = 0;
+                return meta;
+            }
+            if (SsolFindDecl(decls, meta.DeclStart, fName) != u32.MaxValue) {
+                meta.Valid = 0;
+                return meta;
+            }
+            u32 argListIdx = SsolSexpChildAt(sexps, curCmd, 2);
+            u32 argCnt = SsolSexpListLen(sexps, argListIdx);
+            if (argCnt == u32.MaxValue) {
+                meta.Valid = 0;
+                return meta;
+            }
+            SsolSort retSrt = SsolParseSort(
+                sexps,
+                decls,
+                meta.DeclStart,
+                text,
+                SsolSexpChildAt(sexps, curCmd, 3),
+            );
+
+            if (retSrt.Valid == 0 || decls.LiveCount >= 2_048) {
+                meta.Valid = 0;
+                return meta;
+            }
+            u32 pStart = funParams.LiveCount;
+            u32 pCur = u32.MaxValue;
+            if (sexps.TryGetAt(argListIdx, out var aln)) {
+                pCur = aln.FirstChild;
+            }
+            while (pCur != u32.MaxValue) {
+                SsolSort ps = SsolParseSort(sexps, decls, meta.DeclStart, text, pCur);
+                if (ps.Valid == 0 || funParams.LiveCount >= 1_024) {
+                    meta.Valid = 0;
+                    return meta;
+                }
+                var fpId = funParams.Spawn();
+                if (funParams.TryGet(fpId, out var fp)) {
+                    fp.ParamName = 0;
+                    fp.SortKind = ps.Kind;
+                    fp.SortParam = ps.Param;
+                    fp.SortSym = ps.SortSym;
+                }
+                if (ps.Kind == 1) {
+                    meta.HasInt = 1;
+                } else if (ps.Kind == 2) {
+                    meta.HasBv = 1;
+                } else if (ps.Kind == 3) {
+                    meta.HasUf = 1;
+                }
+                if (sexps.TryGetAt(pCur, out var pcn)) {
+                    pCur = pcn.NextSibling;
+                } else {
+                    break;
+                }
+            }
+            u32 dKind = 0;
+            if (argCnt > 0) {
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
