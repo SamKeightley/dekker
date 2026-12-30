@@ -22417,3 +22417,383 @@ bool C23fTryEmitSpecialVarInit(
                 if (tyS3 == u32.MaxValue) {
                     tyS3 = vTypeSlot;
                 }
+                var chta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, tyS3, text);
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "DkIdChannel ");
+                C23hPushStr(outBuf, vName);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "dk_assert(dk_channel_init(&");
+                C23hPushStr(outBuf, vName);
+                C23hPushStr(outBuf, ", ");
+                if (chta.Count >= 2 && chta.Arg1 != 0) {
+                    C23hEmitCleanNum(outBuf, text.Get(chta.Arg1));
+                    C23hPushStr(outBuf, "u");
+                } else if (ie.ArgCount >= 1) {
+                    C23hPushStr(outBuf, "(uint32_t)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        GetArgExprAt(args, ie.ArgFirst, 0),
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 41);
+                } else {
+                    C23hPushStr(outBuf, "16u");
+                }
+                C23hEmitLn(outBuf, "), \"channel init\");");
+                C23fPushVarFull(
+                    vars,
+                    vNameSym,
+                    15,
+                    text.Intern("Channel"),
+                    tyS3,
+                    chta.Arg0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    depth,
+                );
+
+                return true;
+            }
+            if (StrEq(bStr, "OwnedRegion")) {
+                u32 tyS4 = be.TypeSlot;
+                if (tyS4 == u32.MaxValue) {
+                    tyS4 = vTypeSlot;
+                }
+                TextId oNameSym = C23fOwnedRegionCName(
+                    typeNodes,
+                    consts,
+                    aliases,
+                    tenv,
+                    tyS4,
+                    text,
+                );
+
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "DkRegion ");
+                C23hPushStr(outBuf, vName);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "dk_assert(dk_init_");
+                C23hPushStr(outBuf, text.Get(oNameSym));
+                C23hPushStr(outBuf, "(&");
+                C23hPushStr(outBuf, vName);
+                C23hEmitLn(outBuf, ", false), \"owned region init\");");
+                C23fPushVarFull(
+                    vars,
+                    vNameSym,
+                    20,
+                    oNameSym,
+                    tyS4,
+                    oNameSym,
+                    vNameSym,
+                    0,
+                    0,
+                    1,
+                    0,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    depth,
+                );
+
+                return true;
+            }
+        }
+    }
+
+    // 3. Concrete or qualified or generic `<Region>.Init()`
+    using var qBase = Arena.Scratch(256);
+    if (C23fFlattenFieldChain(exprs, text, ce.BaseExpr, qBase)) {
+        TextId cleanReg = C23fStripName(text, C23fStNsSym(st), qBase.AsStr());
+        u32 rSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, text.Get(cleanReg));
+        if (rSlot != u32.MaxValue) {
+            TextId emitRegSym = cleanReg;
+            u32 mIdx = u32.MaxValue;
+            u32 regTySlot = vTypeSlot;
+            if (exprs.TryGetAt(ce.BaseExpr, out var rbe2)) {
+                if (rbe2.TypeSlot != u32.MaxValue) {
+                    regTySlot = rbe2.TypeSlot;
+                }
+            }
+            if (decls.TryGetAt(rSlot, out var rd)) {
+                if (rd.GenericFirst != u32.MaxValue) {
+                    if (regTySlot != u32.MaxValue) {
+                        var rta = C23fResolveNodeTypeArgs(
+                            typeNodes,
+                            consts,
+                            aliases,
+                            tenv,
+                            regTySlot,
+                            text,
+                        );
+
+                        mIdx = C23fFindMonoSpec(monoSpecs, text, rSlot, 2, rta);
+                        bool foundRegSpec = false;
+                        if (mIdx != u32.MaxValue) {
+                            if (monoSpecs.TryGetAt(mIdx, out var ms)) {
+                                emitRegSym = ms.SpecName;
+                                foundRegSpec = true;
+                            }
+                        }
+                        if (!foundRegSpec) {
+                            emitRegSym = C23fBuildMangledSpecName(
+                                aliases,
+                                text,
+                                text.Get(cleanReg),
+                                rta,
+                            );
+                        }
+                    }
+                }
+            }
+
+            bool eager = false;
+            if (ie.ArgCount >= 1) {
+                if (exprs.TryGetAt(GetArgExprAt(args, ie.ArgFirst, 0), out var ea)) {
+                    if (ea.Tag == ExprsTag.BoolLit && ea.BoolVal == 1) {
+                        eager = true;
+                    }
+                }
+            }
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "DkRegion ");
+            C23hPushStr(outBuf, vName);
+            C23hEmitLn(outBuf, ";");
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "dk_assert(dk_init_");
+            C23hPushStr(outBuf, text.Get(emitRegSym));
+            C23hPushStr(outBuf, "(&");
+            C23hPushStr(outBuf, vName);
+            if (eager) {
+                C23hEmitLn(outBuf, ", true), \"region init\");");
+            } else {
+                C23hEmitLn(outBuf, ", false), \"region init\");");
+            }
+            C23fPushVarFull(
+                vars,
+                vNameSym,
+                2,
+                emitRegSym,
+                regTySlot,
+                emitRegSym,
+                vNameSym,
+                0,
+                0,
+                1,
+                0,
+                rSlot,
+                mIdx,
+                depth,
+            );
+
+            return true;
+        }
+    }
+    if (vTypeSym == 0 && vTypeSlot == u32.MaxValue) {
+        return false;
+    }
+    return false;
+}
+
+void C23fEmitVarDeclStmt(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 stmtSlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    if (C23fTryEmitSpecialVarInit(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        defers,
+        loops,
+        snaps,
+        hoisted,
+        tenv,
+        st,
+        s.VarName,
+        s.VarType,
+        s.TypeSlot,
+        s.InitExpr,
+        depth,
+        indent,
+        text,
+        trampBuf,
+        outBuf,
+    )) {
+        return;
+    }
+
+    u32 hMark = hoisted.LiveCount;
+    TextId expDkTy = C23fSubstSym(tenv, s.VarType);
+    u32 expTySlot = s.TypeSlot;
+    if (s.InitExpr != u32.MaxValue) {
+        C23fHoistExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            defers,
+            loops,
+            snaps,
+            hoisted,
+            tenv,
+            st,
+            s.InitExpr,
+            expDkTy,
+            expTySlot,
+            depth,
+            indent,
+            text,
+            trampBuf,
+            outBuf,
+        );
+    }
+
+    // Keep any ephemeral interp arenas alive until enclosing block exit
+    C23fPromoteEphemArenasToVars(hoisted, hMark, vars, depth);
+
+    var initInf = C23fEmptyInfo();
+    if (s.InitExpr != u32.MaxValue) {
+        initInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            s.InitExpr,
+            text,
+        );
+    }
+
+    TextId finalDkTy = expDkTy;
+    u32 finalTySlot = expTySlot;
+    TextId finalErrTy = 0;
+    if (finalDkTy == 0 && finalTySlot == u32.MaxValue) {
+        finalDkTy = initInf.DkType;
+        finalTySlot = initInf.TypeSlot;
+        finalErrTy = initInf.ErrType;
+    }
+    if (finalDkTy == 0 && finalTySlot == u32.MaxValue) {
+        finalDkTy = text.Intern("u64");
+    }
+
+    u32 vKind = 1;
+    u32 needsFree = 0;
+    TextId vRegName = initInf.RegionName;
+    TextId vRegVar = initInf.RegionVar;
+    TextId vSlotVar = 0;
+    u32 vOrigDecl = initInf.OrigDeclSlot;
+    u32 vMonoIdx = initInf.MonoIdx;
+
+    u32 uTySlot = C23fUnwrapRefinedNode(typeNodes, finalTySlot);
+    bool handledVarTn = false;
+    if (uTySlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uTySlot, out var vtn)) {
+            handledVarTn = true;
+            if (vtn.Kind == 3) {
+                vKind = 19;
+                if (vtn.InnerSlot != u32.MaxValue) {
+                    u32 rIn = C23fUnwrapRefinedNode(typeNodes, vtn.InnerSlot);
+                    if (typeNodes.TryGetAt(rIn, out var rtn)) {
+                        vSlotVar = C23fSubstSym(tenv, rtn.Name);
+                    }
+                }
+            } else if (vtn.Kind == 11) {
+                vKind = 17;
+                var sTa = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uTySlot, text);
+                if (sTa.Count >= 1) {
+                    vRegName = sTa.Arg0;
+                }
+            } else if (vtn.Kind == 12) {
+                vKind = 18;
+                var rsTa = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, uTySlot, text);
+                if (rsTa.Count >= 1) {
+                    vRegName = rsTa.Arg0;
+                }
+            } else if (vtn.Kind == 13) {
+                vKind = 20;
+                needsFree = 1;
+                vRegName = C23fOwnedRegionCName(typeNodes, consts, aliases, tenv, uTySlot, text);
+                vRegVar = s.VarName;
