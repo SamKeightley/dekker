@@ -23177,3 +23177,383 @@ void C23fEmitAssignStmt(
         outBuf,
     );
 
+    // 1. Cursor column write `e.Col op= val` or direct slot write `r[id].Col op= val`
+    if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+        if (te.Tag == ExprsTag.Field) {
+            str colStr = text.Get(te.FieldName);
+            if (exprs.TryGetAt(te.BaseExpr, out var be)) {
+                if (be.Tag == ExprsTag.Ident) {
+                    u32 cSlot = C23fFindActiveVar(vars, be.Sym);
+                    if (cSlot != u32.MaxValue) {
+                        if (vars.TryGetAt(cSlot, out var cv)) {
+                            if (cv.Kind == 8) {
+                                str rName = text.Get(cv.RegionName);
+                                var colInf = C23fLookupColInfo(
+                                    decls,
+                                    members,
+                                    typeNodes,
+                                    monoSpecs,
+                                    text,
+                                    rName,
+                                    colStr,
+                                );
+
+                                using var rPtrBuf = Arena.Scratch(128);
+                                C23fEmitCursorRegPtr(vars, text, cSlot, rPtrBuf);
+                                C23hEmitIndent(outBuf, indent);
+                                C23hPushStr(outBuf, "dk_");
+                                C23hPushStr(outBuf, rName);
+                                C23hPushStr(outBuf, "_set_");
+                                C23hPushStr(outBuf, colStr);
+                                C23hPushByte(outBuf, 40);
+                                C23hPushStr(outBuf, rPtrBuf.AsStr());
+                                C23hPushStr(outBuf, ", ");
+                                C23hPushStr(outBuf, text.Get(cv.SlotVar));
+                                C23hPushStr(outBuf, ", ");
+                                if (s.AssignOp == TokenKind.Assign) {
+                                    C23fEmitExprAs(
+                                        decls,
+                                        params,
+                                        members,
+                                        args,
+                                        arms,
+                                        exprs,
+                                        attrs,
+                                        typeNodes,
+                                        consts,
+                                        aliases,
+                                        reachCols,
+                                        monoSpecs,
+                                        provenElide,
+                                        vars,
+                                        hoisted,
+                                        tenv,
+                                        st,
+                                        s.ValueExpr,
+                                        colInf.DkType,
+                                        colInf.TypeSlot,
+                                        text,
+                                        outBuf,
+                                    );
+                                } else {
+                                    using var getBuf = Arena.Scratch(256);
+                                    C23hPushStr(getBuf, "dk_");
+                                    C23hPushStr(getBuf, rName);
+                                    C23hPushStr(getBuf, "_get_");
+                                    C23hPushStr(getBuf, colStr);
+                                    C23hPushByte(getBuf, 40);
+                                    C23hPushStr(getBuf, rPtrBuf.AsStr());
+                                    C23hPushStr(getBuf, ", ");
+                                    C23hPushStr(getBuf, text.Get(cv.SlotVar));
+                                    C23hPushByte(getBuf, 41);
+                                    C23fEmitCompoundRhs(
+                                        decls,
+                                        params,
+                                        members,
+                                        args,
+                                        arms,
+                                        exprs,
+                                        attrs,
+                                        typeNodes,
+                                        consts,
+                                        aliases,
+                                        reachCols,
+                                        monoSpecs,
+                                        provenElide,
+                                        vars,
+                                        hoisted,
+                                        tenv,
+                                        st,
+                                        s.AssignOp,
+                                        getBuf.AsStr(),
+                                        colInf.DkType,
+                                        s.ValueExpr,
+                                        text,
+                                        outBuf,
+                                    );
+                                }
+
+                                C23hEmitLn(outBuf, ");");
+                                C23fEmitEphemArenaCleanup(hoisted, hMark, indent, text, outBuf);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            if (exprs.TryGetAt(te.BaseExpr, out var idxE)) {
+                if (idxE.Tag == ExprsTag.IndexExpr) {
+                    if (exprs.TryGetAt(idxE.LhsExpr, out var rbe)) {
+                        if (rbe.Tag == ExprsTag.Ident) {
+                            u32 rvSlot = C23fFindActiveVar(vars, rbe.Sym);
+                            if (rvSlot != u32.MaxValue) {
+                                if (vars.TryGetAt(rvSlot, out var rv)) {
+                                    if (rv.Kind == 2 || rv.Kind == 3 || rv.Kind == 20) {
+                                        C23fHoistExpr(
+                                            decls,
+                                            params,
+                                            members,
+                                            args,
+                                            arms,
+                                            stmts,
+                                            exprs,
+                                            attrs,
+                                            typeNodes,
+                                            consts,
+                                            aliases,
+                                            reachCols,
+                                            monoSpecs,
+                                            provenElide,
+                                            vars,
+                                            defers,
+                                            loops,
+                                            snaps,
+                                            hoisted,
+                                            tenv,
+                                            st,
+                                            idxE.RhsExpr,
+                                            0,
+                                            u32.MaxValue,
+                                            depth,
+                                            indent,
+                                            text,
+                                            trampBuf,
+                                            outBuf,
+                                        );
+
+                                        str rName2 = text.Get(rv.RegionName);
+                                        var colInf2 = C23fLookupColInfo(
+                                            decls,
+                                            members,
+                                            typeNodes,
+                                            monoSpecs,
+                                            text,
+                                            rName2,
+                                            colStr,
+                                        );
+
+                                        using var rPtrBuf2 = Arena.Scratch(128);
+                                        C23fEmitVarPtr(vars, text, rvSlot, rPtrBuf2);
+                                        TextId slTmp = C23fMakeTmpSym(st, text, "dk_dsl_");
+                                        C23hEmitIndent(outBuf, indent);
+                                        C23hPushStr(outBuf, "{ uint32_t ");
+                                        C23hPushStr(outBuf, text.Get(slTmp));
+                                        C23hPushStr(outBuf, " = dk_region_id_to_slot(");
+                                        C23hPushStr(outBuf, rPtrBuf2.AsStr());
+                                        C23hPushStr(outBuf, ", ");
+                                        C23fEmitExpr(
+                                            decls,
+                                            params,
+                                            members,
+                                            args,
+                                            arms,
+                                            exprs,
+                                            attrs,
+                                            typeNodes,
+                                            consts,
+                                            aliases,
+                                            reachCols,
+                                            monoSpecs,
+                                            provenElide,
+                                            vars,
+                                            hoisted,
+                                            tenv,
+                                            st,
+                                            idxE.RhsExpr,
+                                            text,
+                                            outBuf,
+                                        );
+
+                                        C23hPushStr(outBuf, "); dk_");
+                                        C23hPushStr(outBuf, rName2);
+                                        C23hPushStr(outBuf, "_set_");
+                                        C23hPushStr(outBuf, colStr);
+                                        C23hPushByte(outBuf, 40);
+                                        C23hPushStr(outBuf, rPtrBuf2.AsStr());
+                                        C23hPushStr(outBuf, ", ");
+                                        C23hPushStr(outBuf, text.Get(slTmp));
+                                        C23hPushStr(outBuf, ", ");
+                                        if (s.AssignOp == TokenKind.Assign) {
+                                            C23fEmitExprAs(
+                                                decls,
+                                                params,
+                                                members,
+                                                args,
+                                                arms,
+                                                exprs,
+                                                attrs,
+                                                typeNodes,
+                                                consts,
+                                                aliases,
+                                                reachCols,
+                                                monoSpecs,
+                                                provenElide,
+                                                vars,
+                                                hoisted,
+                                                tenv,
+                                                st,
+                                                s.ValueExpr,
+                                                colInf2.DkType,
+                                                colInf2.TypeSlot,
+                                                text,
+                                                outBuf,
+                                            );
+                                        } else {
+                                            using var getBuf2 = Arena.Scratch(256);
+                                            C23hPushStr(getBuf2, "dk_");
+                                            C23hPushStr(getBuf2, rName2);
+                                            C23hPushStr(getBuf2, "_get_");
+                                            C23hPushStr(getBuf2, colStr);
+                                            C23hPushByte(getBuf2, 40);
+                                            C23hPushStr(getBuf2, rPtrBuf2.AsStr());
+                                            C23hPushStr(getBuf2, ", ");
+                                            C23hPushStr(getBuf2, text.Get(slTmp));
+                                            C23hPushByte(getBuf2, 41);
+                                            C23fEmitCompoundRhs(
+                                                decls,
+                                                params,
+                                                members,
+                                                args,
+                                                arms,
+                                                exprs,
+                                                attrs,
+                                                typeNodes,
+                                                consts,
+                                                aliases,
+                                                reachCols,
+                                                monoSpecs,
+                                                provenElide,
+                                                vars,
+                                                hoisted,
+                                                tenv,
+                                                st,
+                                                s.AssignOp,
+                                                getBuf2.AsStr(),
+                                                colInf2.DkType,
+                                                s.ValueExpr,
+                                                text,
+                                                outBuf,
+                                            );
+                                        }
+
+                                        C23hEmitLn(outBuf, "); }");
+                                        C23fEmitEphemArenaCleanup(
+                                            hoisted,
+                                            hMark,
+                                            indent,
+                                            text,
+                                            outBuf,
+                                        );
+
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. General target assignment (`x = v`, `x += v`, `sp[i] = v`, `s.Field = v`)
+    C23fHoistExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        defers,
+        loops,
+        snaps,
+        hoisted,
+        tenv,
+        st,
+        s.TargetExpr,
+        0,
+        u32.MaxValue,
+        depth,
+        indent,
+        text,
+        trampBuf,
+        outBuf,
+    );
+
+    C23hEmitIndent(outBuf, indent);
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        s.TargetExpr,
+        text,
+        outBuf,
+    );
+
+    if (s.AssignOp == TokenKind.Assign) {
+        C23hPushStr(outBuf, " = ");
+        C23fEmitExprAs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            s.ValueExpr,
+            tgtInf.DkType,
+            tgtInf.TypeSlot,
+            text,
+            outBuf,
+        );
+    } else {
+        C23hPushStr(outBuf, " = ");
+        using var lhsBuf = Arena.Scratch(256);
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
