@@ -3761,3 +3761,381 @@ impl<'a> ConcolicInterp<'a> {
                     },
                 ) = (&args[0], &args[1])
                 else {
+                    return Ok(Val::Unit);
+                };
+                let oob = *off_v < 0
+                    || *len_v < 0
+                    || (*off_v as u128).saturating_add(*len_v as u128) > (bytes.len() as u128);
+                if oob && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "slice_oob".to_string(),
+                        message: format!(
+                            "out-of-bounds subslice `{method}({off_v}, {len_v})` on slice of len {}",
+                            bytes.len()
+                        ),
+                    }));
+                }
+                if let (Some(ls), Some(os), Some(ns)) = (&sym_len, off_sym, len_sym) {
+                    if !ls.is_const || !os.is_const || !ns.is_const {
+                        if let (Some(o64), Some(n64), Some(l64)) = (
+                            os.coerce_width(64, off_spec.is_signed()),
+                            ns.coerce_width(64, len_spec.is_signed()),
+                            ls.coerce_width(64, false),
+                        ) {
+                            let guard = format!(
+                                "(and (bvule {} {}) (bvule {} (bvsub {} {})))",
+                                o64.smt, l64.smt, n64.smt, l64.smt, o64.smt
+                            );
+                            self.record_safety_guard(site_id, guard);
+                        }
+                    }
+                }
+                if oob {
+                    return Ok(Val::ByteSlice {
+                        origin,
+                        base_offset,
+                        bytes: Vec::new(),
+                        sym_len: Some(SymBv::const_bv(64, 0)),
+                    });
+                }
+                let off_u = *off_v as usize;
+                let len_u = *len_v as usize;
+                let next_sym_len = len_sym
+                    .as_ref()
+                    .and_then(|s| s.coerce_width(64, len_spec.is_signed()));
+                Ok(Val::ByteSlice {
+                    origin,
+                    base_offset: base_offset.saturating_add(off_u),
+                    bytes: bytes[off_u..off_u + len_u].to_vec(),
+                    sym_len: next_sym_len,
+                })
+            }
+            "subslice" if args.len() == 2 => {
+                let (
+                    Val::Int {
+                        spec: start_spec,
+                        val: start_v,
+                        sym: start_sym,
+                        ..
+                    },
+                    Val::Int {
+                        spec: end_spec,
+                        val: end_v,
+                        sym: end_sym,
+                        ..
+                    },
+                ) = (&args[0], &args[1])
+                else {
+                    return Ok(Val::Unit);
+                };
+                let oob = *start_v < 0
+                    || *end_v < 0
+                    || *start_v > *end_v
+                    || (*end_v as u128) > (bytes.len() as u128);
+                if oob && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "slice_oob".to_string(),
+                        message: format!(
+                            "out-of-bounds subslice `subslice({start_v}, {end_v})` on slice of len {}",
+                            bytes.len()
+                        ),
+                    }));
+                }
+                if let (Some(ls), Some(ss), Some(es)) = (&sym_len, start_sym, end_sym) {
+                    if !ls.is_const || !ss.is_const || !es.is_const {
+                        if start_spec.is_signed() && !ss.is_const {
+                            let z = format_bv_const(start_spec.bits(), 0);
+                            self.record_safety_guard(site_id, format!("(bvsge {} {z})", ss.smt));
+                        }
+                        if end_spec.is_signed() && !es.is_const {
+                            let z = format_bv_const(end_spec.bits(), 0);
+                            self.record_safety_guard(site_id, format!("(bvsge {} {z})", es.smt));
+                        }
+                        if let (Some(s64), Some(e64), Some(l64)) = (
+                            ss.coerce_width(64, start_spec.is_signed()),
+                            es.coerce_width(64, end_spec.is_signed()),
+                            ls.coerce_width(64, false),
+                        ) {
+                            let guard = format!(
+                                "(and (bvule {} {}) (bvule {} {}))",
+                                s64.smt, e64.smt, e64.smt, l64.smt
+                            );
+                            self.record_safety_guard(site_id, guard);
+                        }
+                    }
+                }
+                if oob {
+                    return Ok(Val::ByteSlice {
+                        origin,
+                        base_offset,
+                        bytes: Vec::new(),
+                        sym_len: Some(SymBv::const_bv(64, 0)),
+                    });
+                }
+                let start_u = *start_v as usize;
+                let end_u = *end_v as usize;
+                let next_sym_len = match (start_sym.as_ref(), end_sym.as_ref()) {
+                    (Some(ss), Some(es)) => match (
+                        ss.coerce_width(64, start_spec.is_signed()),
+                        es.coerce_width(64, end_spec.is_signed()),
+                    ) {
+                        (Some(s64), Some(e64)) => {
+                            if s64.is_const && e64.is_const {
+                                Some(SymBv::const_bv(64, (end_u - start_u) as u128))
+                            } else {
+                                SymBv::expr(64, format!("(bvsub {} {})", e64.smt, s64.smt), false)
+                            }
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                Ok(Val::ByteSlice {
+                    origin,
+                    base_offset: base_offset.saturating_add(start_u),
+                    bytes: bytes[start_u..end_u].to_vec(),
+                    sym_len: next_sym_len,
+                })
+            }
+            "len" | "Len" if args.is_empty() => Ok(Val::Int {
+                spec: if method == "Len" {
+                    IntSpec::Unsigned(32)
+                } else {
+                    IntSpec::Unsigned(64)
+                },
+                val: bytes.len() as i128,
+                sym: sym_len
+                    .and_then(|s| s.coerce_width(if method == "Len" { 32 } else { 64 }, false)),
+                is_untyped_lit: false,
+            }),
+            _ => Ok(Val::Unit),
+        }
+    }
+
+    fn decode_wire_from_slice(
+        &mut self,
+        site_id: usize,
+        wire_name: &str,
+        layout: &WireLayout,
+        buf_val: Val,
+        offset: usize,
+        is_try: bool,
+    ) -> Result<Val, Control> {
+        let Val::ByteSlice {
+            origin,
+            base_offset,
+            bytes,
+            sym_len,
+        } = buf_val
+        else {
+            return Ok(Val::Unit);
+        };
+        let need = offset.saturating_add(layout.total_bytes as usize);
+        let enough = bytes.len() >= need;
+        if let Some(ls) = &sym_len {
+            if !ls.is_const {
+                let need_c = format_bv_const(64, need as u128);
+                let pred = format!("(bvuge {} {need_c})", ls.smt);
+                if is_try {
+                    self.record_branch(site_id, SymBool::expr(pred, false).as_ref(), enough);
+                } else if enough {
+                    self.record_safety_guard(site_id, pred);
+                }
+            }
+        }
+        if !enough {
+            if is_try {
+                return Ok(Val::None);
+            }
+            if !self.symbolic_contract_mode {
+                return Err(Control::Trap(TrapEvent {
+                    kind: "wire_oob".to_string(),
+                    message: format!(
+                        "`{wire_name}.Decode` requires {need} bytes, got slice len {}",
+                        bytes.len()
+                    ),
+                }));
+            }
+            return Ok(Val::Unit);
+        }
+        let be = layout.endian == WireEndian::Big;
+        let mut fields = BTreeMap::new();
+        for f in &layout.fields {
+            let f_off = offset + f.offset as usize;
+            let f_val = match &f.kind {
+                WireFieldKind::Int { signed, bits } => self.read_slice_int(
+                    site_id,
+                    "wire_oob",
+                    origin.as_deref(),
+                    base_offset,
+                    &bytes,
+                    sym_len.as_ref(),
+                    IntSpec::Unsigned(64),
+                    f_off as i128,
+                    Some(&SymBv::const_bv(64, f_off as u128)),
+                    (*bits as usize) / 8,
+                    be,
+                    *signed,
+                )?,
+                WireFieldKind::Bool => {
+                    let b = self.read_slice_int(
+                        site_id,
+                        "wire_oob",
+                        origin.as_deref(),
+                        base_offset,
+                        &bytes,
+                        sym_len.as_ref(),
+                        IntSpec::Unsigned(64),
+                        f_off as i128,
+                        Some(&SymBv::const_bv(64, f_off as u128)),
+                        1,
+                        false,
+                        false,
+                    )?;
+                    match b {
+                        Val::Int { val, sym, .. } => Val::Bool {
+                            val: val != 0,
+                            sym: sym.and_then(|s| {
+                                SymBool::expr(format!("(not (= {} #x00))", s.smt), s.is_const)
+                            }),
+                        },
+                        _ => Val::Bool {
+                            val: false,
+                            sym: None,
+                        },
+                    }
+                }
+                _ => Val::Unit,
+            };
+            fields.insert(f.name.clone(), f_val);
+        }
+        let st = Val::Struct { fields };
+        if is_try {
+            Ok(Val::Some(Box::new(st)))
+        } else {
+            Ok(st)
+        }
+    }
+
+    fn eval_user_fn_call(
+        &mut self,
+        fname: &str,
+        args: &[ExprId],
+        arena: &AstArena,
+    ) -> Result<Val, Control> {
+        let Some(&fn_idx) = self.dir.fn_index.get(fname) else {
+            for &a in args {
+                let _ = self.eval_expr_in(a, arena, None)?;
+            }
+            return Ok(Val::Unit);
+        };
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Ok(Val::Unit);
+        }
+        let callee_fn = &self.module.functions[self.dir.functions[fn_idx].ast_index];
+        let FnBody::Block(body) = &callee_fn.body else {
+            return Ok(Val::Unit);
+        };
+        if callee_fn.params.len() != args.len() {
+            return Ok(Val::Unit);
+        }
+        let mut child_env = BTreeMap::new();
+        for (p, &a) in callee_fn.params.iter().zip(args.iter()) {
+            let exp = self.resolve_int_spec_of_typeref(&p.ty);
+            let av = self.eval_expr_in(a, arena, exp)?;
+            let coerced = exp.and_then(|s| av.coerce_int(s)).unwrap_or(av);
+            child_env.insert(p.name.clone(), coerced);
+        }
+        let saved_env = std::mem::replace(&mut self.env, child_env.clone());
+        let saved_old = std::mem::replace(&mut self.old_env, child_env);
+        self.call_depth += 1;
+        let ctrl = self.exec_block(body);
+        self.call_depth -= 1;
+        self.env = saved_env;
+        self.old_env = saved_old;
+
+        match ctrl {
+            Control::Return(v) => Ok(v),
+            Control::Next => Ok(Val::Unit),
+            Control::Trap(t) => Err(Control::Trap(t)),
+            Control::StepLimit => Err(Control::StepLimit),
+            Control::Break | Control::Continue => Ok(Val::Unit),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Numeric Literal & Bit-Vector Coercion Helpers
+// ---------------------------------------------------------------------------
+
+type UnifiedIntPair = (IntSpec, i128, Option<SymBv>, i128, Option<SymBv>);
+
+fn unify_int_pair(lhs: &Val, rhs: &Val) -> Result<UnifiedIntPair, Control> {
+    let (
+        Val::Int {
+            spec: s1,
+            val: v1,
+            sym: sym1,
+            is_untyped_lit: u1,
+        },
+        Val::Int {
+            spec: s2,
+            val: v2,
+            sym: sym2,
+            is_untyped_lit: u2,
+        },
+    ) = (lhs, rhs)
+    else {
+        return Ok((IntSpec::Signed(64), 0, None, 0, None));
+    };
+
+    let target = match (*u1, *u2) {
+        (false, true) => *s1,
+        (true, false) => *s2,
+        _ => {
+            let max_bits = s1.bits().max(s2.bits());
+            if s1.is_signed() && s2.is_signed() {
+                IntSpec::Signed(max_bits)
+            } else if !s1.is_signed() {
+                IntSpec::Unsigned(max_bits)
+            } else {
+                IntSpec::Signed(max_bits)
+            }
+        }
+    };
+
+    let (lv, lsym) = if *u1 {
+        let wv = target.wrap_i128(*v1);
+        (
+            wv,
+            Some(SymBv::const_bv(
+                target.bits(),
+                u128::from(target.to_u64_bits(wv)),
+            )),
+        )
+    } else {
+        (
+            *v1,
+            sym1.as_ref()
+                .and_then(|s| s.coerce_width(target.bits(), s1.is_signed())),
+        )
+    };
+    let (rv, rsym) = if *u2 {
+        let wv = target.wrap_i128(*v2);
+        (
+            wv,
+            Some(SymBv::const_bv(
+                target.bits(),
+                u128::from(target.to_u64_bits(wv)),
+            )),
+        )
+    } else {
+        (
+            *v2,
+            sym2.as_ref()
+                .and_then(|s| s.coerce_width(target.bits(), s2.is_signed())),
+        )
+    };
+
+    Ok((target, lv, lsym, rv, rsym))
+}
