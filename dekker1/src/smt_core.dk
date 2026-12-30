@@ -1339,3 +1339,383 @@ pub void SmtcFormatCounterexample(
     }
     SmtcPushStr(outBuf, "; witness: ");
     u32 k = 0;
+    bool hasUninterp = false;
+    while (k < mCount) {
+        u32 idx = AddU32(mStart, k);
+        if (model.TryGetAt(idx, out var mv)) {
+            if (k > 0) {
+                SmtcPushStr(outBuf, ", ");
+            }
+            str vStr = text.Get(mv.ValText);
+            if (SmtcStrContains(vStr, "@U!") || SmtcStrContains(vStr, "!val!")) {
+                hasUninterp = true;
+            }
+            SmtcPushStr(outBuf, text.Get(mv.VarName));
+            SmtcPushStr(outBuf, " = ");
+            SmtcPushStr(outBuf, vStr);
+        }
+        k = AddU32(k, 1);
+    }
+    if (hasUninterp || fnDeclSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(fnDeclSlot, out var fnDecl)) {
+        return;
+    }
+    if (fnDecl.Tag != DeclsTag.FnDecl) {
+        return;
+    }
+
+    // Check that all parameters are scalar reproducible values
+    bool allScalar = true;
+    u32 pCur = fnDecl.ParamFirst;
+    u32 pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 32) {
+        if (params.TryGetAt(pCur, out var pr)) {
+            SmtcAliasUnwrap uw = SmtcUnwrapAliasType(
+                decls,
+                typeNodes,
+                text,
+                pr.TypeName,
+                pr.TypeSlot,
+            );
+
+            if (!SmtcIsScalarReproType(text.Get(uw.BaseTypeName))) {
+                allScalar = false;
+                break;
+            }
+            pCur = pr.NextParam;
+        } else {
+            break;
+        }
+        pGuard = AddU32(pGuard, 1);
+    }
+    if (!allScalar) {
+        return;
+    }
+
+    using var valBuf = Arena.Scratch(1.KB);
+    if (syntaxKind == 1) {
+        // Clean `.bck` runnable reproduction snippet
+        SmtcPushStr(outBuf, "; runnable Dekker snippet:\nfn repro_counterexample() {\n");
+        pCur = fnDecl.ParamFirst;
+        pGuard = 0;
+        while (pCur != u32.MaxValue && pGuard < 32) {
+            if (params.TryGetAt(pCur, out var pr)) {
+                SmtcAliasUnwrap uw = SmtcUnwrapAliasType(
+                    decls,
+                    typeNodes,
+                    text,
+                    pr.TypeName,
+                    pr.TypeSlot,
+                );
+
+                str bTy = text.Get(uw.BaseTypeName);
+                str pName = text.Get(pr.Name);
+                SmtcPushStr(outBuf, "    let ");
+                SmtcPushStr(outBuf, pName);
+                SmtcPushStr(outBuf, ": ");
+                SmtcPushStr(outBuf, bTy);
+                SmtcPushStr(outBuf, " = ");
+                if (SmtcModelLookup(model, mStart, mCount, text, pName, valBuf)) {
+                    SmtcPushStr(outBuf, valBuf.AsStr());
+                } else {
+                    SmtcPushStr(outBuf, SmtcDefaultLiteralForType(bTy));
+                }
+                SmtcPushStr(outBuf, "\n");
+                pCur = pr.NextParam;
+            } else {
+                break;
+            }
+            pGuard = AddU32(pGuard, 1);
+        }
+        SmtcPushStr(outBuf, "    ");
+        SmtcPushStr(outBuf, text.Get(fnDecl.Name));
+        SmtcPushByte(outBuf, 40);
+        pCur = fnDecl.ParamFirst;
+        pGuard = 0;
+        while (pCur != u32.MaxValue && pGuard < 32) {
+            if (params.TryGetAt(pCur, out var pr)) {
+                if (pGuard > 0) {
+                    SmtcPushStr(outBuf, ", ");
+                }
+                SmtcPushStr(outBuf, text.Get(pr.Name));
+                pCur = pr.NextParam;
+            } else {
+                break;
+            }
+            pGuard = AddU32(pGuard, 1);
+        }
+        SmtcPushStr(outBuf, ")\n}");
+    } else {
+        // Classic `.dk` runnable reproduction snippet
+        SmtcPushStr(outBuf, "; runnable Dekker snippet:\nvoid ReproCounterexample() {\n");
+        pCur = fnDecl.ParamFirst;
+        pGuard = 0;
+        while (pCur != u32.MaxValue && pGuard < 32) {
+            if (params.TryGetAt(pCur, out var pr)) {
+                SmtcAliasUnwrap uw = SmtcUnwrapAliasType(
+                    decls,
+                    typeNodes,
+                    text,
+                    pr.TypeName,
+                    pr.TypeSlot,
+                );
+
+                str bTy = text.Get(uw.BaseTypeName);
+                str pName = text.Get(pr.Name);
+                SmtcPushStr(outBuf, "    ");
+                SmtcPushStr(outBuf, bTy);
+                SmtcPushByte(outBuf, 32);
+                SmtcPushStr(outBuf, pName);
+                SmtcPushStr(outBuf, " = ");
+                if (SmtcModelLookup(model, mStart, mCount, text, pName, valBuf)) {
+                    SmtcPushStr(outBuf, valBuf.AsStr());
+                } else {
+                    SmtcPushStr(outBuf, SmtcDefaultLiteralForType(bTy));
+                }
+                SmtcPushStr(outBuf, ";\n");
+                pCur = pr.NextParam;
+            } else {
+                break;
+            }
+            pGuard = AddU32(pGuard, 1);
+        }
+        SmtcPushStr(outBuf, "    ");
+        SmtcPushStr(outBuf, text.Get(fnDecl.Name));
+        SmtcPushByte(outBuf, 40);
+        pCur = fnDecl.ParamFirst;
+        pGuard = 0;
+        while (pCur != u32.MaxValue && pGuard < 32) {
+            if (params.TryGetAt(pCur, out var pr)) {
+                if (pGuard > 0) {
+                    SmtcPushStr(outBuf, ", ");
+                }
+                SmtcPushStr(outBuf, text.Get(pr.Name));
+                pCur = pr.NextParam;
+            } else {
+                break;
+            }
+            pGuard = AddU32(pGuard, 1);
+        }
+        SmtcPushStr(outBuf, ");\n}");
+    }
+    u32 keepM = members.LiveCount;
+    if (keepM == u32.MaxValue) {
+        SmtcPushStr(outBuf, "");
+    }
+}
+
+// ============================================================================
+// R045 RFC-6962 Domain-Separated Merkle Tree Roots
+// ============================================================================
+u32 SmtcCmpObligationKey(in SmtcObligations obs, in Text text, u32 idxA, u32 idxB) {
+    if (!obs.TryGetAt(idxA, out var a)) {
+        return 1;
+    }
+    if (!obs.TryGetAt(idxB, out var b)) {
+        return 1;
+    }
+    u32 c1 = SmtcStrCmp(text.Get(a.Subject), text.Get(b.Subject));
+    if (c1 != 1) {
+        return c1;
+    }
+    u32 c2 = SmtcStrCmp(text.Get(a.Kind), text.Get(b.Kind));
+    if (c2 != 1) {
+        return c2;
+    }
+    u32 c3 = SmtcStrCmp(SmtcStatusStr(a.Status), SmtcStatusStr(b.Status));
+    if (c3 != 1) {
+        return c3;
+    }
+    return SmtcStrCmp(text.Get(a.Smt2HashHex), text.Get(b.Smt2HashHex));
+}
+
+u32 SmtcGetSortIdx(in SmtcSortIdx arr, u32 pos) {
+    if (arr.TryGetAt(pos, out var s)) {
+        return s.Idx;
+    }
+    return 0;
+}
+
+void SmtcSetSortIdx(SmtcSortIdx arr, u32 pos, u32 val) {
+    if (arr.TryGetAt(pos, out var s)) {
+        s.Idx = val;
+    }
+}
+
+void SmtcHeapSiftDownObs(
+    SmtcSortIdx arr,
+    u32 startPos,
+    u32 endPos,
+    in SmtcObligations obs,
+    in Text text,
+) {
+    u32 root = startPos;
+    while (root <= (endPos / 2)) {
+        u32 child = AddU32(root * 2, 1);
+        if (child >= endPos) {
+            break;
+        }
+        u32 swapPos = root;
+        if (SmtcCmpObligationKey(obs, text, SmtcGetSortIdx(arr, swapPos), SmtcGetSortIdx(arr, child)) == 0) {
+            swapPos = child;
+        }
+        u32 right = AddU32(child, 1);
+        if (right < endPos) {
+            if (SmtcCmpObligationKey(obs, text, SmtcGetSortIdx(arr, swapPos), SmtcGetSortIdx(arr, right)) == 0) {
+                swapPos = right;
+            }
+        }
+        if (swapPos == root) {
+            return;
+        }
+        u32 tmp = SmtcGetSortIdx(arr, root);
+        SmtcSetSortIdx(arr, root, SmtcGetSortIdx(arr, swapPos));
+        SmtcSetSortIdx(arr, swapPos, tmp);
+        root = swapPos;
+    }
+}
+
+void SmtcHeapSortObs(SmtcSortIdx arr, u32 count, in SmtcObligations obs, in Text text) {
+    if (count <= 1) {
+        return;
+    }
+    u32 start = SubU32(count / 2, 0);
+    while (start > 0) {
+        start = SubU32(start, 1);
+        SmtcHeapSiftDownObs(arr, start, count, obs, text);
+    }
+    u32 end = SubU32(count, 1);
+    while (end > 0) {
+        u32 tmp = SmtcGetSortIdx(arr, end);
+        SmtcSetSortIdx(arr, end, SmtcGetSortIdx(arr, 0));
+        SmtcSetSortIdx(arr, 0, tmp);
+        SmtcHeapSiftDownObs(arr, 0, end, obs, text);
+        end = SubU32(end, 1);
+    }
+}
+
+bool SmtcDecodeHex32(str hex, Arena out32) {
+    out32.Reset();
+    if (StrLen(hex) != 64) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < 32) {
+        u8 h = StrByteAt(hex, i * 2);
+        u8 l = StrByteAt(hex, AddU32(i * 2, 1));
+        u32 hv = 255;
+        u32 lv = 255;
+        if (h >= 48 && h <= 57) {
+            hv = (h - 48).ProvenTo<u32>();
+        } else if (h >= 97 && h <= 102) {
+            hv = (h - 87).ProvenTo<u32>();
+        } else if (h >= 65 && h <= 70) {
+            hv = (h - 55).ProvenTo<u32>();
+        }
+        if (l >= 48 && l <= 57) {
+            lv = (l - 48).ProvenTo<u32>();
+        } else if (l >= 97 && l <= 102) {
+            lv = (l - 87).ProvenTo<u32>();
+        } else if (l >= 65 && l <= 70) {
+            lv = (l - 55).ProvenTo<u32>();
+        }
+        if (hv > 15 || lv > 15) {
+            out32.Reset();
+            return false;
+        }
+        u8 combined = ((hv << 4) | lv).ClampTo<u8>();
+        SmtcPushByte(out32, combined);
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+void SmtcReduceMerkleLevel(Arena levelBuf, u32 leafCount, Arena outRoot32) {
+    outRoot32.Reset();
+    if (leafCount == 0) {
+        DmtaSha256Str("dekker:merkle:empty:v1", outRoot32);
+        return;
+    }
+    using var nodeIn = Arena.Scratch(1.KB);
+    using var nodeDigest = Arena.Scratch(1.KB);
+    u32 curCount = leafCount;
+    while (curCount > 1) {
+        u32 outCount = 0;
+        u32 idx = 0;
+        while (idx < curCount) {
+            u32 dstOff = outCount * 32;
+            if (AddU32(idx, 1) < curCount) {
+                nodeIn.Reset();
+                SmtcPushStr(nodeIn, "dekker:merkle:node:v1");
+                SmtcPushByte(nodeIn, 0);
+                u32 leftOff = idx * 32;
+                u32 rightOff = AddU32(idx, 1) * 32;
+                u32 b = 0;
+                while (b < 32) {
+                    SmtcPushByte(nodeIn, levelBuf.ByteAt(AddU32(leftOff, b)));
+                    b = AddU32(b, 1);
+                }
+                b = 0;
+                while (b < 32) {
+                    SmtcPushByte(nodeIn, levelBuf.ByteAt(AddU32(rightOff, b)));
+                    b = AddU32(b, 1);
+                }
+                DmtaSha256Arena(nodeIn, nodeIn.UsedBytes, nodeDigest);
+                b = 0;
+                while (b < 32) {
+                    levelBuf.SetByte(AddU32(dstOff, b), nodeDigest.ByteAt(b));
+                    b = AddU32(b, 1);
+                }
+            } else {
+                // Promote odd trailing node without duplication (CVE-2012-2459)
+                u32 srcOff = idx * 32;
+                if (dstOff != srcOff) {
+                    u32 b = 0;
+                    while (b < 32) {
+                        levelBuf.SetByte(AddU32(dstOff, b), levelBuf.ByteAt(AddU32(srcOff, b)));
+                        b = AddU32(b, 1);
+                    }
+                }
+            }
+            outCount = AddU32(outCount, 1);
+            idx = AddU32(idx, 2);
+        }
+        curCount = outCount;
+    }
+    u32 k = 0;
+    while (k < 32) {
+        SmtcPushByte(outRoot32, levelBuf.ByteAt(k));
+        k = AddU32(k, 1);
+    }
+}
+
+pub void SmtcComputeMerkleRoots(
+    in SmtcObligations obs,
+    str astShaHex,
+    in MfstDeps deps,
+    in Text text,
+    Arena ownRootHex,
+    Arena pkgRootHex,
+) {
+    using var sortArr = SmtcSortIdx.Init();
+    u32 count = obs.LiveCount;
+    if (count > 32_768) {
+        count = 32_768;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (sortArr.LiveCount < 32_768) {
+            var sId = sortArr.Spawn();
+            if (sortArr.TryGet(sId, out var se)) {
+                se.Idx = i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    SmtcHeapSortObs(sortArr, count, obs, text);
+
+    using var levelBuf = Arena.Scratch(1.MB);
+    using var leafIn = Arena.Scratch(4.KB);
+    using var leafDigest = Arena.Scratch(1.KB);
