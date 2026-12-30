@@ -3787,6 +3787,386 @@ i32 AppRunFmt(u32 argc) {
     return 0;
 }
 
+bool AppNsListContains(in AppTargetList nsList, in Text text, str nsStr) {
+    if (StrLen(nsStr) == 0) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < nsList.LiveCount) {
+        if (nsList.TryGetAt(i, out var item)) {
+            if (StrEq(text.Get(item.Ns), nsStr)) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+// Frame-isolated merged manifest view for Classic `.dk` packages (`Cast*` slabs)
+[Capability(Fs)]
+bool AppViewManifestClassic(
+    str dirPrefix,
+    str entryRel,
+    str pkgName,
+    in MfstModules mods,
+    in Text mText,
+    u32 targetStyle,
+    Arena viewOut,
+) {
+    using var text = Text.Init(8_388_608);
+    using var cAttrs = CastAttrs.Init();
+    using var cAargs = CastAttrArgs.Init();
+    using var cTypes = CastTypes.Init();
+    using var cMeta = CastMeta.Init();
+    using var cContracts = CastContracts.Init();
+    using var cDecls = CastDecls.Init();
+    using var cMembers = CastMembers.Init();
+    using var cStmts = CastStmts.Init();
+    using var cExprs = CastExprs.Init();
+    using var cEaux = CastExprAux.Init();
+    using var modNsList = AppTargetList.Init();
+    using var rawSrc = Arena.Scratch(4.MB);
+    using var cleanSrc = Arena.Scratch(4.MB);
+    using var modPathBuf = Arena.Scratch(4.KB);
+    using var entryFullBuf = Arena.Scratch(4.KB);
+
+    bool hasEntryFull = false;
+    if (StrLen(entryRel) > 0) {
+        hasEntryFull = AppJoinPath(dirPrefix, entryRel, entryFullBuf);
+    }
+
+    u32 spanShift = 0;
+    bool hasPrimary = false;
+    bool hasAnyMod = false;
+    bool hasFallbackPol = false;
+    u32 fallbackPolStart = 0;
+    u32 fallbackPolArg = u32.MaxValue;
+    var emptySym = text.Intern("");
+    var primaryMod = CastModule {
+        Ok = false,
+        HasPolicy = false,
+        PolicyStartOff = 0,
+        PolicyArgFirst = u32.MaxValue,
+        HasNamespace = false,
+        NamespaceStartOff = 0,
+        NamespaceSym = emptySym,
+        UsingCount = 0,
+        ItemCount = 0,
+    };
+    var lastMod = primaryMod;
+
+    u32 mi = 0;
+    while (mi < mods.LiveCount) {
+        if (mods.TryGetAt(mi, out var md)) {
+            var rel = mText.Get(md.Path);
+            if (!AppJoinPath(dirPrefix, rel, modPathBuf)) {
+                PrintStr("[ERROR] Module path exceeds 4 KB buffer");
+                return false;
+            }
+            var fullPath = modPathBuf.AsStr();
+            rawSrc.Reset();
+            if (!ReadSourceFile(fullPath, rawSrc)) {
+                PrintStr("[ERROR] Failed to read module source file");
+                PrintStr(fullPath);
+                return false;
+            }
+            if (AppBufTruncated(rawSrc)) {
+                PrintStr("[ERROR] Module source exceeds 4 MB buffer");
+                return false;
+            }
+            AppCopyWithoutBom(rawSrc, cleanSrc);
+
+            u32 prevDecls = cDecls.LiveCount;
+            u32 prevAttrs = cAttrs.LiveCount;
+            using var tokens = Tokens.Init();
+            using var diags = Diagnostics.Init();
+            var lexStats = LexArena(cleanSrc, text, tokens, diags);
+            if (lexStats.UnknownCount > 0 || DiagErrorCount(diags) > 0) {
+                PrintStr("[ERROR] Failed to lex module for view");
+                return false;
+            }
+            var cmod = CastParseClassic(
+                cleanSrc,
+                tokens,
+                lexStats.TokenCount,
+                text,
+                cAttrs,
+                cAargs,
+                cTypes,
+                cMeta,
+                cContracts,
+                cDecls,
+                cMembers,
+                cStmts,
+                cExprs,
+                cEaux,
+            );
+
+            if (!cmod.Ok) {
+                PrintStr("[ERROR] Failed to parse module for view");
+                return false;
+            }
+
+            if (spanShift > 0) {
+                u32 di = prevDecls;
+                while (di < cDecls.LiveCount) {
+                    if (cDecls.TryGetAt(di, out var cd)) {
+                        cd.StartOff = AddU32(cd.StartOff, spanShift);
+                        cd.EndOff = AddU32(cd.EndOff, spanShift);
+                        cd.RetTyStartOff = AddU32(cd.RetTyStartOff, spanShift);
+                    }
+                    di = AddU32(di, 1);
+                }
+                u32 ai = prevAttrs;
+                while (ai < cAttrs.LiveCount) {
+                    if (cAttrs.TryGetAt(ai, out var ca)) {
+                        ca.StartOff = AddU32(ca.StartOff, spanShift);
+                        ca.EndOff = AddU32(ca.EndOff, spanShift);
+                    }
+                    ai = AddU32(ai, 1);
+                }
+                if (cmod.HasPolicy) {
+                    cmod.PolicyStartOff = AddU32(cmod.PolicyStartOff, spanShift);
+                }
+                if (cmod.HasNamespace) {
+                    cmod.NamespaceStartOff = AddU32(cmod.NamespaceStartOff, spanShift);
+                }
+            }
+
+            if (!cmod.HasNamespace && prevDecls > 0) {
+                bool thisHasMain = false;
+                u32 mj = prevDecls;
+                while (mj < cDecls.LiveCount) {
+                    if (cDecls.TryGetAt(mj, out var md2)) {
+                        if (md2.Kind == 12 && StrEq(text.Get(md2.Name), "Main")) {
+                            thisHasMain = true;
+                            break;
+                        }
+                    }
+                    mj = AddU32(mj, 1);
+                }
+                if (!thisHasMain) {
+                    cmod.NamespaceSym = emptySym;
+                }
+            }
+
+            var modNsStr = text.Get(cmod.NamespaceSym);
+            if (StrLen(modNsStr) > 0) {
+                if (!AppTargetListPush(modNsList, text, "", modNsStr)) {
+                    PrintStr("[ERROR] Too many package modules for view (limit 256)");
+                    return false;
+                }
+            }
+            if (cmod.HasPolicy) {
+                hasFallbackPol = true;
+                fallbackPolStart = cmod.PolicyStartOff;
+                fallbackPolArg = cmod.PolicyArgFirst;
+            }
+            bool isEntry = StrLen(entryRel) > 0 && (StrEq(rel, entryRel) || (hasEntryFull && StrEq(fullPath, entryFullBuf.AsStr())));
+            if (isEntry) {
+                primaryMod = cmod;
+                hasPrimary = true;
+            }
+            lastMod = cmod;
+            hasAnyMod = true;
+            spanShift = AddU32(spanShift, AddU32(cleanSrc.UsedBytes, 1024));
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    if (!hasAnyMod) {
+        PrintStr("[ERROR] Manifest contains no modules");
+        return false;
+    }
+
+    var mergedCmod = lastMod;
+    if (hasPrimary) {
+        mergedCmod = primaryMod;
+    }
+    if (!mergedCmod.HasPolicy && hasFallbackPol) {
+        mergedCmod.HasPolicy = true;
+        mergedCmod.PolicyStartOff = fallbackPolStart;
+        mergedCmod.PolicyArgFirst = fallbackPolArg;
+    }
+    if (StrLen(text.Get(mergedCmod.NamespaceSym)) == 0 && StrLen(pkgName) > 0) {
+        mergedCmod.NamespaceSym = text.Intern(pkgName);
+    }
+    if (StrLen(text.Get(mergedCmod.NamespaceSym)) > 0) {
+        mergedCmod.HasNamespace = true;
+    }
+
+    // Suppress internal package `using` decls & deduplicate remaining `using` decls
+    u32 remUsings = 0;
+    u32 totItems = 0;
+    u32 ui = 0;
+    while (ui < cDecls.LiveCount) {
+        u32 uKind = 17;
+        TextId uName = emptySym;
+        TextId uAux = emptySym;
+        u32 uAliasFlag = 0;
+        if (cDecls.TryGetAt(ui, out var ud)) {
+            uKind = ud.Kind;
+            uName = ud.Name;
+            uAux = ud.AuxSym;
+            uAliasFlag = ud.Flags & 1;
+        }
+        if (uKind == 0) {
+            bool suppress = AppNsListContains(modNsList, text, text.Get(uName));
+            if (!suppress) {
+                u32 pj = 0;
+                while (pj < ui) {
+                    if (cDecls.TryGetAt(pj, out var prevU)) {
+                        if (
+                            prevU.Kind == 0
+                            && prevU.Name == uName
+                            && prevU.AuxSym == uAux
+                            && (prevU.Flags & 1) == uAliasFlag
+                        ) {
+                            suppress = true;
+                            break;
+                        }
+                    }
+                    pj = AddU32(pj, 1);
+                }
+            }
+            if (suppress) {
+                if (cDecls.TryGetAt(ui, out var udMut)) {
+                    udMut.Kind = 17;
+                }
+            } else {
+                remUsings = AddU32(remUsings, 1);
+            }
+        } else if (uKind >= 1 && uKind <= 16) {
+            totItems = AddU32(totItems, 1);
+        }
+        ui = AddU32(ui, 1);
+    }
+    mergedCmod.Ok = true;
+    mergedCmod.UsingCount = remUsings;
+    mergedCmod.ItemCount = totItems;
+
+    if (targetStyle == 2) {
+        return FmtConvertClassicToClean(
+            mergedCmod,
+            cAttrs,
+            cAargs,
+            cTypes,
+            cMeta,
+            cContracts,
+            cDecls,
+            cMembers,
+            cStmts,
+            cExprs,
+            cEaux,
+            text,
+            viewOut,
+        );
+    }
+
+    using var emptySrc = Arena.Scratch(64);
+    using var emptyCmts = CastComments.Init();
+    return FmtFormatClassic(
+        emptySrc,
+        mergedCmod,
+        emptyCmts,
+        cAttrs,
+        cAargs,
+        cTypes,
+        cMeta,
+        cContracts,
+        cDecls,
+        cMembers,
+        cStmts,
+        cExprs,
+        cEaux,
+        text,
+        viewOut,
+    );
+}
+
+// Frame-isolated merged manifest view for packages containing `.bck` modules (`Dekker1.Ast` slabs)
+[Capability(Fs)]
+bool AppViewManifestClean(
+    str dirPrefix,
+    str entryRel,
+    str pkgName,
+    in MfstModules mods,
+    in Text mText,
+    u32 targetStyle,
+    Arena viewOut,
+) {
+    using var text = Text.Init(8_388_608);
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var rawSrc = Arena.Scratch(4.MB);
+    using var cleanSrc = Arena.Scratch(4.MB);
+    using var modPathBuf = Arena.Scratch(4.KB);
+    using var entryFullBuf = Arena.Scratch(4.KB);
+
+    bool hasEntryFull = false;
+    if (StrLen(entryRel) > 0) {
+        hasEntryFull = AppJoinPath(dirPrefix, entryRel, entryFullBuf);
+    }
+
+    TextId primaryNs = 0;
+    TextId primaryProfile = 0;
+    u32 primaryHdrSlot = u32.MaxValue;
+    bool hasPrimary = false;
+    TextId lastNs = 0;
+    TextId lastProfile = 0;
+    u32 lastHdrSlot = u32.MaxValue;
+    TextId fallbackProfile = 0;
+    u32 firstHdrSlot = u32.MaxValue;
+    bool hasAnyMod = false;
+
+    u32 mi = 0;
+    while (mi < mods.LiveCount) {
+        if (mods.TryGetAt(mi, out var md)) {
+            var rel = mText.Get(md.Path);
+            if (!AppJoinPath(dirPrefix, rel, modPathBuf)) {
+                PrintStr("[ERROR] Module path exceeds 4 KB buffer");
+                return false;
+            }
+            var fullPath = modPathBuf.AsStr();
+            rawSrc.Reset();
+            if (!ReadSourceFile(fullPath, rawSrc)) {
+                PrintStr("[ERROR] Failed to read module source file");
+                PrintStr(fullPath);
+                return false;
+            }
+            if (AppBufTruncated(rawSrc)) {
+                PrintStr("[ERROR] Module source exceeds 4 MB buffer");
+                return false;
+            }
+            bool modIsBck = PathEndsWithBck(fullPath);
+            if (modIsBck) {
+                AppNormalizeCrlf(rawSrc, cleanSrc);
+            } else {
+                AppCopyWithoutBom(rawSrc, cleanSrc);
+            }
+            if (AppBufTruncated(cleanSrc)) {
+                PrintStr("[ERROR] Module source exceeds 4 MB buffer");
+                return false;
+            }
+
+            u32 prevDecls = decls.LiveCount;
+            using var tokens = Tokens.Init();
+            using var modDiags = Diagnostics.Init();
+            var lexStats = LexStats {
+                TokenCount = 0,
+                KeywordCount = 0,
+                IdentCount = 0,
+                LiteralCount = 0,
+                ForeignIdiomCount = 0,
 [Capability(Fs)]
 i32 AppRunView(u32 argc) {
     str target = "";
