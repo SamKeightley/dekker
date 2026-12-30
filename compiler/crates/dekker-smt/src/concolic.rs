@@ -3381,3 +3381,383 @@ impl<'a> ConcolicInterp<'a> {
             spec: src_spec,
             val,
             sym,
+            ..
+        } = rv
+        else {
+            return Ok(rv);
+        };
+        match mname {
+            "ProvenTo" => {
+                if !target_spec.contains(val) && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "proven_to_oob".to_string(),
+                        message: format!(
+                            "ProvenTo<{tname}>() range violation: value `{val}` outside [{}..={}]",
+                            target_spec.min_i128(),
+                            target_spec.max_i128()
+                        ),
+                    }));
+                }
+                if let Some(s) = &sym {
+                    if !s.is_const {
+                        let w = src_spec.bits().max(target_spec.bits()) + 1;
+                        if let Some(ext) = s.coerce_width(w, src_spec.is_signed()) {
+                            let lo_c = format_bv_const(w, target_spec.min_i128() as u128);
+                            let hi_c = format_bv_const(w, target_spec.max_i128() as u128);
+                            let guard = format!(
+                                "(and (bvsge {} {lo_c}) (bvsle {} {hi_c}))",
+                                ext.smt, ext.smt
+                            );
+                            self.record_safety_guard(eid.0 as usize, guard);
+                        }
+                    }
+                }
+                let next_sym =
+                    sym.and_then(|s| s.coerce_width(target_spec.bits(), src_spec.is_signed()));
+                Ok(Val::Int {
+                    spec: target_spec,
+                    val: target_spec.wrap_i128(val),
+                    sym: next_sym,
+                    is_untyped_lit: false,
+                })
+            }
+            "ClampTo" => Ok(Val::Int {
+                spec: target_spec,
+                val: target_spec.clamp_i128(val),
+                sym: None,
+                is_untyped_lit: false,
+            }),
+            "TryTo" => {
+                if target_spec.contains(val) {
+                    let next_sym =
+                        sym.and_then(|s| s.coerce_width(target_spec.bits(), src_spec.is_signed()));
+                    Ok(Val::Some(Box::new(Val::Int {
+                        spec: target_spec,
+                        val,
+                        sym: next_sym,
+                        is_untyped_lit: false,
+                    })))
+                } else {
+                    Ok(Val::None)
+                }
+            }
+            _ => Ok(Val::Int {
+                spec: target_spec,
+                val: target_spec.wrap_i128(val),
+                sym: sym.and_then(|s| s.coerce_width(target_spec.bits(), src_spec.is_signed())),
+                is_untyped_lit: false,
+            }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_slice_int(
+        &mut self,
+        site_id: usize,
+        trap_kind: &str,
+        origin: Option<&str>,
+        base_offset: usize,
+        bytes: &[u8],
+        sym_len: Option<&SymBv>,
+        idx_spec: IntSpec,
+        idx_v: i128,
+        idx_sym: Option<&SymBv>,
+        width_bytes: usize,
+        big_endian: bool,
+        signed: bool,
+    ) -> Result<Val, Control> {
+        let oob = idx_v < 0
+            || (idx_v as u128).saturating_add(width_bytes as u128) > (bytes.len() as u128);
+        if oob && !self.symbolic_contract_mode {
+            return Err(Control::Trap(TrapEvent {
+                kind: trap_kind.to_string(),
+                message: format!(
+                    "out-of-bounds read of {width_bytes} byte(s) at offset `{idx_v}` (slice len = {})",
+                    bytes.len()
+                ),
+            }));
+        }
+
+        if let (Some(ls), Some(os)) = (sym_len, idx_sym) {
+            if !ls.is_const || !os.is_const {
+                if idx_spec.is_signed() && !os.is_const {
+                    let z = format_bv_const(idx_spec.bits(), 0);
+                    self.record_safety_guard(site_id, format!("(bvsge {} {z})", os.smt));
+                }
+                if let (Some(off64), Some(len64)) = (
+                    os.coerce_width(64, idx_spec.is_signed()),
+                    ls.coerce_width(64, false),
+                ) {
+                    let w64 = format_bv_const(64, width_bytes as u128);
+                    let guard = format!(
+                        "(and (bvule {} {}) (bvule (bvadd {} {w64}) {}))",
+                        off64.smt, len64.smt, off64.smt, len64.smt
+                    );
+                    self.record_safety_guard(site_id, guard);
+                }
+            }
+        }
+
+        let ret_spec = if signed {
+            IntSpec::Signed((width_bytes * 8) as u32)
+        } else {
+            IntSpec::Unsigned((width_bytes * 8) as u32)
+        };
+        if oob {
+            return Ok(Val::from_int_const(ret_spec, 0, false));
+        }
+
+        let idx = idx_v as usize;
+        let slice_part = &bytes[idx..idx + width_bytes];
+        let mut raw_u64 = 0u64;
+        if big_endian {
+            for &b in slice_part {
+                raw_u64 = (raw_u64 << 8) | u64::from(b);
+            }
+        } else {
+            for &b in slice_part.iter().rev() {
+                raw_u64 = (raw_u64 << 8) | u64::from(b);
+            }
+        }
+
+        // If the offset was symbolic, pin its value for sound byte-symbol association.
+        if let Some(os) = idx_sym {
+            if !os.is_const {
+                let pinned = format_bv_const(idx_spec.bits(), idx as u128);
+                self.record_branch(
+                    site_id ^ 0x5A5A_0001,
+                    SymBool::expr(format!("(= {} {pinned})", os.smt), false).as_ref(),
+                    true,
+                );
+            }
+        }
+
+        let abs_start = base_offset.saturating_add(idx);
+        let sym = if let Some(orig) = origin {
+            if abs_start.saturating_add(width_bytes) <= MAX_SYM_BYTES {
+                let mut byte_names = Vec::with_capacity(width_bytes);
+                for i in 0..width_bytes {
+                    let bname = format!("byte_{orig}_{}", abs_start + i);
+                    self.sym_byte_decls.insert(bname.clone());
+                    byte_names.push(bname);
+                }
+                let smt = if width_bytes == 1 {
+                    byte_names[0].clone()
+                } else {
+                    // SMT-LIB2 `(concat hi ... lo)`: MSB first.
+                    if !big_endian {
+                        byte_names.reverse();
+                    }
+                    format!("(concat {})", byte_names.join(" "))
+                };
+                SymBv::expr((width_bytes * 8) as u32, smt, false)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok(Val::Int {
+            spec: ret_spec,
+            val: ret_spec.decode_u64_bits(raw_u64),
+            sym,
+            is_untyped_lit: false,
+        })
+    }
+
+    fn eval_call(
+        &mut self,
+        eid: ExprId,
+        callee: ExprId,
+        args: &[ExprId],
+        arena: &AstArena,
+    ) -> Result<Val, Control> {
+        match arena.expr(callee).clone() {
+            Expr::Ident(sym) => {
+                let fname = arena.text.resolve(sym);
+                match fname {
+                    "old" if args.len() == 1 => {
+                        let saved = std::mem::replace(&mut self.env, self.old_env.clone());
+                        let res = self.eval_expr_in(args[0], arena, None);
+                        self.env = saved;
+                        res
+                    }
+                    "Assert" if args.len() == 1 => {
+                        let cv = self.eval_expr_in(args[0], arena, None)?;
+                        if let Val::Bool { val, sym } = cv {
+                            if !val && !self.symbolic_contract_mode {
+                                return Err(Control::Trap(TrapEvent {
+                                    kind: "assert_failed".to_string(),
+                                    message: format!(
+                                        "assertion `{}` failed",
+                                        dekker_front::ast::format_expr_canonical(arena, args[0])
+                                    ),
+                                }));
+                            }
+                            if val {
+                                if let Some(sb) = sym {
+                                    if !sb.is_const {
+                                        self.record_safety_guard(eid.0 as usize, sb.smt);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Val::Unit)
+                    }
+                    "Print" | "PrintStr" | "PrintU64" | "PrintI64" | "PrintF32" => {
+                        for &a in args {
+                            let _ = self.eval_expr_in(a, arena, None)?;
+                        }
+                        Ok(Val::Unit)
+                    }
+                    "secret_eq" if args.len() == 2 => {
+                        let a = self.eval_expr_in(args[0], arena, None)?;
+                        let b = self.eval_expr_in(args[1], arena, None)?;
+                        self.eval_eq_vals(&a, &b, false)
+                    }
+                    "Some" | "some" if args.len() == 1 => {
+                        let inner = self.eval_expr_in(args[0], arena, None)?;
+                        Ok(Val::Some(Box::new(inner)))
+                    }
+                    _ => self.eval_user_fn_call(fname, args, arena),
+                }
+            }
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(field);
+                // Check static wire-struct decode calls: `WireName.Decode(buf)` / `WireName.TryDecode(buf)`
+                if let Expr::Ident(bsym) = arena.expr(base) {
+                    let bname = arena.text.resolve(*bsym);
+                    if let Some(layout) = self.dir.wire_layouts.get(bname).cloned() {
+                        if matches!(method, "Decode" | "TryDecode") && args.len() == 1 {
+                            let buf_val = self.eval_expr_in(args[0], arena, None)?;
+                            return self.decode_wire_from_slice(
+                                eid.0 as usize,
+                                bname,
+                                &layout,
+                                buf_val,
+                                0,
+                                method == "TryDecode",
+                            );
+                        }
+                    }
+                }
+
+                let recv = self.eval_expr_in(base, arena, None)?;
+                let mut eval_args = Vec::with_capacity(args.len());
+                for &a in args {
+                    eval_args.push(self.eval_expr_in(a, arena, None)?);
+                }
+                self.eval_method_call(eid.0 as usize, recv, method, eval_args)
+            }
+            _ => {
+                for &a in args {
+                    let _ = self.eval_expr_in(a, arena, None)?;
+                }
+                Ok(Val::Unit)
+            }
+        }
+    }
+
+    fn eval_method_call(
+        &mut self,
+        site_id: usize,
+        recv: Val,
+        method: &str,
+        args: Vec<Val>,
+    ) -> Result<Val, Control> {
+        let Val::ByteSlice {
+            origin,
+            base_offset,
+            bytes,
+            sym_len,
+        } = recv
+        else {
+            return Ok(Val::Unit);
+        };
+
+        let wire_spec = match method {
+            "u8" => Some((1usize, false, false)),
+            "i8" => Some((1, false, true)),
+            "u16_le" => Some((2, false, false)),
+            "u16_be" => Some((2, true, false)),
+            "i16_le" => Some((2, false, true)),
+            "i16_be" => Some((2, true, true)),
+            "u32_le" => Some((4, false, false)),
+            "u32_be" => Some((4, true, false)),
+            "i32_le" => Some((4, false, true)),
+            "i32_be" => Some((4, true, true)),
+            "u64_le" => Some((8, false, false)),
+            "u64_be" => Some((8, true, false)),
+            "i64_le" => Some((8, false, true)),
+            "i64_be" => Some((8, true, true)),
+            _ => None,
+        };
+        if let Some((width, be, signed)) = wire_spec {
+            let Some(Val::Int {
+                spec: idx_spec,
+                val: idx_v,
+                sym: idx_sym,
+                ..
+            }) = args.first()
+            else {
+                return Ok(Val::Unit);
+            };
+            return self.read_slice_int(
+                site_id,
+                "wire_oob",
+                origin.as_deref(),
+                base_offset,
+                &bytes,
+                sym_len.as_ref(),
+                *idx_spec,
+                *idx_v,
+                idx_sym.as_ref(),
+                width,
+                be,
+                signed,
+            );
+        }
+
+        match method {
+            "get" if args.len() == 1 => {
+                let Val::Int {
+                    spec: idx_spec,
+                    val: idx_v,
+                    sym: idx_sym,
+                    ..
+                } = &args[0]
+                else {
+                    return Ok(Val::Unit);
+                };
+                self.read_slice_int(
+                    site_id,
+                    "slice_oob",
+                    origin.as_deref(),
+                    base_offset,
+                    &bytes,
+                    sym_len.as_ref(),
+                    *idx_spec,
+                    *idx_v,
+                    idx_sym.as_ref(),
+                    1,
+                    false,
+                    false,
+                )
+            }
+            "SubSpan" | "slice" if args.len() == 2 => {
+                let (
+                    Val::Int {
+                        spec: off_spec,
+                        val: off_v,
+                        sym: off_sym,
+                        ..
+                    },
+                    Val::Int {
+                        spec: len_spec,
+                        val: len_v,
+                        sym: len_sym,
+                        ..
+                    },
+                ) = (&args[0], &args[1])
+                else {
