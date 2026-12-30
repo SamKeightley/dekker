@@ -66,6 +66,8 @@ struct DtypShapeInfo {
 struct DtypSelfTrack {
     TextId Alias0;
     TextId Alias1;
+    TextId Alias2;
+    TextId Alias3;
     TextId Row0;
     TextId Row1;
     TextId Row2;
@@ -74,6 +76,7 @@ struct DtypSelfTrack {
     TextId Row5;
     TextId Row6;
     TextId Row7;
+    u32 Overflowed;
 }
 
 // Single-slot mutable pass state
@@ -6705,6 +6708,8 @@ DtypSelfTrack DtypEmptySelfTrack() {
     return DtypSelfTrack {
         Alias0 = 0,
         Alias1 = 0,
+        Alias2 = 0,
+        Alias3 = 0,
         Row0 = 0,
         Row1 = 0,
         Row2 = 0,
@@ -6713,6 +6718,7 @@ DtypSelfTrack DtypEmptySelfTrack() {
         Row5 = 0,
         Row6 = 0,
         Row7 = 0,
+        Overflowed = 0,
     };
 }
 
@@ -6723,7 +6729,7 @@ bool DtypSelfTrackIsAlias(DtypSelfTrack tr, in Text text, TextId sym) {
     if (StrEq(text.Get(sym), "self")) {
         return true;
     }
-    return sym == tr.Alias0 || sym == tr.Alias1;
+    return sym == tr.Alias0 || sym == tr.Alias1 || sym == tr.Alias2 || sym == tr.Alias3;
 }
 
 bool DtypSelfTrackIsRow(DtypSelfTrack tr, TextId sym) {
@@ -6736,6 +6742,10 @@ bool DtypSelfTrackIsRow(DtypSelfTrack tr, TextId sym) {
     return sym == tr.Row4 || sym == tr.Row5 || sym == tr.Row6 || sym == tr.Row7;
 }
 
+bool DtypSelfTrackIsSelfOrRow(DtypSelfTrack tr, in Text text, TextId sym) {
+    return DtypSelfTrackIsAlias(tr, text, sym) || DtypSelfTrackIsRow(tr, sym);
+}
+
 DtypSelfTrack DtypSelfTrackAddAlias(DtypSelfTrack tr, in Text text, TextId sym) {
     if (sym == 0 || DtypSelfTrackIsAlias(tr, text, sym)) {
         return tr;
@@ -6745,6 +6755,12 @@ DtypSelfTrack DtypSelfTrackAddAlias(DtypSelfTrack tr, in Text text, TextId sym) 
         res.Alias0 = sym;
     } else if (res.Alias1 == 0) {
         res.Alias1 = sym;
+    } else if (res.Alias2 == 0) {
+        res.Alias2 = sym;
+    } else if (res.Alias3 == 0) {
+        res.Alias3 = sym;
+    } else {
+        res.Overflowed = 1;
     }
     return res;
 }
@@ -6770,61 +6786,65 @@ DtypSelfTrack DtypSelfTrackAddRow(DtypSelfTrack tr, TextId sym) {
         res.Row6 = sym;
     } else if (res.Row7 == 0) {
         res.Row7 = sym;
+    } else {
+        res.Overflowed = 1;
     }
     return res;
 }
 
-bool DtypIsSelfMutatingRegionMethod(str m) {
+bool DtypIsReadOnlyRegionMethod(str m) {
     if (
-        StrEq(m, "Spawn")
-        || StrEq(m, "TrySpawn")
-        || StrEq(m, "SpawnDefault")
-        || StrEq(m, "TrySpawnDefault")
-        || StrEq(m, "Destroy")
-        || StrEq(m, "Reset")
-        || StrEq(m, "Clear")
-        || StrEq(m, "Insert")
-        || StrEq(m, "Remove")
+        StrEq(m, "TryGet")
+        || StrEq(m, "TryGetAt")
+        || StrEq(m, "TryGetSlot")
+        || StrEq(m, "Get")
+        || StrEq(m, "GetAt")
+        || StrEq(m, "Contains")
+        || StrEq(m, "IsAlive")
+        || StrEq(m, "IsValid")
+        || StrEq(m, "LiveCount")
     ) {
         return true;
     }
-    if (
-        StrEq(m, "Push")
-        || StrEq(m, "Pop")
-        || StrEq(m, "Swap")
-        || StrEq(m, "Reserve")
-        || StrEq(m, "Append")
-        || StrEq(m, "AppendByte")
-        || StrEq(m, "AppendStr")
-        || StrEq(m, "AppendU64")
-        || StrEq(m, "Set")
-        || StrEq(m, "SetByte")
-        || StrEq(m, "Write")
-    ) {
-        return true;
-    }
-    if (
-        StrEq(m, "TryAcquireOwned")
-        || StrEq(m, "ReleaseOwned")
-        || StrEq(m, "SweepOrphans")
-        || StrEq(m, "FlushDeltas")
-        || StrEq(m, "PushU64")
-        || StrEq(m, "Intern")
-        || StrEq(m, "InternSlice")
-    ) {
-        return true;
+    return StrEq(m, "Capacity") || StrEq(m, "Count") || StrEq(m, "Len") || StrEq(m, "IsEmpty") || StrEq(m, "ReadOnlyColumnSpan") || StrEq(m, "ColumnReadOnlySpan") || StrEq(m, "Sum") || StrEq(m, "Find");
+}
+
+bool DtypExprIsSelfAlias(in Exprs exprs, in Text text, DtypSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return DtypSelfTrackIsAlias(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
     }
     return false;
 }
 
-bool DtypExprIsSelfAlias(in Exprs exprs, in Text text, DtypSelfTrack tr, u32 exprSlot) {
-    if (exprSlot == u32.MaxValue) {
-        return false;
-    }
-    if (exprs.TryGetAt(exprSlot, out var e)) {
-        if (e.Tag == ExprsTag.Ident) {
-            return DtypSelfTrackIsAlias(tr, text, e.Sym);
+bool DtypExprIsSelfOrRowVar(in Exprs exprs, in Text text, DtypSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
         }
+        if (e.Tag == ExprsTag.Ident) {
+            return DtypSelfTrackIsSelfOrRow(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
     }
     return false;
 }
@@ -6870,37 +6890,45 @@ bool DtypExprRootIsSelfOrRow(
         }
         steps = AddU32(steps, 1);
     }
-    return false;
+    return cur != u32.MaxValue;
 }
 
 bool DtypExprYieldsSelfRow(in Exprs exprs, in Text text, DtypSelfTrack tr, u32 exprSlot) {
-    if (exprSlot == u32.MaxValue) {
-        return false;
-    }
-    if (!exprs.TryGetAt(exprSlot, out var e)) {
-        return false;
-    }
-    if (e.Tag == ExprsTag.Ident) {
-        return DtypSelfTrackIsRow(tr, e.Sym);
-    }
-    if (e.Tag == ExprsTag.IndexExpr) {
-        return DtypExprRootIsSelfOrRow(exprs, text, tr, e.LhsExpr, true);
-    }
-    if (e.Tag == ExprsTag.Call) {
-        if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
-            if (ce.Tag == ExprsTag.Field) {
-                str m = text.Get(ce.FieldName);
-                if (
-                    StrEq(m, "Get")
-                    || StrEq(m, "GetAt")
-                    || StrEq(m, "TryGet")
-                    || StrEq(m, "TryGetAt")
-                    || StrEq(m, "TryGetMut")
-                ) {
-                    return DtypExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true);
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+            cur = e.InnerExpr;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return DtypSelfTrackIsRow(tr, e.Sym);
+        }
+        if (e.Tag == ExprsTag.IndexExpr) {
+            return DtypExprRootIsSelfOrRow(exprs, text, tr, e.LhsExpr, true);
+        }
+        if (e.Tag == ExprsTag.Call) {
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    str m = text.Get(ce.FieldName);
+                    if (
+                        StrEq(m, "Get")
+                        || StrEq(m, "GetAt")
+                        || StrEq(m, "TryGet")
+                        || StrEq(m, "TryGetAt")
+                        || StrEq(m, "TryGetSlot")
+                        || StrEq(m, "TryGetMut")
+                    ) {
+                        return DtypExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true);
+                    }
                 }
             }
         }
+        return false;
     }
     return false;
 }
@@ -6914,6 +6942,9 @@ bool DtypHelperParamIsIn(
 ) {
     if (calleeSym == 0) {
         return false;
+    }
+    if (StrEq(text.Get(calleeSym), "DynPack")) {
+        return true;
     }
     u32 fnSlot = DtypFindFnDecl(decls, text, calleeSym);
     if (fnSlot == u32.MaxValue) {
@@ -6949,8 +6980,13 @@ DtypSelfTrack DtypCollectSelfTrackExpr(
     u32 exprSlot,
     u32 depth,
 ) {
-    if (exprSlot == u32.MaxValue || depth >= 16) {
+    if (exprSlot == u32.MaxValue) {
         return tr;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        DtypSelfTrack ov = tr;
+        ov.Overflowed = 1;
+        return ov;
     }
     if (!exprs.TryGetAt(exprSlot, out var e)) {
         return tr;
@@ -6958,6 +6994,9 @@ DtypSelfTrack DtypCollectSelfTrackExpr(
     DtypSelfTrack res = tr;
     u32 childA = u32.MaxValue;
     u32 childB = u32.MaxValue;
+    u32 childC = u32.MaxValue;
+    u32 childD = u32.MaxValue;
+    u32 argHead = u32.MaxValue;
     u32 armHead = u32.MaxValue;
     u32 nextD = AddU32(depth, 1);
     switch (e.Tag) {
@@ -6967,7 +7006,7 @@ DtypSelfTrack DtypCollectSelfTrackExpr(
                 if (ce.Tag == ExprsTag.Field) {
                     str m = text.Get(ce.FieldName);
                     if (
-                        (StrEq(m, "TryGet") || StrEq(m, "TryGetAt") || StrEq(m, "TryGetMut"))
+                        (StrEq(m, "TryGet") || StrEq(m, "TryGetAt") || StrEq(m, "TryGetSlot") || StrEq(m, "TryGetMut"))
                         && DtypExprRootIsSelfOrRow(exprs, text, res, ce.BaseExpr, true)
                     ) {
                         isSelfTryGet = true;
@@ -6977,13 +7016,13 @@ DtypSelfTrack DtypCollectSelfTrackExpr(
             childA = e.CalleeExpr;
             u32 curA = e.ArgFirst;
             u32 steps = 0;
-            while (curA != u32.MaxValue && steps < 16) {
+            while (curA != u32.MaxValue && steps < 64) {
                 if (!args.TryGetAt(curA, out var al)) {
                     break;
                 }
-                if (isSelfTryGet) {
+                if (isSelfTryGet && al.ExprSlot != u32.MaxValue) {
                     if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
-                        if (ae.Tag == ExprsTag.OutVar) {
+                        if (ae.Tag == ExprsTag.OutVar && ae.Sym != 0) {
                             res = DtypSelfTrackAddRow(res, ae.Sym);
                         }
                     }
