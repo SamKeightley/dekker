@@ -11837,6 +11837,386 @@ void FmtRenderClassicAstStmt(
             rawBuf.AppendStr(text.Get(s.LoopVar));
             rawBuf.AppendStr(" in ");
             FmtRenderClassicAstExpr(
+                s.CondExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr("..");
+            FmtRenderClassicAstExpr(
+                s.ValueExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendByte(41);
+            FmtRenderClassicAstLoopContractsAndBrace(
+                stmtSlot,
+                indentSpaces,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+            );
+
+            FmtRenderClassicAstStmtList(
+                s.BodyFirst,
+                inner,
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case StmtsTag.ForeachStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("foreach (var ");
+            rawBuf.AppendStr(text.Get(s.LoopVar));
+            rawBuf.AppendStr(" in ");
+            FmtRenderClassicAstExpr(
+                s.RegionExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendByte(41);
+            FmtRenderClassicAstLoopContractsAndBrace(
+                stmtSlot,
+                indentSpaces,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+            );
+
+            FmtRenderClassicAstStmtList(
+                s.BodyFirst,
+                inner,
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+                nd,
+            );
+
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("}\n");
+        }
+        case StmtsTag.HandleStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("// handle ");
+            FmtRenderClassicAstExpr(
+                s.ExprSlot,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                rawBuf,
+                0,
+            );
+
+            rawBuf.AppendStr(" with Handler\n");
+            FmtRenderClassicAstStmtList(
+                s.BodyFirst,
+                indentSpaces,
+                decls,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                text,
+                scratch,
+                rawBuf,
+                nd,
+            );
+        }
+        case StmtsTag.BreakStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("break;\n");
+        }
+        case StmtsTag.ContinueStmt: {
+            FmtPushSpaces(rawBuf, indentSpaces);
+            rawBuf.AppendStr("continue;\n");
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void FmtRenderClassicAstStmtList(
+    u32 firstStmt,
+    u32 indentSpaces,
+    in Decls decls,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in Text text,
+    Arena scratch,
+    Arena rawBuf,
+    u32 depth,
+) {
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        FmtRenderClassicAstStmt(
+            cur,
+            indentSpaces,
+            decls,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            text,
+            scratch,
+            rawBuf,
+            depth,
+        );
+
+        cur = s.NextStmt;
+    }
+}
+
+bool FmtIsAllVerifyEquivalence(
+    u32 bodyFirst,
+    in Stmts stmts,
+    in Exprs exprs,
+    in ArgLinks args,
+    in Text text,
+) {
+    if (bodyFirst == u32.MaxValue) {
+        return false;
+    }
+    u32 cur = bodyFirst;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            return false;
+        }
+        if (s.Tag != StmtsTag.CheckStmt) {
+            return false;
+        }
+        if (s.ExprSlot == u32.MaxValue) {
+            return false;
+        }
+        if (!exprs.TryGetAt(s.ExprSlot, out var ce)) {
+            return false;
+        }
+        if (ce.Tag != ExprsTag.Call || ce.ArgCount != 2) {
+            return false;
+        }
+        if (ce.CalleeExpr == u32.MaxValue) {
+            return false;
+        }
+        if (!exprs.TryGetAt(ce.CalleeExpr, out var fe)) {
+            return false;
+        }
+        if (fe.Tag != ExprsTag.Ident || !StrEq(text.Get(fe.Sym), "equivalence")) {
+            return false;
+        }
+        u32 a0 = ce.ArgFirst;
+        if (a0 == u32.MaxValue) {
+            return false;
+        }
+        if (!args.TryGetAt(a0, out var l0)) {
+            return false;
+        }
+        u32 a1 = l0.NextArg;
+        if (a1 == u32.MaxValue) {
+            return false;
+        }
+        if (!args.TryGetAt(a1, out var l1)) {
+            return false;
+        }
+        if (l0.ExprSlot == u32.MaxValue || l1.ExprSlot == u32.MaxValue) {
+            return false;
+        }
+        if (!exprs.TryGetAt(l0.ExprSlot, out var e0)) {
+            return false;
+        }
+        if (!exprs.TryGetAt(l1.ExprSlot, out var e1)) {
+            return false;
+        }
+        if (e0.Tag != ExprsTag.Ident || e1.Tag != ExprsTag.Ident) {
+            return false;
+        }
+        cur = s.NextStmt;
+    }
+    return true;
+}
+
+bool FmtCleanAstIsExported(
+    in FmtExportNames exps,
+    u32 expCount,
+    u32 declFlags,
+    TextId nameSym,
+    in Text text,
+) {
+    if ((declFlags & 1) != 0) {
+        return true;
+    }
+    var nStr = text.Get(nameSym);
+    u32 i = 0;
+    while (i < expCount) {
+        if (exps.TryGetAt(i, out var e)) {
+            if (StrEq(text.Get(e.Name), nStr)) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+pub bool FmtConvertCleanToClassic(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    TextId nsSym,
+    TextId profileSym,
+    in Text text,
+    Arena outBuf,
+) {
+    using var rawBuf = Arena.Scratch(4.MB);
+    using var scratch = Arena.Scratch(2.MB);
+    using var exps = FmtExportNames.Init();
+    using var caps = FmtCapList.Init();
+
+    u32 dCount = decls.LiveCount;
+    u32 expCount = 0;
+    TextId modNsSym = nsSym;
+    u32 mi = 0;
+    while (mi < dCount) {
+        if (decls.TryGetAt(mi, out var md)) {
+            if (md.Tag == DeclsTag.ModuleHeaderDecl) {
+                if (StrLen(text.Get(md.Target)) > 0) {
+                    modNsSym = md.Target;
+                } else if (StrLen(text.Get(md.Name)) > 0) {
+                    modNsSym = md.Name;
+                }
+                u32 curE = md.MemberFirst;
+                while (curE != u32.MaxValue) {
+                    if (!members.TryGetAt(curE, out var em)) {
+                        break;
+                    }
+                    expCount = FmtPushUniqueExport(exps, expCount, em.Name, text);
+                    curE = em.NextMember;
+                }
+                break;
+            }
+        }
+        mi = AddU32(mi, 1);
+    }
+
+    // 1. `[ModulePolicy(...)]` from profile
+    var profStr = text.Get(profileSym);
+    if (StrLen(profStr) == 0) {
+        u32 pAttr = AstFindOwnerAttr(attrs, text, 0, 0, "profile");
+        if (pAttr != u32.MaxValue) {
+            profStr = AstAttrRaw(attrs, text, pAttr);
+        }
+    }
+    if (StrEq(profStr, "freestanding")) {
+        rawBuf.AppendStr("[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true)]\n");
+    } else if (StrEq(profStr, "systems")) {
+        rawBuf.AppendStr("[ModulePolicy(Environment = Std.Env.Sys)]\n");
+    } else if (StrEq(profStr, "app") || StrEq(profStr, "script")) {
+        rawBuf.AppendStr("[ModulePolicy(Environment = Std.Env.App)]\n");
+    }
+
+    // 2. `namespace ...;`
+    var modNsStr = text.Get(modNsSym);
+    if (StrLen(modNsStr) > 0) {
+        rawBuf.AppendStr("namespace ");
+        rawBuf.AppendStr(modNsStr);
+        rawBuf.AppendStr(";\n");
+    }
+
+    // 3. `using ...;`
+    bool anyUsing = false;
+    u32 ui = 0;
+    while (ui < dCount) {
+        if (decls.TryGetAt(ui, out var ud)) {
+            if (ud.Tag == DeclsTag.UsingDecl) {
+                if (!anyUsing) {
+                    rawBuf.AppendByte(10);
+                    anyUsing = true;
+                }
+                rawBuf.AppendStr("using ");
+                if (StrLen(text.Get(ud.Target)) > 0) {
+                    rawBuf.AppendStr(text.Get(ud.Target));
+                } else {
+                    rawBuf.AppendStr(text.Get(ud.Name));
+                }
+                rawBuf.AppendStr(";\n");
+            }
+        }
+        ui = AddU32(ui, 1);
+    }
+
+    // 4. Top-level items
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
