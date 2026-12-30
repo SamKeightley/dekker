@@ -3050,6 +3050,386 @@ void DtypPopCycleVis(DtypCycleVis vis) {
                 return;
             }
         }
+    }
+}
+
+void DtypClearCycleVis(DtypCycleVis vis) {
+    u32 i = 0;
+    while (i < vis.LiveCount) {
+        if (vis.TryGetAt(i, out var v)) {
+            v.Active = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool DtypTypeNodeHasStructCycle(
+    u32 tSlot,
+    TextId fallbackName,
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    DtypCycleVis vis,
+    Text text,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return false;
+    }
+    TextId checkName = fallbackName;
+    if (tSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(tSlot, out var tn)) {
+            // Handles, spans, slices, channels break value cycles
+            str tnStr = text.Get(tn.Name);
+            if (
+                tn.Kind == 11
+                || tn.Kind == 12
+                || tn.Kind == 13
+                || tn.Kind == 14
+                || StrEq(tnStr, "Id")
+                || StrEq(tnStr, "ProvenId")
+                || StrEq(tnStr, "OwnedId")
+                || StrEq(tnStr, "SliceRange")
+            ) {
+                return false;
+            }
+            if (tn.Kind == 1 || tn.Kind == 6) {
+                return DtypTypeNodeHasStructCycle(
+                    tn.InnerSlot,
+                    0,
+                    decls,
+                    members,
+                    typeNodes,
+                    vis,
+                    text,
+                    AddU32(depth, 1),
+                );
+            }
+
+            if (tn.Kind == 2) {
+                if (DtypTypeNodeHasStructCycle(
+                    tn.InnerSlot,
+                    0,
+                    decls,
+                    members,
+                    typeNodes,
+                    vis,
+                    text,
+                    AddU32(depth, 1),
+                )) {
+                    return true;
+                }
+                return DtypTypeNodeHasStructCycle(
+                    tn.ErrSlot,
+                    0,
+                    decls,
+                    members,
+                    typeNodes,
+                    vis,
+                    text,
+                    AddU32(depth, 1),
+                );
+            }
+
+            // Check generic type args as well (e.g. Node<Pair<T, T>>)
+            u32 argCur = tn.ArgFirst;
+            u32 steps = 0;
+            while (argCur != u32.MaxValue && steps < 16) {
+                if (typeNodes.TryGetAt(argCur, out var atn)) {
+                    if (DtypTypeNodeHasStructCycle(
+                        argCur,
+                        0,
+                        decls,
+                        members,
+                        typeNodes,
+                        vis,
+                        text,
+                        AddU32(depth, 1),
+                    )) {
+                        return true;
+                    }
+                    argCur = atn.NextType;
+                    steps = AddU32(steps, 1);
+                } else {
+                    break;
+                }
+            }
+            checkName = tn.Name;
+        }
+    }
+    if (checkName == 0) {
+        return false;
+    }
+    u32 sDecl = DtypFindStructDecl(decls, text, checkName);
+    if (sDecl == u32.MaxValue) {
+        return false;
+    }
+    if (!decls.TryGetAt(sDecl, out var sd)) {
+        return false;
+    }
+    if (DtypCycleVisContains(vis, sd.Name)) {
+        return true;
+    }
+    DtypPushCycleVis(vis, sd.Name);
+    bool foundCyc = false;
+    u32 fCur = sd.MemberFirst;
+    u32 fSteps = 0;
+    while (fCur != u32.MaxValue && fSteps < 128) {
+        if (members.TryGetAt(fCur, out var fm)) {
+            if (DtypTypeNodeHasStructCycle(
+                fm.TypeSlot,
+                fm.TypeName,
+                decls,
+                members,
+                typeNodes,
+                vis,
+                text,
+                AddU32(depth, 1),
+            )) {
+                foundCyc = true;
+                break;
+            }
+            fCur = fm.NextMember;
+            fSteps = AddU32(fSteps, 1);
+        } else {
+            break;
+        }
+    }
+    DtypPopCycleVis(vis);
+    return foundCyc;
+}
+
+void DtypCheckStructCycles(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    DtypCycleVis vis,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.StructDecl && d.IsWire == 0) {
+                DtypClearCycleVis(vis);
+                DtypPushCycleVis(vis, d.Name);
+                bool cyclic = false;
+                u32 fCur = d.MemberFirst;
+                u32 steps = 0;
+                while (fCur != u32.MaxValue && steps < 128) {
+                    if (members.TryGetAt(fCur, out var fm)) {
+                        if (DtypTypeNodeHasStructCycle(
+                            fm.TypeSlot,
+                            fm.TypeName,
+                            decls,
+                            members,
+                            typeNodes,
+                            vis,
+                            text,
+                            0,
+                        )) {
+                            cyclic = true;
+                            break;
+                        }
+                        fCur = fm.NextMember;
+                        steps = AddU32(steps, 1);
+                    } else {
+                        break;
+                    }
+                }
+                DtypClearCycleVis(vis);
+                if (cyclic) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        d.Line,
+                        "cyclic struct or generic value-type embedding involving `",
+                        d.Name,
+                        "`",
+                        "store recursive nodes in a `region` and link them via `Id<R>` handles",
+                        "break the value-type cycle using a `region` and `Id<R>`",
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+void DtypCheckClosureFieldEscapes(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.StructDecl
+                || d.Tag == DeclsTag.RegionDecl
+                || d.Tag == DeclsTag.ColumnsDecl
+            ) {
+                u32 curM = d.MemberFirst;
+                u32 steps = 0;
+                while (curM != u32.MaxValue && steps < 512) {
+                    if (!members.TryGetAt(curM, out var m)) {
+                        break;
+                    }
+                    if (m.IsCase == 0 && m.IsInclude == 0) {
+                        if (DtypTypeContainsClosure(typeNodes, aliases, text, m.TypeSlot, 0)) {
+                            DtypEmitErrSym(
+                                st,
+                                diags,
+                                text,
+                                "DK-E303",
+                                "type",
+                                m.Line,
+                                "non-escaping closure type `fn(...)` cannot be stored in field/column `",
+                                m.Name,
+                                "`",
+                                "closures in Dekker are stack-scoped and cannot escape into structs or regions",
+                                "pass the closure directly as a function parameter instead of storing it",
+                            );
+                        }
+                    }
+
+                    curM = m.NextMember;
+                    steps = AddU32(steps, 1);
+                }
+            } else if (d.Tag == DeclsTag.FnDecl) {
+                if (DtypTypeContainsClosure(typeNodes, aliases, text, d.RetTypeSlot, 0)) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        d.Line,
+                        "non-escaping closure type `fn(...)` cannot be returned by function `",
+                        d.Name,
+                        "`",
+                        "closures in Dekker cannot escape via `return`",
+                        "accept a callback parameter or return a concrete value instead",
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+void DtypCheckInterfaces(
+    in Decls decls,
+    in Members members,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var imp)) {
+            if (imp.Tag == DeclsTag.ImplementDecl) {
+                u32 ifaceSlot = DtypFindInterfaceDecl(decls, text, imp.Name);
+                if (ifaceSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(ifaceSlot, out var iface)) {
+                        u32 curM = iface.MemberFirst;
+                        u32 steps = 0;
+                        while (curM != u32.MaxValue && steps < 256) {
+                            if (!members.TryGetAt(curM, out var reqM)) {
+                                break;
+                            }
+                            if ((reqM.MemberFlags & 256) != 0) {
+                                u32 foundFn = DtypFindImplMethodForIface(
+                                    decls,
+                                    text,
+                                    imp.Name,
+                                    imp.TargetType,
+                                    reqM.Name,
+                                );
+
+                                if (foundFn == u32.MaxValue) {
+                                    DtypEmitErrSym(
+                                        st,
+                                        diags,
+                                        text,
+                                        "DK-E307",
+                                        "interface",
+                                        imp.Line,
+                                        "missing required interface method `",
+                                        reqM.Name,
+                                        "` in `implement` block",
+                                        "implement every method declared by the interface",
+                                        "add the missing method to the `implement` block",
+                                    );
+                                }
+                            }
+
+                            curM = reqM.NextMember;
+                            steps = AddU32(steps, 1);
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DtypCheckReplicatedRegions(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                bool isRep = (AstFindDeclAttr(attrs, text, i, "Replicated") != u32.MaxValue);
+                u32 curM = d.MemberFirst;
+                u32 steps = 0;
+                while (curM != u32.MaxValue && steps < 512) {
+                    if (!members.TryGetAt(curM, out var m)) {
+                        break;
+                    }
+                    if (m.IsCase == 0 && m.IsInclude == 0) {
+                        bool isDerived = ((m.MemberFlags & 1) != 0);
+                        bool isGhost = ((m.MemberFlags & 2) != 0);
+                        bool isLattice = ((m.MemberFlags & 4) != 0);
+                        if (isLattice && !isRep) {
+                            DtypEmitErrSym(
+                                st,
+                                diags,
+                                text,
+                                "DK-E325",
+                                "crdt",
+                                m.Line,
+                                "`lattice(...)` column `",
+                                m.Name,
+                                "` requires `[Replicated]` on the enclosing region",
+                                "add `[Replicated]` to the region declaration or remove `lattice(...)`",
+                                "annotate the region with `[Replicated]`",
+                            );
+                        } else if (isRep && !isLattice && !isDerived && !isGhost) {
+                            DtypEmitErrSym(
+                                st,
+                                diags,
+                                text,
+                                "DK-E325",
+                                "crdt",
+                                m.Line,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
