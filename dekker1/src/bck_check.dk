@@ -4848,6 +4848,24 @@ BchkVal BchkCheckMethodCall(
                     AddU32(depth, 1),
                 );
 
+                if (
+                    fp.ParamMode == 2
+                    && av.IsMutPlace == 0
+                    && BchkExprRootIsSelf(exprs, text, al.ExprSlot)
+                ) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E306",
+                        "E_IMMUT_SELF",
+                        line,
+                        "cannot pass read-only implicit `self` to `mut` parameter",
+                        "declare an explicit `mut self` parameter when mutating `self` in an `implement` method",
+                        "add `mut self` to the method parameter list",
+                    );
+                }
+
                 BchkVerifyAssignable(
                     units,
                     tyPool,
