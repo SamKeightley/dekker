@@ -390,6 +390,386 @@ bool DmemRawContainsWord(str raw, str target) {
             }
             j = AddU32(j, 1);
         }
+        if (matched) {
+            bool leftOk = true;
+            if (i > 0) {
+                u8 lb = StrByteAt(raw, SubU32(i, 1));
+                if ((lb >= 65 && lb <= 90) || (lb >= 97 && lb <= 122) || lb == 95) {
+                    leftOk = false;
+                }
+            }
+            bool rightOk = true;
+            u32 after = AddU32(i, tLen);
+            if (after < rawLen) {
+                u8 rb = StrByteAt(raw, after);
+                if ((rb >= 65 && rb <= 90) || (rb >= 97 && rb <= 122) || rb == 95) {
+                    rightOk = false;
+                }
+            }
+            if (leftOk && rightOk) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool DmemRawIsUnsignedInt(str raw) {
+    u32 len = StrLen(raw);
+    u32 lo = 0;
+    while (lo < len && DmemIsSpaceByte(StrByteAt(raw, lo))) {
+        lo = AddU32(lo, 1);
+    }
+    u32 hi = len;
+    while (hi > lo && DmemIsSpaceByte(StrByteAt(raw, SubU32(hi, 1)))) {
+        hi = SubU32(hi, 1);
+    }
+    if (lo >= hi) {
+        return false;
+    }
+    bool sawDigit = false;
+    u32 i = lo;
+    while (i < hi) {
+        u8 ch = StrByteAt(raw, i);
+        if (DmemIsDigitByte(ch)) {
+            sawDigit = true;
+        } else if (ch != 95) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return sawDigit;
+}
+
+u32 DmemIntBitWidth(str s) {
+    if (StrEq(s, "u8") || StrEq(s, "i8") || StrEq(s, "byte")) {
+        return 8;
+    }
+    if (StrEq(s, "u16") || StrEq(s, "i16")) {
+        return 16;
+    }
+    if (StrEq(s, "u32") || StrEq(s, "i32")) {
+        return 32;
+    }
+    if (StrEq(s, "u64") || StrEq(s, "i64")) {
+        return 64;
+    }
+    return 0;
+}
+
+bool DmemEndsWithTag(str s) {
+    u32 len = StrLen(s);
+    if (len < 3) {
+        return false;
+    }
+    if (StrByteAt(s, SubU32(len, 3)) != 84) {
+        return false;
+    }
+    if (StrByteAt(s, SubU32(len, 2)) != 97) {
+        return false;
+    }
+    if (StrByteAt(s, SubU32(len, 1)) != 103) {
+        return false;
+    }
+    return true;
+}
+
+// ============================================================================
+// Table Lookup Helpers
+// ============================================================================
+u32 DmemFindRegInfo(in DmemRegInfo regInfo, TextId regName) {
+    if (regName == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = regInfo.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (regInfo.TryGetAt(i, out var r)) {
+            if (r.Name == regName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DmemRegFlags(in DmemRegInfo regInfo, TextId regName) {
+    u32 idx = DmemFindRegInfo(regInfo, regName);
+    if (idx == u32.MaxValue) {
+        return 0;
+    }
+    if (regInfo.TryGetAt(idx, out var r)) {
+        return r.Flags;
+    }
+    return 0;
+}
+
+u32 DmemFindTypeAliasDecl(in Decls decls, TextId aliasName) {
+    if (aliasName == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl && d.Name == aliasName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DmemFindColumnsDecl(in Decls decls, TextId colName) {
+    if (colName == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ColumnsDecl && d.Name == colName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DmemFindStructDecl(in Decls decls, TextId structName) {
+    if (structName == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.StructDecl && d.Name == structName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DmemFindEnumDecl(in Decls decls, TextId enumName) {
+    if (enumName == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && d.Name == enumName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DmemFindCallableDecl(in Decls decls, TextId fnName) {
+    if (fnName == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == 0 && d.Name == fnName) {
+                return i;
+            }
+            if (d.Tag == DeclsTag.PipelineDecl && d.Name == fnName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DmemFindImplMethodDecl(in Decls decls, TextId targetSym, TextId methodSym) {
+    if (targetSym == 0 || methodSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = decls.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.ImplTarget == targetSym && d.Name == methodSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool DmemHasProtoDecl(in DmemProtoState protoStates, TextId protoName) {
+    u32 n = protoStates.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (protoStates.TryGetAt(i, out var ps)) {
+            if (ps.ProtoName == protoName) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+u32 DmemFindProtoState(in DmemProtoState protoStates, TextId protoName, TextId stName) {
+    u32 n = protoStates.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (protoStates.TryGetAt(i, out var ps)) {
+            if (ps.ProtoName == protoName && ps.StateName == stName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool DmemIsProtoStateTerminal(in DmemProtoState protoStates, TextId protoName, TextId stName) {
+    u32 idx = DmemFindProtoState(protoStates, protoName, stName);
+    if (idx == u32.MaxValue) {
+        return true;
+    }
+    if (protoStates.TryGetAt(idx, out var ps)) {
+        return ps.IsTerminal == 1;
+    }
+    return true;
+}
+
+TextId DmemFindProtoEdgeTarget(
+    in DmemProtoEdge protoEdges,
+    TextId protoName,
+    TextId fromState,
+    TextId evName,
+) {
+    u32 n = protoEdges.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (protoEdges.TryGetAt(i, out var pe)) {
+            if (pe.ProtoName == protoName && pe.FromState == fromState && pe.EventName == evName) {
+                return pe.ToState;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+bool DmemHasPhaseDecl(in DmemPhaseStage phaseStages, TextId phName) {
+    u32 n = phaseStages.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (phaseStages.TryGetAt(i, out var ps)) {
+            if (ps.PhaseName == phName) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+u32 DmemFindPhaseStageOrder(in DmemPhaseStage phaseStages, TextId phName, TextId stName) {
+    u32 n = phaseStages.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (phaseStages.TryGetAt(i, out var ps)) {
+            if (ps.PhaseName == phName && ps.StageName == stName) {
+                return ps.OrderIdx;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+// Finds a column member slot in a region (including `include`d columns schemas)
+u32 DmemFindRegionColumn(
+    in Decls decls,
+    in Members members,
+    in DmemRegInfo regInfo,
+    TextId regName,
+    TextId colName,
+) {
+    u32 rIdx = DmemFindRegInfo(regInfo, regName);
+    if (rIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 mCur = u32.MaxValue;
+    if (regInfo.TryGetAt(rIdx, out var r)) {
+        mCur = r.MemberFirst;
+    }
+    u32 steps = 0;
+    while (mCur != u32.MaxValue && steps < 4_096) {
+        if (!members.TryGetAt(mCur, out var m)) {
+            break;
+        }
+        if (m.IsCase == 0 && m.IsInclude == 0 && m.Name == colName) {
+            return mCur;
+        }
+        if (m.IsInclude == 1) {
+            u32 cDecl = DmemFindColumnsDecl(decls, m.Name);
+            if (cDecl != u32.MaxValue) {
+                if (decls.TryGetAt(cDecl, out var cd)) {
+                    u32 sCur = cd.MemberFirst;
+                    u32 sSteps = 0;
+                    while (sCur != u32.MaxValue && sSteps < 1_024) {
+                        if (!members.TryGetAt(sCur, out var sm)) {
+                            break;
+                        }
+                        if (sm.IsCase == 0 && sm.IsInclude == 0 && sm.Name == colName) {
+                            return sCur;
+                        }
+                        sCur = sm.NextMember;
+                        sSteps = AddU32(sSteps, 1);
+                    }
+                }
+            }
+        }
+        mCur = m.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+// ============================================================================
+// Type Unpacking & Type Predicate Helpers
+// ============================================================================
+DmemTypeInfo DmemEmptyTypeInfo() {
+    return DmemTypeInfo {
+        VarKind = 0,
+        RegName = 0,
+        IsReadOnly = 0,
+        IsOpt = 0,
+        IsRes = 0,
+        HandleFlags = 0,
+        AffineKind = 0,
+        ProtoName = 0,
+        ProtoState = 0,
+    };
+}
+
+DmemExprVal DmemEmptyExprVal() {
+    return DmemExprVal {
+        VarKind = 0,
+        RegName = 0,
+        SourceVar = 0,
+        LocalIdx = u32.MaxValue,
+        IsReadOnly = 0,
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
