@@ -4184,6 +4184,386 @@ bool C23lCheckStrucStmtList(
                 sCur,
                 text,
                 fnSlot,
+                s.BodyFirst,
+                allowEqOnInt,
+                nextD,
+            );
+
+            C23lCurSet(sCur, mw);
+            if (!okW) {
+                return false;
+            }
+        } else if (s.Tag == StmtsTag.ForeachStmt) {
+            // Region traversal over generic region depends on region layout/columns
+            return false;
+        }
+
+        // Other control flow statements
+        curS = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+    return true;
+}
+
+bool C23lIsFnEligibleForSizeClass(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    C23lStrucLocal sLocals,
+    C23lCursor sCur,
+    in Text text,
+    u32 fnSlot,
+    u32 optSize,
+    C23lArgQuad argQuad,
+) {
+    if (!decls.TryGetAt(fnSlot, out var d)) {
+        return false;
+    }
+    if (d.Tag != DeclsTag.FnDecl || d.IsTodo != 0 || d.HasSchema != 0) {
+        return false;
+    }
+    if (
+        C23hHasRegionAttr(attrs, text, fnSlot, "Hot")
+        || C23hHasRegionAttr(attrs, text, fnSlot, "Inline")
+    ) {
+        return false;
+    }
+    if (C23lDeclHasConstGenericParam(decls, typeNodes, fnSlot)) {
+        return false;
+    }
+
+    // Check no generic parameter has an interface/trait bound
+    u32 curGp = d.GenericFirst;
+    u32 gpGuard = 0;
+    while (curGp != u32.MaxValue && gpGuard < 16) {
+        if (!typeNodes.TryGetAt(curGp, out var gp)) {
+            break;
+        }
+        if (gp.UnitOrBrand != 0 || gp.InnerSlot != u32.MaxValue) {
+            return false;
+        }
+        curGp = gp.NextType;
+        gpGuard = AddU32(gpGuard, 1);
+    }
+
+    // Check if OptSize allows bit-level == / != (disallowed if any arg is floating-point)
+    u32 allowEq = optSize;
+    if (allowEq == 1) {
+        u32 ak = 0;
+        while (ak < argQuad.Count && ak < 4) {
+            str argS = text.Get(C23lArgQuadGet(argQuad, ak));
+            if (StrEq(argS, "f32") || StrEq(argS, "f64")) {
+                allowEq = 0;
+                break;
+            }
+            ak = AddU32(ak, 1);
+        }
+    }
+
+    // Seed local taint map from function parameters
+    C23lCurSet(sCur, 0);
+    u32 curP = d.ParamFirst;
+    u32 pGuard = 0;
+    while (curP != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+
+        // If param is a generic region (like Ring<T, N>), disallow size-class sharing
+        if (p.TypeSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(p.TypeSlot, out var ptn)) {
+                if (C23lFindDeclByTag(decls, text, DeclsTag.RegionDecl, text.Get(ptn.Name)) != u32.MaxValue) {
+                    return false;
+                }
+            }
+        }
+        u32 depT = 0;
+        if (C23lTypeNodeMentionsGenericParam(
+            decls,
+            typeNodes,
+            text,
+            fnSlot,
+            p.TypeSlot,
+            text.Get(p.TypeName),
+            0,
+        )) {
+            depT = 1;
+        }
+        C23lPushStrucLocal(sLocals, sCur, p.Name, depT);
+        curP = p.NextParam;
+        pGuard = AddU32(pGuard, 1);
+    }
+    return C23lCheckStrucStmtList(
+        decls,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        sLocals,
+        sCur,
+        text,
+        fnSlot,
+        d.BodyFirst,
+        allowEq,
+        0,
+    );
+}
+
+TextId C23lBuildSpecName(Text text, str baseName, C23lArgQuad argsQ) {
+    using var buf = Arena.Scratch(1.KB);
+    C23hStripLastDotSegment(baseName, buf);
+    u32 k = 0;
+    while (k < argsQ.Count && k < 4) {
+        TextId aSym = C23lArgQuadGet(argsQ, k);
+        if (aSym != 0) {
+            C23hPushByte(buf, 95);
+            C23lSanitizeIdentPart(text.Get(aSym), buf);
+        }
+        k = AddU32(k, 1);
+    }
+    return text.Intern(buf.AsStr());
+}
+
+TextId C23lRegisterMonoSpec(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    C23hMonoSpecs monoSpecs,
+    C23hSizeClass sizeClasses,
+    C23lMonoWork work,
+    C23lStrucLocal sLocals,
+    C23lCursor sCur,
+    Text text,
+    u32 declSlot,
+    u32 kind,
+    C23lArgQuad argsQ,
+    u32 workDepth,
+) {
+    if (declSlot == u32.MaxValue || argsQ.Valid == 0 || argsQ.Count == 0) {
+        return 0;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return 0;
+    }
+    str baseName = text.Get(d.Name);
+    TextId specSym = C23lBuildSpecName(text, baseName, argsQ);
+    str specStr = text.Get(specSym);
+
+    u32 existing = C23lFindMonoSpecExact(monoSpecs, text, declSlot, kind, specStr);
+    if (existing != u32.MaxValue) {
+        return specSym;
+    }
+    if (monoSpecs.LiveCount >= 2_048) {
+        return specSym;
+    }
+
+    u32 isHot = 0;
+    u32 scId = u32.MaxValue;
+    TextId canonCSym = specSym;
+
+    if (kind == 0) {
+        if (
+            C23hHasRegionAttr(attrs, text, declSlot, "Hot")
+            || C23hHasRegionAttr(attrs, text, declSlot, "Inline")
+        ) {
+            isHot = 1;
+        }
+        u32 optSize = 0;
+        if (opts.LiveCount > 0) {
+            if (opts.TryGetAt(0, out var o)) {
+                optSize = o.OptSize;
+            }
+        }
+        bool useSizeClass = false;
+        if (isHot == 0) {
+            useSizeClass = C23lIsFnEligibleForSizeClass(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                sLocals,
+                sCur,
+                text,
+                declSlot,
+                optSize,
+                argsQ,
+            );
+        }
+
+        if (useSizeClass) {
+            using var sigBuf = Arena.Scratch(1.KB);
+            bool allValid = true;
+            u32 ak = 0;
+            while (ak < argsQ.Count && ak < 4) {
+                var lay = C23lComputeTypeLayout(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    aliases,
+                    monoSpecs,
+                    text,
+                    text.Get(C23lArgQuadGet(argsQ, ak)),
+                    0,
+                );
+
+                if (lay.Valid == 0) {
+                    allValid = false;
+                    break;
+                }
+                if (ak > 0) {
+                    C23hPushStr(sigBuf, "__");
+                }
+                C23hPushByte(sigBuf, 98);
+                C23hPushU64(sigBuf, lay.Size.ProvenTo<u64>());
+                C23hPushStr(sigBuf, "_a");
+                C23hPushU64(sigBuf, lay.Align.ProvenTo<u64>());
+                ak = AddU32(ak, 1);
+            }
+            if (allValid && sigBuf.UsedBytes > 0) {
+                TextId sigSym = text.Intern(sigBuf.AsStr());
+                u32 foundSc = C23lFindSizeClass(sizeClasses, text, declSlot, text.Get(sigSym));
+                if (foundSc != u32.MaxValue) {
+                    if (sizeClasses.TryGetAt(foundSc, out var scExist)) {
+                        scId = scExist.SizeClassId;
+                        canonCSym = scExist.CanonicalCName;
+                    }
+                } else if (sizeClasses.LiveCount < 1_024) {
+                    u32 newScId = sizeClasses.LiveCount;
+                    using var cNameBuf = Arena.Scratch(1.KB);
+                    C23hPushStr(cNameBuf, "dk_");
+                    C23hStripLastDotSegment(baseName, cNameBuf);
+                    C23hPushStr(cNameBuf, "__sc_");
+                    C23hPushStr(cNameBuf, text.Get(sigSym));
+                    TextId scCName = text.Intern(cNameBuf.AsStr());
+                    var scSpawn = sizeClasses.Spawn();
+                    if (sizeClasses.TryGet(scSpawn, out var scNew)) {
+                        scNew.SizeClassId = newScId;
+                        scNew.CanonicalFnSlot = declSlot;
+                        scNew.LayoutSig = sigSym;
+                        scNew.CanonicalCName = scCName;
+                    }
+                    scId = newScId;
+                    canonCSym = scCName;
+                }
+            }
+        }
+        if (scId == u32.MaxValue) {
+            using var fnCBuf = Arena.Scratch(1.KB);
+            C23hPushStr(fnCBuf, "dk_");
+            C23hPushStr(fnCBuf, specStr);
+            canonCSym = text.Intern(fnCBuf.AsStr());
+        }
+    }
+
+    var msid = monoSpecs.Spawn();
+    u32 newIdx = msid.Slot;
+    if (monoSpecs.TryGet(msid, out var ms)) {
+        ms.DeclSlot = declSlot;
+        ms.Kind = kind;
+        ms.SpecName = specSym;
+        ms.TypeArg0 = argsQ.A0;
+        ms.TypeArg1 = argsQ.A1;
+        ms.TypeArg2 = argsQ.A2;
+        ms.TypeArg3 = argsQ.A3;
+        ms.SizeClassId = scId;
+        ms.CanonicalCName = canonCSym;
+        ms.IsHot = isHot;
+    }
+    if (work.LiveCount < 2_048 && workDepth < 16) {
+        var wid = work.Spawn();
+        if (work.TryGet(wid, out var w)) {
+            w.MonoIdx = newIdx;
+            w.Depth = workDepth;
+        }
+    }
+    return specSym;
+}
+
+TextId C23lResolveAtomArg(
+    in Decls decls,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23lTypeEnv env,
+    in C23lCursor envCur,
+    Text text,
+    str rawArg,
+    bool expectConst,
+) {
+    using var tBuf = Arena.Scratch(512);
+    C23lPushTrimmed(tBuf, rawArg);
+    str trimmed = tBuf.AsStr();
+    if (StrLen(trimmed) == 0) {
+        return 0;
+    }
+
+    // 1. Active generic type/const env substitution
+    TextId sub = C23lLookupTypeEnv(env, envCur, text, trimmed);
+    if (sub != 0) {
+        return sub;
+    }
+
+    // 2. Const numeric literal or module const evaluation
+    if (expectConst || C23lIsConstIntLitStr(trimmed)) {
+        if (C23lIsConstIntLitStr(trimmed)) {
+            using var numBuf = Arena.Scratch(128);
+            C23hEmitCleanNum(numBuf, trimmed);
+            return text.Intern(numBuf.AsStr());
+        }
+        u32 cIdx = C23hLookupConst(consts, text, trimmed);
+        if (cIdx != u32.MaxValue) {
+            if (consts.TryGetAt(cIdx, out var c)) {
+                if (c.ValKind == 1) {
+                    using var ivBuf = Arena.Scratch(128);
+                    C23hPushI64(ivBuf, c.IntVal);
+                    return text.Intern(ivBuf.AsStr());
+                }
+            }
+        }
+        return 0;
+    }
+
+    // 3. Resolve alias, normalize byte -> u8
+    using var resBuf = Arena.Scratch(512);
+    C23hResolveAliasToArena(aliases, text, trimmed, resBuf);
+    str norm = resBuf.AsStr();
+    if (StrEq(norm, "byte")) {
+        return text.Intern("u8");
+    }
+    if (C23lIsPrimitiveScalarName(norm) || C23lIsBuiltinGenericName(norm)) {
+        return text.Intern(norm);
+    }
+    using var tailBuf = Arena.Scratch(512);
+    C23hStripLastDotSegment(norm, tailBuf);
+    str tail = tailBuf.AsStr();
+    if (
+        C23lFindDeclByTag(decls, text, DeclsTag.StructDecl, tail) != u32.MaxValue
+        || C23lFindDeclByTag(decls, text, DeclsTag.EnumDecl, tail) != u32.MaxValue
+        || C23lFindDeclByTag(decls, text, DeclsTag.RegionDecl, tail) != u32.MaxValue
+    ) {
+        return text.Intern(tail);
+    }
+
+    // Check if already a mangled monomorphized spec name (contains '_')
+    if (C23lFindFirstByte(tail, 95) != u32.MaxValue) {
     }
 }
 
