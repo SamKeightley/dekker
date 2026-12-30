@@ -10304,6 +10304,386 @@ SchkLatDomain SchkLatDomainOfType(
             }
         }
     }
+    SchkTypeWrap tw = SchkInspectTypeWrap(decls, typeNodes, text, tyName, tySlot);
+    if (tw.IsOpt == 1 || tw.IsRes == 1) {
+        return badDom;
+    }
+    if (tw.BaseSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(tw.BaseSlot, out var btn)) {
+            if (btn.Kind == 5) {
+                return badDom;
+            }
+        }
+    }
+    str bStr = text.Get(tw.BaseName);
+    if (StrEq(bStr, "bool")) {
+        return SchkLatDomain {
+            Valid = 1,
+            IsBool = 1,
+            IsSigned = 0,
+            Bits = 1,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128FromU64(1),
+        };
+    }
+    SmtcIntRange rng = SmtcIntTypeRange(bStr);
+    if (rng.Valid == 0) {
+        return badDom;
+    }
+    SmtcI128 loVal = rng.Min;
+    SmtcI128 hiVal = rng.Max;
+    u32 effBits = rng.Bits;
+    if (packedBits > 0 && packedBits < rng.Bits) {
+        SchkBitRange pb = SchkPackedBitRange(packedBits, rng.IsSigned);
+        if (pb.Valid == 0) {
+            return badDom;
+        }
+        if (SmtcI128Cmp(pb.Min, loVal) > 0) {
+            loVal = pb.Min;
+        }
+        if (SmtcI128Cmp(pb.Max, hiVal) < 0) {
+            hiVal = pb.Max;
+        }
+        effBits = packedBits;
+    }
+    return SchkLatDomain {
+        Valid = 1,
+        IsBool = 0,
+        IsSigned = rng.IsSigned,
+        Bits = effBits,
+        Min = loVal,
+        Max = hiVal,
+    };
+}
+
+bool SchkLatDomainsEqual(SchkLatDomain a, SchkLatDomain b) {
+    if (a.Valid == 0 || b.Valid == 0) {
+        return false;
+    }
+    return a.IsBool == b.IsBool && a.IsSigned == b.IsSigned && a.Bits == b.Bits && SmtcI128Cmp(a.Min, b.Min) == 0 && SmtcI128Cmp(a.Max, b.Max) == 0;
+}
+
+SchkLatDomain SchkValidateLatticeSig(
+    u32 latDeclIdx,
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in Text text,
+) {
+    SchkLatDomain badDom = SchkLatDomain {
+        Valid = 0,
+        IsBool = 0,
+        IsSigned = 0,
+        Bits = 0,
+        Min = SmtcI128Zero(),
+        Max = SmtcI128Zero(),
+    };
+    if (!decls.TryGetAt(latDeclIdx, out var d)) {
+        return badDom;
+    }
+    if (d.GenericFirst != u32.MaxValue) {
+        return badDom;
+    }
+    u32 p0Slot = u32.MaxValue;
+    u32 p1Slot = u32.MaxValue;
+    if (d.Tag == DeclsTag.LatticeDecl) {
+        if (d.ParamCount != 2) {
+            return badDom;
+        }
+        p0Slot = d.ParamFirst;
+    } else if (d.Tag == DeclsTag.FnDecl) {
+        if (d.ParamCount != 2 || d.TypeParam != 0) {
+            return badDom;
+        }
+        p0Slot = d.ParamFirst;
+    } else {
+        return badDom;
+    }
+    if (p0Slot == u32.MaxValue) {
+        return badDom;
+    }
+    if (!params.TryGetAt(p0Slot, out var p0)) {
+        return badDom;
+    }
+    p1Slot = p0.NextParam;
+    if (p1Slot == u32.MaxValue) {
+        return badDom;
+    }
+    if (!params.TryGetAt(p1Slot, out var p1)) {
+        return badDom;
+    }
+    if (p0.ParamMode != 0 && p0.ParamMode != 1) {
+        return badDom;
+    }
+    if (p1.ParamMode != 0 && p1.ParamMode != 1) {
+        return badDom;
+    }
+    SchkLatDomain retDom = SchkLatDomainOfType(decls, typeNodes, text, d.RetType, d.RetTypeSlot, 0);
+    SchkLatDomain p0Dom = SchkLatDomainOfType(decls, typeNodes, text, p0.TypeName, p0.TypeSlot, 0);
+    SchkLatDomain p1Dom = SchkLatDomainOfType(decls, typeNodes, text, p1.TypeName, p1.TypeSlot, 0);
+    if (SchkLatDomainsEqual(retDom, p0Dom) && SchkLatDomainsEqual(retDom, p1Dom)) {
+        return retDom;
+    }
+    return badDom;
+}
+
+// Symbolic DAG constructors
+u32 SchkSymNewInt(SchkSymNodes nodes, SmtcI128 val) {
+    if (nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 0;
+        n.IsBool = 0;
+        n.OpKind = TokenKind.Eof;
+        n.Lhs = u32.MaxValue;
+        n.Rhs = u32.MaxValue;
+        n.Cond = u32.MaxValue;
+        n.ValNeg = val.Neg;
+        n.ValHi = val.Hi;
+        n.ValLo = val.Lo;
+        n.AuxA = 0;
+        n.AuxB = 0;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNewBool(SchkSymNodes nodes, u32 bVal) {
+    if (nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 1;
+        n.IsBool = 1;
+        n.OpKind = TokenKind.Eof;
+        n.Lhs = u32.MaxValue;
+        n.Rhs = u32.MaxValue;
+        n.Cond = u32.MaxValue;
+        n.ValNeg = 0;
+        n.ValHi = 0;
+        n.ValLo = 0;
+        n.AuxA = bVal;
+        n.AuxB = 0;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNewParam(SchkSymNodes nodes, u32 pIdx, u32 isBool) {
+    if (nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 2;
+        n.IsBool = isBool;
+        n.OpKind = TokenKind.Eof;
+        n.Lhs = u32.MaxValue;
+        n.Rhs = u32.MaxValue;
+        n.Cond = u32.MaxValue;
+        n.ValNeg = 0;
+        n.ValHi = 0;
+        n.ValLo = 0;
+        n.AuxA = pIdx;
+        n.AuxB = 0;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNewUnary(SchkSymNodes nodes, TokenKind op, u32 rhs, u32 isBool) {
+    if (rhs == u32.MaxValue || nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    if (op == TokenKind.Bang) {
+        if (nodes.TryGetAt(rhs, out var rn)) {
+            if (rn.Kind == 1) {
+                u32 flipped = 1;
+                if (rn.AuxA != 0) {
+                    flipped = 0;
+                }
+                return SchkSymNewBool(nodes, flipped);
+            }
+            if (rn.Kind == 3 && rn.OpKind == TokenKind.Bang) {
+                return rn.Lhs;
+            }
+        }
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 3;
+        n.IsBool = isBool;
+        n.OpKind = op;
+        n.Lhs = rhs;
+        n.Rhs = u32.MaxValue;
+        n.Cond = u32.MaxValue;
+        n.ValNeg = 0;
+        n.ValHi = 0;
+        n.ValLo = 0;
+        n.AuxA = 0;
+        n.AuxB = 0;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNewBin(SchkSymNodes nodes, TokenKind op, u32 lhs, u32 rhs, u32 isBool) {
+    if (lhs == u32.MaxValue || rhs == u32.MaxValue || nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    if (op == TokenKind.AndAnd) {
+        if (nodes.TryGetAt(lhs, out var ln)) {
+            if (ln.Kind == 1) {
+                if (ln.AuxA == 0) {
+                    return lhs;
+                }
+                return rhs;
+            }
+        }
+        if (nodes.TryGetAt(rhs, out var rn)) {
+            if (rn.Kind == 1) {
+                if (rn.AuxA == 0) {
+                    return rhs;
+                }
+                return lhs;
+            }
+        }
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 4;
+        n.IsBool = isBool;
+        n.OpKind = op;
+        n.Lhs = lhs;
+        n.Rhs = rhs;
+        n.Cond = u32.MaxValue;
+        n.ValNeg = 0;
+        n.ValHi = 0;
+        n.ValLo = 0;
+        n.AuxA = 0;
+        n.AuxB = 0;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNewIte(SchkSymNodes nodes, u32 cond, u32 thenN, u32 elseN, u32 isBool) {
+    if (cond == u32.MaxValue || thenN == u32.MaxValue || elseN == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (nodes.TryGetAt(cond, out var cn)) {
+        if (cn.Kind == 1) {
+            if (cn.AuxA != 0) {
+                return thenN;
+            }
+            return elseN;
+        }
+    }
+    if (thenN == elseN) {
+        return thenN;
+    }
+    if (nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 5;
+        n.IsBool = isBool;
+        n.OpKind = TokenKind.Eof;
+        n.Lhs = thenN;
+        n.Rhs = elseN;
+        n.Cond = cond;
+        n.ValNeg = 0;
+        n.ValHi = 0;
+        n.ValLo = 0;
+        n.AuxA = 0;
+        n.AuxB = 0;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNewBitSlice(SchkSymNodes nodes, u32 baseN, u32 hi, u32 lo) {
+    if (baseN == u32.MaxValue || nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 6;
+        n.IsBool = 0;
+        n.OpKind = TokenKind.Eof;
+        n.Lhs = baseN;
+        n.Rhs = u32.MaxValue;
+        n.Cond = u32.MaxValue;
+        n.ValNeg = 0;
+        n.ValHi = 0;
+        n.ValLo = 0;
+        n.AuxA = hi;
+        n.AuxB = lo;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNewBitIndex(SchkSymNodes nodes, u32 baseN, u32 bit) {
+    if (baseN == u32.MaxValue || nodes.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Kind = 7;
+        n.IsBool = 1;
+        n.OpKind = TokenKind.Eof;
+        n.Lhs = baseN;
+        n.Rhs = u32.MaxValue;
+        n.Cond = u32.MaxValue;
+        n.ValNeg = 0;
+        n.ValHi = 0;
+        n.ValLo = 0;
+        n.AuxA = bit;
+        n.AuxB = 0;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymNodeIsBool(in SchkSymNodes nodes, u32 nIdx) {
+    if (nIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (nodes.TryGetAt(nIdx, out var n)) {
+        return n.IsBool;
+    }
+    return 0;
+}
+
+u32 SchkSymSubstParams(SchkSymNodes nodes, u32 nIdx, u32 subP0, u32 subP1, u32 depth) {
+    if (nIdx == u32.MaxValue || depth >= 48) {
+        return u32.MaxValue;
+    }
+    if (!nodes.TryGetAt(nIdx, out var n)) {
+        return u32.MaxValue;
+    }
+    u32 kind = n.Kind;
+    u32 isBool = n.IsBool;
+    TokenKind op = n.OpKind;
+    u32 lhs = n.Lhs;
+    u32 rhs = n.Rhs;
+    u32 cond = n.Cond;
+    u32 auxA = n.AuxA;
+    u32 auxB = n.AuxB;
+    u32 nextD = AddU32(depth, 1);
+    if (kind == 0 || kind == 1) {
+        return nIdx;
+    }
+    if (kind == 2) {
+        if (auxA == 0) {
+            return subP0;
+        }
+        return subP1;
 }
 
 pub void SchkVerifyCrdtLattices(
