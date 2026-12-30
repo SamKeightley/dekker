@@ -426,6 +426,386 @@ u32 DeffFindImplFnDecl(
     in DeffDeclBucket buckets,
     in DeffDeclNext nextLinks,
     in Text text,
+    TextId targetSym,
+    TextId methodSym,
+) {
+    if (methodSym == 0 || targetSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = DeffNameBucketIdx(text, methodSym);
+    if (!buckets.TryGetAt(idx, out var bkt)) {
+        return u32.MaxValue;
+    }
+    u32 cur = bkt.HeadDecl;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 1024) {
+        if (decls.TryGetAt(cur, out var d)) {
+            if (d.Name == methodSym && d.Tag == DeclsTag.FnDecl && d.ImplTarget == targetSym) {
+                return cur;
+            }
+        }
+        if (nextLinks.TryGetAt(cur, out var nl)) {
+            cur = nl.NextDecl;
+        } else {
+            break;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId DeffResolveRegionAlias(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in Text text,
+    TextId nameSym,
+) {
+    TextId cur = nameSym;
+    u32 depth = 0;
+    while (cur != 0 && depth < 8) {
+        u32 aliasDecl = DeffFindDeclWithTag(
+            decls,
+            buckets,
+            nextLinks,
+            text,
+            cur,
+            DeclsTag.TypeAliasDecl,
+        );
+
+        if (aliasDecl == u32.MaxValue) {
+            break;
+        }
+        if (decls.TryGetAt(aliasDecl, out var ad)) {
+            if (ad.TargetType != 0 && ad.TargetType != cur) {
+                cur = ad.TargetType;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+        depth = AddU32(depth, 1);
+    }
+    return cur;
+}
+
+TextId DeffStripTypeSuffix(Text text, TextId rawSym) {
+    if (rawSym == 0) {
+        return 0;
+    }
+    str s = text.Get(rawSym);
+    u32 len = StrLen(s);
+    u32 endPos = len;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch == 60 || ch == 63 || ch == 91) {
+            endPos = i;
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    if (endPos == len) {
+        return rawSym;
+    }
+    if (endPos == 0) {
+        return 0;
+    }
+    using var tmpBuf = Arena.Scratch(256);
+    u32 k = 0;
+    while (k < endPos && k < 255) {
+        tmpBuf.AppendByte(StrByteAt(s, k));
+        k = AddU32(k, 1);
+    }
+    return text.Intern(tmpBuf.AsStr());
+}
+
+u32 DeffAllocNextBit(DeffState st) {
+    u32 res = 0;
+    if (st.TryGetAt(0, out var s)) {
+        res = s.NextBit;
+        s.NextBit = AddU32(s.NextBit, 1);
+    }
+    return res;
+}
+
+u32 DeffFindRegIdx(in DeffRegTable regs, TextId regionName) {
+    if (regionName == 0) {
+        return u32.MaxValue;
+    }
+    u32 count = regs.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (regs.TryGetAt(i, out var r)) {
+            if (r.Name == regionName) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u64 DeffRegAllMask(in DeffRegTable regs, TextId regionName) {
+    u32 rIdx = DeffFindRegIdx(regs, regionName);
+    if (rIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (regs.TryGetAt(rIdx, out var r)) {
+        return r.AllMask;
+    }
+    return 0;
+}
+
+u64 DeffRegBaseBit(in DeffRegTable regs, TextId regionName) {
+    u32 rIdx = DeffFindRegIdx(regs, regionName);
+    if (rIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (regs.TryGetAt(rIdx, out var r)) {
+        return r.BaseBit;
+    }
+    return 0;
+}
+
+u64 DeffLookupColBit(
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    TextId regionName,
+    TextId colName,
+) {
+    u32 rIdx = DeffFindRegIdx(regs, regionName);
+    if (rIdx == u32.MaxValue) {
+        return 0;
+    }
+    if (!regs.TryGetAt(rIdx, out var r)) {
+        return 0;
+    }
+    u32 cStart = r.ColStart;
+    u32 cEnd = AddU32(cStart, r.ColCount);
+    u32 cIdx = cStart;
+    while (cIdx < cEnd && cIdx < cols.LiveCount) {
+        if (cols.TryGetAt(cIdx, out var c)) {
+            if (c.ColName == colName) {
+                return c.BitMask;
+            }
+        }
+        cIdx = AddU32(cIdx, 1);
+    }
+    return 0;
+}
+
+void DeffRegisterCol(
+    DeffState st,
+    DeffRegTable regs,
+    DeffColTable cols,
+    u32 regIdx,
+    TextId regionName,
+    TextId colName,
+    TextId fuseGroup,
+) {
+    if (colName == 0 || cols.LiveCount >= 4_096) {
+        return;
+    }
+    u32 cStart = 0;
+    u32 cCount = 0;
+    if (regs.TryGetAt(regIdx, out var r0)) {
+        cStart = r0.ColStart;
+        cCount = r0.ColCount;
+    }
+    u32 cEnd = AddU32(cStart, cCount);
+    u32 reusedBit = u32.MaxValue;
+    u32 cIdx = cStart;
+    while (cIdx < cEnd && cIdx < cols.LiveCount) {
+        if (cols.TryGetAt(cIdx, out var existing)) {
+            if (existing.ColName == colName) {
+                return;
+            }
+            if (fuseGroup != 0 && existing.FuseGroup == fuseGroup) {
+                reusedBit = existing.BitIdx;
+            }
+        }
+        cIdx = AddU32(cIdx, 1);
+    }
+    u32 bIdx = reusedBit;
+    if (bIdx == u32.MaxValue) {
+        bIdx = DeffAllocNextBit(st);
+    }
+    u64 bMask = DeffBit(bIdx);
+    var cid = cols.Spawn();
+    if (cols.TryGet(cid, out var col)) {
+        col.RegIdx = regIdx;
+        col.RegionName = regionName;
+        col.ColName = colName;
+        col.BitIdx = bIdx;
+        col.BitMask = bMask;
+        col.FuseGroup = fuseGroup;
+    }
+    if (regs.TryGetAt(regIdx, out var r1)) {
+        r1.ColCount = AddU32(r1.ColCount, 1);
+        r1.AllMask = r1.AllMask | bMask;
+    }
+}
+
+void DeffRegisterMemberListCols(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    DeffState st,
+    DeffRegTable regs,
+    DeffColTable cols,
+    u32 regIdx,
+    TextId regionName,
+    u32 memberFirst,
+    Text text,
+    u32 depth,
+) {
+    if (depth >= 4) {
+        return;
+    }
+    u32 cur = memberFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1024) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 schDecl = DeffFindDeclWithTag(
+                decls,
+                buckets,
+                nextLinks,
+                text,
+                m.Name,
+                DeclsTag.ColumnsDecl,
+            );
+
+            if (schDecl != u32.MaxValue) {
+                if (decls.TryGetAt(schDecl, out var sd)) {
+                    DeffRegisterMemberListCols(
+                        decls,
+                        members,
+                        attrs,
+                        buckets,
+                        nextLinks,
+                        st,
+                        regs,
+                        cols,
+                        regIdx,
+                        regionName,
+                        sd.MemberFirst,
+                        text,
+                        AddU32(depth, 1),
+                    );
+                }
+            }
+        } else if (m.IsCase == 0 && (m.MemberFlags & 2) == 0) {
+            TextId fuseSym = 0;
+            u32 fuseAttr = AstFindMemberAttr(attrs, text, cur, "FuseBits");
+            if (fuseAttr != u32.MaxValue) {
+                if (attrs.TryGetAt(fuseAttr, out var fa)) {
+                    fuseSym = fa.ArgsRaw;
+                }
+            }
+            DeffRegisterCol(st, regs, cols, regIdx, regionName, m.Name, fuseSym);
+        }
+        cur = m.NextMember;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void DeffBuildRegionColTable(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    DeffState st,
+    DeffRegTable regs,
+    DeffColTable cols,
+    Text text,
+) {
+    u32 declCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < declCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                (d.Tag == DeclsTag.RegionDecl || d.Tag == DeclsTag.ColumnsDecl)
+                && regs.LiveCount < 1_024
+            ) {
+                if (DeffFindRegIdx(regs, d.Name) == u32.MaxValue) {
+                    u32 baseIdx = DeffAllocNextBit(st);
+                    u64 baseBit = DeffBit(baseIdx);
+                    u32 colStart = cols.LiveCount;
+                    var rid = regs.Spawn();
+                    u32 regIdx = rid.Slot;
+                    if (regs.TryGet(rid, out var reg)) {
+                        reg.DeclSlot = i;
+                        reg.Name = d.Name;
+                        reg.AllMask = baseBit;
+                        reg.BaseBit = baseBit;
+                        reg.ColStart = colStart;
+                        reg.ColCount = 0;
+                    }
+                    DeffRegisterMemberListCols(
+                        decls,
+                        members,
+                        attrs,
+                        buckets,
+                        nextLinks,
+                        st,
+                        regs,
+                        cols,
+                        regIdx,
+                        d.Name,
+                        d.MemberFirst,
+                        text,
+                        0,
+                    );
+
+                    if (d.Tag == DeclsTag.RegionDecl && d.IsVariant == 1) {
+                        var tagSym = text.Intern("Tag");
+                        DeffRegisterCol(st, regs, cols, regIdx, d.Name, tagSym, 0);
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u64 DeffRemapMask(
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    u64 srcMask,
+    TextId fromReg,
+    TextId toReg,
+) {
+    if (srcMask == 0 || fromReg == 0 || toReg == 0 || fromReg == toReg) {
+        return srcMask;
+    }
+    u32 fromIdx = DeffFindRegIdx(regs, fromReg);
+    if (fromIdx == u32.MaxValue) {
+        return srcMask;
+    }
+    if (!regs.TryGetAt(fromIdx, out var fr)) {
+        return srcMask;
+    }
+    if ((srcMask & fr.AllMask) == 0) {
+        return srcMask;
+    }
+    u64 outMask = srcMask & (u64.MaxValue ^ fr.AllMask);
+    if ((srcMask & fr.BaseBit) != 0) {
+        outMask = outMask | DeffRegBaseBit(regs, toReg);
+    }
+    u32 cStart = fr.ColStart;
+    u32 cEnd = AddU32(cStart, fr.ColCount);
+    u32 cIdx = cStart;
+    while (cIdx < cEnd && cIdx < cols.LiveCount) {
+        if (cols.TryGetAt(cIdx, out var c)) {
+            if ((srcMask & c.BitMask) != 0) {
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
