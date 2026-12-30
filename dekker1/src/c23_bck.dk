@@ -200,6 +200,7 @@ region C23bArgSlots[128] {
     u32 ExprSlot;
     TextId TmpName;
     u32 IsSecret;
+    u32 IsPtr;
 }
 
 struct C23bVal {
@@ -3224,10 +3225,18 @@ void C23bRegisterFnSpec(
     if (isImplMethod) {
         str tgtStr = text.Get(d.ImplTarget);
         C23hPushStr(cnameBuf, "dk_");
+        if (d.ImplInterface != 0) {
+            C23bSanitizeIdentPart(text.Get(d.ImplInterface), cnameBuf);
+            C23hPushByte(cnameBuf, 95);
+        }
         C23bSanitizeIdentPart(tgtStr, cnameBuf);
         C23hPushByte(cnameBuf, 95);
         C23bSanitizeIdentPart(fnStr, cnameBuf);
         using var kBuf = Arena.Scratch(256);
+        if (d.ImplInterface != 0) {
+            C23hPushStr(kBuf, text.Get(d.ImplInterface));
+            C23hPushByte(kBuf, 46);
+        }
         C23hPushStr(kBuf, tgtStr);
         C23hPushByte(kBuf, 46);
         C23hPushStr(kBuf, fnStr);
@@ -7223,7 +7232,7 @@ C23bTopoHit C23bFindDynBackingTopology(
         return C23bTopoHit { Found = 0, PtrSym = 0, ElemName = 0, Cap = 256, IsMut = 0 };
     }
 
-    // Pass 1: exact (targetSchema, brandStr) match
+    // Pass 1: exact (targetSchema, brandStr) match — fail-closed whenever brandStr is specified
     if (StrLen(brandStr) > 0) {
         u32 i = locals.LiveCount;
         while (i > 0) {
@@ -7245,9 +7254,10 @@ C23bTopoHit C23bFindDynBackingTopology(
                 }
             }
         }
+        return C23bTopoHit { Found = 0, PtrSym = 0, ElemName = 0, Cap = 256, IsMut = 0 };
     }
 
-    // Pass 2: exact targetSchema match (any brand) - NEVER falls back to an unrelated schema!
+    // Pass 2: brandless lookup ONLY when StrLen(brandStr) == 0
     u32 j = locals.LiveCount;
     while (j > 0) {
         j = SubU32(j, 1);
@@ -10661,6 +10671,85 @@ C23bVal C23bEmitDynPackExpr(
     return C23bMakeVal(text.Intern(litBuf.AsStr()), dynTy, 0, 0);
 }
 
+u32 C23bDynImplUserParamFirst(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    C23bCapSub capSub,
+    C23bTypes types,
+    Text text,
+    u32 targetDecl,
+    str implRegStr,
+) {
+    if (targetDecl == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    if (!decls.TryGetAt(targetDecl, out var fd)) {
+        return u32.MaxValue;
+    }
+    u32 pCur = fd.ParamFirst;
+    if (C23bImplMethodNeedsImplicitSelf(decls, params, typeNodes, text, targetDecl)) {
+        return pCur;
+    }
+    u32 skipParams = 0;
+    if (pCur != u32.MaxValue) {
+        if (params.TryGetAt(pCur, out var p0)) {
+            u32 p0Ty = 0;
+            if (
+                StrEq(text.Get(p0.Name), "self")
+                && p0.TypeSlot == u32.MaxValue
+                && StrLen(text.Get(p0.TypeName)) == 0
+            ) {
+                p0Ty = C23bResolveNamedAtom(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    implRegStr,
+                    0,
+                );
+            } else {
+                p0Ty = C23bResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    p0.TypeSlot,
+                    p0.TypeName,
+                );
+            }
+
+            u32 p0Kind = C23bTypeKind(types, p0Ty);
+            if (p0Kind == 16) {
+                skipParams = 2;
+            } else {
+                skipParams = 1;
+            }
+        }
+    }
+    u32 sk = 0;
+    while (sk < skipParams && pCur != u32.MaxValue) {
+        if (params.TryGetAt(pCur, out var spP)) {
+            pCur = spP.NextParam;
+        } else {
+            break;
+        }
+        sk = AddU32(sk, 1);
+    }
+    return pCur;
+}
+
 void C23bEmitDynDispatchCaseCall(
     in Decls decls,
     in Params params,
@@ -10878,6 +10967,7 @@ void C23bEmitDynDispatchCaseCall(
                 C23hPushStr(callBuf, ", ");
             }
             u32 targetParamTy = u32.MaxValue;
+            bool paramByPtr = false;
             if (pCur != u32.MaxValue) {
                 if (params.TryGetAt(pCur, out var prmA)) {
                     targetParamTy = C23bResolveTypeNode(
@@ -10893,21 +10983,36 @@ void C23bEmitDynDispatchCaseCall(
                         prmA.TypeName,
                     );
 
+                    paramByPtr = C23bParamIsByPtr(params, typeNodes, types, pCur, targetParamTy);
                     pCur = prmA.NextParam;
                 }
             }
-            var avWrap = C23bMakeVal(da.TmpName, da.Bound, da.IsSecret, 0);
-            TextId argC = C23bCoerceVal(
-                schemas,
-                variants,
-                types,
-                comps,
-                text,
-                avWrap,
-                targetParamTy,
-            );
+            if (paramByPtr) {
+                if (da.IsPtr == 1) {
+                    C23hPushStr(callBuf, text.Get(da.TmpName));
+                } else {
+                    C23hPushStr(callBuf, "(&");
+                    C23hPushStr(callBuf, text.Get(da.TmpName));
+                    C23hPushByte(callBuf, 41);
+                }
+            } else if (da.IsPtr == 1) {
+                C23hPushStr(callBuf, "(*");
+                C23hPushStr(callBuf, text.Get(da.TmpName));
+                C23hPushByte(callBuf, 41);
+            } else {
+                var avWrap = C23bMakeVal(da.TmpName, da.Bound, da.IsSecret, 0);
+                TextId argC = C23bCoerceVal(
+                    schemas,
+                    variants,
+                    types,
+                    comps,
+                    text,
+                    avWrap,
+                    targetParamTy,
+                );
 
-            C23hPushStr(callBuf, text.Get(argC));
+                C23hPushStr(callBuf, text.Get(argC));
+            }
             emittedArgCount = AddU32(emittedArgCount, 1);
         }
         ai = AddU32(ai, 1);
@@ -10967,6 +11072,7 @@ C23bVal C23bEmitDynMethodDispatch(
     str protoStr = text.Get(C23bTypeName(types, recvTy));
     str brandStr = text.Get(C23bTypeBrand(types, recvTy));
     u32 tabIdx = C23bFindDynTableIdx(ctx, text, protoStr, brandStr);
+    u16 tabBrandId = C23bDynTableBrandId(ctx, tabIdx);
 
     // 1. Materialize receiver handle once
     TextId hTmp = C23bFreshTmp(ctx, text, "dyn_h");
@@ -10977,7 +11083,53 @@ C23bVal C23bEmitDynMethodDispatch(
     C23hPushStr(preBuf, text.Get(recvVal));
     C23hEmitLn(preBuf, ";");
 
-    // 2. Evaluate all user call args once prior to switch
+    // 1b. Inspect first concrete impl FnSpec for return type and user parameter modes (`mut` / by-ptr)
+    u32 retTy = 0;
+    u32 retSec = 0;
+    bool foundRet = false;
+    u32 sampleImplDecl = u32.MaxValue;
+    TextId sampleImplRegSym = 0;
+    u32 iCount = C23bDynImplCount(ctx);
+    u32 ri = 0;
+    while (ri < iCount && ri < ctx.LiveCount && !foundRet) {
+        if (ctx.TryGetAt(ri, out var cImpR)) {
+            if (
+                cImpR.DynImplTableId == tabIdx
+                && StrEq(text.Get(cImpR.DynImplMethodName), mname)
+                && cImpR.DynImplTargetDecl != u32.MaxValue
+            ) {
+                sampleImplDecl = cImpR.DynImplTargetDecl;
+                sampleImplRegSym = cImpR.DynImplRegName;
+                u32 spI = C23bFindAnyFnSpecByDecl(fnSpecs, cImpR.DynImplTargetDecl);
+                if (spI != u32.MaxValue) {
+                    if (fnSpecs.TryGetAt(spI, out var spR)) {
+                        retTy = spR.RetTy;
+                        retSec = spR.RetIsSecret;
+                        foundRet = true;
+                    }
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    if (!foundRet && expectedTy != u32.MaxValue) {
+        retTy = expectedTy;
+    }
+    u32 uParamCur = C23bDynImplUserParamFirst(
+        decls,
+        params,
+        typeNodes,
+        schemas,
+        variants,
+        consts,
+        capSub,
+        types,
+        text,
+        sampleImplDecl,
+        text.Get(sampleImplRegSym),
+    );
+
+    // 2. Evaluate all user call args once prior to switch (preserving mut / by-pointer places)
     using var dynArgs = C23bArgSlots.Init();
     u32 aCur = argFirst;
     u32 aGuard = 0;
@@ -10986,11 +11138,90 @@ C23bVal C23bEmitDynMethodDispatch(
             break;
         }
         u32 aeSlot = al.ExprSlot;
+        u32 paramTy = u32.MaxValue;
+        bool wantPtr = false;
+        bool wantMut = false;
+        if (uParamCur != u32.MaxValue) {
+            if (params.TryGetAt(uParamCur, out var uPrm)) {
+                paramTy = C23bResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    schemas,
+                    variants,
+                    consts,
+                    capSub,
+                    types,
+                    text,
+                    uPrm.TypeSlot,
+                    uPrm.TypeName,
+                );
+
+                wantMut = C23bParamIsMut(params, typeNodes, uParamCur);
+                wantPtr = C23bParamIsByPtr(params, typeNodes, types, uParamCur, paramTy);
+                uParamCur = uPrm.NextParam;
+            }
+        }
+
         bool handledByPtr = false;
         TextId argValSym = 0;
         u32 argValTy = 0;
         u32 argValSec = 0;
-        if (aeSlot != u32.MaxValue) {
+        u32 argIsPtr = 0;
+
+        if (wantPtr && paramTy != u32.MaxValue) {
+            TextId ptrExpr = C23bEmitCallArgAdapted(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                aeSlot,
+                paramTy,
+                true,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            TextId aPtrTmp = C23bFreshTmp(ctx, text, "dyn_a");
+            C23hEmitIndent(preBuf, indent);
+            if (!wantMut) {
+                C23hPushStr(preBuf, "const ");
+            }
+            C23bEmitTypeC(types, text, paramTy, preBuf);
+            C23hPushStr(preBuf, " * DK_RESTRICT ");
+            C23hPushStr(preBuf, text.Get(aPtrTmp));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(ptrExpr));
+            C23hEmitLn(preBuf, ";");
+            handledByPtr = true;
+            argValSym = aPtrTmp;
+            argValTy = paramTy;
+            if (C23bTyContainsSecretDepth(types, schemas, variants, text, paramTy, 0)) {
+                argValSec = 1;
+            }
+            argIsPtr = 1;
+        }
+        if (!handledByPtr && aeSlot != u32.MaxValue) {
             if (exprs.TryGetAt(aeSlot, out var aee)) {
                 if (aee.Tag == ExprsTag.Ident) {
                     u32 li = C23bLookupLocal(locals, text, text.Get(aee.Sym));
@@ -11001,6 +11232,7 @@ C23bVal C23bEmitDynMethodDispatch(
                                 argValSym = C23bLocalPtrExpr(locals, text, li);
                                 argValTy = lv.TyId;
                                 argValSec = lv.IsSecret;
+                                argIsPtr = 1;
                             }
                         }
                     }
@@ -11034,7 +11266,7 @@ C23bVal C23bEmitDynMethodDispatch(
                 capSub,
                 text,
                 aeSlot,
-                u32.MaxValue,
+                paramTy,
                 indent,
                 preBuf,
                 AddU32(depth, 1),
@@ -11051,6 +11283,7 @@ C23bVal C23bEmitDynMethodDispatch(
             argValSym = aTmp;
             argValTy = av.TyId;
             argValSec = av.IsSecret;
+            argIsPtr = 0;
         }
         if (dynArgs.LiveCount < 128) {
             var daId = dynArgs.Spawn();
@@ -11059,39 +11292,11 @@ C23bVal C23bEmitDynMethodDispatch(
                 da.ExprSlot = aeSlot;
                 da.TmpName = argValSym;
                 da.IsSecret = argValSec;
+                da.IsPtr = argIsPtr;
             }
         }
         aCur = al.NextArg;
         aGuard = AddU32(aGuard, 1);
-    }
-
-    // 3. Determine return type from first concrete impl FnSpec (or expectedTy)
-    u32 retTy = 0;
-    u32 retSec = 0;
-    bool foundRet = false;
-    u32 iCount = C23bDynImplCount(ctx);
-    u32 ri = 0;
-    while (ri < iCount && ri < ctx.LiveCount && !foundRet) {
-        if (ctx.TryGetAt(ri, out var cImpR)) {
-            if (
-                cImpR.DynImplTableId == tabIdx
-                && StrEq(text.Get(cImpR.DynImplMethodName), mname)
-                && cImpR.DynImplTargetDecl != u32.MaxValue
-            ) {
-                u32 spI = C23bFindAnyFnSpecByDecl(fnSpecs, cImpR.DynImplTargetDecl);
-                if (spI != u32.MaxValue) {
-                    if (fnSpecs.TryGetAt(spI, out var spR)) {
-                        retTy = spR.RetTy;
-                        retSec = spR.RetIsSecret;
-                        foundRet = true;
-                    }
-                }
-            }
-        }
-        ri = AddU32(ri, 1);
-    }
-    if (!foundRet && expectedTy != u32.MaxValue) {
-        retTy = expectedTy;
     }
 
     // 4. Materialize zero-initialized result slot for non-unit return
@@ -11119,7 +11324,15 @@ C23bVal C23bEmitDynMethodDispatch(
         C23hEmitLn(preBuf, ";");
     }
 
-    // 5. Emit closed static switch on hTmp.tag with fail-closed default trap
+    // 5. Runtime brand_id check (fail-closed defense-in-depth brand isolation)
+    C23hEmitIndent(preBuf, indent);
+    C23hPushStr(preBuf, "if ((");
+    C23hPushStr(preBuf, text.Get(hTmp));
+    C23hPushStr(preBuf, ").brand_id != ");
+    C23hPushU64(preBuf, tabBrandId.ProvenTo<u64>());
+    C23hEmitLn(preBuf, "u) { dk_trap(\"DK-E330: Dyn brand mismatch\"); }");
+
+    // 6. Emit closed static switch on hTmp.tag with fail-closed default trap
     C23hEmitIndent(preBuf, indent);
     C23hPushStr(preBuf, "switch ((");
     C23hPushStr(preBuf, text.Get(hTmp));
