@@ -200,7 +200,7 @@ pub OptCoreCounts OptRunCoreFn(
                     }
                 }
             }
-            if (!folded && cfg.EnableSuperopt != 0 && op == LirOpAdd) {
+            if (!folded && cfg.EnableSuperopt != 0 && (op == LirOpAdd || op == LirOpAddTrap)) {
                 if (OptTrySuperoptBitwise(vregs, insts, iid, op, sa, sb)) {
                     cnt.SuperoptRewrites = AddU32(cnt.SuperoptRewrites, 1);
                     folded = true;
