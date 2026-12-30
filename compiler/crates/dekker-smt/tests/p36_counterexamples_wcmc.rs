@@ -1055,3 +1055,236 @@ fn run() {
     assert_eq!(b_dp.total_region_bytes, 9_480);
 }
 
+#[test]
+fn wcmc_for_range_and_with_binders_shadow_module_const_in_arena_scratch() {
+    let src = r#"
+[ModulePolicy(MaxMemoryBytes = 1024)]
+namespace Wcmc.ShadowLoop;
+
+void Main(u64 n) {
+    u64 sz = 16;
+    for (var sz in 0..n) {
+        using var s = Arena.Scratch(sz);
+    }
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let budget = compute_memory_budget(&module, &dir);
+    assert_eq!(
+        budget.unbounded_scratch_sites,
+        vec!["Main"],
+        "for-range loop binder `sz` must shadow outer constant `sz = 16`"
+    );
+    let rep = verify_module(&module, &dir, SolverBackend::Builtin);
+    let ob = rep
+        .obligations
+        .iter()
+        .find(|o| o.kind == "memory_budget")
+        .expect("expected memory_budget obligation");
+    assert_eq!(ob.status, ProofStatus::Failed);
+}
+
+#[test]
+fn dmeta_verified_extern_skips_todo_hole_while_unverified_and_spoofed_fail_closed() {
+    use dekker_dir::dmeta::{decode_dmeta, encode_dmeta};
+    use dekker_dir::sha256::sha256;
+
+    let lib_src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Demo.VerifiedDep;
+pub u32 DoubleSafe(u32 x) requires(x < 1000) ensures(result == x + x) {
+    return x + x;
+}
+"#;
+    let (lib_mod, lib_dir) = parse_and_lower_dk(lib_src);
+
+    // 1. Proof-verified `.dmeta` stub passes `verify_module_with_mode(..., Release)` with zero `todo_hole`.
+    let verified_bytes = encode_dmeta(
+        &lib_mod,
+        &lib_dir,
+        "demo.verified_dep",
+        "0.1.0",
+        sha256(b"own"),
+        sha256(b"pkg"),
+        1,
+        true,
+        &[],
+    );
+    let verified_art = decode_dmeta(&verified_bytes).expect("decode verified .dmeta");
+    let mut diags = DiagnosticBag::new();
+    let verified_dir = lower_to_dir(&verified_art.stub_module, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("stub.dk"));
+    let verified_rep = verify_module_with_mode(
+        &verified_art.stub_module,
+        &verified_dir,
+        SolverBackend::Builtin,
+        VerifyMode::Release,
+    );
+    assert!(
+        !verified_rep
+            .obligations
+            .iter()
+            .any(|o| o.kind == "todo_hole"),
+        "proof-verified .dmeta stub must not emit todo_hole: {:?}",
+        verified_rep.obligations
+    );
+    assert!(!verified_rep.has_unimplemented());
+    assert!(!verified_rep.has_failures());
+
+    // 2. Unverified `.dmeta` stub (`proof_verified = false`) MUST fail closed with `todo_hole`.
+    let unverified_bytes = encode_dmeta(
+        &lib_mod,
+        &lib_dir,
+        "demo.verified_dep",
+        "0.1.0",
+        sha256(b"own"),
+        sha256(b"pkg"),
+        1,
+        false,
+        &[],
+    );
+    let unverified_art = decode_dmeta(&unverified_bytes).expect("decode unverified .dmeta");
+    let mut u_diags = DiagnosticBag::new();
+    let unverified_dir = lower_to_dir(&unverified_art.stub_module, &mut u_diags);
+    assert!(!u_diags.has_errors(), "{}", u_diags.to_human("stub_u.dk"));
+    let unverified_rep = verify_module_with_mode(
+        &unverified_art.stub_module,
+        &unverified_dir,
+        SolverBackend::Builtin,
+        VerifyMode::Release,
+    );
+    assert!(
+        unverified_rep
+            .obligations
+            .iter()
+            .any(|o| o.kind == "todo_hole" && o.status == ProofStatus::Unimplemented),
+        "unverified .dmeta stub must stay fail-closed with todo_hole: {:?}",
+        unverified_rep.obligations
+    );
+
+    // 3. Source-authored `[__dmeta_verified_extern] ... todo;` with the EXACT SAME
+    //    namespace, policy, and signature as the cached genuine `.dmeta` stub MUST still
+    //    fail closed (no proof-cache key collision bypass!).
+    let spoof_same_sig_src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Demo.VerifiedDep;
+[__dmeta_verified_extern]
+pub u32 DoubleSafe(u32 x) requires(x < 1000) ensures(result == x + x) todo;
+"#;
+    let (spoof_mod, spoof_dir) = parse_and_lower_dk(spoof_same_sig_src);
+    let spoof_rep = verify_module_with_mode(
+        &spoof_mod,
+        &spoof_dir,
+        SolverBackend::Builtin,
+        VerifyMode::Release,
+    );
+    assert!(
+        spoof_rep
+            .obligations
+            .iter()
+            .any(|o| o.kind == "todo_hole" && o.status == ProofStatus::Unimplemented),
+        "source-spoofed [__dmeta_verified_extern] matching cached .dmeta signature must fail closed: {:?}",
+        spoof_rep.obligations
+    );
+
+    // 4. Reverse order (spoof verified first, then genuine `.dmeta` verified extern):
+    //    spoofed cache entry MUST NOT poison genuine `.dmeta` verification!
+    let spoof_rev_src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Demo.VerifiedDepRev;
+[__dmeta_verified_extern]
+pub u32 DoubleSafe(u32 x) requires(x < 1000) ensures(result == x + x) todo;
+"#;
+    let (spoof_rev_mod, spoof_rev_dir) = parse_and_lower_dk(spoof_rev_src);
+    let spoof_rev_rep = verify_module_with_mode(
+        &spoof_rev_mod,
+        &spoof_rev_dir,
+        SolverBackend::Builtin,
+        VerifyMode::Release,
+    );
+    assert!(spoof_rev_rep
+        .obligations
+        .iter()
+        .any(|o| o.kind == "todo_hole" && o.status == ProofStatus::Unimplemented));
+
+    let lib_rev_src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Demo.VerifiedDepRev;
+pub u32 DoubleSafe(u32 x) requires(x < 1000) ensures(result == x + x) {
+    return x + x;
+}
+"#;
+    let (lib_rev_mod, lib_rev_dir) = parse_and_lower_dk(lib_rev_src);
+    let verified_rev_bytes = encode_dmeta(
+        &lib_rev_mod,
+        &lib_rev_dir,
+        "demo.verified_dep_rev",
+        "0.1.0",
+        sha256(b"own_rev"),
+        sha256(b"pkg_rev"),
+        1,
+        true,
+        &[],
+    );
+    let verified_rev_art = decode_dmeta(&verified_rev_bytes).expect("decode rev verified .dmeta");
+    let mut rev_diags = DiagnosticBag::new();
+    let verified_rev_dir = lower_to_dir(&verified_rev_art.stub_module, &mut rev_diags);
+    assert!(!rev_diags.has_errors(), "{}", rev_diags.to_human("rev.dk"));
+    let verified_rev_rep = verify_module_with_mode(
+        &verified_rev_art.stub_module,
+        &verified_rev_dir,
+        SolverBackend::Builtin,
+        VerifyMode::Release,
+    );
+    assert!(
+        !verified_rev_rep.has_unimplemented() && !verified_rev_rep.has_failures(),
+        "prior spoofed source must not poison proof cache for genuine verified .dmeta stub: {:?}",
+        verified_rev_rep.obligations
+    );
+}
+
+#[test]
+fn z3_injected_get_model_produces_runnable_dekker_counterexample() {
+    let src = r#"
+namespace Demo.Z3Model;
+
+pub u32 UnsafeAdd(u32 a, u32 b) {
+    return a + b;
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let z3_sat_double = |_script: &str| -> Option<(bool, Option<String>)> {
+        Some((
+            false,
+            Some(
+                "(model\n  (define-fun v_a_0 () (_ BitVec 32) #xffffffff)\n  (define-fun v_b_0 () (_ BitVec 32) #x00000001)\n)"
+                    .to_string(),
+            ),
+        ))
+    };
+    let rep = verify_module_with_external_solver(
+        &module,
+        &dir,
+        SolverBackend::Z3,
+        VerifyMode::Release,
+        Some(&z3_sat_double),
+    );
+    let ob = rep
+        .obligations
+        .iter()
+        .find(|o| o.subject == "UnsafeAdd" && o.status == ProofStatus::Failed)
+        .expect("expected failed UnsafeAdd obligation");
+    assert_eq!(ob.status, ProofStatus::Failed);
+    assert_eq!(ob.solver, "z3_smtlib2");
+    let cex = ob
+        .counterexample
+        .as_deref()
+        .expect("expected runnable counterexample from Z3 get-model");
+    assert!(
+        cex.contains("```dekker")
+            && cex.contains("UnsafeAdd(")
+            && cex.contains("4294967295")
+            && cex.contains("1"),
+        "expected runnable Dekker snippet parsed from Z3 (get-model), got:\n{cex}"
+    );
+}
