@@ -1053,3 +1053,239 @@ fn copy_stmt_to_arena(src: &AstArena, id: StmtId, dst: &mut AstArena) -> StmtId 
     };
     dst.alloc_stmt(copied, span)
 }
+
+fn copy_expr_to_arena(src: &AstArena, id: ExprId, dst: &mut AstArena) -> ExprId {
+    let span = src.expr_span(id);
+    let copied = match src.expr(id) {
+        Expr::IntLit(s) => Expr::IntLit(s.clone()),
+        Expr::FloatLit(s) => Expr::FloatLit(s.clone()),
+        Expr::StrLit(s) => Expr::StrLit(s.clone()),
+        Expr::InterpStr(parts) => Expr::InterpStr(
+            parts
+                .iter()
+                .map(|p| match p {
+                    InterpPart::Literal(s) => InterpPart::Literal(s.clone()),
+                    InterpPart::Expr(e) => InterpPart::Expr(copy_expr_to_arena(src, *e, dst)),
+                })
+                .collect(),
+        ),
+        Expr::CharLit(b, raw) => Expr::CharLit(*b, raw.clone()),
+        Expr::BoolLit(b) => Expr::BoolLit(*b),
+        Expr::NoneLit => Expr::NoneLit,
+        Expr::Ident(sym) => Expr::Ident(dst.text.intern(src.text.resolve(*sym))),
+        Expr::GenericInst { name, type_args } => Expr::GenericInst {
+            name: dst.text.intern(src.text.resolve(*name)),
+            type_args: type_args.clone(),
+        },
+        Expr::Field { base, field } => Expr::Field {
+            base: copy_expr_to_arena(src, *base, dst),
+            field: dst.text.intern(src.text.resolve(*field)),
+        },
+        Expr::OptionalField { base, field } => Expr::OptionalField {
+            base: copy_expr_to_arena(src, *base, dst),
+            field: dst.text.intern(src.text.resolve(*field)),
+        },
+        Expr::NumericConversion {
+            receiver,
+            method,
+            target,
+        } => Expr::NumericConversion {
+            receiver: copy_expr_to_arena(src, *receiver, dst),
+            method: dst.text.intern(src.text.resolve(*method)),
+            target: dst.text.intern(src.text.resolve(*target)),
+        },
+        Expr::BitIndex { base, bit } => Expr::BitIndex {
+            base: copy_expr_to_arena(src, *base, dst),
+            bit: copy_expr_to_arena(src, *bit, dst),
+        },
+        Expr::BitSlice { base, hi, lo } => Expr::BitSlice {
+            base: copy_expr_to_arena(src, *base, dst),
+            hi: copy_expr_to_arena(src, *hi, dst),
+            lo: copy_expr_to_arena(src, *lo, dst),
+        },
+        Expr::Grouped(inner) => Expr::Grouped(copy_expr_to_arena(src, *inner, dst)),
+        Expr::Unary { op, rhs } => Expr::Unary {
+            op: *op,
+            rhs: copy_expr_to_arena(src, *rhs, dst),
+        },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: *op,
+            lhs: copy_expr_to_arena(src, *lhs, dst),
+            rhs: copy_expr_to_arena(src, *rhs, dst),
+        },
+        Expr::Call { callee, args } => Expr::Call {
+            callee: copy_expr_to_arena(src, *callee, dst),
+            args: args
+                .iter()
+                .map(|&a| copy_expr_to_arena(src, a, dst))
+                .collect(),
+        },
+        Expr::StructLit {
+            ty_name,
+            type_args,
+            fields,
+            has_default_rest,
+        } => Expr::StructLit {
+            ty_name: ty_name.map(|s| dst.text.intern(src.text.resolve(s))),
+            type_args: type_args.clone(),
+            fields: fields
+                .iter()
+                .map(|&(k, v)| {
+                    (
+                        dst.text.intern(src.text.resolve(k)),
+                        copy_expr_to_arena(src, v, dst),
+                    )
+                })
+                .collect(),
+            has_default_rest: *has_default_rest,
+        },
+        Expr::Switch { scrutinee, arms } => Expr::Switch {
+            scrutinee: copy_expr_to_arena(src, *scrutinee, dst),
+            arms: arms
+                .iter()
+                .map(|a| SwitchExprArm {
+                    pattern: copy_pattern(src, &a.pattern, dst),
+                    value: copy_expr_to_arena(src, a.value, dst),
+                    span: a.span,
+                })
+                .collect(),
+        },
+        Expr::Try(e) => Expr::Try(copy_expr_to_arena(src, *e, dst)),
+        Expr::OutVar(sym) => Expr::OutVar(dst.text.intern(src.text.resolve(*sym))),
+        Expr::Ref(e) => Expr::Ref(copy_expr_to_arena(src, *e, dst)),
+        Expr::Move(e) => Expr::Move(copy_expr_to_arena(src, *e, dst)),
+        Expr::IsPattern {
+            scrutinee,
+            kind,
+            binding,
+        } => Expr::IsPattern {
+            scrutinee: copy_expr_to_arena(src, *scrutinee, dst),
+            kind: *kind,
+            binding: binding.map(|s| dst.text.intern(src.text.resolve(s))),
+        },
+        Expr::Query { source, stages } => Expr::Query {
+            source: copy_expr_to_arena(src, *source, dst),
+            stages: stages
+                .iter()
+                .map(|st| QueryStage {
+                    op: st.op.clone(),
+                    rhs_region: st.rhs_region.map(|r| copy_expr_to_arena(src, r, dst)),
+                    lambda_param: dst.text.intern(src.text.resolve(st.lambda_param)),
+                    second_param: st
+                        .second_param
+                        .map(|p| dst.text.intern(src.text.resolve(p))),
+                    lambda_body: copy_expr_to_arena(src, st.lambda_body, dst),
+                    is_zero_arg: st.is_zero_arg,
+                    span: st.span,
+                })
+                .collect(),
+        },
+        Expr::Lambda { params, body } => Expr::Lambda {
+            params: params
+                .iter()
+                .map(|p| LambdaParam {
+                    ty: p.ty.clone(),
+                    name: dst.text.intern(src.text.resolve(p.name)),
+                    span: p.span,
+                })
+                .collect(),
+            body: match body {
+                LambdaBody::Expr(e) => LambdaBody::Expr(copy_expr_to_arena(src, *e, dst)),
+                LambdaBody::Block(stmts) => LambdaBody::Block(
+                    stmts
+                        .iter()
+                        .map(|&s| copy_stmt_to_arena(src, s, dst))
+                        .collect(),
+                ),
+            },
+        },
+        Expr::OkVal(e) => Expr::OkVal(e.map(|eid| copy_expr_to_arena(src, eid, dst))),
+        Expr::ErrVal(e) => Expr::ErrVal(copy_expr_to_arena(src, *e, dst)),
+    };
+    dst.alloc_expr(copied, span)
+}
+
+fn parse_expr_into_arena(text: &str, arena: &mut AstArena) -> Option<ExprId> {
+    let mut diags = DiagnosticBag::new();
+    let (tmp_arena, root) = parse_standalone_expr(text, &mut diags)?;
+    if diags.has_errors() {
+        return None;
+    }
+    Some(copy_expr_to_arena(&tmp_arena, root, arena))
+}
+
+fn alloc_int_const_expr(value: i128, arena: &mut AstArena) -> ExprId {
+    if value < 0 {
+        let mag = arena.alloc_expr(
+            Expr::IntLit(value.unsigned_abs().to_string()),
+            Span::default(),
+        );
+        arena.alloc_expr(
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                rhs: mag,
+            },
+            Span::default(),
+        )
+    } else {
+        arena.alloc_expr(Expr::IntLit(value.to_string()), Span::default())
+    }
+}
+
+// ============================================================================
+// Flag Encoding / Decoding
+// ============================================================================
+
+fn encode_flags(module: &Module, dir: &DirModule, proof_verified: bool) -> u32 {
+    let mut flags = 0u32;
+    if dir.policy.deterministic {
+        flags |= DMETA_FLAG_DETERMINISTIC;
+    }
+    if dir.policy.constant_time {
+        flags |= DMETA_FLAG_CONSTANT_TIME;
+    }
+    if dir.policy.no_dynamic_growth {
+        flags |= DMETA_FLAG_NO_DYNAMIC_GROWTH;
+    }
+    if module.syntax_style == SyntaxStyle::Clean {
+        flags |= DMETA_FLAG_SYNTAX_CLEAN;
+    }
+    let prof_bits: u32 = match module.profile {
+        None => 0,
+        Some(ExecProfile::Freestanding) => 1,
+        Some(ExecProfile::Systems) => 2,
+        Some(ExecProfile::App) => 3,
+        Some(ExecProfile::Script) => 4,
+    };
+    flags |= (prof_bits & 0x7) << DMETA_FLAG_PROFILE_SHIFT;
+    if proof_verified {
+        flags |= DMETA_FLAG_PROOF_VERIFIED;
+    }
+    flags
+}
+
+fn decode_profile_from_flags(flags: u32) -> Result<Option<ExecProfile>, DmetaError> {
+    match (flags & DMETA_FLAG_PROFILE_MASK) >> DMETA_FLAG_PROFILE_SHIFT {
+        0 => Ok(None),
+        1 => Ok(Some(ExecProfile::Freestanding)),
+        2 => Ok(Some(ExecProfile::Systems)),
+        3 => Ok(Some(ExecProfile::App)),
+        4 => Ok(Some(ExecProfile::Script)),
+        _ => Err(DmetaError::Malformed("invalid ExecProfile in header flags")),
+    }
+}
+
+fn profile_name(prof: ExecProfile) -> &'static str {
+    match prof {
+        ExecProfile::Freestanding => "freestanding",
+        ExecProfile::Systems => "systems",
+        ExecProfile::App => "app",
+        ExecProfile::Script => "script",
+    }
+}
+
+// ============================================================================
+// Public Encoder (`encode_dmeta`)
+// ============================================================================
+
+/// Encodes a deterministic `DKMETA01` binary `.dmeta` artifact.
