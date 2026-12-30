@@ -376,3 +376,19 @@ with tempfile.TemporaryDirectory(prefix="dekker1_p4c_") as td:
 
     # ------------------------------------------------------------------
     # 7. --single-thread-deterministic parallel determinism
+    # ------------------------------------------------------------------
+    p29_src = repo_root / "tests" / "conformance" / "run_output" / "p29_reduce_channel_query_crdt.dk"
+    p29_det_c = tmp / "p29_det.c"
+    r = run(compiler, "build", p29_src, "--single-thread-deterministic", "-o", p29_det_c)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "DK_SINGLE_THREAD_DETERMINISTIC 1" in p29_det_c.read_text(encoding="utf-8")
+    p29_det_exe = tmp / "p29_det.exe"
+    cc_compile(p29_det_c, p29_det_exe)
+    exp_exit, exp_stdout = parse_dk_expect(p29_src)
+    ev = run(p29_det_exe)
+    assert ev.returncode == exp_exit and ev.stdout.replace("\r\n", "\n") == exp_stdout
+
+print(
+    "Phase 4 PR C Stage 1 C23 parity checks passed "
+    "(24/24 .dk XFAILs + 12/12 .bck + --emit=c-lib .dk/.bck + B3 strip + B4/F24 Size-Class + R036 GM-div/superopt + --single-thread-deterministic)"
+)
