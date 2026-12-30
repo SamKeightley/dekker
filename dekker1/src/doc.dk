@@ -16594,15 +16594,98 @@ u32 DocRenderCleanBckFunctions(
                         }
                         ci = AddU32(ci, 1);
                     }
+                    DocBufPushStr(mdBuf, ")]`\n");
+                }
+
+                DocBufPushStr(mainHtmlBuf, "  <article class=\"card\" id=\"");
+                DocBufPushStr(mainHtmlBuf, ancStr);
+                DocBufPushStr(
+                    mainHtmlBuf,
+                    "\">\n    <div class=\"card-head\"><code class=\"sig\">",
+                );
+
+                DocAppendHtmlEscRange(mainHtmlBuf, sig, 0, sig.UsedBytes);
+                DocBufPushStr(mainHtmlBuf, "</code>");
+                if (isGhost) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-sec\">ghost</span>");
+                }
+                u32 ci2 = 0;
+                while (ci2 < capSet.LiveCount) {
+                    if (capSet.TryGetAt(ci2, out var cr2)) {
+                        DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-cap\">Capability(");
+                        DocAppendHtmlEscStr(mainHtmlBuf, text.Get(cr2.Val));
+                        DocBufPushStr(mainHtmlBuf, ")</span>");
+                    }
+                    ci2 = AddU32(ci2, 1);
+                }
+                if (isVec) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-ok\">Vectorize</span>");
+                }
+                if (isHot) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge\">Hot</span>");
+                }
+                if (isTodo) {
+                    DocBufPushStr(mainHtmlBuf, " <span class=\"badge badge-forbid\">todo</span>");
+                }
+                DocBufPushStr(mainHtmlBuf, "</div>\n");
+                if (docRange.Len > 0) {
+                    DocBufPushStr(mainHtmlBuf, "    <div class=\"doc-prose\">");
+                    DocRenderDocHtml(docTextBuf, docRange, ancStr, links, text, mainHtmlBuf);
+                    DocBufPushStr(mainHtmlBuf, "</div>\n");
+                }
+
+                u32 cIdx = 0;
+                while (cIdx < contracts.LiveCount) {
+                    if (contracts.TryGetAt(cIdx, out var cc)) {
+                        if (cc.OwnerKind == 0 && cc.OwnerSlot == di) {
+                            var ck = DocContractKindStr(cc.Kind);
+                            var ct = text.Get(cc.RawText);
+                            DocBufPushStr(mdBuf, "- **Contract:** `");
+                            DocBufPushStr(mdBuf, ck);
+                            DocBufPushByte(mdBuf, 40);
+                            DocBufPushStr(mdBuf, ct);
+                            DocBufPushStr(mdBuf, ")`\n");
+
+                            DocBufPushStr(mainHtmlBuf, "    <div class=\"contract\"><code>");
+                            DocBufPushStr(mainHtmlBuf, ck);
+                            DocBufPushByte(mainHtmlBuf, 40);
+                            DocAppendHtmlEscStr(mainHtmlBuf, ct);
+                            DocBufPushStr(mainHtmlBuf, ")</code></div>\n");
+                        }
+                    }
+                    cIdx = AddU32(cIdx, 1);
+                }
+                DocBufPushByte(mdBuf, 10);
+                DocBufPushStr(mainHtmlBuf, "  </article>\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    DocBufPushStr(sidebarBuf, "</ul>");
+    return itemCount;
+}
+
+// ============================================================================
+// Section 8: Public Wave 0 Bundle API, HTML Wrapper, Legacy Compat & Claim
+// ============================================================================
+void DocAppendEmDash(Arena dst) {
+    DocBufPushByte(dst, 226);
+    DocBufPushByte(dst, 128);
+    DocBufPushByte(dst, 148);
+}
+
+bool DocPathEndsWithCi(str path, str lowerSuffix) {
     u32 pLen = StrLen(path);
-    u32 sLen = StrLen(suffix);
+    u32 sLen = StrLen(lowerSuffix);
     if (sLen == 0 || pLen < sLen) {
         return false;
     }
+    u32 off = SubU32(pLen, sLen);
     u32 i = 0;
     while (i < sLen) {
-        u8 a = StrByteAt(path, AddU32(SubU32(pLen, sLen), i));
-        u8 b = StrByteAt(suffix, i);
+        u8 a = StrByteAt(path, AddU32(off, i));
+        u8 b = StrByteAt(lowerSuffix, i);
         if (a >= 65 && a <= 90) {
             a = a + 32;
         }
@@ -16612,38 +16695,218 @@ u32 DocRenderCleanBckFunctions(
         if (a != b) {
             return false;
         }
-        if (i < u32.MaxValue) {
-            i += 1;
-        }
+        i = AddU32(i, 1);
     }
     return true;
 }
 
-pub bool WantsHtml(str outPath) {
-    if (DocPathEndsWith(outPath, ".html") || DocPathEndsWith(outPath, ".htm")) {
-        return true;
-    }
-    return false;
+void DocRunLowerFnsAndPipesClassic(
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocConsts consts,
+    DocRegions regs,
+    in DocRegExtra regExtra,
+    in DocCols cols,
+    in DocColAux colAux,
+    in DocColDeps colDeps,
+    Text text,
+    DocFns fns,
+    DocFnCaps fnCaps,
+    DocEffects fnEffs,
+    DocPipes pipes,
+    DocPipeSteps pipeSteps,
+    DocPipeWaves pipeWaves,
+    DocPipeOverlays overlays,
+    DocPipeOvMembers ovMembers,
+) {
+    using var callEdges = DocCallEdges.Init();
+    using var callRemaps = DocCallRemaps.Init();
+    DocLowerFnsAndEffects(
+        decls,
+        attrs,
+        aargs,
+        types,
+        meta,
+        stmts,
+        exprs,
+        eaux,
+        consts,
+        regs,
+        cols,
+        colAux,
+        colDeps,
+        text,
+        fns,
+        fnCaps,
+        fnEffs,
+        callEdges,
+        callRemaps,
+    );
+
+    using var stepEffs = DocEffects.Init();
+    DocLowerPipelines(
+        decls,
+        members,
+        attrs,
+        types,
+        meta,
+        stmts,
+        exprs,
+        eaux,
+        consts,
+        regs,
+        cols,
+        colAux,
+        colDeps,
+        fns,
+        fnEffs,
+        text,
+        pipes,
+        pipeSteps,
+        pipeWaves,
+        overlays,
+        ovMembers,
+        stepEffs,
+    );
+
+    DocInferMonotonicRegions(fnEffs, stepEffs, regExtra, text, regs);
 }
 
-u32 DocLineOfOffset(str src, u32 offset) {
-    u32 srcLen = StrLen(src);
-    u32 line = 1;
-    u32 i = 0;
-    if (offset > srcLen) {
-        offset = srcLen;
-    }
-    while (i < offset) {
-        if (StrByteAt(src, i) == 10) {
-            if (line < u32.MaxValue) {
-                line += 1;
-            }
-        }
-        if (i < u32.MaxValue) {
-            i += 1;
-        }
-    }
-    return line;
+DocPolicy DocLowerAndHashClassic(
+    str nsStr,
+    CastModule cmod,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    Text text,
+    DocForbidCaps forbidCaps,
+    DocRegions regs,
+    DocRegExtra regExtra,
+    DocCols cols,
+    DocColAux colAux,
+    DocFns fns,
+    DocFnCaps fnCaps,
+    DocEffects fnEffs,
+    DocPipes pipes,
+    DocPipeSteps pipeSteps,
+    DocPipeWaves pipeWaves,
+    Arena astHash16,
+) {
+    var pol = DocParsePolicy(cmod, aargs, text, forbidCaps);
+    using var consts = DocConsts.Init();
+    using var colDeps = DocColDeps.Init();
+    DocEvalModuleConsts(decls, exprs, text, consts);
+    DocLowerRegions(
+        decls,
+        members,
+        attrs,
+        aargs,
+        types,
+        meta,
+        exprs,
+        eaux,
+        consts,
+        pol,
+        regs,
+        regExtra,
+        cols,
+        colAux,
+        colDeps,
+        text,
+    );
+
+    using var overlays = DocPipeOverlays.Init();
+    using var ovMembers = DocPipeOvMembers.Init();
+    DocRunLowerFnsAndPipesClassic(
+        decls,
+        members,
+        attrs,
+        aargs,
+        types,
+        meta,
+        stmts,
+        exprs,
+        eaux,
+        consts,
+        regs,
+        regExtra,
+        cols,
+        colAux,
+        colDeps,
+        text,
+        fns,
+        fnCaps,
+        fnEffs,
+        pipes,
+        pipeSteps,
+        pipeWaves,
+        overlays,
+        ovMembers,
+    );
+
+    using var streamCols = DocStreamCols.Init();
+    DocComputeAllStreamWriteCols(
+        decls,
+        attrs,
+        types,
+        meta,
+        stmts,
+        exprs,
+        eaux,
+        consts,
+        regs,
+        cols,
+        colAux,
+        colDeps,
+        fns,
+        fnEffs,
+        text,
+        streamCols,
+    );
+
+    DocComputeClassicAstSha16(
+        nsStr,
+        pol,
+        forbidCaps,
+        decls,
+        members,
+        attrs,
+        aargs,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        regs,
+        cols,
+        fns,
+        fnCaps,
+        fnEffs,
+        streamCols,
+        pipes,
+        pipeWaves,
+        overlays,
+        ovMembers,
+        text,
+        astHash16,
+    );
+
+    return pol;
 }
 
 void DocExtractDocBlocks(str src, DocBlocks blocks, Arena moduleDoc) {
