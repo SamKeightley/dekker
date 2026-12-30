@@ -1913,6 +1913,386 @@ void SssaMarkGuardNarrowed(in SssaTerms terms, in SssaState st, SssaVars vars, u
         return;
     }
     if (!terms.TryGetAt(termIdx, out var t)) {
+        return;
+    }
+    if (t.Kind != 4) {
+        return;
+    }
+    if (t.Op < 6 || t.Op > 11) {
+        return;
+    }
+    u32 lIdx = t.Lhs;
+    u32 rIdx = t.Rhs;
+    u32 ssaL = u32.MaxValue;
+    u32 ssaR = u32.MaxValue;
+    if (terms.TryGetAt(lIdx, out var lt)) {
+        if (lt.Kind == 2) {
+            ssaL = lt.Lhs;
+        }
+    }
+    if (terms.TryGetAt(rIdx, out var rt)) {
+        if (rt.Kind == 2) {
+            ssaR = rt.Lhs;
+        }
+    }
+    u32 n = SssaGetVarCount(st);
+    u32 i = 0;
+    while (i < n) {
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.CurSsaId == ssaL || v.CurSsaId == ssaR) {
+                v.GuardNarrowed = 1;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SssaPushFactFlattened(
+    in SssaTerms terms,
+    SssaState st,
+    SssaVars vars,
+    SssaFacts facts,
+    u32 termIdx,
+    u32 isGuard,
+    u32 depth,
+) {
+    if (termIdx == u32.MaxValue || depth >= 16) {
+        return;
+    }
+    if (SssaTermIsBoolConst(terms, termIdx)) {
+        if (SssaTermBoolVal(terms, termIdx)) {
+            return;
+        }
+    }
+    if (terms.TryGetAt(termIdx, out var t)) {
+        if (t.Kind == 4 && t.Op == 12) {
+            u32 lIdx = t.Lhs;
+            u32 rIdx = t.Rhs;
+            SssaPushFactFlattened(terms, st, vars, facts, lIdx, isGuard, AddU32(depth, 1));
+            SssaPushFactFlattened(terms, st, vars, facts, rIdx, isGuard, AddU32(depth, 1));
+            return;
+        }
+    }
+    if (isGuard == 1) {
+        SssaMarkGuardNarrowed(terms, st, vars, termIdx);
+    }
+    u32 idx = SssaGetFactCount(st);
+    if (idx >= 2_048) {
+        return;
+    }
+    if (idx == facts.LiveCount) {
+        if (facts.LiveCount >= 2_048) {
+            return;
+        }
+        var fid = facts.Spawn();
+        if (fid.Slot != idx) {
+            return;
+        }
+    }
+    if (facts.TryGetAt(idx, out var f)) {
+        f.TermIdx = termIdx;
+        f.IsGuard = isGuard;
+    }
+    SssaSetFactCount(st, AddU32(idx, 1));
+}
+
+// Snapshots for branching & phi joins
+void SssaPushSnapEntry(
+    SssaState st,
+    SssaSnaps snaps,
+    u32 kind,
+    u32 slotIdx,
+    u32 ssaId,
+    u32 termIdx,
+    u32 auxFlag,
+) {
+    u32 top = SssaGetSnapTop(st);
+    if (top >= 8_192) {
+        return;
+    }
+    if (top == snaps.LiveCount) {
+        if (snaps.LiveCount >= 8_192) {
+            return;
+        }
+        var sid = snaps.Spawn();
+        if (sid.Slot != top) {
+            return;
+        }
+    }
+    if (snaps.TryGetAt(top, out var sn)) {
+        sn.Kind = kind;
+        sn.SlotIdx = slotIdx;
+        sn.SsaId = ssaId;
+        sn.TermIdx = termIdx;
+        sn.AuxFlag = auxFlag;
+    }
+    SssaSetSnapTop(st, AddU32(top, 1));
+}
+
+u32 SssaTakeSnapshot(
+    SssaState st,
+    in SssaVars vars,
+    in SssaSumDelta deltas,
+    SssaSnaps snaps,
+    u32 varLimit,
+    u32 deltaLimit,
+) {
+    u32 mark = SssaGetSnapTop(st);
+    u32 i = 0;
+    while (i < varLimit) {
+        if (vars.TryGetAt(i, out var v)) {
+            SssaPushSnapEntry(st, snaps, 0, i, v.CurSsaId, v.InitFromPlainLit, v.GuardNarrowed);
+        }
+        i = AddU32(i, 1);
+    }
+    u32 d = 0;
+    while (d < deltaLimit) {
+        if (deltas.TryGetAt(d, out var dl)) {
+            SssaPushSnapEntry(st, snaps, 1, d, 0, dl.DeltaTerm, dl.Tainted);
+        }
+        d = AddU32(d, 1);
+    }
+    return mark;
+}
+
+void SssaRestoreSnapshot(
+    in SssaSnaps snaps,
+    SssaVars vars,
+    SssaSumDelta deltas,
+    u32 snapStart,
+    u32 snapEnd,
+) {
+    u32 i = snapStart;
+    while (i < snapEnd) {
+        if (snaps.TryGetAt(i, out var sn)) {
+            if (sn.Kind == 0) {
+                if (vars.TryGetAt(sn.SlotIdx, out var v)) {
+                    v.CurSsaId = sn.SsaId;
+                    v.InitFromPlainLit = sn.TermIdx;
+                    v.GuardNarrowed = sn.AuxFlag;
+                }
+            } else if (sn.Kind == 1) {
+                if (deltas.TryGetAt(sn.SlotIdx, out var dl)) {
+                    dl.DeltaTerm = sn.TermIdx;
+                    dl.Tainted = sn.AuxFlag;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SssaJoinSnapshots(
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaSumDelta deltas,
+    in SssaSnaps snaps,
+    Text text,
+    u32 condTerm,
+    u32 thenStart,
+    u32 thenEnd,
+    u32 elseStart,
+    u32 elseEnd,
+) {
+    // Join outer variables that differ between then and else snapshots
+    u32 tIdx = thenStart;
+    while (tIdx < thenEnd) {
+        if (snaps.TryGetAt(tIdx, out var ts)) {
+            u32 tKind = ts.Kind;
+            u32 tSlot = ts.SlotIdx;
+            u32 tSsa = ts.SsaId;
+            u32 tTerm = ts.TermIdx;
+            u32 tAux = ts.AuxFlag;
+            u32 eIdx = elseStart;
+            while (eIdx < elseEnd) {
+                if (snaps.TryGetAt(eIdx, out var es)) {
+                    if (es.Kind == tKind && es.SlotIdx == tSlot) {
+                        if (tKind == 0) {
+                            if (tSsa != es.SsaId) {
+                                u32 thenV = SssaMkVar(terms, ssaDecls, tSsa);
+                                u32 elseV = SssaMkVar(terms, ssaDecls, es.SsaId);
+                                u32 iteTerm = SssaMkIte(terms, condTerm, thenV, elseV);
+                                SssaBumpVar(st, vars, ssaDecls, text, tSlot, iteTerm);
+                            } else if (vars.TryGetAt(tSlot, out var vSame)) {
+                                vSame.CurSsaId = tSsa;
+                            }
+                        } else if (tKind == 1) {
+                            if (deltas.TryGetAt(tSlot, out var dl)) {
+                                if (tTerm != es.TermIdx) {
+                                    dl.DeltaTerm = SssaMkIte(terms, condTerm, tTerm, es.TermIdx);
+                                } else {
+                                    dl.DeltaTerm = tTerm;
+                                }
+                                dl.Tainted = tAux | es.AuxFlag;
+                            }
+                        }
+                        break;
+                    }
+                }
+                eIdx = AddU32(eIdx, 1);
+            }
+        }
+        tIdx = AddU32(tIdx, 1);
+    }
+}
+
+// Column-sum conservation delta helpers
+u32 SssaFindOrCreateDelta(SssaState st, SssaTerms terms, SssaSumDelta deltas, TextId colSym) {
+    u32 n = SssaGetDeltaCount(st);
+    u32 i = 0;
+    while (i < n) {
+        if (deltas.TryGetAt(i, out var dl)) {
+            if (dl.ColSym == colSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (n >= 128) {
+        return u32.MaxValue;
+    }
+    if (n == deltas.LiveCount) {
+        if (deltas.LiveCount >= 128) {
+            return u32.MaxValue;
+        }
+        var did = deltas.Spawn();
+        if (did.Slot != n) {
+            return u32.MaxValue;
+        }
+    }
+    u32 zeroT = SssaMkIntU64(terms, 0);
+    if (deltas.TryGetAt(n, out var nd)) {
+        nd.ColSym = colSym;
+        nd.DeltaTerm = zeroT;
+        nd.Tainted = 0;
+    }
+    SssaSetDeltaCount(st, AddU32(n, 1));
+    return n;
+}
+
+void SssaAddColDelta(
+    SssaState st,
+    SssaTerms terms,
+    SssaSumDelta deltas,
+    TextId colSym,
+    u32 opKind,
+    u32 amountTerm,
+) {
+    u32 idx = SssaFindOrCreateDelta(st, terms, deltas, colSym);
+    if (idx == u32.MaxValue) {
+        return;
+    }
+    if (!deltas.TryGetAt(idx, out var dl)) {
+        return;
+    }
+    u32 curDelta = dl.DeltaTerm;
+    if (opKind == 1) {
+        dl.DeltaTerm = SssaMkBin(terms, 1, curDelta, amountTerm);
+    } else if (opKind == 2) {
+        dl.DeltaTerm = SssaMkBin(terms, 2, curDelta, amountTerm);
+    } else {
+        dl.Tainted = 1;
+    }
+}
+
+// Pure call memoization (StrByteAt, StrLen, arena.ByteAt)
+u32 SssaLookupOrMemoPureCall(
+    SssaState st,
+    SssaPureCalls pureCalls,
+    SssaSsaDecls ssaDecls,
+    Text text,
+    TextId fnSym,
+    TextId baseSym,
+    u32 baseTerm,
+    u32 arg0Term,
+    u32 arg1Term,
+    SssaTypeInfo retTy,
+) {
+    u32 count = 0;
+    if (st.TryGetAt(0, out var s)) {
+        count = s.PureCount;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (pureCalls.TryGetAt(i, out var pc)) {
+            if (
+                pc.FnSym == fnSym
+                && pc.BaseSym == baseSym
+                && pc.BaseTerm == baseTerm
+                && pc.Arg0Term == arg0Term
+                && pc.Arg1Term == arg1Term
+            ) {
+                return pc.SsaId;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 isBool = 0;
+    u32 hasBounds = 0;
+    if (retTy.Kind == 2) {
+        isBool = 1;
+    } else if (retTy.Kind == 1) {
+        hasBounds = 1;
+    }
+    u32 ver = SssaNextFresh(st);
+    u32 ssaId = SssaAllocSsaVar(
+        ssaDecls,
+        fnSym,
+        ver,
+        isBool,
+        hasBounds,
+        retTy.Bits,
+        retTy.IsSigned,
+        0,
+        u32.MaxValue,
+        0,
+    );
+
+    if (count < 256) {
+        if (count == pureCalls.LiveCount && pureCalls.LiveCount < 256) {
+            pureCalls.Spawn();
+        }
+        if (pureCalls.TryGetAt(count, out var npc)) {
+            npc.FnSym = fnSym;
+            npc.BaseSym = baseSym;
+            npc.BaseTerm = baseTerm;
+            npc.Arg0Term = arg0Term;
+            npc.Arg1Term = arg1Term;
+            npc.SsaId = ssaId;
+        }
+        if (st.TryGetAt(0, out var s2)) {
+            s2.PureCount = AddU32(count, 1);
+        }
+    }
+    u32 keepText = StrLen(text.Get(fnSym));
+    if (keepText == u32.MaxValue) {
+        return ssaId;
+    }
+    return ssaId;
+}
+
+void SssaInvalidatePureCallsForBase(SssaState st, SssaPureCalls pureCalls, TextId baseSym) {
+    if (baseSym == 0) {
+        return;
+    }
+    u32 count = 0;
+    if (st.TryGetAt(0, out var s)) {
+        count = s.PureCount;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (pureCalls.TryGetAt(i, out var pc)) {
+            if (pc.BaseSym == baseSym) {
+                pc.FnSym = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+// Substitution stack for contract params / `self` / `result` / pure helper inlining
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
