@@ -5746,6 +5746,386 @@ void DeffCheckAliasInStmtChain(
                         params,
                         args,
                         arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.ElseFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mWe);
+                }
+                case StmtsTag.DeferStmt: {
+                    u32 mD = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mD);
+                }
+                case StmtsTag.SnapshotStmt: {
+                    u32 mSn = DeffScopeMark(st);
+                    DeffCheckAliasInStmtChain(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        scope,
+                        st,
+                        text,
+                        diags,
+                        s.BodyFirst,
+                        nextD,
+                    );
+
+                    DeffScopeRestore(st, mSn);
+                }
+                default: {
+                    u32 noop = 0;
+                    Assert(noop == 0);
+                }
+            }
+        }
+        cur = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void DeffCheckAllMutableAliasing(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    DeffBindScope scope,
+    DeffState st,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 declCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < declCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0 && (d.DeclFlags & 2) == 0) {
+                DeffBindFnParams(decls, params, buckets, nextLinks, regs, scope, st, i, text);
+                DeffCheckAliasInStmtChain(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    scope,
+                    st,
+                    text,
+                    diags,
+                    d.BodyFirst,
+                    0,
+                );
+            } else if (d.Tag == DeclsTag.PipelineDecl) {
+                DeffBindFnParams(decls, params, buckets, nextLinks, regs, scope, st, i, text);
+                DeffCheckAliasInStmtChain(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    buckets,
+                    nextLinks,
+                    regs,
+                    scope,
+                    st,
+                    text,
+                    diags,
+                    d.BodyFirst,
+                    0,
+                );
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+// --- Channel<T, Cap> Power-of-Two Capacity Check (DK-E504) ---
+void DeffCheckChannels(
+    in Decls decls,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    DeffState st,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 count = typeNodes.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (typeNodes.TryGetAt(i, out var tn)) {
+            bool isChannel = tn.Kind == 14;
+            if (!isChannel && tn.ArgFirst != u32.MaxValue && tn.Name != 0) {
+                if (StrEq(text.Get(tn.Name), "Channel")) {
+                    isChannel = true;
+                }
+            }
+            if (isChannel) {
+                u32 capNodeIdx = AstTypeArgAt(typeNodes, i, 1);
+                if (capNodeIdx != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(capNodeIdx, out var capNode)) {
+                        str capRaw = text.Get(capNode.Name);
+                        u32 capLen = StrLen(capRaw);
+                        if (capLen > 0) {
+                            u8 ch0 = StrByteAt(capRaw, 0);
+                            if (ch0 == 45) {
+                                DeffEmitErr(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E504",
+                                    "effects",
+                                    tn.Line,
+                                    "`Channel` capacity must be a power of two >= 2",
+                                    "size `Channel<OwnedId<R>, Cap>` with a power of two capacity >= 2 (e.g. 2, 4, 8, 16)",
+                                    "change the `Channel` capacity to a power of two >= 2",
+                                );
+                            } else if (ch0 >= 48 && ch0 <= 57) {
+                                u64 capVal = AstParseU64Lit(capRaw);
+                                bool badCap = false;
+                                if (capVal < 2) {
+                                    badCap = true;
+                                } else if ((capVal & (capVal - 1)) != 0) {
+                                    badCap = true;
+                                }
+                                if (badCap) {
+                                    DeffEmitErr(
+                                        st,
+                                        diags,
+                                        text,
+                                        "DK-E504",
+                                        "effects",
+                                        tn.Line,
+                                        "`Channel` capacity must be a power of two >= 2",
+                                        "size `Channel<OwnedId<R>, Cap>` with a power of two capacity >= 2 (e.g. 2, 4, 8, 16)",
+                                        "change the `Channel` capacity to a power of two >= 2",
+                                    );
+                                }
+                            } else {
+                                u32 cDecl = DeffFindDeclWithTag(
+                                    decls,
+                                    buckets,
+                                    nextLinks,
+                                    text,
+                                    capNode.Name,
+                                    DeclsTag.ConstDecl,
+                                );
+
+                                if (cDecl != u32.MaxValue) {
+                                    if (decls.TryGetAt(cDecl, out var cd)) {
+                                        if (cd.BodyFirst != u32.MaxValue) {
+                                            if (exprs.TryGetAt(cd.BodyFirst, out var ce)) {
+                                                if (
+                                                    ce.Tag == ExprsTag.Unary
+                                                    && ce.OpKind == TokenKind.Minus
+                                                ) {
+                                                    DeffEmitErr(
+                                                        st,
+                                                        diags,
+                                                        text,
+                                                        "DK-E504",
+                                                        "effects",
+                                                        tn.Line,
+                                                        "`Channel` capacity must be a power of two >= 2",
+                                                        "size `Channel<OwnedId<R>, Cap>` with a power of two capacity >= 2",
+                                                        "change the `Channel` capacity constant to a power of two >= 2",
+                                                    );
+                                                } else if (ce.Tag == ExprsTag.IntLit) {
+                                                    u64 cVal = AstParseU64Lit(text.Get(ce.Raw));
+                                                    bool badC = false;
+                                                    if (cVal < 2) {
+                                                        badC = true;
+                                                    } else if ((cVal & (cVal - 1)) != 0) {
+                                                        badC = true;
+                                                    }
+                                                    if (badC) {
+                                                        DeffEmitErr(
+                                                            st,
+                                                            diags,
+                                                            text,
+                                                            "DK-E504",
+                                                            "effects",
+                                                            tn.Line,
+                                                            "`Channel` capacity must be a power of two >= 2",
+                                                            "size `Channel<OwnedId<R>, Cap>` with a power of two capacity >= 2",
+                                                            "change the `Channel` capacity constant to a power of two >= 2",
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+// --- Non-Parallel Foreach Reduce Check (DK-E504) ---
+void DeffCheckReduceNonParallel(in Stmts stmts, DeffState st, Text text, Diagnostics diags) {
+    u32 count = stmts.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (stmts.TryGetAt(i, out var s)) {
+            if (s.Tag == StmtsTag.ForeachStmt) {
+                if ((s.StmtFlags & 8) != 0 && s.IsParallel == 0) {
+                    DeffEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E504",
+                        "effects",
+                        s.Line,
+                        "`reduce(...)` clause is only permitted on `parallel foreach` loops",
+                        "prefix the loop with `parallel` (`parallel foreach (...) reduce(...)`) or remove `reduce(...)`",
+                        "change `foreach` to `parallel foreach`",
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+// --- Interface & Declared Effect Contract Ceiling Check (DK-E504) ---
+TextId DeffResolveEffectPrefix(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffBindScope scope,
+    in DeffState st,
+    TextId selfRegion,
+    str prefixStr,
+    Text text,
+) {
+    if (StrEq(prefixStr, "self") || StrEq(prefixStr, "Self")) {
+        return selfRegion;
+    }
+    var pSym = text.Intern(prefixStr);
+    u32 bIdx = DeffScopeFind(scope, st, pSym);
+    if (bIdx != u32.MaxValue) {
+        if (scope.TryGetAt(bIdx, out var b)) {
+            if (b.Kind == 1) {
+                return b.RegionName;
+            }
+        }
+    }
+    TextId resolved = DeffResolveRegionAlias(decls, buckets, nextLinks, text, pSym);
+    if (DeffFindRegIdx(regs, resolved) != u32.MaxValue) {
+        return resolved;
+    }
+    return 0;
+}
+
+void DeffAddAllowedTarget(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffBindScope scope,
+    DeffState st,
+    TextId selfRegion,
+    u32 kind,
+    str targetRaw,
+    Text text,
+) {
+    u32 len = StrLen(targetRaw);
+    u32 lo = 0;
+    while (lo < len && (StrByteAt(targetRaw, lo) == 32 || StrByteAt(targetRaw, lo) == 9)) {
+        lo = AddU32(lo, 1);
+    }
+    u32 hi = len;
+    while (
+        hi > lo
+        && (StrByteAt(targetRaw, SubU32(hi, 1)) == 32 || StrByteAt(targetRaw, SubU32(hi, 1)) == 9)
+    ) {
+        hi = SubU32(hi, 1);
+    }
+    if (hi <= lo) {
+        return;
+    }
+    u32 dotPos = u32.MaxValue;
+    u32 p = lo;
+    while (p < hi) {
+        if (StrByteAt(targetRaw, p) == 46) {
+            dotPos = p;
+            break;
+        }
+        p = AddU32(p, 1);
+    }
+    if (dotPos != u32.MaxValue) {
+        using var pfxBuf = Arena.Scratch(256);
+        using var colBuf = Arena.Scratch(256);
+        u32 a = lo;
+        while (a < dotPos && pfxBuf.UsedBytes < 250) {
+            u8 ch = StrByteAt(targetRaw, a);
+            if (ch != 32 && ch != 9) {
+                pfxBuf.AppendByte(ch);
+            }
+            a = AddU32(a, 1);
+        }
+        u32 b = AddU32(dotPos, 1);
+        while (b < hi && colBuf.UsedBytes < 250) {
+            u8 ch = StrByteAt(targetRaw, b);
+            if (ch != 32 && ch != 9) {
+                colBuf.AppendByte(ch);
+            }
+            b = AddU32(b, 1);
+        }
+        TextId regName = DeffResolveEffectPrefix(
+            decls,
+            buckets,
+            nextLinks,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
