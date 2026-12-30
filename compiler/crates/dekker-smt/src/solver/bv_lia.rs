@@ -860,25 +860,74 @@ fn solve_qf_bv_with_model(
         };
         asserts.push(f);
     }
-    let formula = BvBool::And(asserts);
-    if count_free_bits(script) <= MAX_ENUM_BITS {
-        enum_solve_bv_with_model(&formula, script, max_decisions)
-    } else {
-        blast_solve_bv_with_model(&formula, script, max_decisions)
-    }
+    let raw_formula = BvBool::And(asserts);
+    let folded_formula = fold_bv_bool(&raw_formula);
+    blast_solve_bv_with_model(
+        &folded_formula,
+        &raw_formula,
+        script,
+        max_decisions,
+        deadline,
+    )
 }
 
 impl BvEnv<'_> {
-    fn expand_if_def(&mut self, name: &str) -> Option<Sexp> {
-        let def = self.defs.get(name)?;
-        if !self.expanding.insert(name.to_string()) {
+    fn elab_let_bindings(&mut self, binds_sexp: &Sexp) -> Option<BTreeMap<String, BvLocal>> {
+        let binds = binds_sexp.list()?;
+        if binds.is_empty() {
             return None;
         }
-        Some(def.body.clone())
+        // Parallel SMT-LIB2 `let`: evaluate all bindings in the outer scope first.
+        let mut evaluated = Vec::with_capacity(binds.len());
+        let mut seen = BTreeSet::new();
+        for b in binds {
+            let pair = b.list()?;
+            if pair.len() != 2 {
+                return None;
+            }
+            let name = pair[0].atom()?.to_string();
+            if !seen.insert(name.clone()) {
+                return None;
+            }
+            let val = if let Some(bv) = self.elab_bv(&pair[1]) {
+                BvLocal::Bv(bv)
+            } else {
+                BvLocal::Bool(self.elab_bool(&pair[1])?)
+            };
+            evaluated.push((name, val));
+        }
+        let mut next = self.locals.clone();
+        for (name, val) in evaluated {
+            next.insert(name, val);
+        }
+        Some(next)
     }
 
-    fn finish_expand(&mut self, name: &str) {
-        self.expanding.remove(name);
+    fn prepare_call_locals(
+        &mut self,
+        params: &[(String, Sort)],
+        args: &[Sexp],
+    ) -> Option<BTreeMap<String, BvLocal>> {
+        if params.len() != args.len() {
+            return None;
+        }
+        let mut call_locals = BTreeMap::new();
+        for ((pname, psort), arg) in params.iter().zip(args) {
+            match psort {
+                Sort::Bool => {
+                    call_locals.insert(pname.clone(), BvLocal::Bool(self.elab_bool(arg)?));
+                }
+                Sort::BitVec(w) => {
+                    let term = self.elab_bv(arg)?;
+                    if term.width() != *w {
+                        return None;
+                    }
+                    call_locals.insert(pname.clone(), BvLocal::Bv(term));
+                }
+                Sort::Int => return None,
+            }
+        }
+        Some(call_locals)
     }
 
     fn elab_bool(&mut self, sexp: &Sexp) -> Option<BvBool> {
@@ -887,10 +936,24 @@ impl BvEnv<'_> {
                 "true" => Some(BvBool::True),
                 "false" => Some(BvBool::False),
                 name => {
-                    if self.defs.contains_key(name) {
-                        let body = self.expand_if_def(name)?;
+                    if let Some(local) = self.locals.get(name) {
+                        return match local {
+                            BvLocal::Bool(b) => Some(b.clone()),
+                            BvLocal::Bv(_) => None,
+                        };
+                    }
+                    if let Some(def) = self.defs.get(name) {
+                        if def.sort != Sort::Bool || !def.params.is_empty() {
+                            return None;
+                        }
+                        if !self.expanding.insert(name.to_string()) {
+                            return None;
+                        }
+                        let body = def.body.clone();
+                        let saved = std::mem::take(&mut self.locals);
                         let out = self.elab_bool(&body);
-                        self.finish_expand(name);
+                        self.locals = saved;
+                        self.expanding.remove(name);
                         return out;
                     }
                     match self.decls.get(name) {
@@ -905,12 +968,37 @@ impl BvEnv<'_> {
             return None;
         }
         if list[0].atom() == Some("let") {
-            return self.elab_bool(&expand_let(list)?);
+            if list.len() != 3 {
+                return None;
+            }
+            let next = self.elab_let_bindings(&list[1])?;
+            let saved = std::mem::replace(&mut self.locals, next);
+            let out = self.elab_bool(&list[2]);
+            self.locals = saved;
+            return out;
         }
         if indexed_op(list).is_some() {
             return None;
         }
         let op = list[0].atom()?;
+        if let Some(def) = self.defs.get(op) {
+            if !def.params.is_empty() {
+                if def.sort != Sort::Bool {
+                    return None;
+                }
+                let params = def.params.clone();
+                let body = def.body.clone();
+                let call_locals = self.prepare_call_locals(&params, &list[1..])?;
+                if !self.expanding.insert(op.to_string()) {
+                    return None;
+                }
+                let saved = std::mem::replace(&mut self.locals, call_locals);
+                let out = self.elab_bool(&body);
+                self.locals = saved;
+                self.expanding.remove(op);
+                return out;
+            }
+        }
         match op {
             "not" if list.len() == 2 => Some(BvBool::Not(Box::new(self.elab_bool(&list[1])?))),
             "and" => {
@@ -978,6 +1066,22 @@ impl BvEnv<'_> {
                 let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
                 Some(BvBool::Uge(Box::new(a), Box::new(b)))
             }
+            "bvslt" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Slt(Box::new(a), Box::new(b)))
+            }
+            "bvsle" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Sle(Box::new(a), Box::new(b)))
+            }
+            "bvsgt" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Sgt(Box::new(a), Box::new(b)))
+            }
+            "bvsge" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvBool::Sge(Box::new(a), Box::new(b)))
+            }
             _ => None,
         }
     }
@@ -991,7 +1095,7 @@ impl BvEnv<'_> {
     }
 
     fn elab_eq_pair(&mut self, a: &Sexp, b: &Sexp) -> Option<BvBool> {
-        if let (Some(ta), Some(tb)) = (self.try_elab_bv(a), self.try_elab_bv(b)) {
+        if let (Some(ta), Some(tb)) = (self.elab_bv(a), self.elab_bv(b)) {
             if ta.width() != tb.width() {
                 return None;
             }
@@ -1001,10 +1105,6 @@ impl BvEnv<'_> {
             Box::new(self.elab_bool(a)?),
             Box::new(self.elab_bool(b)?),
         ))
-    }
-
-    fn try_elab_bv(&mut self, sexp: &Sexp) -> Option<BvTerm> {
-        self.elab_bv(sexp)
     }
 
     fn elab_bv_pair(&mut self, a: &Sexp, b: &Sexp) -> Option<(BvTerm, BvTerm)> {
@@ -1021,10 +1121,24 @@ impl BvEnv<'_> {
             if let Some(c) = parse_bv_literal(a, None) {
                 return Some(c);
             }
-            if self.defs.contains_key(a) {
-                let body = self.expand_if_def(a)?;
+            if let Some(local) = self.locals.get(a) {
+                return match local {
+                    BvLocal::Bv(t) => Some(t.clone()),
+                    BvLocal::Bool(_) => None,
+                };
+            }
+            if let Some(def) = self.defs.get(a) {
+                if !matches!(def.sort, Sort::BitVec(_)) || !def.params.is_empty() {
+                    return None;
+                }
+                if !self.expanding.insert(a.to_string()) {
+                    return None;
+                }
+                let body = def.body.clone();
+                let saved = std::mem::take(&mut self.locals);
                 let out = self.elab_bv(&body);
-                self.finish_expand(a);
+                self.locals = saved;
+                self.expanding.remove(a);
                 return out;
             }
             return match self.decls.get(a) {
@@ -1040,7 +1154,14 @@ impl BvEnv<'_> {
             return None;
         }
         if list[0].atom() == Some("let") {
-            return self.elab_bv(&expand_let(list)?);
+            if list.len() != 3 {
+                return None;
+            }
+            let next = self.elab_let_bindings(&list[1])?;
+            let saved = std::mem::replace(&mut self.locals, next);
+            let out = self.elab_bv(&list[2]);
+            self.locals = saved;
+            return out;
         }
         if list[0].atom() == Some("_") {
             return parse_bv_indexed_const(list);
@@ -1049,23 +1170,98 @@ impl BvEnv<'_> {
             return self.elab_bv_indexed(op, &indices, &list[arg_start..]);
         }
         let op = list[0].atom()?;
+        if let Some(def) = self.defs.get(op) {
+            if !def.params.is_empty() {
+                let Sort::BitVec(ret_w) = def.sort else {
+                    return None;
+                };
+                let params = def.params.clone();
+                let body = def.body.clone();
+                let call_locals = self.prepare_call_locals(&params, &list[1..])?;
+                if !self.expanding.insert(op.to_string()) {
+                    return None;
+                }
+                let saved = std::mem::replace(&mut self.locals, call_locals);
+                let out = self.elab_bv(&body);
+                self.locals = saved;
+                self.expanding.remove(op);
+                return out.filter(|t| t.width() == ret_w);
+            }
+        }
         match op {
             "bvnot" if list.len() == 2 => Some(BvTerm::Not(Box::new(self.elab_bv(&list[1])?))),
             "bvneg" if list.len() == 2 => Some(BvTerm::Neg(Box::new(self.elab_bv(&list[1])?))),
             "bvand" => self.elab_bv_nary(list, |a, b| BvTerm::And(Box::new(a), Box::new(b))),
             "bvor" => self.elab_bv_nary(list, |a, b| BvTerm::Or(Box::new(a), Box::new(b))),
             "bvxor" => self.elab_bv_nary(list, |a, b| BvTerm::Xor(Box::new(a), Box::new(b))),
+            "bvnand" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Not(Box::new(BvTerm::And(Box::new(a), Box::new(b)))))
+            }
+            "bvnor" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Not(Box::new(BvTerm::Or(Box::new(a), Box::new(b)))))
+            }
+            "bvxnor" => self.elab_bv_nary(list, |a, b| {
+                BvTerm::Not(Box::new(BvTerm::Xor(Box::new(a), Box::new(b))))
+            }),
+            "bvcomp" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Ite(
+                    Box::new(BvBool::EqBv(Box::new(a), Box::new(b))),
+                    Box::new(BvTerm::Const {
+                        width: 1,
+                        bits: vec![true],
+                    }),
+                    Box::new(BvTerm::Const {
+                        width: 1,
+                        bits: vec![false],
+                    }),
+                ))
+            }
             "bvadd" => self.elab_bv_nary(list, |a, b| BvTerm::Add(Box::new(a), Box::new(b))),
             "bvsub" if list.len() == 3 => {
                 let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
                 Some(BvTerm::Sub(Box::new(a), Box::new(b)))
             }
             "bvmul" => self.elab_bv_nary(list, |a, b| BvTerm::Mul(Box::new(a), Box::new(b))),
+            "bvshl" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Shl(Box::new(a), Box::new(b)))
+            }
+            "bvlshr" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Lshr(Box::new(a), Box::new(b)))
+            }
+            "bvashr" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Ashr(Box::new(a), Box::new(b)))
+            }
+            "bvudiv" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Udiv(Box::new(a), Box::new(b)))
+            }
+            "bvurem" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Urem(Box::new(a), Box::new(b)))
+            }
+            "bvsdiv" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Sdiv(Box::new(a), Box::new(b)))
+            }
+            "bvsrem" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Srem(Box::new(a), Box::new(b)))
+            }
+            "bvsmod" if list.len() == 3 => {
+                let (a, b) = self.elab_bv_pair(&list[1], &list[2])?;
+                Some(BvTerm::Smod(Box::new(a), Box::new(b)))
+            }
             "concat" if list.len() >= 3 => {
                 let mut acc = self.elab_bv(&list[1])?;
                 for x in &list[2..] {
                     let rhs = self.elab_bv(x)?;
-                    let w = acc.width() + rhs.width();
+                    let w = acc.width().checked_add(rhs.width())?;
                     if w > MAX_BV_WIDTH {
                         return None;
                     }
@@ -1105,7 +1301,7 @@ impl BvEnv<'_> {
             "zero_extend" if indices.len() == 1 && args.len() == 1 => {
                 let arg = self.elab_bv(&args[0])?;
                 let extra = indices[0];
-                if arg.width() + extra > MAX_BV_WIDTH {
+                if arg.width().checked_add(extra)? > MAX_BV_WIDTH {
                     return None;
                 }
                 Some(BvTerm::ZeroExtend {
@@ -1116,7 +1312,7 @@ impl BvEnv<'_> {
             "sign_extend" if indices.len() == 1 && args.len() == 1 => {
                 let arg = self.elab_bv(&args[0])?;
                 let extra = indices[0];
-                if arg.width() + extra > MAX_BV_WIDTH {
+                if arg.width().checked_add(extra)? > MAX_BV_WIDTH {
                     return None;
                 }
                 Some(BvTerm::SignExtend {
@@ -1134,6 +1330,35 @@ impl BvEnv<'_> {
                 Some(BvTerm::Extract {
                     hi,
                     lo,
+                    arg: Box::new(arg),
+                })
+            }
+            "repeat" if indices.len() == 1 && args.len() == 1 => {
+                let count = indices[0];
+                if count == 0 {
+                    return None;
+                }
+                let arg = self.elab_bv(&args[0])?;
+                let total = arg.width().checked_mul(count)?;
+                if total == 0 || total > MAX_BV_WIDTH {
+                    return None;
+                }
+                Some(BvTerm::Repeat {
+                    count,
+                    arg: Box::new(arg),
+                })
+            }
+            "rotate_left" if indices.len() == 1 && args.len() == 1 => {
+                let arg = self.elab_bv(&args[0])?;
+                Some(BvTerm::RotateLeft {
+                    amount: indices[0],
+                    arg: Box::new(arg),
+                })
+            }
+            "rotate_right" if indices.len() == 1 && args.len() == 1 => {
+                let arg = self.elab_bv(&args[0])?;
+                Some(BvTerm::RotateRight {
+                    amount: indices[0],
                     arg: Box::new(arg),
                 })
             }
@@ -1208,11 +1433,11 @@ fn parse_bv_literal(atom: &str, width: Option<u32>) -> Option<BvTerm> {
         return Some(BvTerm::Const { width: w, bits });
     }
     if let Some(w) = width {
-        if !atom.chars().all(|c| c.is_ascii_digit()) {
+        if atom.is_empty() || !atom.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
         let mut bits = vec![false; w as usize];
-        // Parse decimal into bits by repeated division, fail if overflow.
+        // Parse arbitrary-width decimal into LSB-first bits by repeated division, failing on overflow.
         let mut digits: Vec<u8> = atom.bytes().map(|b| b - b'0').collect();
         for bit in bits.iter_mut() {
             let mut carry = 0u8;
