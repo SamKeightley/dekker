@@ -1025,3 +1025,350 @@ fn safety_condition_constraints(
     }
 }
 
+#[derive(Clone)]
+struct Lin {
+    constant: i128,
+    coeffs: BTreeMap<String, Rat>,
+}
+
+impl Lin {
+    fn checked_add_lin(&self, other: &Self) -> Option<Self> {
+        let mut coeffs = self.coeffs.clone();
+        for (k, v) in &other.coeffs {
+            let cur = coeffs.get(k).copied().unwrap_or_else(|| Rat::int(0));
+            let next = cur.checked_add(*v)?;
+            if next.is_zero() {
+                coeffs.remove(k);
+            } else {
+                coeffs.insert(k.clone(), next);
+            }
+        }
+        Some(Self {
+            constant: self.constant.checked_add(other.constant)?,
+            coeffs,
+        })
+    }
+
+    fn checked_sub_lin(&self, other: &Self) -> Option<Self> {
+        let mut out = self.clone();
+        out.constant = out.constant.checked_sub(other.constant)?;
+        for (k, v) in &other.coeffs {
+            let cur = out.coeffs.get(k).copied().unwrap_or_else(|| Rat::int(0));
+            let next = cur.checked_sub(*v)?;
+            if next.is_zero() {
+                out.coeffs.remove(k);
+            } else {
+                out.coeffs.insert(k.clone(), next);
+            }
+        }
+        Some(out)
+    }
+
+    fn checked_add_const(&self, c: i128) -> Option<Self> {
+        Some(Self {
+            constant: self.constant.checked_add(c)?,
+            coeffs: self.coeffs.clone(),
+        })
+    }
+
+    fn checked_scale(&self, s: i128) -> Option<Self> {
+        let mut coeffs = BTreeMap::new();
+        for (k, v) in &self.coeffs {
+            let scaled = v.checked_mul(Rat::int(s))?;
+            if !scaled.is_zero() {
+                coeffs.insert(k.clone(), scaled);
+            }
+        }
+        Some(Self {
+            constant: self.constant.checked_mul(s)?,
+            coeffs,
+        })
+    }
+}
+
+fn linearize(expr: &SsaExpr) -> Option<Lin> {
+    match expr {
+        SsaExpr::IntConst(v) => Some(Lin {
+            constant: *v,
+            coeffs: BTreeMap::new(),
+        }),
+        SsaExpr::Var(v) => Some(Lin {
+            constant: 0,
+            coeffs: BTreeMap::from([(v.smt_name(), Rat::int(1))]),
+        }),
+        SsaExpr::SpanLen(v) => Some(Lin {
+            constant: 0,
+            coeffs: BTreeMap::from([(format!("len_{}", v.smt_name()), Rat::int(1))]),
+        }),
+        SsaExpr::ArenaUsed(v) => Some(Lin {
+            constant: 0,
+            coeffs: BTreeMap::from([(format!("used_{}", v.smt_name()), Rat::int(1))]),
+        }),
+        SsaExpr::ArenaCap(v) => Some(Lin {
+            constant: 0,
+            coeffs: BTreeMap::from([(format!("cap_{}", v.smt_name()), Rat::int(1))]),
+        }),
+        SsaExpr::Unary {
+            op: SsaUnOp::Neg,
+            rhs,
+            ..
+        } => linearize(rhs)?.checked_scale(-1),
+        SsaExpr::Binary {
+            op: SsaBinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => linearize(lhs)?.checked_add_lin(&linearize(rhs)?),
+        SsaExpr::Binary {
+            op: SsaBinOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } => linearize(lhs)?.checked_sub_lin(&linearize(rhs)?),
+        SsaExpr::Binary {
+            op: SsaBinOp::Mul,
+            lhs,
+            rhs,
+            ..
+        } => {
+            if let SsaExpr::IntConst(k) = lhs.as_ref() {
+                linearize(rhs)?.checked_scale(*k)
+            } else if let SsaExpr::IntConst(k) = rhs.as_ref() {
+                linearize(lhs)?.checked_scale(*k)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn named_le(id: usize, lin: Lin) -> NamedLinConstraint {
+    NamedLinConstraint {
+        id,
+        constant: Rat::int(lin.constant),
+        coeffs: lin.coeffs,
+        kind: LinConstraintKind::LeZero,
+    }
+}
+
+/// Runs Tier-0 polynomial local `QF_LIA` / dominator-coalesced `must` and wire-bounds
+/// verification during `dekker0 check` (`P3.2` / `Binchkn U2`).
+pub fn check_module_tier0_wire_bounds(
+    module: &dekker_front::ast::Module,
+    dir: &dekker_dir::DirModule,
+    diags: &mut dekker_front::diag::DiagnosticBag,
+) {
+    for func in &module.functions {
+        check_fn_tier0_wire_bounds(func, &func.name, None, module, dir, diags);
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            let subject = format!("{}.{}", imp.target_ty, method.name);
+            check_fn_tier0_wire_bounds(
+                method,
+                &subject,
+                Some(imp.target_ty.as_str()),
+                module,
+                dir,
+                diags,
+            );
+        }
+    }
+}
+
+fn check_fn_tier0_wire_bounds(
+    func: &dekker_front::ast::FnDecl,
+    subject: &str,
+    self_ty: Option<&str>,
+    module: &dekker_front::ast::Module,
+    dir: &dekker_dir::DirModule,
+    diags: &mut dekker_front::diag::DiagnosticBag,
+) {
+    let Some(cfg) = lower_fn_to_ssa_cfg(func, subject, self_ty, module, dir) else {
+        return;
+    };
+    let tier0 = analyze_tier0_bounds(&cfg);
+    if cfg.blocks.is_empty() {
+        return;
+    }
+
+    let preds = build_preds_map(&cfg);
+    let mut dom_children: Vec<Vec<BlockId>> = vec![Vec::new(); cfg.blocks.len()];
+    for block in &cfg.blocks {
+        if block.id == cfg.entry {
+            continue;
+        }
+        if let Some(idom) = block.idom {
+            if idom != block.id && idom.0 < dom_children.len() {
+                dom_children[idom.0].push(block.id);
+            }
+        }
+    }
+
+    let mut exit_states: BTreeMap<BlockId, DomBlockState> = BTreeMap::new();
+    let mut stack = vec![cfg.entry];
+    let mut visited = BTreeSet::new();
+
+    while let Some(bid) = stack.pop() {
+        if !visited.insert(bid) {
+            continue;
+        }
+        let Some(block) = cfg.blocks.get(bid.0) else {
+            continue;
+        };
+        let mut state = block
+            .idom
+            .and_then(|p| exit_states.get(&p).cloned())
+            .unwrap_or_default();
+
+        if let Some(parent_id) = block.idom {
+            if let Some(block_preds) = preds.get(&bid) {
+                if block_preds.len() == 1 && block_preds[0] == parent_id {
+                    if let Some(parent_block) = cfg.blocks.get(parent_id.0) {
+                        if let SsaTerminator::Branch {
+                            cond,
+                            then_bb,
+                            else_bb,
+                        } = &parent_block.term
+                        {
+                            if then_bb != else_bb {
+                                if *then_bb == bid {
+                                    record_fact(cond, &mut state);
+                                } else if *else_bb == bid {
+                                    let neg = negate_expr(cond);
+                                    record_fact(&neg, &mut state);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (idx, inst) in block.insts.iter().enumerate() {
+            match inst {
+                SsaInst::Assume { pred, reason } => {
+                    if reason.starts_with("loop_") || reason == "for_range" {
+                        state.has_loop_fact = true;
+                    }
+                    record_fact(pred, &mut state);
+                }
+                SsaInst::Assign { dst, val } => {
+                    if let SsaExpr::IntConst(c) = val {
+                        state.const_ints.insert(dst.smt_name(), *c);
+                    } else if let SsaExpr::Var(src) = val {
+                        if let Some(&c) = state.const_ints.get(&src.smt_name()) {
+                            state.const_ints.insert(dst.smt_name(), c);
+                        }
+                    }
+                    if dst.sort.is_int() && linearize(val).is_some() {
+                        state.facts.push(SsaExpr::Binary {
+                            op: SsaBinOp::Eq,
+                            lhs: Box::new(SsaExpr::Var(dst.clone())),
+                            rhs: Box::new(val.clone()),
+                            sort: SsaSort::Bool,
+                        });
+                    }
+                }
+                SsaInst::Check(site) => {
+                    if tier0.discharged.contains_key(&(block.id, idx)) {
+                        continue;
+                    }
+                    if !matches!(
+                        site.kind,
+                        SafetyCheckKind::WireBounds { .. } | SafetyCheckKind::SliceBounds { .. }
+                    ) {
+                        continue;
+                    }
+                    if let Some(msg) = check_statically_refuted_bounds(&cfg, site, &state.facts) {
+                        let span = site
+                            .expr_id
+                            .map(|eid| module.arena.expr_span(eid))
+                            .or_else(|| site.stmt_id.map(|sid| module.arena.stmt_span(sid)))
+                            .unwrap_or(func.span);
+                        diags.error_with_repair(
+                            "DK-E341",
+                            "bounds",
+                            msg,
+                            span,
+                            "guard wire and slice accesses with a dominating `must` or `if` length bound",
+                            "ensure `offset >= 0` and `offset + width <= buf.len` before reading or slicing",
+                        );
+                    }
+                }
+            }
+        }
+
+        exit_states.insert(bid, state);
+        if let Some(children) = dom_children.get(bid.0) {
+            for &child in children.iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+}
+
+fn check_statically_refuted_bounds(
+    cfg: &SsaFnCfg,
+    site: &SsaCheckSite,
+    facts: &[SsaExpr],
+) -> Option<String> {
+    let (base_constraints, next_id) = build_base_linear_constraints(cfg, site, facts);
+    let safety = safety_condition_constraints(site, next_id)?;
+    let base_vars: Vec<String> = base_constraints
+        .iter()
+        .flat_map(|c| c.coeffs.keys().cloned())
+        .collect();
+    let base_intervals = match propagate_octagon(&base_vars, &base_constraints) {
+        OctagonCheck::Unsat(_) => {
+            // Path itself is dead/contradictory; do not flag dead code as OOB.
+            return None;
+        }
+        OctagonCheck::Consistent { intervals, .. } => Some(intervals),
+        OctagonCheck::Inconclusive => None,
+    };
+
+    let mut combined = base_constraints;
+    combined.extend(safety);
+    let all_vars: Vec<String> = combined
+        .iter()
+        .flat_map(|c| c.coeffs.keys().cloned())
+        .collect();
+    if !matches!(
+        propagate_octagon(&all_vars, &combined),
+        OctagonCheck::Unsat(_)
+    ) {
+        return None;
+    }
+
+    let carrier_bound_note = len_carrier(site)
+        .and_then(|carrier| {
+            let (lo, hi) = *base_intervals.as_ref()?.get(&carrier)?;
+            match (lo, hi) {
+                (Some(l), Some(h)) if l == h => Some(format!("dominating length == {h}")),
+                (_, Some(h)) => Some(format!("dominating length <= {h}")),
+                _ => None,
+            }
+        })
+        .unwrap_or_else(|| "dominating bounds".to_string());
+
+    Some(match &site.kind {
+        SafetyCheckKind::WireBounds { needed_bytes } => format!(
+            "wire access `{}` requires {needed_bytes} byte(s) beyond guaranteed bounds ({carrier_bound_note})",
+            site.source_expr
+        ),
+        SafetyCheckKind::SliceBounds { is_subslice: false } => format!(
+            "slice index `{}` is statically out of bounds ({carrier_bound_note})",
+            site.source_expr
+        ),
+        SafetyCheckKind::SliceBounds { is_subslice: true } => format!(
+            "slice range `{}` is statically out of bounds ({carrier_bound_note})",
+            site.source_expr
+        ),
+        _ => format!(
+            "bounds check `{}` is statically violated ({carrier_bound_note})",
+            site.source_expr
+        ),
+    })
+}
