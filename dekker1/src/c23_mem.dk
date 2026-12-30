@@ -1880,6 +1880,386 @@ pub void C23mEmitWireCodecs(
                         text.Get(d.Name),
                         lay.TotalBytes,
                         lay.IsPacked,
+                        lay.HasEnum,
+                        outBuf,
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, "");
+
+    // Pass 2: emit codec definitions
+    i = 0;
+    while (i < decls.LiveCount) {
+        if (C23mIsWireStructDecl(decls, attrs, text, i)) {
+            var lay2 = C23mComputeWireLayout(i, decls, members, attrs, aliases, text, cache, 0);
+            if (lay2.Valid == 1) {
+                C23mEmitOneWireDef(i, lay2, decls, members, attrs, aliases, text, cache, outBuf);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+// ============================================================================
+// 4. Pure Row Expression & Lattice Function Emitters
+// ============================================================================
+bool C23mColListHas(in C23mRegCols cols, TextId sym) {
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if (c.ColName == sym && (c.ColFlags & 2048) == 0) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void C23mEmitRowBinOp(TokenKind opK, Arena outBuf) {
+    switch (opK) {
+        case TokenKind.Plus: {
+            C23hPushStr(outBuf, "+");
+        }
+        case TokenKind.Minus: {
+            C23hPushStr(outBuf, "-");
+        }
+        case TokenKind.Star: {
+            C23hPushStr(outBuf, "*");
+        }
+        case TokenKind.Slash: {
+            C23hPushStr(outBuf, "/");
+        }
+        case TokenKind.Percent: {
+            C23hPushStr(outBuf, "%");
+        }
+        case TokenKind.WrapAdd: {
+            C23hPushStr(outBuf, "+");
+        }
+        case TokenKind.WrapSub: {
+            C23hPushStr(outBuf, "-");
+        }
+        case TokenKind.WrapMul: {
+            C23hPushStr(outBuf, "*");
+        }
+        case TokenKind.SatAdd: {
+            C23hPushStr(outBuf, "+");
+        }
+        case TokenKind.SatSub: {
+            C23hPushStr(outBuf, "-");
+        }
+        case TokenKind.SatMul: {
+            C23hPushStr(outBuf, "*");
+        }
+        case TokenKind.EqEq: {
+            C23hPushStr(outBuf, "==");
+        }
+        case TokenKind.NotEq: {
+            C23hPushStr(outBuf, "!=");
+        }
+        case TokenKind.LAngle: {
+            C23hPushStr(outBuf, "<");
+        }
+        case TokenKind.Le: {
+            C23hPushStr(outBuf, "<=");
+        }
+        case TokenKind.RAngle: {
+            C23hPushStr(outBuf, ">");
+        }
+        case TokenKind.Ge: {
+            C23hPushStr(outBuf, ">=");
+        }
+        case TokenKind.AndAnd: {
+            C23hPushStr(outBuf, "&&");
+        }
+        case TokenKind.OrOr: {
+            C23hPushStr(outBuf, "||");
+        }
+        case TokenKind.Amp: {
+            C23hPushStr(outBuf, "&");
+        }
+        case TokenKind.Pipe: {
+            C23hPushStr(outBuf, "|");
+        }
+        case TokenKind.Caret: {
+            C23hPushStr(outBuf, "^");
+        }
+        case TokenKind.Shl: {
+            C23hPushStr(outBuf, "<<");
+        }
+        case TokenKind.Shr: {
+            C23hPushStr(outBuf, ">>");
+        }
+        default: {
+            C23hPushStr(outBuf, "+");
+        }
+    }
+}
+
+void C23mEmitRowExpr(
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23mRegCols srcCols,
+    str srcRegName,
+    in Text text,
+    u32 exprSlot,
+    u32 depth,
+    Arena outBuf,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 32) {
+        C23hPushStr(outBuf, "0");
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        C23hPushStr(outBuf, "0");
+        return;
+    }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            C23hEmitCleanNum(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.FloatLit: {
+            C23hEmitCleanNum(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.CharLit: {
+            C23hEmitEscapedChar(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.StrLit: {
+            C23hPushStr(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.BoolLit: {
+            if (e.BoolVal == 1) {
+                C23hPushStr(outBuf, "true");
+            } else {
+                C23hPushStr(outBuf, "false");
+            }
+        }
+        case ExprsTag.Ident: {
+            str symStr = text.Get(e.Sym);
+            if (StrLen(srcRegName) > 0 && C23mColListHas(srcCols, e.Sym)) {
+                C23hPushStr(outBuf, "dk_");
+                C23hPushStr(outBuf, srcRegName);
+                C23hPushStr(outBuf, "_get_");
+                C23hPushStr(outBuf, symStr);
+                C23hPushStr(outBuf, "(p, slot)");
+                return;
+            }
+            u32 cIdx = C23hLookupConst(consts, text, symStr);
+            if (cIdx != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx, out var c)) {
+                    if (c.ValKind == 1 || c.ValKind == 3) {
+                        C23hPushI64(outBuf, c.IntVal);
+                        return;
+                    }
+                    if (c.ValKind == 2) {
+                        if (c.BoolVal == 1) {
+                            C23hPushStr(outBuf, "true");
+                        } else {
+                            C23hPushStr(outBuf, "false");
+                        }
+                        return;
+                    }
+                }
+            }
+            C23hPushStr(outBuf, symStr);
+        }
+        case ExprsTag.Unary: {
+            if (e.OpKind == TokenKind.Bang) {
+                C23hPushStr(outBuf, "(!(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.RhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+            } else if (e.OpKind == TokenKind.Minus) {
+                C23hPushStr(outBuf, "(-(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.RhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+            } else if (e.OpKind == TokenKind.Tilde) {
+                C23hPushStr(outBuf, "(~(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.RhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+            } else {
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.RhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+            }
+        }
+        case ExprsTag.Binary: {
+            if (e.OpKind == TokenKind.Shl) {
+                C23hPushStr(outBuf, "dk_shl_u64((uint64_t)(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.LhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), (uint64_t)(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.RhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+            } else if (e.OpKind == TokenKind.Shr) {
+                C23hPushStr(outBuf, "dk_shr_u64((uint64_t)(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.LhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), (uint64_t)(");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.RhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+            } else {
+                C23hPushStr(outBuf, "((");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.LhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ") ");
+                C23mEmitRowBinOp(e.OpKind, outBuf);
+                C23hPushStr(outBuf, " (");
+                C23mEmitRowExpr(
+                    decls,
+                    args,
+                    exprs,
+                    consts,
+                    aliases,
+                    srcCols,
+                    srcRegName,
+                    text,
+                    e.RhsExpr,
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+            }
+        }
+        case ExprsTag.Field: {
+            // Check enum member `EnumName.Variant`
+            if (e.BaseExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                    if (be.Tag == ExprsTag.Ident) {
+                        str bStr = text.Get(be.Sym);
+                        if (C23mFindEnumDecl(decls, text, bStr) != u32.MaxValue) {
+                            C23hPushStr(outBuf, bStr);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, text.Get(e.FieldName));
+                            return;
+                        }
+                    }
+                }
+            }
+            C23mEmitRowExpr(
+                decls,
+                args,
+                exprs,
+                consts,
+                aliases,
     }
 }
 
