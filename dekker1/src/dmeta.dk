@@ -4270,6 +4270,76 @@ pub void DmtaEmitBckiFromAst(
                         }
                     }
                     k = AddU32(k, 1);
+                }
+                if (usingBuf.UsedBytes > 0) {
+                    DmtaPushStrRaw(bodyBuf, " using [");
+                    DmtaPushStrRaw(bodyBuf, usingBuf.AsStr());
+                    DmtaPushByte(bodyBuf, 93);
+                }
+                DmtaPushByte(bodyBuf, 10);
+
+                // Contracts (requires / ensures / invariant / decreases)
+                u32 ctIdx = 0;
+                while (ctIdx < contracts.LiveCount) {
+                    if (contracts.TryGetAt(ctIdx, out var ct)) {
+                        if (ct.OwnerKind == 0 && ct.OwnerSlot == si.DeclSlot && ct.Kind <= 3) {
+                            DmtaPushStrRaw(bodyBuf, "    ");
+                            DmtaPushStrRaw(bodyBuf, DmtaContractKeyword(ct.Kind.ClampTo<u8>()));
+                            DmtaPushByte(bodyBuf, 32);
+                            DmtaPushStrRaw(bodyBuf, text.Get(ct.RawText));
+                            DmtaPushByte(bodyBuf, 10);
+                        }
+                    }
+                    ctIdx = AddU32(ctIdx, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Header + module clause + body
+    using var hash32 = Arena.Scratch(4.KB);
+    using var hashHex = Arena.Scratch(4.KB);
+    DmtaSha256Arena(bodyBuf, bodyBuf.UsedBytes, hash32);
+    DmtaHexDigest(hash32, hashHex);
+
+    DmtaPushStrRaw(outBuf, "// .bcki contract outline (ast_sha256: ");
+    DmtaPushStrRaw(outBuf, hashHex.AsStr());
+    DmtaPushStrRaw(outBuf, ")\n");
+
+    u32 aIdx = 0;
+    while (aIdx < attrs.LiveCount) {
+        if (attrs.TryGetAt(aIdx, out var ma)) {
+            if (ma.OwnerKind == 0 && StrEq(text.Get(ma.Name), "ModulePolicy")) {
+                DmtaPushStrRaw(outBuf, "// policy: ");
+                DmtaPushStrRaw(outBuf, text.Get(ma.ArgsRaw));
+                DmtaPushByte(outBuf, 10);
+            } else if (ma.OwnerKind == 0 && StrEq(text.Get(ma.Name), "profile")) {
+                DmtaPushStrRaw(outBuf, "@profile(");
+                DmtaPushStrRaw(outBuf, text.Get(ma.ArgsRaw));
+                DmtaPushByte(outBuf, 41);
+                DmtaPushByte(outBuf, 10);
+            }
+        }
+        aIdx = AddU32(aIdx, 1);
+    }
+
+    DmtaPushStrRaw(outBuf, "module ");
+    DmtaPushStrRaw(outBuf, text.Get(nsSym));
+    DmtaPushStrRaw(outBuf, " exports [");
+    if (explicitExports.LiveCount > 0) {
+        DmtaStrSetToCommaSpaced(explicitExports, scratchText, outBuf);
+    } else {
+        DmtaStrSetToCommaSpaced(allExports, scratchText, outBuf);
+    }
+    DmtaPushByte(outBuf, 93);
+    if (modCaps.LiveCount > 0) {
+        DmtaPushStrRaw(outBuf, " using [");
+        DmtaStrSetToCommaSpaced(modCaps, scratchText, outBuf);
+        DmtaPushByte(outBuf, 93);
+    }
+    DmtaPushByte(outBuf, 10);
+    DmtaPushArenaRange(outBuf, bodyBuf, 0, bodyBuf.UsedBytes);
 }
 
 pub bool DmtaEmitBckiFromDmeta(in Arena binBuf, Text text, Arena outBuf) {
