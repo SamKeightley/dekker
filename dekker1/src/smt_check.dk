@@ -5935,6 +5935,386 @@ void SchkWalkStmtChain(
                                             arms,
                                             stmts,
                                             exprs,
+                                            typeNodes,
+                                            contracts,
+                                            vars,
+                                            prems,
+                                            premVars,
+                                            tmpState,
+                                            text,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            case StmtsTag.Assign: {
+                SchkCheckExpr(
+                    s.TargetExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+
+                SchkCheckExpr(
+                    s.ValueExpr,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+
+                // Check M9/M24 `[PackedBits(W)]` column write
+                SchkColResolve colTarget = SchkResolveColumnTarget(
+                    s.TargetExpr,
+                    decls,
+                    members,
+                    exprs,
+                    vars,
+                );
+
+                if (colTarget.Found == 1) {
+                    SchkVerifyPackedBitsWrite(
+                        fnDeclSlot,
+                        subjectSym,
+                        colTarget,
+                        s.AssignOp,
+                        s.ValueExpr,
+                        cur,
+                        decls,
+                        params,
+                        members,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        vars,
+                        prems,
+                        premVars,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+
+                // Check variable refinement assignment & invalidate stale premises
+                u32 uTarget = SchkUnwrapMoveExpr(exprs, s.TargetExpr);
+                if (exprs.TryGetAt(uTarget, out var te)) {
+                    if (te.Tag == ExprsTag.Ident) {
+                        u32 vIdx = SchkFindVar(vars, te.Sym);
+                        TextId vDeclTy = 0;
+                        u32 vDeclSlot = u32.MaxValue;
+                        u32 vIsInt = 0;
+                        u32 vIsBool = 0;
+                        if (vIdx != u32.MaxValue) {
+                            if (vars.TryGetAt(vIdx, out var vr)) {
+                                vDeclTy = vr.DeclType;
+                                vDeclSlot = vr.DeclTypeSlot;
+                                vIsInt = vr.IsInt;
+                                vIsBool = vr.IsBool;
+                            }
+                        }
+                        if (vDeclTy != 0 || vDeclSlot != u32.MaxValue) {
+                            using var lblBuf = Arena.Scratch(1.KB);
+                            SmtcPushStr(lblBuf, "assignment to `");
+                            SmtcPushStr(lblBuf, text.Get(te.Sym));
+                            SmtcPushByte(lblBuf, 96);
+                            if (s.AssignOp == TokenKind.Assign) {
+                                SchkCheckTypedValueRefinements(
+                                    fnDeclSlot,
+                                    subjectSym,
+                                    "refinement_assign",
+                                    lblBuf.AsStr(),
+                                    vDeclTy,
+                                    vDeclSlot,
+                                    s.ValueExpr,
+                                    cur,
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    stmts,
+                                    exprs,
+                                    typeNodes,
+                                    contracts,
+                                    vars,
+                                    prems,
+                                    premVars,
+                                    undoLog,
+                                    tmpState,
+                                    opts,
+                                    text,
+                                    obs,
+                                    scratchModel,
+                                );
+                            } else {
+                                using var apPreds = SmtcRefPreds.Init();
+                                u32 apCount = SchkCollectEffectiveRefPreds(
+                                    decls,
+                                    typeNodes,
+                                    text,
+                                    vDeclTy,
+                                    vDeclSlot,
+                                    apPreds,
+                                );
+
+                                if (apCount > 0) {
+                                    using var emptySub = SchkSubst.Init();
+                                    using var rMent = SchkMentioned.Init();
+                                    SchkAddMentionedFromVars(rMent, vars, te.Sym);
+                                    using var rBuf = Arena.Scratch(2.KB);
+                                    bool okComp = (s.AssignOp == TokenKind.PlusEq || s.AssignOp == TokenKind.MinusEq) && SchkLowerIntExpr(s.ValueExpr, decls, exprs, vars, emptySub, text, rMent, rBuf, 0);
+
+                                    using var cSub = SchkSubst.Init();
+                                    if (okComp) {
+                                        using var newBuf = Arena.Scratch(4.KB);
+                                        if (s.AssignOp == TokenKind.PlusEq) {
+                                            SmtcPushStr(newBuf, "(+ ");
+                                        } else {
+                                            SmtcPushStr(newBuf, "(- ");
+                                        }
+                                        SchkPushSmtVarName(newBuf, text.Get(te.Sym));
+                                        SmtcPushByte(newBuf, 32);
+                                        SmtcPushStr(newBuf, rBuf.AsStr());
+                                        SmtcPushByte(newBuf, 41);
+                                        SchkPushSubst(
+                                            cSub,
+                                            text.Intern("self"),
+                                            text.Intern(newBuf.AsStr()),
+                                            0,
+                                        );
+                                    }
+
+                                    SchkEmitRefPredsVc(
+                                        fnDeclSlot,
+                                        subjectSym,
+                                        "refinement_assign",
+                                        lblBuf.AsStr(),
+                                        s.ValueExpr,
+                                        cur,
+                                        apPreds,
+                                        0,
+                                        apCount,
+                                        okComp,
+                                        cSub,
+                                        rMent,
+                                        vars,
+                                        prems,
+                                        premVars,
+                                        decls,
+                                        params,
+                                        members,
+                                        exprs,
+                                        typeNodes,
+                                        opts,
+                                        text,
+                                        obs,
+                                        scratchModel,
+                                    );
+                                }
+                            }
+                        }
+
+                        SchkInvalidateVar(prems, premVars, undoLog, te.Sym);
+                        if (s.AssignOp == TokenKind.Assign) {
+                            if (vDeclTy != 0 || vDeclSlot != u32.MaxValue) {
+                                SchkAssumeVarOwnRefinements(
+                                    te.Sym,
+                                    vDeclTy,
+                                    vDeclSlot,
+                                    decls,
+                                    exprs,
+                                    typeNodes,
+                                    vars,
+                                    prems,
+                                    premVars,
+                                    text,
+                                );
+                            }
+
+                            if (vIsInt == 1 || vIsBool == 1) {
+                                SchkAssumeExprEquality(
+                                    te.Sym,
+                                    s.ValueExpr,
+                                    vIsBool,
+                                    decls,
+                                    exprs,
+                                    vars,
+                                    prems,
+                                    premVars,
+                                    text,
+                                );
+
+                                u32 uVal2 = SchkUnwrapMoveExpr(exprs, s.ValueExpr);
+                                if (exprs.TryGetAt(uVal2, out var vcE)) {
+                                    if (vcE.Tag == ExprsTag.Call) {
+                                        u32 vcalIdx = SchkUnwrapMoveExpr(exprs, vcE.CalleeExpr);
+                                        if (exprs.TryGetAt(vcalIdx, out var vcalId)) {
+                                            if (vcalId.Tag == ExprsTag.Ident) {
+                                                u32 vcDecl = SchkFindFreeFnDecl(decls, vcalId.Sym);
+                                                if (vcDecl != u32.MaxValue) {
+                                                    SchkAssumeCalleeReturnInfo(
+                                                        te.Sym,
+                                                        vcDecl,
+                                                        vcE.ArgFirst,
+                                                        decls,
+                                                        params,
+                                                        args,
+                                                        arms,
+                                                        stmts,
+                                                        exprs,
+                                                        typeNodes,
+                                                        contracts,
+                                                        vars,
+                                                        prems,
+                                                        premVars,
+                                                        tmpState,
+                                                        text,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            case StmtsTag.ReturnStmt: {
+                if (s.ValueExpr != u32.MaxValue) {
+                    SchkCheckExpr(
+                        s.ValueExpr,
+                        cur,
+                        fnDeclSlot,
+                        subjectSym,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        0,
+                    );
+
+                    SchkCheckTypedValueRefinements(
+                        fnDeclSlot,
+                        subjectSym,
+                        "refinement_return",
+                        "return value",
+                        fnRetType,
+                        fnRetTypeSlot,
+                        s.ValueExpr,
+                        cur,
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        vars,
+                        prems,
+                        premVars,
+                        undoLog,
+                        tmpState,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+
+                return;
+            }
+            case StmtsTag.ExprStmt: {
+                SchkCheckExpr(
+                    s.ExprSlot,
+                    cur,
+                    fnDeclSlot,
+                    subjectSym,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    vars,
+                    prems,
+                    premVars,
+                    undoLog,
+                    tmpState,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    0,
+                );
+            }
+            case StmtsTag.CheckStmt: {
+                SchkCheckExpr(
+                    s.ExprSlot,
     }
 }
 
