@@ -1568,3 +1568,171 @@ claim "trap soundness regressions" {
     );
 }
 
+#[test]
+fn equivalence_helper_region_read_after_write_soundness() {
+    let src = r#"
+namespace P35HelperRegion;
+
+region Particles[64] {
+    u32 X;
+}
+
+u32 ReadX(Particles reg, Id<Particles> id) {
+    if (reg.TryGet(id, out var e)) {
+        return e.X;
+    }
+    return 0;
+}
+
+u32 RefWriteThenHelperRead(Particles p, Id<Particles> id) {
+    if (p.TryGet(id, out var e)) {
+        e.X = 99;
+        return ReadX(p, id);
+    }
+    return 0;
+}
+
+u32 OptOldThenWrite(Particles p, Id<Particles> id) {
+    if (p.TryGet(id, out var e)) {
+        u32 old = e.X;
+        e.X = 99;
+        return old;
+    }
+    return 0;
+}
+
+u32 OptWriteThenConst99(Particles p, Id<Particles> id) {
+    if (p.TryGet(id, out var e)) {
+        e.X = 99;
+        return 99;
+    }
+    return 0;
+}
+
+claim "helper sees caller region writes" {
+    verify equivalence(RefWriteThenHelperRead, OptOldThenWrite);
+    verify equivalence(RefWriteThenHelperRead, OptWriteThenConst99);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    let find_eq = |subj: &str| {
+        report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "equivalence_claim" && o.subject == subj)
+            .unwrap_or_else(|| panic!("missing equivalence obligation `{subj}`"))
+    };
+
+    let raw_bug = find_eq("RefWriteThenHelperRead==OptOldThenWrite");
+    assert_eq!(
+        raw_bug.status,
+        ProofStatus::Failed,
+        "read-after-write via helper MUST NOT return Proven"
+    );
+    assert!(
+        raw_bug
+            .counterexample
+            .as_deref()
+            .is_some_and(|c| c.contains("ref_out = 99")),
+        "expected helper to observe e.X = 99, got: {:?}",
+        raw_bug.counterexample
+    );
+
+    assert_eq!(
+        find_eq("RefWriteThenHelperRead==OptWriteThenConst99").status,
+        ProofStatus::Proven
+    );
+}
+
+#[test]
+fn z3_equivalence_counterexample_parses_get_model_witness() {
+    let src = r#"
+namespace P35Z3Cex;
+
+u32 RefQuad(u32 x) {
+    return x *% 4;
+}
+
+u32 OptQuadBuggy(u32 x) {
+    return (x *% 4) +% 1;
+}
+
+claim "z3 model parsing" {
+    verify equivalence(RefQuad, OptQuadBuggy);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+
+    let z3_classic_model = |script: &str| -> Option<(bool, Option<String>)> {
+        if script.contains("verify equivalence(RefQuad, OptQuadBuggy)") {
+            Some((
+                false,
+                Some(
+                    "(model\n  (define-fun in_0_x () (_ BitVec 32) #x00000007)\n  (define-fun ref_trapped () Bool false)\n  (define-fun opt_trapped () Bool false)\n  (define-fun ref_out () (_ BitVec 32) #x0000001c)\n  (define-fun opt_out () (_ BitVec 32) #x0000001d)\n)"
+                        .to_string(),
+                ),
+            ))
+        } else {
+            Some((true, None))
+        }
+    };
+
+    let report = verify_module_with_external_solver(
+        &module,
+        &dir,
+        SolverBackend::Z3,
+        VerifyMode::Release,
+        Some(&z3_classic_model),
+    );
+    let eq = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == "equivalence_claim" && o.subject == "RefQuad==OptQuadBuggy")
+        .expect("equivalence obligation");
+    assert_eq!(eq.status, ProofStatus::Failed);
+    assert_eq!(eq.solver, "z3_smtlib2");
+    let cex = eq.counterexample.as_deref().expect("parsed Z3 witness");
+    assert!(
+        cex.contains("inputs (x = 7)") && cex.contains("ref_out = 28, opt_out = 29"),
+        "expected formatted Z3 equivalence counterexample, got: {cex}"
+    );
+
+    // Also verify Z3 4.8+ model format (no outer `model` head) with `(_ bvN 32)` literals.
+    let z3_modern_model = |script: &str| -> Option<(bool, Option<String>)> {
+        if script.contains("verify equivalence(RefQuad, OptQuadBuggy)") {
+            Some((
+                false,
+                Some(
+                    "(\n  (define-fun in_0_x () (_ BitVec 32) (_ bv3 32))\n  (define-fun ref_out () (_ BitVec 32) (_ bv12 32))\n  (define-fun opt_out () (_ BitVec 32) (_ bv13 32))\n)"
+                        .to_string(),
+                ),
+            ))
+        } else {
+            Some((true, None))
+        }
+    };
+    let report_modern = verify_module_with_external_solver(
+        &module,
+        &dir,
+        SolverBackend::Z3,
+        VerifyMode::Release,
+        Some(&z3_modern_model),
+    );
+    let eq_modern = report_modern
+        .obligations
+        .iter()
+        .find(|o| o.kind == "equivalence_claim" && o.subject == "RefQuad==OptQuadBuggy")
+        .expect("equivalence obligation");
+    assert_eq!(eq_modern.status, ProofStatus::Failed);
+    let cex_modern = eq_modern
+        .counterexample
+        .as_deref()
+        .expect("parsed modern Z3 witness");
+    assert!(
+        cex_modern.contains("inputs (x = 3)") && cex_modern.contains("ref_out = 12, opt_out = 13"),
+        "expected formatted modern Z3 equivalence counterexample, got: {cex_modern}"
+    );
+}
