@@ -1719,3 +1719,383 @@ pub void SmtcComputeMerkleRoots(
     using var levelBuf = Arena.Scratch(1.MB);
     using var leafIn = Arena.Scratch(4.KB);
     using var leafDigest = Arena.Scratch(1.KB);
+    i = 0;
+    while (i < count) {
+        u32 obIdx = SmtcGetSortIdx(sortArr, i);
+        if (obs.TryGetAt(obIdx, out var o)) {
+            leafIn.Reset();
+            SmtcPushStr(leafIn, "dekker:merkle:leaf:v1");
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, text.Get(o.Subject));
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, text.Get(o.Kind));
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, SmtcStatusStr(o.Status));
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, text.Get(o.Smt2HashHex));
+            DmtaSha256Arena(leafIn, leafIn.UsedBytes, leafDigest);
+            u32 b = 0;
+            while (b < 32) {
+                SmtcPushByte(levelBuf, leafDigest.ByteAt(b));
+                b = AddU32(b, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    using var ownRoot32 = Arena.Scratch(1.KB);
+    SmtcReduceMerkleLevel(levelBuf, count, ownRoot32);
+    DmtaHexDigest(ownRoot32, ownRootHex);
+
+    // Dependency chain Merkle root
+    using var depIdx = SmtcDepSortIdx.Init();
+    u32 dCount = deps.LiveCount;
+    if (dCount > 64) {
+        dCount = 64;
+    }
+    i = 0;
+    while (i < dCount) {
+        if (depIdx.LiveCount < 64) {
+            var dId = depIdx.Spawn();
+            if (depIdx.TryGet(dId, out var de)) {
+                de.Idx = i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    // Simple insertion sort for <= 64 deps
+    u32 a = 1;
+    while (a < dCount) {
+        u32 curD = 0;
+        if (depIdx.TryGetAt(a, out var da)) {
+            curD = da.Idx;
+        }
+        u32 bPos = a;
+        while (bPos > 0) {
+            u32 prevD = 0;
+            if (depIdx.TryGetAt(SubU32(bPos, 1), out var dp)) {
+                prevD = dp.Idx;
+            }
+            bool swapNeed = false;
+            if (deps.TryGetAt(prevD, out var d1)) {
+                if (deps.TryGetAt(curD, out var d2)) {
+                    u32 cmpD = SmtcStrCmp(text.Get(d1.Name), text.Get(d2.Name));
+                    if (cmpD == 2) {
+                        swapNeed = true;
+                    }
+                }
+            }
+            if (!swapNeed) {
+                break;
+            }
+            if (depIdx.TryGetAt(bPos, out var db)) {
+                db.Idx = prevD;
+            }
+            bPos = SubU32(bPos, 1);
+        }
+        if (depIdx.TryGetAt(bPos, out var df)) {
+            df.Idx = curD;
+        }
+        a = AddU32(a, 1);
+    }
+
+    using var depLevelBuf = Arena.Scratch(4.KB);
+    i = 0;
+    while (i < dCount) {
+        u32 di = 0;
+        if (depIdx.TryGetAt(i, out var dr)) {
+            di = dr.Idx;
+        }
+        if (deps.TryGetAt(di, out var dep)) {
+            leafIn.Reset();
+            SmtcPushStr(leafIn, "dekker:merkle:leaf:v1");
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, text.Get(dep.Name));
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, text.Get(dep.Version));
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, text.Get(dep.Sha256Pin));
+            SmtcPushByte(leafIn, 0);
+            SmtcPushByte(leafIn, 0);
+            SmtcPushStr(leafIn, text.Get(dep.AllowCapsCsv));
+            DmtaSha256Arena(leafIn, leafIn.UsedBytes, leafDigest);
+            u32 b = 0;
+            while (b < 32) {
+                SmtcPushByte(depLevelBuf, leafDigest.ByteAt(b));
+                b = AddU32(b, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    using var depRoot32 = Arena.Scratch(1.KB);
+    SmtcReduceMerkleLevel(depLevelBuf, dCount, depRoot32);
+
+    using var ast32 = Arena.Scratch(1.KB);
+    if (!SmtcDecodeHex32(astShaHex, ast32)) {
+        DmtaSha256Str(astShaHex, ast32);
+    }
+
+    using var pkgIn = Arena.Scratch(1.KB);
+    SmtcPushStr(pkgIn, "dekker:pkg_proof_root:v1");
+    SmtcPushByte(pkgIn, 0);
+    u32 k = 0;
+    while (k < 32) {
+        SmtcPushByte(pkgIn, ast32.ByteAt(k));
+        k = AddU32(k, 1);
+    }
+    k = 0;
+    while (k < 32) {
+        SmtcPushByte(pkgIn, ownRoot32.ByteAt(k));
+        k = AddU32(k, 1);
+    }
+    k = 0;
+    while (k < 32) {
+        SmtcPushByte(pkgIn, depRoot32.ByteAt(k));
+        k = AddU32(k, 1);
+    }
+    using var pkgRoot32 = Arena.Scratch(1.KB);
+    DmtaSha256Arena(pkgIn, pkgIn.UsedBytes, pkgRoot32);
+    DmtaHexDigest(pkgRoot32, pkgRootHex);
+}
+
+// ============================================================================
+// JSON Emitters: `dekker.proofs/0.1` & `dekker.smt/0.1`
+// ============================================================================
+str SmtcOverallStatusStr(in SmtcObligations obs, u32 mode) {
+    u32 i = 0;
+    bool hasFailed = false;
+    bool hasUnimpl = false;
+    bool hasTrapped = false;
+    while (i < obs.LiveCount) {
+        if (obs.TryGetAt(i, out var o)) {
+            if (o.Status == 2) {
+                hasFailed = true;
+            } else if (o.Status == 3) {
+                hasUnimpl = true;
+            } else if (o.Status == 1) {
+                hasTrapped = true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (hasFailed) {
+        return "FAILED";
+    }
+    if (hasUnimpl) {
+        return "UNIMPLEMENTED";
+    }
+    if (hasTrapped && mode == 1) {
+        return "DEV_TRAPPED";
+    }
+    return "VERIFIED";
+}
+
+void SmtcPushTwoDigitId(Arena outBuf, u32 num) {
+    if (num < 10) {
+        SmtcPushByte(outBuf, 48);
+    }
+    SmtcPushU64(outBuf, num.ProvenTo<u64>());
+}
+
+pub void SmtcEmitProofsJson(
+    in Decls decls,
+    in Members members,
+    in MfstPackage pkg,
+    in MfstDeps deps,
+    in SmtcObligations obs,
+    SmtcOptions opts,
+    SmtcBudgetRes budget,
+    str pkgName,
+    str envName,
+    str astShaHex,
+    str c23ShaHex,
+    str ownRootHex,
+    str pkgRootHex,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 provenCount = 0;
+    u32 trappedCount = 0;
+    u32 failedCount = 0;
+    u32 i = 0;
+    while (i < obs.LiveCount) {
+        if (obs.TryGetAt(i, out var o)) {
+            if (o.Status == 0) {
+                provenCount = AddU32(provenCount, 1);
+            } else if (o.Status == 1) {
+                trappedCount = AddU32(trappedCount, 1);
+            } else {
+                failedCount = AddU32(failedCount, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+
+    SmtcPushStr(outBuf, "{\n");
+    SmtcPushStr(outBuf, "  \"schema_version\": \"dekker.proofs/0.1\",\n");
+    SmtcPushStr(outBuf, "  \"compiler_version\": \"0.4.0-dekker1\",\n");
+    SmtcPushStr(outBuf, "  \"package\": \"");
+    SmtcPushJsonEsc(outBuf, pkgName);
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "  \"environment\": \"");
+    if (StrLen(envName) > 0) {
+        SmtcPushJsonEsc(outBuf, envName);
+    } else {
+        SmtcPushStr(outBuf, "Std.Env.Sys");
+    }
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "  \"verification_mode\": \"");
+    if (opts.Mode == 1) {
+        SmtcPushStr(outBuf, "dev");
+    } else {
+        SmtcPushStr(outBuf, "release");
+    }
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "  \"canonical_ast_sha256\": \"");
+    SmtcPushJsonEsc(outBuf, astShaHex);
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "  \"emitted_c23_sha256\": \"");
+    SmtcPushJsonEsc(outBuf, c23ShaHex);
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "  \"own_obligations_merkle_root\": \"");
+    SmtcPushJsonEsc(outBuf, ownRootHex);
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "  \"proof_merkle_root\": \"");
+    SmtcPushJsonEsc(outBuf, pkgRootHex);
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "  \"legacy_lifted_modules\": [],\n");
+    SmtcPushStr(outBuf, "  \"policy\": {\n");
+    SmtcPushStr(outBuf, "    \"status\": \"");
+    SmtcPushStr(outBuf, SmtcOverallStatusStr(obs, opts.Mode));
+    SmtcPushStr(outBuf, "\",\n");
+    SmtcPushStr(outBuf, "    \"deterministic\": ");
+    if (opts.PolicyDet == 1) {
+        SmtcPushStr(outBuf, "true");
+    } else {
+        SmtcPushStr(outBuf, "false");
+    }
+    SmtcPushStr(outBuf, ",\n    \"constant_time\": ");
+    if (opts.PolicyCt == 1) {
+        SmtcPushStr(outBuf, "true");
+    } else {
+        SmtcPushStr(outBuf, "false");
+    }
+    SmtcPushStr(outBuf, ",\n    \"no_dynamic_growth\": ");
+    if (opts.PolicyNoDyn == 1) {
+        SmtcPushStr(outBuf, "true");
+    } else {
+        SmtcPushStr(outBuf, "false");
+    }
+    SmtcPushStr(outBuf, ",\n    \"capabilities_used\": [");
+    bool sawFsCap = false;
+    i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.HasCapFs == 1) {
+                sawFsCap = true;
+                break;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (sawFsCap) {
+        SmtcPushStr(outBuf, "\"Fs\"");
+    }
+    SmtcPushStr(outBuf, "],\n    \"max_stack_budget_bytes\": ");
+    if (opts.HasMaxStack == 1) {
+        SmtcPushU64(outBuf, opts.MaxStackBytes.ProvenTo<u64>());
+    } else {
+        SmtcPushStr(outBuf, "null");
+    }
+    SmtcPushStr(outBuf, ",\n    \"max_memory_budget_bytes\": ");
+    if (opts.HasMaxMemory == 1) {
+        SmtcPushU64(outBuf, opts.MaxMemoryBytes);
+    } else {
+        SmtcPushStr(outBuf, "null");
+    }
+    SmtcPushStr(outBuf, ",\n    \"smt_obligations_proven\": ");
+    SmtcPushU64(outBuf, provenCount.ProvenTo<u64>());
+    SmtcPushStr(outBuf, ",\n    \"smt_obligations_trapped\": ");
+    SmtcPushU64(outBuf, trappedCount.ProvenTo<u64>());
+    SmtcPushStr(outBuf, ",\n    \"smt_obligations_failed\": ");
+    SmtcPushU64(outBuf, failedCount.ProvenTo<u64>());
+    SmtcPushStr(outBuf, "\n  },\n");
+
+    // Memory budget section (R044 / M12)
+    SmtcPushStr(outBuf, "  \"memory_budget\": {\n");
+    SmtcPushStr(outBuf, "    \"peak_stack_bytes\": ");
+    SmtcPushU64(outBuf, budget.PeakStackBytes);
+    SmtcPushStr(outBuf, ",\n    \"max_stack_limit\": ");
+    if (budget.HasMaxStack == 1) {
+        SmtcPushU64(outBuf, budget.MaxStackLimit.ProvenTo<u64>());
+    } else {
+        SmtcPushStr(outBuf, "null");
+    }
+    SmtcPushStr(outBuf, ",\n    \"max_memory_limit\": ");
+    if (budget.HasMaxMem == 1) {
+        SmtcPushU64(outBuf, budget.MaxMemLimit);
+    } else {
+        SmtcPushStr(outBuf, "null");
+    }
+    SmtcPushStr(outBuf, ",\n    \"has_recursion\": ");
+    if (budget.HasRecursion == 1) {
+        SmtcPushStr(outBuf, "true");
+    } else {
+        SmtcPushStr(outBuf, "false");
+    }
+    SmtcPushStr(outBuf, ",\n    \"total_region_bytes\": ");
+    SmtcPushU64(outBuf, budget.RegionBytes);
+    SmtcPushStr(outBuf, ",\n    \"total_scratch_arena_bytes\": ");
+    SmtcPushU64(outBuf, budget.ScratchBytes);
+    SmtcPushStr(outBuf, ",\n    \"total_memory_bytes\": ");
+    SmtcPushU64(outBuf, budget.TotalMemBytes);
+    SmtcPushStr(outBuf, "\n  },\n");
+
+    // Dependency proof roots
+    SmtcPushStr(outBuf, "  \"dependency_proof_roots\": [");
+    if (deps.LiveCount > 0) {
+        SmtcPushByte(outBuf, 10);
+        i = 0;
+        while (i < deps.LiveCount) {
+            if (deps.TryGetAt(i, out var dp)) {
+                SmtcPushStr(outBuf, "    { \"package\": \"");
+                SmtcPushJsonEsc(outBuf, text.Get(dp.Name));
+                SmtcPushStr(outBuf, "\", \"version\": \"");
+                SmtcPushJsonEsc(outBuf, text.Get(dp.Version));
+                SmtcPushStr(outBuf, "\", \"dmeta_sha256\": \"");
+                SmtcPushJsonEsc(outBuf, text.Get(dp.Sha256Pin));
+                SmtcPushStr(outBuf, "\", \"proof_merkle_root\": null, \"capabilities\": [] }");
+                if (AddU32(i, 1) < deps.LiveCount) {
+                    SmtcPushByte(outBuf, 44);
+                }
+                SmtcPushByte(outBuf, 10);
+            }
+            i = AddU32(i, 1);
+        }
+        SmtcPushStr(outBuf, "  ],\n");
+    } else {
+        SmtcPushStr(outBuf, "],\n");
+    }
+
+    // Claims
+    u32 totalClaims = 0;
+    i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var dc)) {
+            if (dc.Tag == DeclsTag.ClaimDecl) {
+                totalClaims = AddU32(totalClaims, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    SmtcPushStr(outBuf, "  \"claims\": [");
+    if (totalClaims > 0) {
+        SmtcPushByte(outBuf, 10);
+        u32 cNum = 0;
+        i = 0;
+        while (i < decls.LiveCount) {
+            if (decls.TryGetAt(i, out var cl)) {
+                if (cl.Tag == DeclsTag.ClaimDecl) {
+                    cNum = AddU32(cNum, 1);
