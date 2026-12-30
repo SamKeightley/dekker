@@ -12,7 +12,10 @@ use dekker_dir::refinement::{
     effective_payload_refinement_predicates, effective_refinement_predicates, unwrap_alias_type_ref,
 };
 use dekker_dir::DirModule;
-use dekker_front::ast::{AstArena, BinaryOp, Expr, ExprId, FnDecl, ParamMode, TypeRef, UnaryOp};
+use dekker_front::ast::{
+    AstArena, BinaryOp, ContractKind, Expr, ExprId, FnBody, FnDecl, LambdaBody, Module, ParamMode,
+    Stmt, StmtId, SwitchPattern, TypeRef, UnaryOp,
+};
 use dekker_front::diag::{DiagnosticBag, Span};
 use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
 
@@ -120,10 +123,11 @@ impl RefinementEnv {
         var_name: &str,
         callee_fn: &FnDecl,
         args: &[ExprId],
+        module: &Module,
         arena: &AstArena,
         dir: &DirModule,
     ) {
-        let preds = effective_refinement_predicates(&callee_fn.ret_ty, &dir.type_aliases);
+        let preds = propagated_return_predicates(callee_fn, module, arena, dir);
         if preds.is_empty() {
             return;
         }
@@ -499,6 +503,7 @@ pub(crate) fn check_typed_value_refinements(
     target_ty: &TypeRef,
     val_expr: ExprId,
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -524,6 +529,7 @@ pub(crate) fn check_typed_value_refinements(
                     *inner,
                     base.name == "bool",
                     arena,
+                    module,
                     env,
                     dir,
                     solver,
@@ -604,6 +610,7 @@ pub(crate) fn check_typed_value_refinements(
         unwrapped_expr,
         base.name == "bool",
         arena,
+        module,
         env,
         dir,
         solver,
@@ -621,6 +628,7 @@ pub(crate) fn check_call_arg_refinements(
     callee_fn: &FnDecl,
     args: &[ExprId],
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -674,6 +682,7 @@ pub(crate) fn check_call_arg_refinements(
                     &param.ty,
                     arg_id,
                     arena,
+                    module,
                     env,
                     dir,
                     solver,
@@ -720,6 +729,22 @@ pub(crate) fn check_call_arg_refinements(
                 mode,
                 obligations,
             );
+        } else if let Some(&arg_id) = args.get(idx) {
+            check_value_refinements(
+                subject,
+                "refinement_arg",
+                &label,
+                &preds,
+                arg_id,
+                false,
+                arena,
+                module,
+                env,
+                dir,
+                solver,
+                mode,
+                obligations,
+            );
         } else {
             emit_unlowerable_refinement(
                 subject,
@@ -742,6 +767,7 @@ pub(crate) fn check_indirect_fn_call_refinements(
     fn_ty: &TypeRef,
     args: &[ExprId],
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -764,6 +790,7 @@ pub(crate) fn check_indirect_fn_call_refinements(
                 &p_ty,
                 arg_id,
                 arena,
+                module,
                 env,
                 dir,
                 solver,
@@ -784,6 +811,7 @@ pub(crate) fn check_value_refinements(
     val_expr: ExprId,
     is_bool_target: bool,
     arena: &AstArena,
+    module: &Module,
     env: &RefinementEnv,
     dir: &DirModule,
     solver: SolverCtx<'_>,
@@ -831,7 +859,20 @@ pub(crate) fn check_value_refinements(
             mode,
             obligations,
         );
-    } else {
+    } else if !check_call_result_refinements(
+        subject,
+        kind,
+        label,
+        preds,
+        val_expr,
+        arena,
+        module,
+        env,
+        dir,
+        solver,
+        mode,
+        obligations,
+    ) {
         emit_unlowerable_refinement(subject, kind, label, preds, solver, mode, obligations);
     }
 }
