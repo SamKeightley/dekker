@@ -12931,6 +12931,386 @@ SsolBvVec SsolBvOpSdivSrem(
     SsolBvVec negR = SsolBvOpNeg(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, r);
     if (opK == 1) {
         return SsolBvOpIte(
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            bits,
+            sa,
+            negR,
+            r,
+        );
+    }
+
+    // bvsmod
+    SsolBvVec zero2 = SsolBvAllocRepeatLit(bits, w, 4_294_967_295);
+    u32 rZero = SsolBvOpEq(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        r,
+        zero2,
+    );
+
+    u32 bZero2 = SsolBvOpEq(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        b,
+        zero2,
+    );
+
+    SsolBvVec c1 = SsolBvOpAddSub(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        b,
+        r,
+        true,
+    );
+
+    SsolBvVec c2 = SsolBvOpAddSub(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        r,
+        b,
+        false,
+    );
+
+    SsolBvVec resNonZero = SsolBvOpIte(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        sa,
+        SsolBvOpIte(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, sb, negR, c1),
+        SsolBvOpIte(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, bits, sb, c2, r),
+    );
+
+    SsolBvVec resDef = SsolBvOpIte(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        rZero,
+        zero2,
+        resNonZero,
+    );
+
+    return SsolBvOpIte(
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        bits,
+        bZero2,
+        a,
+        resDef,
+    );
+}
+
+u32 SsolBvFindVar(in SsolBvVars bvVars, TextId sym) {
+    u32 i = 0;
+    while (i < bvVars.LiveCount) {
+        if (bvVars.TryGetAt(i, out var v)) {
+            if (v.Name == sym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolBvFindBool(in SsolBvBools bvBools, TextId sym) {
+    u32 i = 0;
+    while (i < bvBools.LiveCount) {
+        if (bvBools.TryGetAt(i, out var b)) {
+            if (b.Name == sym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 SsolBvElabLetBinds(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    in Text text,
+    in SsolBvVars bvVars,
+    in SsolBvBools bvBools,
+    SsolBvBits bits,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 scopeBase,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 bindsIdx,
+    u32 recDepth,
+) {
+    u32 bCnt = SsolSexpListLen(sexps, bindsIdx);
+    if (bCnt == u32.MaxValue || bCnt == 0) {
+        return 4_294_967_294;
+    }
+    u32 newEnv = localLen;
+    u32 bCur = u32.MaxValue;
+    if (sexps.TryGetAt(bindsIdx, out var bn)) {
+        bCur = bn.FirstChild;
+    }
+    while (bCur != u32.MaxValue) {
+        if (SsolSexpListLen(sexps, bCur) != 2) {
+            return 4_294_967_294;
+        }
+        TextId bName = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, bCur, 0));
+        if (bName == 0) {
+            return 4_294_967_294;
+        }
+        u32 rhsIdx = SsolSexpChildAt(sexps, bCur, 1);
+        SsolBvVec asBv = SsolBvElabTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            rhsIdx,
+            AddU32(recDepth, 1),
+        );
+
+        if (asBv.Valid == 1) {
+            newEnv = SsolScopeBind(locals, newEnv, bName, 1, asBv.Start, asBv.Width);
+            if (newEnv == 4_294_967_294) {
+                return 4_294_967_294;
+            }
+        } else {
+            u32 asBool = SsolBvElabBool(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                rhsIdx,
+                AddU32(recDepth, 1),
+            );
+
+            if (asBool == 4_294_967_293) {
+                return 4_294_967_294;
+            }
+            newEnv = SsolScopeBind(locals, newEnv, bName, 0, asBool, 0);
+            if (newEnv == 4_294_967_294) {
+                return 4_294_967_294;
+            }
+        }
+        if (sexps.TryGetAt(bCur, out var bcn)) {
+            bCur = bcn.NextSibling;
+        } else {
+            break;
+        }
+    }
+    return newEnv;
+}
+
+u32 SsolBvPrepCallLocals(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    in Text text,
+    in SsolBvVars bvVars,
+    in SsolBvBools bvBools,
+    SsolBvBits bits,
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfWatchHead wh,
+    SsolCnfWatchNode wn,
+    SsolCnfClauses clauses,
+    SsolCnfLits lits,
+    SsolCnfTrail trail,
+    SsolCnfUnits units,
+    SsolCnfLearnBuf buf,
+    SsolScopeLocals locals,
+    SsolExpandSet expSet,
+    u32 scopeBase,
+    u32 localLen,
+    u32 expLen,
+    u32 curDepth,
+    u32 pStart,
+    u32 pCnt,
+    u32 callSexp,
+    u32 recDepth,
+) {
+    u32 callEnv = u32.MaxValue;
+    u32 pi = 0;
+    while (pi < pCnt) {
+        TextId pn = 0;
+        u32 pKind = 99;
+        u32 pParam = 0;
+        if (funParams.TryGetAt(AddU32(pStart, pi), out var fp)) {
+            pn = fp.ParamName;
+            pKind = fp.SortKind;
+            pParam = fp.SortParam;
+        }
+        u32 argSexp = SsolSexpChildAt(sexps, callSexp, AddU32(pi, 1));
+        if (pKind == 0) {
+            u32 bArg = SsolBvElabBool(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                scopeBase,
+                localLen,
+                expLen,
+                curDepth,
+                argSexp,
+                AddU32(recDepth, 1),
+            );
+
+            if (bArg == 4_294_967_293) {
+                return 4_294_967_294;
+            }
+            callEnv = SsolScopeBind(locals, callEnv, pn, 0, bArg, 0);
+            if (callEnv == 4_294_967_294) {
+                return 4_294_967_294;
+            }
+        } else if (pKind == 2) {
+            SsolBvVec vArg = SsolBvElabTerm(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                bvVars,
+                bvBools,
+                bits,
+                st,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
