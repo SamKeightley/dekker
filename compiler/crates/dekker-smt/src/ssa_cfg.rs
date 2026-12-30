@@ -3043,3 +3043,383 @@ impl<'a> Lowerer<'a> {
                             _ => None,
                         })
                         .unwrap_or(true);
+                    if resizable {
+                        self.havoc_column_fields_matching(None, |k| {
+                            k.contains("Capacity") || k.contains("Retired")
+                        });
+                    }
+                } else if fname == "FlushDeltas" || fname == "DiscardDeltas" {
+                    self.havoc_column_fields_matching(None, |k| {
+                        k.contains("Balance") || k.contains("Delta")
+                    });
+                } else if fname == "Intern" {
+                    self.havoc_column_fields_matching(None, |k| k.contains("LiveCount"));
+                } else {
+                    self.havoc_column_fields(None, fname == "Compact");
+                }
+            }
+            if fname == "FlipFrame" || fname == "Rollback" {
+                self.havoc_column_fields(None, false);
+            }
+            if matches!(fname.as_str(), "Slice" | "slice" | "subslice") && lowered.len() == 2 {
+                let cap = match &base_e {
+                    SsaExpr::Var(v) if matches!(v.sort, SsaSort::Arena) => {
+                        SsaExpr::ArenaUsed(v.clone())
+                    }
+                    SsaExpr::Var(v) => SsaExpr::SpanLen(v.clone()),
+                    _ => SsaExpr::Uninterp {
+                        tag: "cap".into(),
+                        sort: SsaSort::UnboundedInt,
+                    },
+                };
+                let slice_len = if fname == "subslice" {
+                    match (&lowered[0], &lowered[1]) {
+                        (SsaExpr::IntConst(s), SsaExpr::IntConst(e)) => {
+                            if let Some(diff) = e.checked_sub(*s) {
+                                SsaExpr::IntConst(diff)
+                            } else {
+                                bin(
+                                    SsaBinOp::Sub,
+                                    lowered[1].clone(),
+                                    lowered[0].clone(),
+                                    SsaSort::UnboundedInt,
+                                )
+                            }
+                        }
+                        _ => bin(
+                            SsaBinOp::Sub,
+                            lowered[1].clone(),
+                            lowered[0].clone(),
+                            SsaSort::UnboundedInt,
+                        ),
+                    }
+                } else {
+                    lowered[1].clone()
+                };
+                if self.ghost_depth == 0 {
+                    self.emit(SsaInst::Check(SsaCheckSite {
+                        kind: SafetyCheckKind::SliceBounds { is_subslice: true },
+                        lhs: lowered[0].clone(),
+                        rhs: Some(slice_len.clone()),
+                        extra: Some(cap),
+                        inline_guard: self.inline_guards.clone(),
+                        source_expr: dekker_front::ast::format_expr_canonical(
+                            &self.module.arena,
+                            eid,
+                        ),
+                        expr_id: Some(eid),
+                        stmt_id: None,
+                    }));
+                }
+                let dst = self.fresh("__slice", SsaSort::Span { elem_bytes: 1 });
+                self.emit(SsaInst::Assign {
+                    dst: dst.clone(),
+                    val: SsaExpr::Uninterp {
+                        tag: format!("slice_{}", eid.0),
+                        sort: SsaSort::Span { elem_bytes: 1 },
+                    },
+                });
+                self.emit(SsaInst::Assume {
+                    pred: cmp(SsaBinOp::Eq, SsaExpr::SpanLen(dst.clone()), slice_len),
+                    reason: "subslice_len".into(),
+                });
+                return Some(SsaExpr::Var(dst));
+            }
+            if fname == "Encode" && lowered.len() == 2 {
+                if let Expr::Ident(sym) = self.module.arena.expr(*base) {
+                    let ty = self.module.arena.text.resolve(*sym);
+                    if let Some(layout) = self.dir.wire_layouts.get(ty) {
+                        let span = match &lowered[1] {
+                            SsaExpr::Var(v) => SsaExpr::SpanLen(v.clone()),
+                            _ => SsaExpr::IntConst(0),
+                        };
+                        if self.ghost_depth == 0 {
+                            self.emit(SsaInst::Check(SsaCheckSite {
+                                kind: SafetyCheckKind::WireBounds {
+                                    needed_bytes: layout.total_bytes,
+                                },
+                                lhs: SsaExpr::IntConst(0),
+                                rhs: Some(span),
+                                extra: None,
+                                inline_guard: self.inline_guards.clone(),
+                                source_expr: dekker_front::ast::format_expr_canonical(
+                                    &self.module.arena,
+                                    eid,
+                                ),
+                                expr_id: Some(eid),
+                                stmt_id: None,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((callee_name, params, contracts, mutated_params)) =
+            callee_summary(self.module, self.dir, callee)
+        {
+            let mut pre_subst = BTreeMap::new();
+            let mut arg_roots: BTreeMap<String, (String, dekker_front::ast::TypeRef)> =
+                BTreeMap::new();
+            for (param, (&arg_eid, arg_val)) in params.iter().zip(args.iter().zip(lowered.iter())) {
+                pre_subst.insert(param.name.clone(), arg_val.clone());
+                if let Some(aroot) = field_root_name(arg_eid, &self.module.arena)
+                    .or_else(|| ident_name(arg_eid, &self.module.arena))
+                {
+                    arg_roots.insert(param.name.clone(), (aroot, param.ty.clone()));
+                }
+            }
+            let recv_root = self.bind_method_receiver(callee, &mut pre_subst);
+            self.materialize_contract_fields(&contracts, recv_root.as_deref(), &arg_roots);
+            let mut old_fields = recv_root
+                .as_deref()
+                .map(|root| self.snapshot_receiver_fields(root))
+                .unwrap_or_default();
+            for (aroot, _) in arg_roots.values() {
+                for (k, v) in self.snapshot_receiver_fields(aroot) {
+                    old_fields.entry(k).or_insert(v);
+                }
+            }
+            let mut float_args: BTreeMap<String, f64> = BTreeMap::new();
+            for (param, &arg_eid) in params.iter().zip(args.iter()) {
+                let resolved_ty = dekker_dir::refinement::unwrap_alias_type_ref(
+                    &param.ty,
+                    &self.dir.type_aliases,
+                );
+                if resolved_ty.name == "f64"
+                    && !resolved_ty.optional
+                    && resolved_ty.error_ty.is_none()
+                {
+                    if let Some((fv, _)) =
+                        eval_const_f64_expr(arg_eid, &self.module.arena, &BTreeMap::new())
+                    {
+                        float_args.insert(param.name.clone(), fv);
+                    }
+                }
+            }
+            for contract in &contracts {
+                if contract.kind != dekker_front::ast::ContractKind::Requires {
+                    continue;
+                }
+                let pred = contract
+                    .expr
+                    .and_then(|eid_req| {
+                        self.lower_subst_expr(
+                            eid_req,
+                            &pre_subst,
+                            &pre_subst,
+                            &arg_roots,
+                            recv_root.as_deref(),
+                            &old_fields,
+                            false,
+                        )
+                        .or_else(|| {
+                            eval_const_float_subst_bool(eid_req, &self.module.arena, &float_args)
+                                .map(SsaExpr::BoolConst)
+                        })
+                    })
+                    .unwrap_or(SsaExpr::BoolConst(false));
+                if self.ghost_depth == 0 {
+                    self.emit(SsaInst::Check(SsaCheckSite {
+                        kind: SafetyCheckKind::CallRequires,
+                        lhs: pred,
+                        rhs: None,
+                        extra: None,
+                        inline_guard: self.inline_guards.clone(),
+                        source_expr: format!("{callee_name} requires({})", contract.expr_text),
+                        expr_id: Some(eid),
+                        stmt_id: None,
+                    }));
+                }
+            }
+            let sort = self
+                .dir
+                .expr_types
+                .get(&eid)
+                .and_then(|t| sort_of_type(&t.name))
+                .unwrap_or(SsaSort::Opaque);
+            let result = if let Some((lo, hi)) = sort.int_bounds() {
+                let dst = self.fresh("__call", sort);
+                self.emit(SsaInst::Assign {
+                    dst: dst.clone(),
+                    val: SsaExpr::Uninterp {
+                        tag: format!("call_{}", eid.0),
+                        sort: dst.sort.clone(),
+                    },
+                });
+                self.emit(SsaInst::Assume {
+                    pred: and_expr(
+                        cmp(
+                            SsaBinOp::Le,
+                            SsaExpr::IntConst(lo),
+                            SsaExpr::Var(dst.clone()),
+                        ),
+                        cmp(
+                            SsaBinOp::Le,
+                            SsaExpr::Var(dst.clone()),
+                            SsaExpr::IntConst(hi),
+                        ),
+                    ),
+                    reason: "call_width".into(),
+                });
+                SsaExpr::Var(dst)
+            } else {
+                SsaExpr::Uninterp {
+                    tag: format!("call_{}", eid.0),
+                    sort,
+                }
+            };
+            self.apply_call_frame(callee, &callee_name, &params, args);
+            if let Some(root) = recv_root.as_deref() {
+                self.havoc_column_fields(Some(root), false);
+            }
+            let mut post_subst = pre_subst.clone();
+            post_subst.insert("result".into(), result.clone());
+            for (param, &arg_eid) in params.iter().zip(args.iter()) {
+                if matches!(
+                    param.mode,
+                    dekker_front::ast::ParamMode::Ref
+                        | dekker_front::ast::ParamMode::Out
+                        | dekker_front::ast::ParamMode::Move
+                ) {
+                    if let Some(aname) = ident_name(arg_eid, &self.module.arena) {
+                        if let Some(cur_var) = self.current_var(&aname) {
+                            post_subst.insert(param.name.clone(), SsaExpr::Var(cur_var));
+                            continue;
+                        }
+                    }
+                    let psort = self.resolve_param_sort(&param.ty);
+                    let sk = self.fresh_param_skolem(&param.name, eid, psort);
+                    post_subst.insert(param.name.clone(), sk);
+                } else if mutated_params.contains(&param.name) {
+                    let psort = self.resolve_param_sort(&param.ty);
+                    let sk = self.fresh_param_skolem(&param.name, eid, psort);
+                    post_subst.insert(param.name.clone(), sk);
+                }
+            }
+            for contract in &contracts {
+                if contract.kind != dekker_front::ast::ContractKind::Ensures {
+                    continue;
+                }
+                if let Some(eid_ens) = contract.expr {
+                    if let Some(pred) = self.lower_subst_expr(
+                        eid_ens,
+                        &post_subst,
+                        &pre_subst,
+                        &arg_roots,
+                        recv_root.as_deref(),
+                        &old_fields,
+                        false,
+                    ) {
+                        self.emit(SsaInst::Assume {
+                            pred,
+                            reason: format!("call_ensures:{callee_name}"),
+                        });
+                    }
+                }
+            }
+            return Some(result);
+        }
+        if self.unknown_call_may_mutate(callee) {
+            self.havoc_column_fields(None, false);
+        }
+        let sort = self
+            .dir
+            .expr_types
+            .get(&eid)
+            .and_then(|t| sort_of_type(&t.name))
+            .unwrap_or(SsaSort::Opaque);
+        if let Some((lo, hi)) = sort.int_bounds() {
+            let dst = self.fresh("__call", sort);
+            self.emit(SsaInst::Assign {
+                dst: dst.clone(),
+                val: SsaExpr::Uninterp {
+                    tag: format!("call_{}", eid.0),
+                    sort: dst.sort.clone(),
+                },
+            });
+            self.emit(SsaInst::Assume {
+                pred: and_expr(
+                    cmp(
+                        SsaBinOp::Le,
+                        SsaExpr::IntConst(lo),
+                        SsaExpr::Var(dst.clone()),
+                    ),
+                    cmp(
+                        SsaBinOp::Le,
+                        SsaExpr::Var(dst.clone()),
+                        SsaExpr::IntConst(hi),
+                    ),
+                ),
+                reason: "call_width".into(),
+            });
+            return Some(SsaExpr::Var(dst));
+        }
+        Some(SsaExpr::Uninterp {
+            tag: format!("call_{}", eid.0),
+            sort,
+        })
+    }
+
+    fn resolve_param_sort(&self, ty: &dekker_front::ast::TypeRef) -> SsaSort {
+        let base = dekker_dir::refinement::unwrap_alias_type_ref(ty, &self.dir.type_aliases);
+        if self.dir.region_index.contains_key(&base.name) {
+            SsaSort::Region(base.name)
+        } else {
+            sort_of_type(&base.name).unwrap_or(SsaSort::Opaque)
+        }
+    }
+
+    fn fresh_param_skolem(&mut self, param_name: &str, call_eid: ExprId, sort: SsaSort) -> SsaExpr {
+        if let Some((lo, hi)) = sort.int_bounds() {
+            let dst = self.fresh(&format!("__param_{param_name}"), sort.clone());
+            self.emit(SsaInst::Assign {
+                dst: dst.clone(),
+                val: SsaExpr::Uninterp {
+                    tag: format!("mut_param_{}_{}", param_name, call_eid.0),
+                    sort,
+                },
+            });
+            self.emit(SsaInst::Assume {
+                pred: and_expr(
+                    cmp(
+                        SsaBinOp::Le,
+                        SsaExpr::IntConst(lo),
+                        SsaExpr::Var(dst.clone()),
+                    ),
+                    cmp(
+                        SsaBinOp::Le,
+                        SsaExpr::Var(dst.clone()),
+                        SsaExpr::IntConst(hi),
+                    ),
+                ),
+                reason: "mut_param_width".into(),
+            });
+            SsaExpr::Var(dst)
+        } else if matches!(sort, SsaSort::Bool) {
+            let dst = self.fresh(&format!("__param_{param_name}"), SsaSort::Bool);
+            self.emit(SsaInst::Assign {
+                dst: dst.clone(),
+                val: SsaExpr::Uninterp {
+                    tag: format!("mut_param_{}_{}", param_name, call_eid.0),
+                    sort: SsaSort::Bool,
+                },
+            });
+            SsaExpr::Var(dst)
+        } else {
+            SsaExpr::Uninterp {
+                tag: format!("mut_param_{}_{}", param_name, call_eid.0),
+                sort,
+            }
+        }
+    }
+
+    fn bind_method_receiver(
+        &mut self,
+        callee: ExprId,
+        subst: &mut BTreeMap<String, SsaExpr>,
+    ) -> Option<String> {
+        let Expr::Field { base, .. } = self.module.arena.expr(callee) else {
+            return None;
+        };
+        let recv = self.lower_expr(*base)?;
+        subst.insert("self".into(), recv);
