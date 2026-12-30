@@ -1695,11 +1695,275 @@ u32 ClsParseSwitchExpr(
     }
     ExpectKindDiag(
         ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.RBrace,
+        "expected `}` closing switch expression",
+    );
+
+    var id = exprs.Spawn(ExprsTag.SwitchExpr);
+    if (exprs.TryGet(id, out var e)) {
+        e.Line = line;
+        e.ScrutineeExpr = scrE;
+        e.ArgFirst = aHead;
+        e.ArgCount = armCount;
+    }
+    return id.Slot;
+}
+
+u32 ClsParseLambdaBody(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+) {
+    if (PeekKind(ps, tokens) == TokenKind.LBrace) {
+        return ParseBlock(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    }
+    return ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+}
+
+u32 ClsParseLambdaExpr(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+    u32 line,
+) {
+    Advance(ps);
+    u32 pCount = 0;
+    while (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+        u32 curP = GetPos(ps);
+        var nextK = PeekKindAt(tokens, AddU32(curP, 1));
+        if (
+            ClsIsNameTokenAt(tokens, text, curP)
+            && (nextK == TokenKind.Comma || nextK == TokenKind.RParen)
+        ) {
+            Advance(ps);
+        } else {
+            ParseTypeRef(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+            if (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+                Advance(ps);
+            }
+        }
+        pCount = AddU32(pCount, 1);
+        if (!EatKind(ps, tokens, TokenKind.Comma)) {
+            break;
+        }
+    }
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.RParen,
+        "expected `)` closing lambda parameters",
+    );
+
+    ExpectKindDiag(
+        ps,
+        tokens,
+        text,
+        diags,
+        TokenKind.FatArrow,
+        "expected `=>` in lambda expression",
+    );
+
+    u32 bodySlot = ClsParseLambdaBody(ps, tokens, text, args, arms, stmts, exprs, diags, aux);
+    var id = exprs.Spawn(ExprsTag.LambdaExpr);
+    if (exprs.TryGet(id, out var e)) {
+        e.Line = line;
+        e.ArgFirst = u32.MaxValue;
+        e.ArgCount = pCount;
+        e.InnerExpr = bodySlot;
+    }
+    return id.Slot;
+}
+
+u32 ClsParseQueryExpr(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+    u32 line,
+) {
+    Advance(ps);
+    ExpectKindDiag(ps, tokens, text, diags, TokenKind.LParen, "expected `(` after `query`");
+    u32 srcExpr = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+    ExpectKindDiag(ps, tokens, text, diags, TokenKind.RParen, "expected `)` after query source");
+    u32 stages = 0;
+    TextId whereParam = 0;
+    u32 whereBody = u32.MaxValue;
+    TextId aggOp = 0;
+    TextId aggParam = 0;
+    u32 aggBody = u32.MaxValue;
+    while (EatKind(ps, tokens, TokenKind.PipeArrow)) {
+        u32 stgPos = GetPos(ps);
+        var stgK = PeekKind(ps, tokens);
+        if (stgK != TokenKind.Ident && !IsKw(ps, tokens, text, "where")) {
+            ClsEmitDiagAt(
+                ps,
+                tokens,
+                text,
+                diags,
+                stgPos,
+                false,
+                "DK-E141",
+                "parse",
+                "expected query stage name after `|>`",
+                "provide a query stage name such as `where`, `sum`, `max`, `count`, or `join` after `|>`",
+                "",
+            );
+
+            break;
+        }
+        var stageOp = PeekLexeme(ps, tokens);
+        Advance(ps);
+        var opStr = text.Get(stageOp);
+        if (ExpectKindDiag(
+            ps,
+            tokens,
+            text,
+            diags,
+            TokenKind.LParen,
+            "expected `(` after query stage",
+        )) {
+            if (EatKind(ps, tokens, TokenKind.RParen)) {
+                aggOp = stageOp;
+                aggParam = text.Intern("_");
+                var bId = exprs.Spawn(ExprsTag.BoolLit);
+                if (exprs.TryGet(bId, out var be)) {
+                    be.Line = line;
+                    be.BoolVal = 1;
+                }
+                aggBody = bId.Slot;
+            } else {
+                if (StrEq(opStr, "join") || StrEq(opStr, "semi_join")) {
+                    ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+                    ExpectKindDiag(
+                        ps,
+                        tokens,
+                        text,
+                        diags,
+                        TokenKind.Comma,
+                        "expected `,` after join target region",
+                    );
+                }
+
+                TextId lamParam = 0;
+                u32 lpPos = GetPos(ps);
+                if (
+                    PeekKindAt(tokens, lpPos) == TokenKind.LParen
+                    && ClsIsNameTokenAt(tokens, text, AddU32(lpPos, 1))
+                    && PeekKindAt(tokens, AddU32(lpPos, 2)) == TokenKind.Comma
+                ) {
+                    Advance(ps);
+                    lamParam = PeekLexeme(ps, tokens);
+                    Advance(ps);
+                    ExpectKindDiag(
+                        ps,
+                        tokens,
+                        text,
+                        diags,
+                        TokenKind.Comma,
+                        "expected `,` in query tuple lambda",
+                    );
+
+                    if (!IsAtEof(ps, tokens) && PeekKind(ps, tokens) != TokenKind.RParen) {
+                        Advance(ps);
+                    }
+                    ExpectKindDiag(
+                        ps,
+                        tokens,
+                        text,
+                        diags,
+                        TokenKind.RParen,
+                        "expected `)` closing query tuple lambda",
+                    );
+                } else {
+                    lamParam = PeekLexeme(ps, tokens);
+                    if (!IsAtEof(ps, tokens)) {
+                        Advance(ps);
+                    }
+                }
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.FatArrow,
+                    "expected `=>` in query lambda",
+                );
+
+                u32 bodyE = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
+                ExpectKindDiag(
+                    ps,
+                    tokens,
+                    text,
+                    diags,
+                    TokenKind.RParen,
+                    "expected `)` closing query stage",
+                );
+
+                if (StrEq(opStr, "where")) {
+                    whereParam = lamParam;
+                    whereBody = bodyE;
+                } else {
+                    aggOp = stageOp;
+                    aggParam = lamParam;
+                    aggBody = bodyE;
+                }
+            }
+        }
+        stages = AddU32(stages, 1);
+    }
+    var id = exprs.Spawn(ExprsTag.Query);
+    if (exprs.TryGet(id, out var e)) {
+        e.Line = line;
+        e.SourceExpr = srcExpr;
+        e.StageCount = stages;
+        e.WhereParam = whereParam;
+        e.WhereBody = whereBody;
+        e.AggOp = aggOp;
+        e.AggParam = aggParam;
+        e.AggBody = aggBody;
+    }
+    return id.Slot;
+}
+
+// Parses a primary expression, struct literals, lambdas, switch exprs, and query chains
+u32 ParsePrimary(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+    ClsAux aux,
+) {
     var k = PeekKind(ps, tokens);
     var lex = PeekLexeme(ps, tokens);
     u32 line = PeekLine(ps, tokens);
     if (k == TokenKind.ForeignIdiom) {
-        RecordError(ps, true);
+        ClsEmitForeignDiag(ps, tokens, text, diags, GetPos(ps));
         Advance(ps);
         return EmitIdentExpr(exprs, lex, line);
     }
@@ -1712,10 +1976,9 @@ u32 ClsParseSwitchExpr(
         }
         return id.Slot;
     }
-
     if (k == TokenKind.FloatLit) {
         Advance(ps);
-        if (PeekKind(ps, tokens) == TokenKind.LAngle) {
+        if (ClsLooksLikeUnitSuffix(tokens, GetPos(ps))) {
             SkipGenericAngles(ps, tokens);
         }
         var id = exprs.Spawn(ExprsTag.FloatLit);
@@ -1725,7 +1988,6 @@ u32 ClsParseSwitchExpr(
         }
         return id.Slot;
     }
-
     if (k == TokenKind.StrLit) {
         Advance(ps);
         var id = exprs.Spawn(ExprsTag.StrLit);
@@ -1735,7 +1997,26 @@ u32 ClsParseSwitchExpr(
         }
         return id.Slot;
     }
-
+    if (k == TokenKind.CharLit) {
+        Advance(ps);
+        var id = exprs.Spawn(ExprsTag.CharLit);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.Raw = lex;
+        }
+        return id.Slot;
+    }
+    if (k == TokenKind.InterpStr) {
+        Advance(ps);
+        var id = exprs.Spawn(ExprsTag.InterpStr);
+        if (exprs.TryGet(id, out var e)) {
+            e.Line = line;
+            e.Raw = lex;
+            e.ArgFirst = u32.MaxValue;
+            e.ArgCount = 0;
+        }
+        return id.Slot;
+    }
     if ((k == TokenKind.Ident || k == TokenKind.Keyword) && StrEq(text.Get(lex), "none")) {
         Advance(ps);
         return EmitIdentExpr(exprs, lex, line);
@@ -1754,13 +2035,26 @@ u32 ClsParseSwitchExpr(
         }
         return id.Slot;
     }
-
     if (k == TokenKind.Keyword && StrEq(text.Get(lex), "ok")) {
         Advance(ps);
         var nextK = PeekKind(ps, tokens);
+        bool bareOk = (nextK == TokenKind.Semi || nextK == TokenKind.RParen || nextK == TokenKind.RBrace || nextK == TokenKind.Comma);
+
+        if (ClsIsInContract(aux)) {
+            if (
+                nextK == TokenKind.FatArrow
+                || nextK == TokenKind.DoubleFatArrow
+                || nextK == TokenKind.AndAnd
+                || nextK == TokenKind.OrOr
+                || nextK == TokenKind.EqEq
+                || nextK == TokenKind.NotEq
+            ) {
+                bareOk = true;
+            }
+        }
         u32 inner = u32.MaxValue;
-        if (nextK != TokenKind.Semi && nextK != TokenKind.RParen && nextK != TokenKind.RBrace) {
-            inner = ParseExpr(ps, tokens, text, args, exprs, 1);
+        if (!bareOk) {
+            inner = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
         }
         var id = exprs.Spawn(ExprsTag.OkVal);
         if (exprs.TryGet(id, out var e)) {
@@ -1769,10 +2063,9 @@ u32 ClsParseSwitchExpr(
         }
         return id.Slot;
     }
-
     if (k == TokenKind.Keyword && StrEq(text.Get(lex), "err")) {
         Advance(ps);
-        u32 inner = ParseExpr(ps, tokens, text, args, exprs, 1);
+        u32 inner = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 1);
         var id = exprs.Spawn(ExprsTag.ErrVal);
         if (exprs.TryGet(id, out var e)) {
             e.Line = line;
@@ -1780,7 +2073,6 @@ u32 ClsParseSwitchExpr(
         }
         return id.Slot;
     }
-
     if (k == TokenKind.Keyword && StrEq(text.Get(lex), "out")) {
         Advance(ps);
         EatWord(ps, tokens, text, "var");
@@ -1795,8 +2087,23 @@ u32 ClsParseSwitchExpr(
         }
         return oId.Slot;
     }
-
+    if (k == TokenKind.Keyword && StrEq(text.Get(lex), "move")) {
+        Advance(ps);
+        u32 inner = ParseExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, 13);
+        var mId = exprs.Spawn(ExprsTag.MoveExpr);
+        if (exprs.TryGet(mId, out var me)) {
+            me.Line = line;
+            me.InnerExpr = inner;
+        }
+        return mId.Slot;
+    }
+    if (k == TokenKind.Keyword && StrEq(text.Get(lex), "switch")) {
+        return ClsParseSwitchExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, line);
+    }
     if (k == TokenKind.Keyword && StrEq(text.Get(lex), "query")) {
+        return ClsParseQueryExpr(ps, tokens, text, args, arms, stmts, exprs, diags, aux, line);
+    }
+    if (k == TokenKind.Bang || k == TokenKind.Minus || k == TokenKind.Tilde) {
         Advance(ps);
         ExpectKind(ps, tokens, TokenKind.LParen);
         u32 srcExpr = ParseExpr(ps, tokens, text, args, exprs, 1);
