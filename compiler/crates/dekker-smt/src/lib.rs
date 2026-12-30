@@ -3713,6 +3713,27 @@ fn walk_stmt_inner(
                             entry.1 = entry.1.min(hi);
                         }
                     }
+                    if let Expr::Call { callee, args } =
+                        arena.expr(refinement::unwrap_grouped(*init, arena))
+                    {
+                        if let Expr::Ident(sym) =
+                            arena.expr(refinement::unwrap_grouped(*callee, arena))
+                        {
+                            let cname = arena.text.resolve(*sym);
+                            if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                                let callee_fn =
+                                    &walk.module.functions[dir.functions[fn_idx].ast_index];
+                                walk.ref_env.assume_callee_return_refinements(
+                                    &vname,
+                                    callee_fn,
+                                    args,
+                                    walk.module,
+                                    arena,
+                                    dir,
+                                );
+                            }
+                        }
+                    }
                 }
             } else {
                 if let Expr::Call { callee, args } =
@@ -3730,7 +3751,12 @@ fn walk_stmt_inner(
                                 walk.var_types.insert(vname.clone(), base_ret.name.clone());
                                 if walk.parallel_depth == 0 {
                                     walk.ref_env.assume_callee_return_refinements(
-                                        &vname, callee_fn, args, arena, dir,
+                                        &vname,
+                                        callee_fn,
+                                        args,
+                                        walk.module,
+                                        arena,
+                                        dir,
                                     );
                                 }
                             } else {
@@ -3814,6 +3840,7 @@ fn walk_stmt_inner(
                     walk.ret_ty,
                     *expr,
                     arena,
+                    walk.module,
                     &walk.ref_env,
                     dir,
                     walk.solver,
@@ -4780,6 +4807,7 @@ fn handle_assign(
                                 &decl_ty,
                                 value,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -4870,6 +4898,7 @@ fn handle_assign(
                                 &col.ty,
                                 value,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -4922,6 +4951,7 @@ fn handle_assign(
                                     &fld.ty,
                                     value,
                                     arena,
+                                    walk.module,
                                     &walk.ref_env,
                                     dir,
                                     walk.solver,
@@ -4974,9 +5004,16 @@ fn handle_assign(
     } else {
         resolve_walk_unsigned_target(unwrapped_target, arena, dir, walk)
     };
-    let mut skipped_unchecked_add_one = false;
     if let Some((col_ty, col_name, target_key)) = resolved {
         let val_key = expr_key(value, arena);
+        let mut t_spans = vec![(arena.expr_span(target).start, arena.expr_span(target).end)];
+        let usp = (
+            arena.expr_span(unwrapped_target).start,
+            arena.expr_span(unwrapped_target).end,
+        );
+        if !t_spans.contains(&usp) {
+            t_spans.push(usp);
+        }
         match op {
             AssignOp::SubAssign => {
                 emit_underflow_obligation(
@@ -4985,6 +5022,7 @@ fn handle_assign(
                     &target_key,
                     &val_key,
                     value,
+                    t_spans,
                     arena,
                     obligations,
                 );
@@ -5000,22 +5038,16 @@ fn handle_assign(
                 invalidate_location(walk, &target_key);
             }
             AssignOp::AddAssign => {
-                // Keep skipping overflow obligations only for `+= 1` (loop/index idiom,
-                // including ledger `src.Nonce += 1`). Every other addend is checked.
-                // Literals up to 1024 are no longer treated as overflow-safe.
-                if !is_uint_literal_one(value, arena) {
-                    emit_overflow_obligation(
-                        walk,
-                        &col_ty,
-                        &target_key,
-                        &val_key,
-                        value,
-                        arena,
-                        obligations,
-                    );
-                } else {
-                    skipped_unchecked_add_one = true;
-                }
+                emit_overflow_obligation(
+                    walk,
+                    &col_ty,
+                    &target_key,
+                    &val_key,
+                    value,
+                    t_spans,
+                    arena,
+                    obligations,
+                );
                 if let Some(cname) = col_name {
                     if walk.nest_depth > 0 {
                         walk.conservation_tainted.insert(cname.clone());
@@ -5120,9 +5152,6 @@ fn handle_assign(
         }
     }
     if let (Some(vname), Some((rhs_smt, mut rhs_vars))) = (ssa_target_name, pending_ssa) {
-        if skipped_unchecked_add_one {
-            walk.ref_env.unbounded_upper_vars.insert(vname.clone());
-        }
         rhs_vars.insert(vname.clone());
         walk.ref_env.premises.push(refinement::RefinementPremise {
             smt: format!("(= {} {})", refinement::smt_var_name(&vname), rhs_smt),
@@ -5136,16 +5165,39 @@ fn handle_assign(
                     walk.ref_env.assume_predicate_for_var(vname, &pred, dir);
                 }
             }
+            if matches!(op, AssignOp::Assign) {
+                if let Expr::Call { callee, args } =
+                    arena.expr(refinement::unwrap_grouped(value, arena))
+                {
+                    if let Expr::Ident(sym) = arena.expr(refinement::unwrap_grouped(*callee, arena))
+                    {
+                        let cname = arena.text.resolve(*sym);
+                        if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                            let callee_fn = &walk.module.functions[dir.functions[fn_idx].ast_index];
+                            walk.ref_env.assume_callee_return_refinements(
+                                vname,
+                                callee_fn,
+                                args,
+                                walk.module,
+                                arena,
+                                dir,
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_underflow_obligation(
     walk: &FnWalk<'_>,
     col_ty: &str,
     target_key: &str,
     val_key: &str,
     value: ExprId,
+    target_spans: Vec<(u32, u32)>,
     arena: &AstArena,
     obligations: &mut Vec<ProofObligation>,
 ) {
@@ -5172,6 +5224,7 @@ fn emit_underflow_obligation(
     } else {
         (raw_status, raw_cex)
     };
+    let ob_idx = obligations.len();
     push_obligation(
         obligations,
         walk.subject.clone(),
@@ -5182,14 +5235,24 @@ fn emit_underflow_obligation(
         solver_name,
         cex,
     );
+    walk.p31_arith_guard_spans.borrow_mut().insert(
+        ob_idx,
+        (
+            target_spans,
+            "underflow_guard".to_string(),
+            target_key.contains('.') || target_key.contains('['),
+        ),
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_overflow_obligation(
     walk: &FnWalk<'_>,
     col_ty: &str,
     target_key: &str,
     val_key: &str,
     value: ExprId,
+    target_spans: Vec<(u32, u32)>,
     arena: &AstArena,
     obligations: &mut Vec<ProofObligation>,
 ) {
@@ -5217,6 +5280,7 @@ fn emit_overflow_obligation(
     } else {
         (raw_status, raw_cex)
     };
+    let ob_idx = obligations.len();
     push_obligation(
         obligations,
         walk.subject.clone(),
@@ -5226,6 +5290,14 @@ fn emit_overflow_obligation(
         status,
         solver_name,
         cex,
+    );
+    walk.p31_arith_guard_spans.borrow_mut().insert(
+        ob_idx,
+        (
+            target_spans,
+            "overflow_guard".to_string(),
+            target_key.contains('.') || target_key.contains('['),
+        ),
     );
 }
 
@@ -7339,7 +7411,14 @@ where
             );
         }
         SolverMode::Z3 => {
-            if let Some((is_unsat, model)) = solver.z3_runner.and_then(|run| run(smt2)) {
+            if solver.max_solver_ms == Some(0) {
+                return (
+                    ProofStatus::Failed,
+                    "z3_smtlib2".to_string(),
+                    Some(fuel_exhausted_message(0)),
+                );
+            }
+            if let Some((is_unsat, model)) = call_z3_limited(solver, smt2) {
                 if is_unsat {
                     return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
                 }
@@ -7347,6 +7426,13 @@ where
                     ProofStatus::Failed,
                     "z3_smtlib2".to_string(),
                     Some(model.unwrap_or_else(builtin_cex)),
+                );
+            }
+            if let Some(limit) = solver.max_solver_ms {
+                return (
+                    ProofStatus::Failed,
+                    "z3_smtlib2".to_string(),
+                    Some(fuel_exhausted_message(limit)),
                 );
             }
             return (
@@ -7356,15 +7442,17 @@ where
             );
         }
         SolverMode::AutoZ3 => {
-            if let Some((is_unsat, model)) = solver.z3_runner.and_then(|run| run(smt2)) {
-                if is_unsat {
-                    return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+            if solver.max_solver_ms != Some(0) {
+                if let Some((is_unsat, model)) = call_z3_limited(solver, smt2) {
+                    if is_unsat {
+                        return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+                    }
+                    return (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some(model.unwrap_or_else(builtin_cex)),
+                    );
                 }
-                return (
-                    ProofStatus::Failed,
-                    "z3_smtlib2".to_string(),
-                    Some(model.unwrap_or_else(builtin_cex)),
-                );
             }
             // Auto may fall back to the builtin SMT-LIB checker.
         }
@@ -7372,9 +7460,14 @@ where
     }
     // Builtin is a checker: interpret the SMT-LIB script once and fail closed on
     // anything it does not understand. The syntactic boolean is only a hint.
-    match interpret_smt2_with_model(smt2) {
-        (SmtAnswer::Unsat, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
-        (SmtAnswer::Sat, model) => {
+    match interpret_smt2_limited(smt2, solver.max_solver_ms) {
+        (_, _, true) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(fuel_exhausted_message(solver.max_solver_ms.unwrap_or(0))),
+        ),
+        (SmtAnswer::Unsat, _, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
+        (SmtAnswer::Sat, model, _) => {
             let description = builtin_cex();
             let counterexample = match model {
                 Some(values) if !values.is_empty() => {
@@ -7388,7 +7481,7 @@ where
                 Some(counterexample),
             )
         }
-        (SmtAnswer::Unknown, _) => (
+        (SmtAnswer::Unknown, _, _) => (
             ProofStatus::Failed,
             "dekker_smt_builtin".to_string(),
             Some(if builtin_proven {
@@ -7511,15 +7604,34 @@ fn is_z3_available() -> bool {
 }
 
 fn invoke_z3(smt2: &str) -> Option<(bool, Option<String>)> {
-    let mut child = Command::new("z3")
+    let limit = Z3_SOLVER_MS.with(Cell::get);
+    let mut command = Command::new("z3");
+    command
         .arg("-in")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    if let Some(ms) = limit {
+        command.arg(format!("-t:{ms}"));
+    }
+    let mut child = command.spawn().ok()?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(smt2.as_bytes());
+    }
+    if let Some(ms) = limit {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(ms));
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(1)),
+                Err(_) => return None,
+            }
+        }
     }
     let output = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
@@ -7657,10 +7769,6 @@ fn unsigned_bit_width(ty_name: &str) -> Option<u32> {
 
 fn is_zero_literal(expr_id: ExprId, arena: &AstArena) -> bool {
     matches!(arena.expr(expr_id), Expr::IntLit(raw) if raw.replace('_', "") == "0")
-}
-
-fn is_uint_literal_one(expr_id: ExprId, arena: &AstArena) -> bool {
-    matches!(arena.expr(expr_id), Expr::IntLit(raw) if raw.replace('_', "") == "1")
 }
 
 fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
@@ -8919,6 +9027,7 @@ fn verify_fn_ensures_at_exit(
     let mut ret_vars: BTreeSet<String> = BTreeSet::new();
     let mut extra_var_types: BTreeMap<String, String> = BTreeMap::new();
     let mut extra_var_is_bool: BTreeMap<String, bool> = BTreeMap::new();
+    let mut summary_premises: Vec<(String, BTreeSet<String>)> = Vec::new();
 
     let ctx = ContractLowerCtx {
         arena,
@@ -8988,6 +9097,16 @@ fn verify_fn_ensures_at_exit(
                     lower_contract_int_expr(unwrapped, &ctx, &empty, false, 0, &mut ret_vars)
                 {
                     subst.insert("result".to_string(), ContractSubst::Int(s));
+                } else if let Some(premises) = assume_call_summary(
+                    unwrapped,
+                    &ctx,
+                    &ret_base.name,
+                    &mut ret_vars,
+                    &mut extra_var_types,
+                    &mut extra_var_is_bool,
+                    &mut subst,
+                ) {
+                    summary_premises = premises;
                 } else {
                     let fresh = "__result".to_string();
                     ret_vars.insert(fresh.clone());
@@ -9015,7 +9134,7 @@ fn verify_fn_ensures_at_exit(
             ),
             goal_smt,
             &goal_vars,
-            &[],
+            &summary_premises,
             &extra_var_types,
             &extra_var_is_bool,
             walk,
@@ -9027,6 +9146,118 @@ fn verify_fn_ensures_at_exit(
         );
     }
     walk.ensures_checked.fill(true);
+}
+
+fn assume_call_summary(
+    ret_expr: ExprId,
+    ctx: &ContractLowerCtx<'_>,
+    ret_ty: &str,
+    ret_vars: &mut BTreeSet<String>,
+    extra_var_types: &mut BTreeMap<String, String>,
+    extra_var_is_bool: &mut BTreeMap<String, bool>,
+    subst: &mut BTreeMap<String, ContractSubst>,
+) -> Option<Vec<(String, BTreeSet<String>)>> {
+    let Expr::Call { callee, args } = ctx.arena.expr(ret_expr) else {
+        return None;
+    };
+    let (params, contracts) = callee_summary_contracts(ctx.module, ctx.dir, *callee)?;
+    if !contracts
+        .iter()
+        .any(|c| c.kind == ContractKind::Ensures && c.expr.is_some())
+    {
+        return None;
+    }
+    let fresh = "__call_result".to_string();
+    ret_vars.insert(fresh.clone());
+    extra_var_types.insert(fresh.clone(), ret_ty.to_string());
+    extra_var_is_bool.insert(fresh.clone(), false);
+    subst.insert(
+        "result".to_string(),
+        ContractSubst::Int(refinement::smt_var_name(&fresh)),
+    );
+
+    let mut callee_subst = BTreeMap::new();
+    callee_subst.insert(
+        "result".to_string(),
+        ContractSubst::Int(refinement::smt_var_name(&fresh)),
+    );
+    let empty = BTreeMap::new();
+    for (param, arg) in params.iter().zip(args.iter()) {
+        let mut arg_vars = BTreeSet::new();
+        if let Some(smt) = lower_contract_int_expr(*arg, ctx, &empty, false, 0, &mut arg_vars) {
+            ret_vars.extend(arg_vars);
+            callee_subst.insert(param.name.clone(), ContractSubst::Int(smt));
+        } else {
+            let smt = lower_contract_bool_expr(*arg, ctx, &empty, false, 0, &mut arg_vars)?;
+            ret_vars.extend(arg_vars);
+            callee_subst.insert(param.name.clone(), ContractSubst::Bool(smt));
+        }
+    }
+
+    let mut premises = Vec::new();
+    for contract in contracts {
+        if contract.kind != ContractKind::Ensures {
+            continue;
+        }
+        let Some(eid) = contract.expr else {
+            continue;
+        };
+        let mut vars = BTreeSet::new();
+        if let Some(pred) = lower_contract_bool_expr(eid, ctx, &callee_subst, false, 0, &mut vars) {
+            premises.push((pred, vars));
+        }
+    }
+    if premises.is_empty() {
+        None
+    } else {
+        Some(premises)
+    }
+}
+
+fn callee_summary_contracts(
+    module: &Module,
+    dir: &DirModule,
+    callee: ExprId,
+) -> Option<(Vec<ParamDecl>, Vec<ContractClause>)> {
+    match module.arena.expr(callee) {
+        Expr::Ident(sym) => {
+            let name = module.arena.text.resolve(*sym);
+            module
+                .functions
+                .iter()
+                .find(|f| f.name == name && !f.is_ghost)
+                .map(|f| (f.params.clone(), f.contracts.clone()))
+        }
+        Expr::Field { base, field } => {
+            let name = module.arena.text.resolve(*field);
+            let recv_ty = dir
+                .expr_types
+                .get(base)
+                .map(|t| t.name.trim_end_matches('?').to_string())?;
+            if let Some(&idx) = dir.interface_index.get(&recv_ty) {
+                let sig = module.interfaces[idx]
+                    .methods
+                    .iter()
+                    .find(|m| m.name == name)?;
+                return Some((sig.params.clone(), sig.contracts.clone()));
+            }
+            let mut matches = Vec::new();
+            for imp in &module.implements {
+                if imp.target_ty != recv_ty {
+                    continue;
+                }
+                if let Some(method) = imp.methods.iter().find(|m| m.name == name) {
+                    matches.push((method.params.clone(), method.contracts.clone()));
+                }
+            }
+            if matches.len() == 1 {
+                matches.pop()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 fn verify_recursive_decreases_call(
@@ -9282,6 +9513,10 @@ fn check_loop_invariants(
             ),
             obligations,
         );
+        let inv_span = inv.expr.map_or(inv.span, |e| arena.expr_span(e));
+        walk.p31_loop_invariant_spans
+            .borrow_mut()
+            .insert(((inv_span.start, inv_span.end), kind.to_string()));
         if status != ProofStatus::Proven {
             all_proven = false;
         }
@@ -11737,7 +11972,10 @@ fn call_args_discharge_typed_requires(
         return false;
     }
     let smt2 = format!("(set-logic QF_LIA)\n(assert (not {goal}))\n(check-sat)\n");
-    matches!(interpret_smt2_with_model(&smt2), (SmtAnswer::Unsat, _))
+    matches!(
+        interpret_smt2_limited(&smt2, dir.policy.max_solver_ms),
+        (SmtAnswer::Unsat, _, _)
+    )
 }
 
 #[cfg(test)]
@@ -11886,6 +12124,9 @@ TxReceipt ! TxErr Transfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 a
         return err TxErr.InsufficientFunds;
     }
     if (dst.Balance > u64.MaxValue - amt) {
+        return err TxErr.Overflow;
+    }
+    if (src.Nonce == u64.MaxValue) {
         return err TxErr.Overflow;
     }
     src.Balance -= amt;
@@ -12417,6 +12658,8 @@ u32 Nested(u8 x) {
             call_graph: None,
             col_deltas: BTreeMap::new(),
             conservation_tainted: BTreeSet::new(),
+            p31_arith_guard_spans: RefCell::new(BTreeMap::new()),
+            p31_loop_invariant_spans: RefCell::new(BTreeSet::new()),
             nest_depth: 0,
             parallel_depth: 0,
             solver: SolverCtx::builtin(),
@@ -12611,7 +12854,7 @@ void NeedsPositive(u64 amt)
         let smt = r#"
 (set-logic QF_BV)
 (declare-const x (_ BitVec 8))
-(assert (= (bvudiv x #x02) #x01))
+(assert (= ((_ int2bv 8) 1) x))
 (check-sat)
 "#;
         assert_eq!(interpret_smt2(smt), SmtAnswer::Unknown);
@@ -14021,6 +14264,8 @@ void ConditionalCompactDepStmt(Nodes n, Edges e, bool flag) {
             call_graph: None,
             col_deltas: BTreeMap::new(),
             conservation_tainted: BTreeSet::new(),
+            p31_arith_guard_spans: RefCell::new(BTreeMap::new()),
+            p31_loop_invariant_spans: RefCell::new(BTreeSet::new()),
             nest_depth: 0,
             parallel_depth: 0,
             solver: SolverCtx::builtin(),
@@ -14757,6 +15002,7 @@ void CursorWritePreservesLiveCountGuard(
 namespace Proof.P31EnsuresOk;
 
 u64 Inc(u64 x)
+    requires(x < 100)
     ensures(result == x + 1)
 {
     return x + 1;
@@ -14772,6 +15018,7 @@ u64 ClampMin(u64 x)
 }
 
 u64 AddTwoOld(u64 x)
+    requires(x < 100)
     ensures(result == old(x) + 2)
 {
     x = x + 1;
@@ -14787,7 +15034,11 @@ u64 RequiresGuarded(u64 x)
 
 void Driver() {
     u64 v = RequiresGuarded(42);
+    u64 a = Inc(1);
+    u64 b = AddTwoOld(1);
     Print(v);
+    Print(a);
+    Print(b);
 }
 "#;
         let (module, dir) = parse_ok(ok_src);
@@ -14981,13 +15232,16 @@ ghost u64 Double(u64 v) {
 }
 
 u64 ComputeDoubleLoop(u64 n)
-    ensures(result == Double(n))
+    ensures(n <= 1000 => result == Double(n))
 {
+    if (n > 1000) {
+        return 0;
+    }
     u64 i = 0;
     u64 acc = 0;
     ghost u64 shadow = 0;
     while (i < n)
-        invariant(i <= n && shadow == i && acc == Double(shadow))
+        invariant(i <= n && shadow == i && acc == Double(shadow) && acc <= 2000)
         decreases(n - i)
     {
         i = i + 1;
@@ -15059,12 +15313,15 @@ u64 SumDown(u64 n)
     if (n == 0) {
         return 0;
     }
-    return n + SumDown(n - 1);
+    return n +% SumDown(n - 1);
 }
 
 u64 Ack(u64 m, u64 n)
     decreases(m, n)
 {
+    if (m >= 5 || n >= 5) {
+        return 0;
+    }
     if (m == 0) {
         return n + 1;
     }
@@ -15227,9 +15484,12 @@ u64 BreakCondExploit(u64 n)
 namespace Proof.P31W2C2Ok;
 
 u64 ForContinueOk(u64 n) {
+    if (n > 1000) {
+        return 0;
+    }
     u64 acc = 0;
     for (u64 i = 0; i < n; i += 1)
-        invariant(i <= n)
+        invariant(i <= n && acc <= i)
         decreases(n - i)
     {
         if (i == 0) {
@@ -15784,7 +16044,7 @@ enum MyErr : u8 { Bad = 1 }
 u64 ! MyErr SafeInc(u64 x)
     ensures(ok => result == x + 1)
 {
-    if (x == 0) {
+    if (x == 0 || x >= 100) {
         return err MyErr.Bad;
     }
     return ok (x + 1);
@@ -15883,4 +16143,17 @@ void ! TxErr BadCons(Accounts a)
         );
         assert_eq!(bad_report.overall_status(), "FAILED");
     }
+
+    static PROOF_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn proof_cache_reuses_unchanged_functions_and_invalidates_edited_bodies() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_memory_cache();
+        let src = r#"
+namespace Proof.Cache;
+u64 Id(u64 x) {
+    return x;
 }
