@@ -4920,6 +4920,386 @@ void C23mEmitLifecycleHelpers(
     if (meta.IsPageFlip == 1) {
         C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
         C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_page_flip(DkRegion * restrict dst, DkRegion * restrict src) { dk_assert(dk_region_page_flip_transfer(dst, src), \"PageFlip failed\"); }",
+        );
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_page_flip_swap(DkRegion * restrict a, DkRegion * restrict b) { dk_assert(dk_region_page_flip_swap(a, b), \"PageFlipSwap failed\"); }",
+        );
+    }
+
+    // [AppendDelta] helpers
+    if (meta.IsAppendDelta == 1) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_freeze_base(DkRegion * restrict p) { dk_assert(dk_region_delta_freeze_base(p), \"FreezeBase failed\"); }",
+        );
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_discard_deltas(DkRegion * restrict p) { dk_region_delta_discard(p); }",
+        );
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline uint32_t dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_flush_deltas(DkRegion * restrict p) { return dk_region_delta_flush(p); }",
+        );
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline uint32_t dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_delta_count(const DkRegion * restrict p) { return dk_region_delta_count(p); }",
+        );
+    }
+
+    // M6 temporal phase lifecycle helpers
+    if (meta.HasPhase == 1) {
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_freeze(DkRegion * restrict p) { dk_assert(dk_region_phase_freeze(p), \"phase freeze\"); }",
+        );
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(outBuf, "_reclaim(DkRegion * restrict p) { dk_region_phase_reclaim(p); }");
+
+        C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline void dk_");
+        C23hPushStr(outBuf, rName);
+        C23hEmitLn(
+            outBuf,
+            "_advance_phase(DkRegion * restrict p) { if (p->phase_state == (uint32_t)DK_PHASE_ACTIVE) { dk_assert(dk_region_phase_freeze(p), \"phase freeze\"); } else { dk_region_phase_reclaim(p); } }",
+        );
+    }
+
+    // M21 AdviseCold column helpers
+    u32 aci = 0;
+    while (aci < cols.LiveCount) {
+        if (cols.TryGetAt(aci, out var ac)) {
+            if (ac.PhysIdx != u32.MaxValue && (ac.ColFlags & 16) != 0) {
+                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_advise_cold_");
+                C23hPushStr(outBuf, text.Get(ac.ColName));
+                C23hPushStr(
+                    outBuf,
+                    "(DkRegion * restrict p) { return dk_region_advise_cold(p, (uint32_t)DK_",
+                );
+
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_COL_");
+                C23hPushStr(outBuf, text.Get(ac.ColName));
+                C23hEmitLn(outBuf, "); }");
+            }
+        }
+        aci = AddU32(aci, 1);
+    }
+}
+
+void C23mEmitInternHashStmt(
+    in Decls decls,
+    in Members members,
+    in C23hAliases aliases,
+    in Text text,
+    str tyStr,
+    str exprStr,
+    u32 uid,
+    u32 depth,
+    Arena outBuf,
+) {
+    if (depth >= 8) {
+        return;
+    }
+    using var resBuf = Arena.Scratch(256);
+    C23hResolveAliasToArena(aliases, text, tyStr, resBuf);
+    str norm = resBuf.AsStr();
+
+    if (StrEq(norm, "f32")) {
+        C23hPushStr(outBuf, "    { float dk_fv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, exprStr);
+        C23hPushStr(outBuf, "); uint32_t dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = 0u; memcpy(&dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", &dk_fv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", sizeof(dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ")); h = dk_intern_hash_bytes(h, &dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", sizeof(dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hEmitLn(outBuf, ")); }");
+        return;
+    }
+    if (StrEq(norm, "f64")) {
+        C23hPushStr(outBuf, "    { double dk_fv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, exprStr);
+        C23hPushStr(outBuf, "); uint64_t dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = 0ULL; memcpy(&dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", &dk_fv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", sizeof(dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ")); h = dk_intern_hash_bytes(h, &dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", sizeof(dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hEmitLn(outBuf, ")); }");
+        return;
+    }
+    if (StrEq(norm, "str")) {
+        C23hPushStr(outBuf, "    { const char *dk_sv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, exprStr);
+        C23hPushStr(outBuf, "); size_t dk_sl_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = dk_sv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " ? strlen(dk_sv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ") : 0u; h = dk_intern_hash_bytes(h, dk_sv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " ? dk_sv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " : \"\", dk_sl_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, "); h = dk_intern_hash_bytes(h, &dk_sl_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", sizeof(dk_sl_");
+        C23mPushU32(outBuf, uid);
+        C23hEmitLn(outBuf, ")); }");
+        return;
+    }
+    if (StrEq(norm, "bool")) {
+        C23hPushStr(outBuf, "    { uint8_t dk_bv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, exprStr);
+        C23hPushStr(outBuf, ") ? 1u : 0u; h = dk_intern_hash_bytes(h, &dk_bv_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", sizeof(dk_bv_");
+        C23mPushU32(outBuf, uid);
+        C23hEmitLn(outBuf, ")); }");
+        return;
+    }
+    u32 stSlot = C23mFindStructDecl(decls, text, norm);
+    if (stSlot != u32.MaxValue) {
+        if (decls.TryGetAt(stSlot, out var sd)) {
+            u32 curF = sd.MemberFirst;
+            u32 fIdx = 0;
+            while (curF != u32.MaxValue && fIdx < 64) {
+                if (!members.TryGetAt(curF, out var fm)) {
+                    break;
+                }
+                using var fExpr = Arena.Scratch(256);
+                C23hPushStr(fExpr, "(");
+                C23hPushStr(fExpr, exprStr);
+                C23hPushStr(fExpr, ").");
+                C23hPushStr(fExpr, text.Get(fm.Name));
+                C23mEmitInternHashStmt(
+                    decls,
+                    members,
+                    aliases,
+                    text,
+                    text.Get(fm.TypeName),
+                    fExpr.AsStr(),
+                    AddU32(uid * 32, AddU32(fIdx, 1)),
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                curF = fm.NextMember;
+                fIdx = AddU32(fIdx, 1);
+            }
+            return;
+        }
+    }
+    using var ctyBuf = Arena.Scratch(256);
+    C23hEmitCType(decls, aliases, text, norm, ctyBuf);
+    C23hPushStr(outBuf, "    { ");
+    C23hPushStr(outBuf, ctyBuf.AsStr());
+    C23hPushStr(outBuf, " dk_iv_");
+    C23mPushU32(outBuf, uid);
+    C23hPushStr(outBuf, " = (");
+    C23hPushStr(outBuf, exprStr);
+    C23hPushStr(outBuf, "); h = dk_intern_hash_bytes(h, &dk_iv_");
+    C23mPushU32(outBuf, uid);
+    C23hPushStr(outBuf, ", sizeof(dk_iv_");
+    C23mPushU32(outBuf, uid);
+    C23hEmitLn(outBuf, ")); }");
+}
+
+void C23mEmitInternEqStmt(
+    in Decls decls,
+    in Members members,
+    in C23hAliases aliases,
+    in Text text,
+    str tyStr,
+    str lhsStr,
+    str rhsStr,
+    u32 uid,
+    u32 depth,
+    Arena outBuf,
+) {
+    if (depth >= 8) {
+        return;
+    }
+    using var resBuf = Arena.Scratch(256);
+    C23hResolveAliasToArena(aliases, text, tyStr, resBuf);
+    str norm = resBuf.AsStr();
+
+    if (StrEq(norm, "f32")) {
+        C23hPushStr(outBuf, "    { float dk_va_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, lhsStr);
+        C23hPushStr(outBuf, "); float dk_vb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, rhsStr);
+        C23hPushStr(outBuf, "); uint32_t dk_fa_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = 0u, dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = 0u; memcpy(&dk_fa_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", &dk_va_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", 4u); memcpy(&dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", &dk_vb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", 4u); if (dk_fa_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " != dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hEmitLn(outBuf, ") { return false; } }");
+        return;
+    }
+    if (StrEq(norm, "f64")) {
+        C23hPushStr(outBuf, "    { double dk_va_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, lhsStr);
+        C23hPushStr(outBuf, "); double dk_vb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = (");
+        C23hPushStr(outBuf, rhsStr);
+        C23hPushStr(outBuf, "); uint64_t dk_fa_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = 0ULL, dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " = 0ULL; memcpy(&dk_fa_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", &dk_va_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", 8u); memcpy(&dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", &dk_vb_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, ", 8u); if (dk_fa_");
+        C23mPushU32(outBuf, uid);
+        C23hPushStr(outBuf, " != dk_fb_");
+        C23mPushU32(outBuf, uid);
+        C23hEmitLn(outBuf, ") { return false; } }");
+        return;
+    }
+    if (StrEq(norm, "str")) {
+        C23hPushStr(outBuf, "    if (!dk_str_eq((");
+        C23hPushStr(outBuf, lhsStr);
+        C23hPushStr(outBuf, "), (");
+        C23hPushStr(outBuf, rhsStr);
+        C23hEmitLn(outBuf, "))) { return false; }");
+        return;
+    }
+    if (StrEq(norm, "bool")) {
+        C23hPushStr(outBuf, "    if ((((");
+        C23hPushStr(outBuf, lhsStr);
+        C23hPushStr(outBuf, ")) ? true : false) != (((");
+        C23hPushStr(outBuf, rhsStr);
+        C23hEmitLn(outBuf, ")) ? true : false)) { return false; }");
+        return;
+    }
+    u32 stSlot = C23mFindStructDecl(decls, text, norm);
+    if (stSlot != u32.MaxValue) {
+        if (decls.TryGetAt(stSlot, out var sd)) {
+            u32 curF = sd.MemberFirst;
+            u32 fIdx = 0;
+            while (curF != u32.MaxValue && fIdx < 64) {
+                if (!members.TryGetAt(curF, out var fm)) {
+                    break;
+                }
+                using var fLhs = Arena.Scratch(256);
+                using var fRhs = Arena.Scratch(256);
+                C23hPushStr(fLhs, "(");
+                C23hPushStr(fLhs, lhsStr);
+                C23hPushStr(fLhs, ").");
+                C23hPushStr(fLhs, text.Get(fm.Name));
+                C23hPushStr(fRhs, "(");
+                C23hPushStr(fRhs, rhsStr);
+                C23hPushStr(fRhs, ").");
+                C23hPushStr(fRhs, text.Get(fm.Name));
+                C23mEmitInternEqStmt(
+                    decls,
+                    members,
+                    aliases,
+                    text,
+                    text.Get(fm.TypeName),
+                    fLhs.AsStr(),
+                    fRhs.AsStr(),
+                    AddU32(uid * 32, AddU32(fIdx, 1)),
+                    AddU32(depth, 1),
+                    outBuf,
+                );
+
+                curF = fm.NextMember;
+                fIdx = AddU32(fIdx, 1);
+            }
+            return;
+        }
+    }
+    C23hPushStr(outBuf, "    if ((");
+    C23hPushStr(outBuf, lhsStr);
+    C23hPushStr(outBuf, ") != (");
+    C23hPushStr(outBuf, rhsStr);
+    C23hEmitLn(outBuf, ")) { return false; }");
+}
+
+void C23mEmitInternedHelpers(
+    C23mRegMeta meta,
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23mRegCols cols,
+    C23mSubst subst,
+    in Text text,
+    Arena outBuf,
+) {
+    if (meta.IsInterned == 0) {
+        return;
+    }
     }
 }
 
