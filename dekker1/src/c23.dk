@@ -21657,3 +21657,383 @@ void C23fEmitExprAs(
         if (!actIsOpt && !expIsOptId) {
             TextId innerTy = C23fUnwrapOptTypeSym(aliases, text, subExp);
             u32 innerSlot = u32.MaxValue;
+            u32 eu = C23fUnwrapRefinedNode(typeNodes, expectedTySlot);
+            if (eu != u32.MaxValue) {
+                if (typeNodes.TryGetAt(eu, out var etn)) {
+                    if (etn.Kind == 1) {
+                        innerSlot = etn.InnerSlot;
+                    }
+                }
+            }
+            C23hPushByte(outBuf, 40);
+            C23fEmitCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                expectedTySlot,
+                subExp,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "){ .is_some = true, .val = (");
+            C23fEmitExprAs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                exprSlot,
+                innerTy,
+                innerSlot,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ") }");
+            return;
+        }
+    }
+
+    // Bidirectional AnonStructLit `{ X = 10, .. }`
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Tag == ExprsTag.AnonStructLit) {
+            using var sNameBuf = Arena.Scratch(256);
+            C23fEmitCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                expectedTySlot,
+                subExp,
+                text,
+                sNameBuf,
+            );
+
+            C23fEmitStructLitFields(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                sNameBuf.AsStr(),
+                e.FieldFirst,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+    }
+
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        exprSlot,
+        text,
+        outBuf,
+    );
+}
+
+// ============================================================================
+// Section G: Statement & Function Body Emitter (Full Stage 1 Tier-2)
+// ============================================================================
+bool C23fHasAnyCleanup(
+    in C23fVars vars,
+    in C23fDefers defers,
+    in C23fSnapshots snaps,
+    u32 minDepth,
+) {
+    u32 i = 0;
+    while (i < defers.LiveCount) {
+        if (defers.TryGetAt(i, out var d)) {
+            if (d.Active == 1 && d.Depth >= minDepth) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 j = 0;
+    while (j < snaps.LiveCount) {
+        if (snaps.TryGetAt(j, out var sn)) {
+            if (sn.Active == 1 && sn.Depth >= minDepth) {
+                return true;
+            }
+        }
+        j = AddU32(j, 1);
+    }
+    u32 k = 0;
+    while (k < vars.LiveCount) {
+        if (vars.TryGetAt(k, out var v)) {
+            if (v.Active == 1 && v.NeedsFree == 1 && v.Depth >= minDepth) {
+                return true;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    return false;
+}
+
+void C23fEmitCleanupAll(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 minDepth,
+    u32 indent,
+    bool isErrorExit,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    // 1. Run active `defer { ... }` blocks in LIFO order
+    u32 wasRunning = 0;
+    if (st.TryGetAt(0, out var st0)) {
+        wasRunning = st0.DeferRunning;
+    }
+    if (wasRunning == 0) {
+        if (st.TryGetAt(0, out var st1)) {
+            st1.DeferRunning = 1;
+        }
+        u32 dIdx = defers.LiveCount;
+        while (dIdx > 0) {
+            dIdx = SubU32(dIdx, 1);
+            u32 bodyF = u32.MaxValue;
+            u32 dDepth = 0;
+            u32 dAct = 0;
+            if (defers.TryGetAt(dIdx, out var df)) {
+                bodyF = df.BodyFirst;
+                dDepth = df.Depth;
+                dAct = df.Active;
+            }
+            if (dAct == 1 && dDepth >= minDepth && bodyF != u32.MaxValue) {
+                u32 innerD = AddU32(dDepth, 1);
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "{");
+                C23fEmitStmtList(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    bodyF,
+                    innerD,
+                    AddU32(indent, 1),
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+
+                C23fDeactivateVarsFrom(vars, innerD);
+                C23fDeactivateDefersFrom(defers, innerD);
+                C23fDeactivateSnapshotsFrom(snaps, innerD);
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            }
+        }
+        if (st.TryGetAt(0, out var st2)) {
+            st2.DeferRunning = 0;
+        }
+    }
+
+    // 2. Finalize active `snapshot (r)` guards in LIFO order
+    u32 sIdx = snaps.LiveCount;
+    while (sIdx > 0) {
+        sIdx = SubU32(sIdx, 1);
+        if (snaps.TryGetAt(sIdx, out var sn)) {
+            if (sn.Active == 1 && sn.Depth >= minDepth) {
+                C23hEmitIndent(outBuf, indent);
+                if (isErrorExit) {
+                    C23hPushStr(outBuf, "if (dk_region_snapshot_is_active(&");
+                    C23hPushStr(outBuf, text.Get(sn.SnapVar));
+                    C23hPushStr(outBuf, ")) { dk_assert(dk_region_snapshot_rollback(&");
+                    C23hPushStr(outBuf, text.Get(sn.SnapVar));
+                    C23hEmitLn(outBuf, "), \"snapshot rollback failed\"); }");
+                } else {
+                    C23hPushStr(outBuf, "dk_region_snapshot_commit(&");
+                    C23hPushStr(outBuf, text.Get(sn.SnapVar));
+                    C23hEmitLn(outBuf, ");");
+                }
+            }
+        }
+    }
+
+    // 3. Release RAII `using` / owned resources in LIFO order
+    u32 vIdx = vars.LiveCount;
+    while (vIdx > 0) {
+        vIdx = SubU32(vIdx, 1);
+        if (vars.TryGetAt(vIdx, out var v)) {
+            if (v.Active == 1 && v.NeedsFree == 1 && v.Depth >= minDepth) {
+                str vName = text.Get(v.Name);
+                if (v.Kind == 2 || v.Kind == 20) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "dk_region_free(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hEmitLn(outBuf, ");");
+                } else if (v.Kind == 4) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "dk_text_free(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hEmitLn(outBuf, ");");
+                } else if (v.Kind == 6) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "dk_arena_free(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hEmitLn(outBuf, ");");
+                } else if (v.Kind == 10) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "dk_chunk_pool_free(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hEmitLn(outBuf, ");");
+                } else if (v.Kind == 13) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "dk_slice_builder_free(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hEmitLn(outBuf, ");");
+                } else if (v.Kind == 15) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "dk_channel_close(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hPushStr(outBuf, "); dk_channel_free(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hEmitLn(outBuf, ");");
+                }
+            }
+        }
+    }
+}
+
+void C23fPromoteEphemArenasToVars(C23fHoisted hoisted, u32 mark, C23fVars vars, u32 depth) {
+    u32 i = mark;
+    while (i < hoisted.LiveCount) {
+        if (hoisted.TryGetAt(i, out var h)) {
+            if (h.Active == 1 && h.TempKind == 5) {
+                C23fPushVarFull(
+                    vars,
+                    h.TempName,
+                    6,
+                    0,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    depth,
+                );
+
+                h.Active = 0;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool C23fExprNeedsHoist(in ArgLinks args, in Exprs exprs, u32 exprSlot, u32 depth) {
+    if (exprSlot == u32.MaxValue || depth >= 24) {
+        return false;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    if (
+        e.Tag == ExprsTag.SwitchExpr
+        || e.Tag == ExprsTag.LambdaExpr
+        || e.Tag == ExprsTag.OptField
+        || e.Tag == ExprsTag.Query
+        || e.Tag == ExprsTag.InterpStr
+        || e.Tag == ExprsTag.TryOp
+    ) {
+        return true;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        if (e.OpKind == TokenKind.Coalesce) {
+            return true;
+        }
+        if (C23fExprNeedsHoist(args, exprs, e.LhsExpr, AddU32(depth, 1))) {
+            return true;
+        }
+        return C23fExprNeedsHoist(args, exprs, e.RhsExpr, AddU32(depth, 1));
+    }
+    if (e.Tag == ExprsTag.Unary) {
+        return C23fExprNeedsHoist(args, exprs, e.RhsExpr, AddU32(depth, 1));
