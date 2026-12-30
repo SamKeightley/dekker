@@ -10697,6 +10697,386 @@ void FmtRenderClassicGenParamsNode(
                     0,
                 );
 
+                outBuf.AppendByte(32);
+            }
+            outBuf.AppendStr(text.Get(gp.Name));
+        } else {
+            outBuf.AppendStr(text.Get(gp.Name));
+        }
+        idx = AddU32(idx, 1);
+        cur = gp.NextType;
+    }
+    outBuf.AppendByte(62);
+}
+
+bool FmtAstCallIsSchemaStructCtor(
+    u32 calleeSlot,
+    u32 argFirst,
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Text text,
+) {
+    if (calleeSlot == u32.MaxValue || argFirst == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(calleeSlot, out var ce)) {
+        return false;
+    }
+    if (ce.Tag != ExprsTag.Ident) {
+        return false;
+    }
+    var cname = text.Get(ce.Sym);
+    bool isSchema = false;
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.SchemaDecl && StrEq(text.Get(d.Name), cname)) {
+                isSchema = true;
+                break;
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    if (!isSchema) {
+        return false;
+    }
+    u32 cur = argFirst;
+    while (cur != u32.MaxValue) {
+        if (!args.TryGetAt(cur, out var a)) {
+            break;
+        }
+        if (StrLen(text.Get(a.FieldName)) == 0) {
+            return false;
+        }
+        cur = a.NextArg;
+    }
+    return true;
+}
+
+void FmtRenderClassicAstExpr(
+    u32 exprSlot,
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    Arena scratch,
+    Arena outBuf,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 128) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    u32 nd = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.HoleExpr: {
+            outBuf.AppendStr("Hole()");
+        }
+        case ExprsTag.MorphExpr: {
+            FmtRenderClassicAstExpr(
+                e.BaseExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                outBuf,
+                nd,
+            );
+
+            outBuf.AppendStr(".Transition<");
+            outBuf.AppendStr(text.Get(e.FieldName));
+            outBuf.AppendStr(">(");
+            u32 curM = e.ArgFirst;
+            u32 mIdx = 0;
+            while (curM != u32.MaxValue) {
+                if (!args.TryGetAt(curM, out var ma)) {
+                    break;
+                }
+                if (mIdx > 0) {
+                    outBuf.AppendStr(", ");
+                }
+                FmtRenderClassicAstExpr(
+                    ma.ExprSlot,
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    text,
+                    scratch,
+                    outBuf,
+                    nd,
+                );
+
+                mIdx = AddU32(mIdx, 1);
+                curM = ma.NextArg;
+            }
+            outBuf.AppendByte(41);
+        }
+        case ExprsTag.IntLit: {
+            outBuf.AppendStr(text.Get(e.Raw));
+            if (e.UnitSym != 0 && StrLen(text.Get(e.UnitSym)) > 0) {
+                outBuf.AppendByte(60);
+                FmtFormatUnitSpacingStr(text.Get(e.UnitSym), scratch, outBuf);
+                outBuf.AppendByte(62);
+            }
+        }
+        case ExprsTag.FloatLit: {
+            outBuf.AppendStr(text.Get(e.Raw));
+            if (e.UnitSym != 0 && StrLen(text.Get(e.UnitSym)) > 0) {
+                outBuf.AppendByte(60);
+                FmtFormatUnitSpacingStr(text.Get(e.UnitSym), scratch, outBuf);
+                outBuf.AppendByte(62);
+            }
+        }
+        case ExprsTag.StrLit: {
+            var rawS = text.Get(e.Raw);
+            if (StrLen(rawS) >= 2 && StrByteAt(rawS, 0) == 34) {
+                outBuf.AppendStr(rawS);
+            } else {
+                outBuf.AppendByte(34);
+                CastEscapeStr(rawS, outBuf);
+                outBuf.AppendByte(34);
+            }
+        }
+        case ExprsTag.BoolLit: {
+            if (e.BoolVal != 0) {
+                outBuf.AppendStr("true");
+            } else {
+                outBuf.AppendStr("false");
+            }
+        }
+        case ExprsTag.Ident: {
+            outBuf.AppendStr(text.Get(e.Sym));
+            if (e.TypeSlot != u32.MaxValue) {
+                outBuf.AppendByte(60);
+                u32 curT = e.TypeSlot;
+                u32 tIdx = 0;
+                while (curT != u32.MaxValue) {
+                    if (!typeNodes.TryGetAt(curT, out var tn)) {
+                        break;
+                    }
+                    if (tIdx > 0) {
+                        outBuf.AppendStr(", ");
+                    }
+                    FmtRenderClassicTypeNode(typeNodes, text, curT, 0, false, scratch, outBuf, 0);
+                    tIdx = AddU32(tIdx, 1);
+                    curT = tn.NextType;
+                }
+                outBuf.AppendByte(62);
+            }
+        }
+        case ExprsTag.Field: {
+            FmtRenderClassicAstExpr(
+                e.BaseExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                outBuf,
+                nd,
+            );
+
+            outBuf.AppendByte(46);
+            outBuf.AppendStr(text.Get(e.FieldName));
+            if (e.TypeSlot != u32.MaxValue) {
+                outBuf.AppendByte(60);
+                u32 curTf = e.TypeSlot;
+                u32 tfIdx = 0;
+                while (curTf != u32.MaxValue) {
+                    if (!typeNodes.TryGetAt(curTf, out var tnf)) {
+                        break;
+                    }
+                    if (tfIdx > 0) {
+                        outBuf.AppendStr(", ");
+                    }
+                    FmtRenderClassicTypeNode(typeNodes, text, curTf, 0, false, scratch, outBuf, 0);
+                    tfIdx = AddU32(tfIdx, 1);
+                    curTf = tnf.NextType;
+                }
+                outBuf.AppendByte(62);
+            }
+        }
+        case ExprsTag.OptField: {
+            FmtRenderClassicAstExpr(
+                e.BaseExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                outBuf,
+                nd,
+            );
+
+            outBuf.AppendByte(46);
+            outBuf.AppendStr(text.Get(e.FieldName));
+        }
+        case ExprsTag.Call: {
+            if (FmtAstCallIsSchemaStructCtor(e.CalleeExpr, e.ArgFirst, decls, args, exprs, text)) {
+                FmtRenderClassicAstExpr(
+                    e.CalleeExpr,
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    text,
+                    scratch,
+                    outBuf,
+                    nd,
+                );
+
+                outBuf.AppendStr(" { ");
+                u32 curSf = e.ArgFirst;
+                u32 sfIdx = 0;
+                while (curSf != u32.MaxValue) {
+                    if (!args.TryGetAt(curSf, out var sa)) {
+                        break;
+                    }
+                    if (sfIdx > 0) {
+                        outBuf.AppendStr(", ");
+                    }
+                    outBuf.AppendStr(text.Get(sa.FieldName));
+                    outBuf.AppendStr(" = ");
+                    FmtRenderClassicAstExpr(
+                        sa.ExprSlot,
+                        decls,
+                        args,
+                        exprs,
+                        typeNodes,
+                        text,
+                        scratch,
+                        outBuf,
+                        nd,
+                    );
+
+                    sfIdx = AddU32(sfIdx, 1);
+                    curSf = sa.NextArg;
+                }
+                outBuf.AppendStr(" }");
+                return;
+            }
+            FmtRenderClassicAstExpr(
+                e.CalleeExpr,
+                decls,
+                args,
+                exprs,
+                typeNodes,
+                text,
+                scratch,
+                outBuf,
+                nd,
+            );
+
+            outBuf.AppendByte(40);
+            u32 curA = e.ArgFirst;
+            u32 aIdx = 0;
+            while (curA != u32.MaxValue) {
+                if (!args.TryGetAt(curA, out var ca)) {
+                    break;
+                }
+                if (aIdx > 0) {
+                    outBuf.AppendStr(", ");
+                }
+                FmtRenderClassicAstExpr(
+                    ca.ExprSlot,
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    text,
+                    scratch,
+                    outBuf,
+                    nd,
+                );
+
+                aIdx = AddU32(aIdx, 1);
+                curA = ca.NextArg;
+            }
+            outBuf.AppendByte(41);
+        }
+        case ExprsTag.Unary: {
+            bool wrapBin = false;
+            if (e.RhsExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.RhsExpr, out var re)) {
+                    wrapBin = re.Tag == ExprsTag.Binary;
+                }
+            }
+            if (e.OpKind == TokenKind.Minus) {
+                outBuf.AppendByte(45);
+            } else {
+                outBuf.AppendByte(33);
+            }
+            if (wrapBin) {
+                outBuf.AppendByte(40);
+                FmtRenderClassicAstExpr(
+                    e.RhsExpr,
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    text,
+                    scratch,
+                    outBuf,
+                    nd,
+                );
+
+                outBuf.AppendByte(41);
+            } else {
+                FmtRenderClassicAstExpr(
+                    e.RhsExpr,
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    text,
+                    scratch,
+                    outBuf,
+                    nd,
+                );
+            }
+        }
+        case ExprsTag.Binary: {
+            if (e.OpKind == TokenKind.PipeArrow && e.RhsExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.RhsExpr, out var rhsCall)) {
+                    if (rhsCall.Tag == ExprsTag.Call) {
+                        FmtRenderClassicAstExpr(
+                            rhsCall.CalleeExpr,
+                            decls,
+                            args,
+                            exprs,
+                            typeNodes,
+                            text,
+                            scratch,
+                            outBuf,
+                            nd,
+                        );
+
+                        outBuf.AppendByte(40);
+                        FmtRenderClassicAstExpr(
+                            e.LhsExpr,
+                            decls,
+                            args,
+                            exprs,
+                            typeNodes,
+                            text,
+                            scratch,
+                            outBuf,
+                            nd,
+                        );
+
+                        u32 curRa = rhsCall.ArgFirst;
+                        while (curRa != u32.MaxValue) {
+                            if (!args.TryGetAt(curRa, out var ra)) {
+                                break;
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
