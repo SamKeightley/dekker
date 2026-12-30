@@ -2828,329 +2828,57 @@ impl SatBlaster {
         self.solve_model_with_budget(&mut fuel, deadline).0
     }
 
-    fn solve_with_limit(&self, max_decisions: usize) -> SmtAnswer {
-        if self.overflow {
-            return SmtAnswer::Unknown;
-        }
-        cdcl_solve_with_limit(self.next_var as usize - 1, &self.clauses, max_decisions)
-    }
-
-    fn solve_model_with_limit(&self, max_decisions: usize) -> (SmtAnswer, Option<Vec<bool>>) {
-        if self.overflow {
+    fn solve_model_with_budget(
+        &self,
+        rem_fuel: &mut usize,
+        deadline: Option<Instant>,
+    ) -> (SmtAnswer, Option<Vec<bool>>) {
+        if self.overflow || *rem_fuel == 0 || deadline.is_some_and(|dl| Instant::now() >= dl) {
             return (SmtAnswer::Unknown, None);
         }
-        cdcl_solve_model_with_limit(self.next_var as usize - 1, &self.clauses, max_decisions)
-    }
-}
-
-fn cdcl_solve_with_limit(nvars: usize, clauses: &[Vec<i32>], max_decisions: usize) -> SmtAnswer {
-    cdcl_solve_model_with_limit(nvars, clauses, max_decisions).0
-}
-
-fn cdcl_solve_model_with_limit(
-    nvars: usize,
-    clauses: &[Vec<i32>],
-    max_decisions: usize,
-) -> (SmtAnswer, Option<Vec<bool>>) {
-    if nvars == 0 {
-        return if clauses.iter().any(|c| c.is_empty()) {
-            (SmtAnswer::Unsat, None)
-        } else {
-            (SmtAnswer::Sat, Some(vec![false]))
-        };
-    }
-    let mut solver = Cdcl::new(nvars, clauses);
-    let answer = solver.solve(max_decisions);
-    (answer, solver.model)
-}
-
-struct Cdcl {
-    nvars: usize,
-    clauses: Vec<Vec<i32>>,
-    occ: Vec<Vec<usize>>,
-    value: Vec<i8>,
-    level: Vec<i32>,
-    reason: Vec<i32>,
-    trail: Vec<i32>,
-    trail_lim: Vec<usize>,
-    qhead: usize,
-    dlevel: i32,
-    conflicts: usize,
-    model: Option<Vec<bool>>,
-}
-
-impl Cdcl {
-    fn new(nvars: usize, clauses: &[Vec<i32>]) -> Self {
-        let mut occ = vec![Vec::new(); (nvars + 1) * 2];
-        let mut stored = Vec::new();
-        for cl in clauses {
-            let mut c = cl.clone();
-            c.sort_unstable();
-            c.dedup();
-            if c.iter().any(|&l| c.contains(&-l)) {
-                continue;
-            }
-            let idx = stored.len();
-            for &lit in &c {
-                let li = lit_index(lit);
-                if li < occ.len() {
-                    occ[li].push(idx);
-                }
-            }
-            stored.push(c);
-        }
-        Self {
-            nvars,
-            clauses: stored,
-            occ,
-            value: vec![0; nvars + 1],
-            level: vec![0; nvars + 1],
-            reason: vec![-1; nvars + 1],
-            trail: Vec::new(),
-            trail_lim: Vec::new(),
-            qhead: 0,
-            dlevel: 0,
-            conflicts: 0,
-            model: None,
-        }
-    }
-
-    fn lit_value(&self, lit: i32) -> i8 {
-        let var = lit.unsigned_abs() as usize;
-        if var == 0 || var > self.nvars {
-            return 0;
-        }
-        let v = self.value[var];
-        if lit > 0 {
-            v
-        } else {
-            -v
-        }
-    }
-
-    fn enqueue(&mut self, lit: i32, reason: i32) -> bool {
-        match self.lit_value(lit) {
-            1 => true,
-            -1 => false,
-            _ => {
-                let var = lit.unsigned_abs() as usize;
-                self.value[var] = if lit > 0 { 1 } else { -1 };
-                self.level[var] = self.dlevel;
-                self.reason[var] = reason;
-                self.trail.push(lit);
-                true
-            }
-        }
-    }
-
-    fn propagate(&mut self) -> Option<usize> {
-        while self.qhead < self.trail.len() {
-            let lit = self.trail[self.qhead];
-            self.qhead += 1;
-            let occ_idx = lit_index(-lit);
-            let occ_len = self.occ[occ_idx].len();
-            for pos in 0..occ_len {
-                let ci = self.occ[occ_idx][pos];
-                let mut undef = None;
-                let mut sat = false;
-                let mut undef_count = 0usize;
-                for &l in &self.clauses[ci] {
-                    match self.lit_value(l) {
-                        1 => {
-                            sat = true;
-                            break;
-                        }
-                        0 => {
-                            undef_count += 1;
-                            undef = Some(l);
-                            if undef_count > 1 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if sat {
-                    continue;
-                }
-                if undef_count == 0 {
-                    return Some(ci);
-                }
-                if undef_count == 1 && !self.enqueue(undef.unwrap(), ci as i32) {
-                    return Some(ci);
-                }
-            }
-        }
-        None
-    }
-
-    fn pick_branch(&self) -> Option<i32> {
-        (1..=self.nvars)
-            .rev()
-            .find(|&v| self.value[v] == 0)
-            .map(|v| v as i32)
-    }
-
-    fn cancel_until(&mut self, level: i32) {
-        if self.dlevel <= level {
-            return;
-        }
-        let limit = self.trail_lim[level as usize];
-        while self.trail.len() > limit {
-            let lit = self.trail.pop().unwrap();
-            let var = lit.unsigned_abs() as usize;
-            self.value[var] = 0;
-            self.reason[var] = -1;
-            self.level[var] = 0;
-        }
-        self.trail_lim.truncate(level as usize);
-        self.dlevel = level;
-        self.qhead = self.trail.len();
-    }
-
-    fn analyze(&self, conflict: usize) -> Option<(Vec<i32>, i32)> {
-        let mut seen = vec![false; self.nvars + 1];
-        let mut learned: Vec<i32> = vec![0];
-        let mut counter = 0i32;
-        let mut p: Option<i32> = None;
-        let mut ci = conflict;
-        let mut idx = self.trail.len();
-        loop {
-            for &q in &self.clauses[ci] {
-                if let Some(plit) = p {
-                    if q == plit {
-                        continue;
-                    }
-                }
-                let v = q.unsigned_abs() as usize;
-                if v == 0 || v > self.nvars {
-                    continue;
-                }
-                if !seen[v] && self.level[v] > 0 {
-                    seen[v] = true;
-                    if self.level[v] >= self.dlevel {
-                        counter += 1;
-                    } else {
-                        learned.push(q);
-                    }
-                }
-            }
-            loop {
-                if idx == 0 {
-                    return None;
-                }
-                idx -= 1;
-                let t = self.trail[idx];
-                if seen[t.unsigned_abs() as usize] {
-                    p = Some(t);
-                    break;
-                }
-            }
-            let plit = p?;
-            seen[plit.unsigned_abs() as usize] = false;
-            counter -= 1;
-            if counter <= 0 {
-                learned[0] = -plit;
-                break;
-            }
-            let r = self.reason[plit.unsigned_abs() as usize];
-            if r < 0 {
-                return None;
-            }
-            ci = r as usize;
-        }
-        let mut back = 0;
-        let mut max_i = 1usize;
-        for i in 1..learned.len() {
-            let lv = self.level[learned[i].unsigned_abs() as usize];
-            if lv > back {
-                back = lv;
-                max_i = i;
-            }
-        }
-        if learned.len() > 2 {
-            learned.swap(1, max_i);
-        }
-        Some((learned, back))
-    }
-
-    fn add_learned(&mut self, clause: &[i32]) -> usize {
-        let idx = self.clauses.len();
-        for &lit in clause {
-            let li = lit_index(lit);
-            if li < self.occ.len() {
-                self.occ[li].push(idx);
-            }
-        }
-        self.clauses.push(clause.to_vec());
-        idx
-    }
-
-    fn solve(&mut self, max_decisions: usize) -> SmtAnswer {
-        let n = self.clauses.len();
-        for i in 0..n {
-            if self.clauses[i].is_empty() {
-                return SmtAnswer::Unsat;
-            }
-            if self.clauses[i].len() == 1 {
-                let lit = self.clauses[i][0];
-                if !self.enqueue(lit, i as i32) {
-                    return SmtAnswer::Unsat;
-                }
-            }
-        }
-        if self.propagate().is_some() {
-            return SmtAnswer::Unsat;
-        }
-        loop {
-            if let Some(conflict) = self.propagate() {
-                self.conflicts += 1;
-                if self.conflicts > max_decisions.min(MAX_CDCL_CONFLICTS) {
-                    return SmtAnswer::Unknown;
-                }
-                if self.dlevel == 0 {
-                    return SmtAnswer::Unsat;
-                }
-                let Some((learned, back)) = self.analyze(conflict) else {
-                    return SmtAnswer::Unknown;
-                };
-                if learned.is_empty() || learned[0] == 0 {
-                    return SmtAnswer::Unknown;
-                }
-                self.cancel_until(back);
-                let asserting = learned[0];
-                let idx = self.add_learned(&learned);
-                if !self.enqueue(asserting, idx as i32) {
-                    if self.dlevel == 0 {
-                        return SmtAnswer::Unsat;
-                    }
-                    return SmtAnswer::Unknown;
-                }
-            } else if let Some(var) = self.pick_branch() {
-                if self.dlevel as usize >= max_decisions {
-                    return SmtAnswer::Unknown;
-                }
-                self.dlevel += 1;
-                self.trail_lim.push(self.trail.len());
-                if !self.enqueue(-var, -1) {
-                    return SmtAnswer::Unknown;
-                }
+        let nvars = self.next_var as usize - 1;
+        if nvars == 0 {
+            *rem_fuel = rem_fuel.saturating_sub(1);
+            return if self.clauses.iter().any(|c| c.is_empty()) {
+                (SmtAnswer::Unsat, None)
             } else {
-                self.model = Some(self.value.iter().map(|value| *value > 0).collect());
-                return SmtAnswer::Sat;
+                (SmtAnswer::Sat, Some(vec![false]))
+            };
+        }
+        let mut solver = super::cdcl::CnfSolver::new(nvars);
+        for clause in &self.clauses {
+            if !solver.add_clause(clause.clone()) {
+                return (SmtAnswer::Unknown, None);
             }
+        }
+        let before = *rem_fuel;
+        match solver.solve_with_deadline(rem_fuel, deadline) {
+            super::cdcl::Result::Sat(values) => {
+                if *rem_fuel == before {
+                    *rem_fuel = rem_fuel.saturating_sub(1);
+                }
+                let mut model = vec![false; nvars + 1];
+                for (i, bit) in values.into_iter().enumerate() {
+                    if i + 1 < model.len() {
+                        model[i + 1] = bit;
+                    }
+                }
+                (SmtAnswer::Sat, Some(model))
+            }
+            super::cdcl::Result::Unsat => {
+                if *rem_fuel == before {
+                    *rem_fuel = rem_fuel.saturating_sub(1);
+                }
+                (SmtAnswer::Unsat, None)
+            }
+            super::cdcl::Result::Unknown => (SmtAnswer::Unknown, None),
         }
     }
 }
 
-fn lit_index(lit: i32) -> usize {
-    let v = lit.unsigned_abs() as usize;
-    if lit > 0 {
-        v * 2
-    } else {
-        v * 2 + 1
-    }
-}
+// ---------------------------------------------------------------------------
+// QF_LIA (Conflict-Core CDCL(T) over Octagon + Dual Simplex + Scoped let/ite)
+// ---------------------------------------------------------------------------
 
 // ----- QF_LIA -----
 
