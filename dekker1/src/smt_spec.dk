@@ -8358,6 +8358,386 @@ void SspcEqSaveBranchSnap(
                     dc.CurSmt = sc.CurSmt;
                     dc.RetSmt = sc.RetSmt;
                     dc.Dirty = sc.Dirty;
+                }
+            } else if (snapCols.LiveCount < 512) {
+                var scid = snapCols.Spawn();
+                if (snapCols.TryGet(scid, out var ndc)) {
+                    ndc.RegIdx = sc.RegIdx;
+                    ndc.ColName = sc.ColName;
+                    ndc.CurSmt = sc.CurSmt;
+                    ndc.RetSmt = sc.RetSmt;
+                    ndc.Dirty = sc.Dirty;
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    k = 0;
+    while (k < preRetLen && k < retLocals.LiveCount) {
+        u32 dstR = AddU32(preRetBase, k);
+        if (retLocals.TryGetAt(k, out var sr)) {
+            if (dstR < snapRets.LiveCount) {
+                if (snapRets.TryGetAt(dstR, out var dr)) {
+                    dr.ParamIdx = sr.ParamIdx;
+                    dr.SmtExpr = sr.SmtExpr;
+                    dr.HasConst = sr.HasConst;
+                    dr.ConstVal = sr.ConstVal;
+                }
+            } else if (snapRets.LiveCount < 256) {
+                var srid = snapRets.Spawn();
+                if (snapRets.TryGet(srid, out var ndr)) {
+                    ndr.ParamIdx = sr.ParamIdx;
+                    ndr.SmtExpr = sr.SmtExpr;
+                    ndr.HasConst = sr.HasConst;
+                    ndr.ConstVal = sr.ConstVal;
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    if (meta.TryGetAt(0, out var mAdv)) {
+        mAdv.SnapLocalLen = AddU32(preLocBase, outerLocLen);
+        mAdv.SnapColLen = AddU32(preColBase, preColLen);
+        mAdv.SnapRetLen = AddU32(preRetBase, preRetLen);
+    }
+}
+
+void SspcEqSwapThenToElse(
+    SspcEqMeta meta,
+    SspcEqLocals locals,
+    SspcEqRetLocals retLocals,
+    SspcEqCols cols,
+    SspcEqSnapLocals snapLocals,
+    SspcEqSnapCols snapCols,
+    SspcEqSnapRets snapRets,
+    u32 outerLocLen,
+    u32 preLocBase,
+    u32 preColBase,
+    u32 preRetBase,
+    u32 preColLen,
+    u32 preRetLen,
+    u32 thenLocBase,
+    u32 thenColBase,
+    u32 thenRetBase,
+    u32 thenColLen,
+) {
+    u32 k = 0;
+    while (k < outerLocLen && k < locals.LiveCount) {
+        u32 dstT = AddU32(thenLocBase, k);
+        if (locals.TryGetAt(k, out var tl)) {
+            if (dstT < snapLocals.LiveCount) {
+                if (snapLocals.TryGetAt(dstT, out var dtl)) {
+                    dtl.Name = tl.Name;
+                    dtl.Kind = tl.Kind;
+                    dtl.SmtExpr = tl.SmtExpr;
+                    dtl.Bits = tl.Bits;
+                    dtl.IsSigned = tl.IsSigned;
+                    dtl.HasConst = tl.HasConst;
+                    dtl.ConstVal = tl.ConstVal;
+                    dtl.RegIdx = tl.RegIdx;
+                    dtl.IsOutParam = tl.IsOutParam;
+                    dtl.ParamIdx = tl.ParamIdx;
+                }
+            } else if (snapLocals.LiveCount < 2_048) {
+                var sid2 = snapLocals.Spawn();
+                if (snapLocals.TryGet(sid2, out var ndtl)) {
+                    ndtl.Name = tl.Name;
+                    ndtl.Kind = tl.Kind;
+                    ndtl.SmtExpr = tl.SmtExpr;
+                    ndtl.Bits = tl.Bits;
+                    ndtl.IsSigned = tl.IsSigned;
+                    ndtl.HasConst = tl.HasConst;
+                    ndtl.ConstVal = tl.ConstVal;
+                    ndtl.RegIdx = tl.RegIdx;
+                    ndtl.IsOutParam = tl.IsOutParam;
+                    ndtl.ParamIdx = tl.ParamIdx;
+                }
+            }
+        }
+        if (snapLocals.TryGetAt(AddU32(preLocBase, k), out var pl)) {
+            if (locals.TryGetAt(k, out var rl2)) {
+                rl2.Name = pl.Name;
+                rl2.Kind = pl.Kind;
+                rl2.SmtExpr = pl.SmtExpr;
+                rl2.Bits = pl.Bits;
+                rl2.IsSigned = pl.IsSigned;
+                rl2.HasConst = pl.HasConst;
+                rl2.ConstVal = pl.ConstVal;
+                rl2.RegIdx = pl.RegIdx;
+                rl2.IsOutParam = pl.IsOutParam;
+                rl2.ParamIdx = pl.ParamIdx;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    k = 0;
+    while (k < thenColLen && k < cols.LiveCount) {
+        u32 dstTc = AddU32(thenColBase, k);
+        if (cols.TryGetAt(k, out var tc)) {
+            if (dstTc < snapCols.LiveCount) {
+                if (snapCols.TryGetAt(dstTc, out var dtc)) {
+                    dtc.RegIdx = tc.RegIdx;
+                    dtc.ColName = tc.ColName;
+                    dtc.CurSmt = tc.CurSmt;
+                    dtc.RetSmt = tc.RetSmt;
+                    dtc.Dirty = tc.Dirty;
+                }
+            } else if (snapCols.LiveCount < 512) {
+                var scid2 = snapCols.Spawn();
+                if (snapCols.TryGet(scid2, out var ndtc)) {
+                    ndtc.RegIdx = tc.RegIdx;
+                    ndtc.ColName = tc.ColName;
+                    ndtc.CurSmt = tc.CurSmt;
+                    ndtc.RetSmt = tc.RetSmt;
+                    ndtc.Dirty = tc.Dirty;
+                }
+            }
+            if (k < preColLen) {
+                if (snapCols.TryGetAt(AddU32(preColBase, k), out var pc)) {
+                    tc.CurSmt = pc.CurSmt;
+                    tc.RetSmt = pc.RetSmt;
+                    tc.Dirty = pc.Dirty;
+                }
+            } else {
+                tc.CurSmt = tc.InitSmt;
+                tc.RetSmt = tc.InitSmt;
+                tc.Dirty = 0;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    k = 0;
+    while (k < preRetLen && k < retLocals.LiveCount) {
+        u32 dstTr = AddU32(thenRetBase, k);
+        if (retLocals.TryGetAt(k, out var trl)) {
+            if (dstTr < snapRets.LiveCount) {
+                if (snapRets.TryGetAt(dstTr, out var dtr)) {
+                    dtr.ParamIdx = trl.ParamIdx;
+                    dtr.SmtExpr = trl.SmtExpr;
+                    dtr.HasConst = trl.HasConst;
+                    dtr.ConstVal = trl.ConstVal;
+                }
+            } else if (snapRets.LiveCount < 256) {
+                var srid2 = snapRets.Spawn();
+                if (snapRets.TryGet(srid2, out var ndtr)) {
+                    ndtr.ParamIdx = trl.ParamIdx;
+                    ndtr.SmtExpr = trl.SmtExpr;
+                    ndtr.HasConst = trl.HasConst;
+                    ndtr.ConstVal = trl.ConstVal;
+                }
+            }
+            if (snapRets.TryGetAt(AddU32(preRetBase, k), out var prl)) {
+                trl.SmtExpr = prl.SmtExpr;
+                trl.HasConst = prl.HasConst;
+                trl.ConstVal = prl.ConstVal;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+    if (meta.TryGetAt(0, out var mAdv2)) {
+        mAdv2.LocalLen = outerLocLen;
+        mAdv2.SnapLocalLen = AddU32(thenLocBase, outerLocLen);
+        mAdv2.SnapColLen = AddU32(thenColBase, thenColLen);
+        mAdv2.SnapRetLen = AddU32(thenRetBase, preRetLen);
+    }
+}
+
+SspcEqExecState SspcEqMergeIfBranches(
+    SspcEqMeta meta,
+    SspcEqLocals locals,
+    SspcEqRetLocals retLocals,
+    SspcEqCols cols,
+    SspcEqSnapLocals snapLocals,
+    SspcEqSnapCols snapCols,
+    SspcEqSnapRets snapRets,
+    Arena declBuf,
+    Arena assertBuf,
+    Text text,
+    SspcEqBool condB,
+    SspcEqExecState stIn,
+    SspcEqExecState thenSt,
+    SspcEqExecState elseSt,
+    u32 outerLocLen,
+    u32 preLocBase,
+    u32 preColBase,
+    u32 preRetBase,
+    u32 preRetLen,
+    u32 thenLocBase,
+    u32 thenColBase,
+    u32 thenRetBase,
+    u32 thenColLen,
+) {
+    SspcEqExecState st = stIn;
+    u32 k = 0;
+    while (k < outerLocLen && k < locals.LiveCount) {
+        SspcEqVal tv = SspcEqValErr(0, 0);
+        SspcEqVal ev = SspcEqValErr(0, 0);
+        if (snapLocals.TryGetAt(AddU32(thenLocBase, k), out var tl3)) {
+            tv = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = tl3.Kind,
+                SmtExpr = tl3.SmtExpr,
+                Bits = tl3.Bits,
+                IsSigned = tl3.IsSigned,
+                HasConst = tl3.HasConst,
+                ConstVal = tl3.ConstVal,
+                RegIdx = tl3.RegIdx,
+                ErrMsg = 0,
+            };
+        }
+        if (locals.TryGetAt(k, out var el3)) {
+            ev = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = el3.Kind,
+                SmtExpr = el3.SmtExpr,
+                Bits = el3.Bits,
+                IsSigned = el3.IsSigned,
+                HasConst = el3.HasConst,
+                ConstVal = el3.ConstVal,
+                RegIdx = el3.RegIdx,
+                ErrMsg = 0,
+            };
+        }
+        if (tv.Valid == 1 && ev.Valid == 1) {
+            SspcEqVal mv = SspcEqMkIteVal(meta, declBuf, assertBuf, text, condB, tv, ev);
+            if (locals.TryGetAt(k, out var ml)) {
+                ml.Kind = mv.Kind;
+                ml.SmtExpr = mv.SmtExpr;
+                ml.Bits = mv.Bits;
+                ml.IsSigned = mv.IsSigned;
+                ml.HasConst = mv.HasConst;
+                ml.ConstVal = mv.ConstVal;
+                ml.RegIdx = mv.RegIdx;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    u32 postColLen = 0;
+    if (meta.TryGetAt(0, out var mPc)) {
+        postColLen = mPc.ColLen;
+    }
+    k = 0;
+    while (k < postColLen && k < cols.LiveCount) {
+        if (cols.TryGetAt(k, out var ec)) {
+            TextId tCur = ec.InitSmt;
+            TextId tRet = ec.InitSmt;
+            u32 tDirty = 0;
+            if (k < thenColLen) {
+                if (snapCols.TryGetAt(AddU32(thenColBase, k), out var scT)) {
+                    tCur = scT.CurSmt;
+                    tRet = scT.RetSmt;
+                    tDirty = scT.Dirty;
+                }
+            }
+            SspcEqVal tvCur = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = ec.Kind,
+                SmtExpr = tCur,
+                Bits = ec.Bits,
+                IsSigned = ec.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal evCur = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = ec.Kind,
+                SmtExpr = ec.CurSmt,
+                Bits = ec.Bits,
+                IsSigned = ec.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal mCur = SspcEqMkIteVal(meta, declBuf, assertBuf, text, condB, tvCur, evCur);
+            ec.CurSmt = mCur.SmtExpr;
+
+            SspcEqVal tvRet = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = ec.Kind,
+                SmtExpr = tRet,
+                Bits = ec.Bits,
+                IsSigned = ec.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal evRet = SspcEqVal {
+                Valid = 1,
+                IsUnsupported = 0,
+                Kind = ec.Kind,
+                SmtExpr = ec.RetSmt,
+                Bits = ec.Bits,
+                IsSigned = ec.IsSigned,
+                HasConst = 0,
+                ConstVal = 0,
+                RegIdx = u32.MaxValue,
+                ErrMsg = 0,
+            };
+
+            SspcEqVal mRet = SspcEqMkIteVal(meta, declBuf, assertBuf, text, condB, tvRet, evRet);
+            ec.RetSmt = mRet.SmtExpr;
+            if (tDirty == 1) {
+                ec.Dirty = 1;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    k = 0;
+    while (k < preRetLen && k < retLocals.LiveCount) {
+        if (retLocals.TryGetAt(k, out var erl)) {
+            if (snapRets.TryGetAt(AddU32(thenRetBase, k), out var trl2)) {
+                SspcEqVal tvR = SspcEqVal {
+                    Valid = 1,
+                    IsUnsupported = 0,
+                    Kind = erl.Kind,
+                    SmtExpr = trl2.SmtExpr,
+                    Bits = erl.Bits,
+                    IsSigned = erl.IsSigned,
+                    HasConst = trl2.HasConst,
+                    ConstVal = trl2.ConstVal,
+                    RegIdx = u32.MaxValue,
+                    ErrMsg = 0,
+                };
+
+                SspcEqVal evR = SspcEqVal {
+                    Valid = 1,
+                    IsUnsupported = 0,
+                    Kind = erl.Kind,
+                    SmtExpr = erl.SmtExpr,
+                    Bits = erl.Bits,
+                    IsSigned = erl.IsSigned,
+                    HasConst = erl.HasConst,
+                    ConstVal = erl.ConstVal,
+                    RegIdx = u32.MaxValue,
+                    ErrMsg = 0,
+                };
+
+                SspcEqVal mR = SspcEqMkIteVal(meta, declBuf, assertBuf, text, condB, tvR, evR);
+                erl.SmtExpr = mR.SmtExpr;
+                erl.HasConst = mR.HasConst;
+                erl.ConstVal = mR.ConstVal;
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    if (meta.TryGetAt(0, out var mPop)) {
+        mPop.LocalLen = outerLocLen;
+        mPop.SnapLocalLen = preLocBase;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
