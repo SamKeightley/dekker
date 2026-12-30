@@ -785,6 +785,386 @@ u32 LirlAllocStPhi(
     if (prevTail != u32.MaxValue) {
         if (stPhis.TryGetAt(prevTail, out var prevPh)) {
             prevPh.NextPhi = pIdx;
+        }
+    }
+    return pIdx;
+}
+
+void LirlAddStPhiArg(
+    LirlState st,
+    LirlStPhis stPhis,
+    LirlAux aux,
+    u32 phiIdx,
+    u32 predLocalBlk,
+    u32 valLocalVReg,
+) {
+    if (phiIdx == u32.MaxValue || predLocalBlk == u32.MaxValue || valLocalVReg == u32.MaxValue) {
+        return;
+    }
+    u32 cur = u32.MaxValue;
+    u32 prevTail = u32.MaxValue;
+    if (stPhis.TryGetAt(phiIdx, out var ph0)) {
+        cur = ph0.ArgHead;
+        prevTail = ph0.ArgTail;
+    }
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1_024) {
+        if (aux.TryGetAt(cur, out var ex)) {
+            if (ex.PaPredBlk == predLocalBlk) {
+                ex.PaValVReg = valLocalVReg;
+                return;
+            }
+            cur = ex.PaNextArg;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+    u32 aIdx = 0;
+    if (st.TryGetAt(0, out var s)) {
+        aIdx = s.StPhiArgCount;
+        if (aIdx >= 65_536) {
+            LirlMarkFail(st, 5, 0);
+            return;
+        }
+        s.StPhiArgCount = AddU32(aIdx, 1);
+    } else {
+        return;
+    }
+    while (aux.LiveCount <= aIdx && aux.LiveCount < 65_536) {
+        aux.Spawn();
+    }
+    if (aux.TryGetAt(aIdx, out var pa)) {
+        pa.PaPredBlk = predLocalBlk;
+        pa.PaValVReg = valLocalVReg;
+        pa.PaNextArg = u32.MaxValue;
+    }
+    if (stPhis.TryGetAt(phiIdx, out var ph1)) {
+        if (prevTail == u32.MaxValue) {
+            ph1.ArgHead = aIdx;
+            ph1.ArgTail = aIdx;
+        } else {
+            ph1.ArgTail = aIdx;
+        }
+    }
+    if (prevTail != u32.MaxValue) {
+        if (aux.TryGetAt(prevTail, out var pArg)) {
+            pArg.PaNextArg = aIdx;
+        }
+    }
+}
+
+u32 LirlPushLirConst(LirlState st, LirConsts lConsts, u8 kind, u64 intVal, TextId sym, u8 ty) {
+    if (lConsts.LiveCount >= 131_072) {
+        LirlMarkFail(st, 7, 0);
+        return u32.MaxValue;
+    }
+    var cid = lConsts.Spawn();
+    if (lConsts.TryGet(cid, out var c)) {
+        c.Kind = kind;
+        c.IntVal = intVal;
+        c.Sym = sym;
+        c.Ty = ty;
+        return cid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 LirlEmitZeroInBlk(
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirConsts lConsts,
+    u32 blkIdx,
+    u8 ty,
+    u8 stratum,
+    u32 line,
+) {
+    u8 effTy = ty;
+    if (effTy == LirTyVoid) {
+        effTy = LirTyI32;
+    }
+    u8 cKind = 0;
+    u8 op = LirOpConstInt;
+    if (effTy == LirTyF32) {
+        cKind = 2;
+        op = LirOpConstF32;
+    } else if (effTy == LirTyF64) {
+        cKind = 2;
+        op = LirOpConstF64;
+    }
+    u32 cIdx = LirlPushLirConst(st, lConsts, cKind, 0, 0, effTy);
+    if (cIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return LirlEmitValInst(
+        st,
+        stBlks,
+        stInsts,
+        blkIdx,
+        op,
+        effTy,
+        cIdx,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        stratum,
+        LirlBaseInstFlags(st, 0),
+        line,
+    );
+}
+
+u32 LirlEmitIntConstInBlk(
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirConsts lConsts,
+    u32 blkIdx,
+    u8 ty,
+    u64 val,
+    u8 stratum,
+    u32 line,
+) {
+    u8 effTy = ty;
+    if (effTy == LirTyVoid) {
+        effTy = LirTyI32;
+    }
+    u32 cIdx = LirlPushLirConst(st, lConsts, 0, val, 0, effTy);
+    if (cIdx == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return LirlEmitValInst(
+        st,
+        stBlks,
+        stInsts,
+        blkIdx,
+        LirOpConstInt,
+        effTy,
+        cIdx,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        stratum,
+        LirlBaseInstFlags(st, 0),
+        line,
+    );
+}
+
+u32 LirlEmitBcastConstInBlk(
+    in BcastConsts bConsts,
+    in BcastTypes bTypes,
+    LirlState st,
+    LirlStBlks stBlks,
+    LirlStInsts stInsts,
+    LirConsts lConsts,
+    u32 blkIdx,
+    u32 constIdx,
+    u16 nodeTypeId,
+    u8 stratum,
+    u8 bFlags,
+    u32 line,
+) {
+    u8 cKind = 0;
+    u64 cVal = 0;
+    TextId cSym = 0;
+    u16 cTid = nodeTypeId;
+    u32 cLine = line;
+    if (constIdx < bConsts.LiveCount) {
+        if (bConsts.TryGetAt(constIdx, out var bc)) {
+            cKind = bc.Kind;
+            cVal = bc.IntVal;
+            cSym = bc.RawSym;
+            if (cTid == 0) {
+                cTid = bc.TypeId;
+            }
+            if (cLine == 0) {
+                cLine = bc.Line;
+            }
+        }
+    }
+    u8 ty = LirlResolveTy(bTypes, cTid);
+    u8 op = LirOpConstInt;
+    if (cKind == 1) {
+        ty = LirTyI8;
+        if (cVal != 0) {
+            cVal = 1;
+        }
+        op = LirOpConstInt;
+    } else if (cKind == 2) {
+        if (ty == LirTyF32) {
+            op = LirOpConstF32;
+        } else {
+            ty = LirTyF64;
+            op = LirOpConstF64;
+        }
+    } else if (cKind == 3) {
+        ty = LirTyPtr;
+        op = LirOpConstStr;
+    } else if (ty == LirTyVoid) {
+        if (cVal > 4_294_967_295) {
+            ty = LirTyI64;
+        } else {
+            ty = LirTyI32;
+        }
+    }
+    u32 lci = LirlPushLirConst(st, lConsts, cKind, cVal, cSym, ty);
+    if (lci == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    return LirlEmitValInst(
+        st,
+        stBlks,
+        stInsts,
+        blkIdx,
+        op,
+        ty,
+        lci,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        stratum,
+        LirlBaseInstFlags(st, bFlags),
+        cLine,
+    );
+}
+
+bool LirlStructDominates(in LirlStBlks stBlks, u32 ancBlk, u32 descBlk) {
+    if (ancBlk == u32.MaxValue || descBlk == u32.MaxValue) {
+        return false;
+    }
+    if (ancBlk == descBlk || ancBlk == 0) {
+        return true;
+    }
+    u32 cur = descBlk;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 2_048) {
+        if (cur == ancBlk) {
+            return true;
+        }
+        if (stBlks.TryGetAt(cur, out var blk)) {
+            if (blk.StructDom == cur) {
+                return false;
+            }
+            cur = blk.StructDom;
+        } else {
+            return false;
+        }
+        guard = AddU32(guard, 1);
+    }
+    return false;
+}
+
+// ============================================================================
+// Section 2: SSA Variable Table, Snapshots & Dominating Value Resolution
+// ============================================================================
+u32 LirlFindVar(in LirlState st, in LirlAux aux, u32 nameSym) {
+    if (nameSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 vCnt = 0;
+    if (st.TryGetAt(0, out var s)) {
+        vCnt = s.VarCount;
+    }
+    u32 i = vCnt;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (aux.TryGetAt(i, out var v)) {
+            if (v.VarName == nameSym) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 LirlBindVar(LirlState st, LirlAux aux, u32 nameSym, u8 ty, u32 vreg, u32 defBlk) {
+    if (nameSym == 0 || vreg == u32.MaxValue) {
+        return u32.MaxValue;
+    }
+    u32 exIdx = LirlFindVar(st, aux, nameSym);
+    if (exIdx != u32.MaxValue) {
+        if (aux.TryGetAt(exIdx, out var ev)) {
+            ev.VarCurVReg = vreg;
+            ev.VarDefBlk = defBlk;
+            if (ev.VarTy == LirTyVoid && ty != LirTyVoid) {
+                ev.VarTy = ty;
+            }
+        }
+        return exIdx;
+    }
+    u32 idx = 0;
+    if (st.TryGetAt(0, out var s)) {
+        idx = s.VarCount;
+        if (idx >= 2_048) {
+            LirlMarkFail(st, 5, 0);
+            return u32.MaxValue;
+        }
+        s.VarCount = AddU32(idx, 1);
+    } else {
+        return u32.MaxValue;
+    }
+    while (aux.LiveCount <= idx && aux.LiveCount < 65_536) {
+        aux.Spawn();
+    }
+    if (aux.TryGetAt(idx, out var nv)) {
+        nv.VarName = nameSym;
+        nv.VarTy = ty;
+        nv.VarCurVReg = vreg;
+        nv.VarDefBlk = defBlk;
+    }
+    return idx;
+}
+
+u32 LirlPushVarSnap(LirlState st, LirlAux aux, u32 varCount) {
+    u32 start = 0;
+    if (st.TryGetAt(0, out var s)) {
+        start = s.SnapCount;
+        if (AddU32(start, varCount) > 65_536) {
+            LirlMarkFail(st, 5, 0);
+            return u32.MaxValue;
+        }
+        s.SnapCount = AddU32(start, varCount);
+    } else {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < varCount) {
+        u32 sIdx = AddU32(start, i);
+        while (aux.LiveCount <= sIdx && aux.LiveCount < 65_536) {
+            aux.Spawn();
+        }
+        u32 vReg = u32.MaxValue;
+        u32 dBlk = u32.MaxValue;
+        if (aux.TryGetAt(i, out var v)) {
+            vReg = v.VarCurVReg;
+            dBlk = v.VarDefBlk;
+        }
+        if (aux.TryGetAt(sIdx, out var sn)) {
+            sn.SnapVarIdx = i;
+            sn.SnapVReg = vReg;
+            sn.SnapDefBlk = dBlk;
+        }
+        i = AddU32(i, 1);
+    }
+    return start;
+}
+
+void LirlRestoreVarSnap(LirlState st, LirlAux aux, u32 snapStart, u32 varCount) {
+    if (snapStart == u32.MaxValue) {
+        return;
+    }
+    u32 i = 0;
+    while (i < varCount) {
+        u32 sIdx = AddU32(snapStart, i);
+        u32 vReg = u32.MaxValue;
+        u32 dBlk = u32.MaxValue;
+        if (aux.TryGetAt(sIdx, out var sn)) {
+            vReg = sn.SnapVReg;
+            dBlk = sn.SnapDefBlk;
+        }
 pub LirSummary LirLowerFromBcast(
     in Decls decls,
     in Params params,
