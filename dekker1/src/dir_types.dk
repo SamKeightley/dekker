@@ -11410,6 +11410,386 @@ void DtypCheckStmt(
             if (st.TryGetAt(0, out var gDec)) {
                 gDec.GhostDepth = SubU32(gDec.GhostDepth, 1);
             }
+        }
+        case StmtsTag.ReturnStmt: {
+            u32 deferD = 0;
+            if (st.TryGetAt(0, out var curSt)) {
+                deferD = curSt.DeferDepth;
+            }
+            if (deferD > 0) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E309",
+                    "control-flow",
+                    s.Line,
+                    "`return` is forbidden inside a `defer` block",
+                    "remove `return` from the `defer` block",
+                    "move control-flow transfers outside `defer`",
+                );
+            }
+
+            if (s.ValueExpr != u32.MaxValue) {
+                DtypTy retWant = DtypGetFnRetTy(retBox);
+                DtypTy gotRet = DtypCheckExpr(
+                    s.ValueExpr,
+                    retWant,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+
+                if (gotRet.Kind == 18) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "non-escaping closure cannot escape via `return`",
+                        "closures in Dekker are stack-scoped and cannot be returned",
+                        "return a concrete value instead of a closure",
+                    );
+                } else if (retWant.Kind != 0) {
+                    DtypCheckAssignCompat(
+                        retWant,
+                        gotRet,
+                        s.ValueExpr,
+                        s.Line,
+                        exprs,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                    );
+                }
+            }
+        }
+        case StmtsTag.BreakStmt: {
+            if (st.TryGetAt(0, out var curSt)) {
+                if (curSt.DeferDepth > 0 && curSt.LoopDepth <= curSt.DeferLoopBase) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E309",
+                        "control-flow",
+                        s.Line,
+                        "`break` cannot exit across a `defer` block",
+                        "remove `break` from the `defer` block",
+                        "move `break;` outside `defer`",
+                    );
+                }
+            }
+        }
+        case StmtsTag.ContinueStmt: {
+            if (st.TryGetAt(0, out var curSt)) {
+                if (curSt.DeferDepth > 0 && curSt.LoopDepth <= curSt.DeferLoopBase) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E309",
+                        "control-flow",
+                        s.Line,
+                        "`continue` cannot exit across a `defer` block",
+                        "remove `continue` from the `defer` block",
+                        "move `continue;` outside `defer`",
+                    );
+                }
+            }
+        }
+        default: {
+            u32 noop = 0;
+            Assert(noop == 0);
+        }
+    }
+}
+
+void DtypCheckStmtChain(
+    u32 firstStmt,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    in DtypFnRetBox retBox,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 64) {
+        return;
+    }
+    u32 cur = firstStmt;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 4096) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        DtypCheckStmt(
+            cur,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            retBox,
+            text,
+            st,
+            diags,
+            depth,
+        );
+
+        cur = s.NextStmt;
+        steps = AddU32(steps, 1);
+    }
+}
+
+void DtypCheckOneFnDecl(
+    u32 declSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    DtypFnRetBox retBox,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    DtypClearLocals(st, locals, lvals);
+    TextId legacyTp = 0;
+    if (d.Tag == DeclsTag.FnDecl) {
+        legacyTp = d.TypeParam;
+    }
+    DtypLoadGenericParams(typeNodes, d.GenericFirst, legacyTp, gparams);
+
+    if (d.RetTypeSlot != u32.MaxValue) {
+        DtypValidateGenericTypeInst(
+            decls,
+            typeNodes,
+            consts,
+            gparams,
+            text,
+            st,
+            diags,
+            d.RetTypeSlot,
+            d.Line,
+            0,
+        );
+    }
+
+    DtypTy retTy = DtypVoidTy();
+    if (d.Tag == DeclsTag.FnDecl || d.Tag == DeclsTag.LatticeDecl) {
+        retTy = DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            d.RetTypeSlot,
+            d.RetType,
+            d.Line,
+            0,
+        );
+    }
+
+    DtypSetFnRetTy(retBox, retTy);
+
+    if (st.TryGetAt(0, out var curSt)) {
+        curSt.DeferDepth = 0;
+        curSt.LoopDepth = 0;
+        curSt.DeferLoopBase = 0;
+        if ((d.DeclFlags & 2) != 0) {
+            curSt.GhostDepth = 1;
+        } else {
+            curSt.GhostDepth = 0;
+        }
+        curSt.InContract = 0;
+        curSt.ScopeDepth = 1;
+        curSt.AllowInterpSlot = u32.MaxValue;
+    }
+
+    if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
+        TextId selfSym = text.Intern("self");
+        DtypTy selfTy = DtypMakeTy(14, 0, 0, d.ImplTarget);
+        if (DtypFindStructDecl(decls, text, d.ImplTarget) != u32.MaxValue) {
+            selfTy = DtypMakeTy(13, 0, 0, d.ImplTarget);
+        }
+        DtypBindLocal(locals, st, selfSym, selfTy, 0);
+    }
+
+    u32 paramHead = u32.MaxValue;
+    if (d.Tag == DeclsTag.FnDecl) {
+        paramHead = d.ParamFirst;
+    } else if (d.Tag == DeclsTag.PipelineDecl) {
+        paramHead = d.ParamFirst;
+    } else if (d.Tag == DeclsTag.LatticeDecl) {
+        paramHead = d.ParamFirst;
+    }
+
+    // Bind all parameters first so dependent parameter refinements (`u32 where self < cap idx`) see earlier params
+    u32 curP = paramHead;
+    u32 pSteps = 0;
+    while (curP != u32.MaxValue && pSteps < 128) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        if (p.TypeSlot != u32.MaxValue) {
+            DtypValidateGenericTypeInst(
+                decls,
+                typeNodes,
+                consts,
+                gparams,
+                text,
+                st,
+                diags,
+                p.TypeSlot,
+                p.Line,
+                0,
+            );
+        }
+
+        DtypTy pTy = DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            p.TypeSlot,
+            p.TypeName,
+            p.Line,
+            0,
+        );
+
+        u32 pFlags = 0;
+        if (p.IsIn == 1) {
+            pFlags = 4;
+        }
+        DtypBindLocal(locals, st, p.Name, pTy, pFlags);
+        curP = p.NextParam;
+        pSteps = AddU32(pSteps, 1);
+    }
+
+    // Validate inline parameter and return refinement predicates
+    curP = paramHead;
+    pSteps = 0;
+    while (curP != u32.MaxValue && pSteps < 128) {
+        if (!params.TryGetAt(curP, out var p2)) {
+            break;
+        }
+        if (p2.TypeSlot != u32.MaxValue) {
+            DtypCheckRefinementOnTypeSlot(
+                p2.TypeSlot,
+                p2.Line,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                0,
+            );
+        }
+
+        curP = p2.NextParam;
+        pSteps = AddU32(pSteps, 1);
+    }
+    if (d.RetTypeSlot != u32.MaxValue) {
+        DtypCheckRefinementOnTypeSlot(
+            d.RetTypeSlot,
+            d.Line,
+            decls,
+            params,
+            members,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
