@@ -81,7 +81,7 @@ bool AppPathEndsWithToml(str path) {
     return AppPathEndsWithCi(path, ".toml");
 }
 
-void ExtractDirPrefix(str filePath, Arena dirBuf) {
+bool ExtractDirPrefix(str filePath, Arena dirBuf) {
     dirBuf.Reset();
     u32 len = StrLen(filePath);
     u32 lastSep = u32.MaxValue;
@@ -96,6 +96,16 @@ void ExtractDirPrefix(str filePath, Arena dirBuf) {
         }
     }
     if (lastSep != u32.MaxValue) {
+        u32 maxPrefix = 4095;
+        if (dirBuf.CapacityBytes < maxPrefix) {
+            maxPrefix = dirBuf.CapacityBytes;
+        }
+        if (maxPrefix < 2) {
+            return false;
+        }
+        if (lastSep >= SubU32(maxPrefix, 1)) {
+            return false;
+        }
         u32 j = 0;
         while (j <= lastSep) {
             dirBuf.AppendByte(StrByteAt(filePath, j));
@@ -104,49 +114,91 @@ void ExtractDirPrefix(str filePath, Arena dirBuf) {
             }
         }
     }
+    return true;
 }
 
-void AppJoinPath(str baseDir, str relPath, Arena outBuf) {
+bool AppJoinPath(str baseDir, str relPath, Arena outBuf) {
     outBuf.Reset();
     u32 bLen = StrLen(baseDir);
+    u32 rLen = StrLen(relPath);
+    u32 sepLen = 0;
     if (bLen > 0) {
-        outBuf.AppendStr(baseDir);
         u8 last = StrByteAt(baseDir, SubU32(bLen, 1));
         if (last != 47 && last != 92) {
+            sepLen = 1;
+        }
+    }
+    u32 maxPath = 4095;
+    if (outBuf.CapacityBytes < maxPath) {
+        maxPath = outBuf.CapacityBytes;
+    }
+    if (bLen >= maxPath) {
+        return false;
+    }
+    u32 rem = SubU32(maxPath, bLen);
+    if (sepLen >= rem) {
+        return false;
+    }
+    rem = SubU32(rem, sepLen);
+    if (rLen >= rem) {
+        return false;
+    }
+    if (bLen > 0) {
+        outBuf.AppendStr(baseDir);
+        if (sepLen == 1) {
             outBuf.AppendByte(47);
         }
     }
     outBuf.AppendStr(relPath);
+    return true;
 }
 
-void AppPushLenPrefixedStr(Arena dst, str s) {
+bool AppPushLenPrefixedStr(Arena dst, str s, u32 cap) {
     u32 n = StrLen(s);
-    if (dst.UsedBytes + 4 < 2_097_152) {
-        dst.AppendByte((n & 255).ClampTo<u8>());
-        dst.AppendByte(((n >> 8) & 255).ClampTo<u8>());
-        dst.AppendByte(((n >> 16) & 255).ClampTo<u8>());
-        dst.AppendByte(((n >> 24) & 255).ClampTo<u8>());
+    if (dst.UsedBytes > cap) {
+        return false;
     }
+    u32 rem = SubU32(cap, dst.UsedBytes);
+    if (rem < 4) {
+        return false;
+    }
+    if (n > SubU32(rem, 4)) {
+        return false;
+    }
+    dst.AppendByte((n & 255).ClampTo<u8>());
+    dst.AppendByte(((n >> 8) & 255).ClampTo<u8>());
+    dst.AppendByte(((n >> 16) & 255).ClampTo<u8>());
+    dst.AppendByte(((n >> 24) & 255).ClampTo<u8>());
     u32 i = 0;
-    while (i < n && dst.UsedBytes + 1 < 2_097_152) {
+    while (i < n) {
         dst.AppendByte(StrByteAt(s, i));
         i = AddU32(i, 1);
     }
+    return true;
 }
 
-void AppPushLenPrefixedArena(Arena dst, in Arena src) {
+bool AppPushLenPrefixedArena(Arena dst, in Arena src, u32 cap) {
     u32 n = src.UsedBytes;
-    if (dst.UsedBytes + 4 < 2_097_152) {
-        dst.AppendByte((n & 255).ClampTo<u8>());
-        dst.AppendByte(((n >> 8) & 255).ClampTo<u8>());
-        dst.AppendByte(((n >> 16) & 255).ClampTo<u8>());
-        dst.AppendByte(((n >> 24) & 255).ClampTo<u8>());
+    if (dst.UsedBytes > cap) {
+        return false;
     }
+    u32 rem = SubU32(cap, dst.UsedBytes);
+    if (rem < 4) {
+        return false;
+    }
+    if (n > SubU32(rem, 4)) {
+        return false;
+    }
+    dst.AppendByte((n & 255).ClampTo<u8>());
+    dst.AppendByte(((n >> 8) & 255).ClampTo<u8>());
+    dst.AppendByte(((n >> 16) & 255).ClampTo<u8>());
+    dst.AppendByte(((n >> 24) & 255).ClampTo<u8>());
     u32 i = 0;
-    while (i < n && dst.UsedBytes + 1 < 2_097_152) {
+    while (i < n) {
         dst.AppendByte(src.ByteAt(i));
         i = AddU32(i, 1);
     }
+    return true;
 }
 
 u32 AppComputeDmetaFlags(u32 det, u32 ct, u32 noDyn, in Text text, TextId profSym) {
@@ -219,38 +271,93 @@ bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
     return false;
 }
 
-void AppRegisterModUsings(
+void AppEmitPkgErr(
+    Diagnostics pkgDiags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str msg,
+    str hint,
+    str repair,
+) {
+    u32 effLine = line;
+    if (effLine == 0) {
+        effLine = 1;
+    }
+    if (pkgDiags.LiveCount < 256) {
+        EmitDiag(pkgDiags, text, code, category, effLine, 1, 0, 1, msg, hint, repair);
+    }
+}
+
+u32 AppRegisterModUsings(
     in Decls decls,
     u32 startDecl,
     u32 modIdx,
     TextId modNsSym,
     MfstModNamespaces modNs,
     MfstUsingEdges edges,
+    Text text,
+    Diagnostics diags,
 ) {
-    if (modNs.LiveCount < 256) {
+    u32 regErrs = 0;
+    if (modNs.LiveCount >= 256) {
+        AppEmitPkgErr(
+            diags,
+            text,
+            "DK-E709",
+            "manifest",
+            1,
+            "package exceeds Stage 1 limit of 256 module namespaces",
+            "reduce the number of modules and dependencies in the package",
+            "split the package so total modules and dependencies stay within 256",
+        );
+
+        regErrs = AddU32(regErrs, 1);
+    } else {
         var nid = modNs.Spawn();
         if (modNs.TryGet(nid, out var mn)) {
             mn.ModIdx = modIdx;
             mn.Namespace = modNsSym;
         }
     }
+    bool edgeOverflow = false;
     u32 di = startDecl;
-    while (di < decls.LiveCount && edges.LiveCount < 1_024) {
+    while (di < decls.LiveCount) {
         if (decls.TryGetAt(di, out var d)) {
             if (d.Tag == DeclsTag.UsingDecl) {
-                var eid = edges.Spawn();
-                if (edges.TryGet(eid, out var ue)) {
-                    ue.FromModIdx = modIdx;
-                    ue.TargetNs = d.Target;
-                    if (ue.TargetNs == 0) {
-                        ue.TargetNs = d.Name;
+                if (edges.LiveCount >= 1_024) {
+                    if (!edgeOverflow) {
+                        AppEmitPkgErr(
+                            diags,
+                            text,
+                            "DK-E709",
+                            "manifest",
+                            d.Line,
+                            "package exceeds Stage 1 limit of 1,024 cross-module `using` edges",
+                            "reduce the number of `using` declarations across modules",
+                            "split the package so total `using` edges stay within 1,024",
+                        );
+
+                        regErrs = AddU32(regErrs, 1);
+                        edgeOverflow = true;
                     }
-                    ue.Line = d.Line;
+                } else {
+                    var eid = edges.Spawn();
+                    if (edges.TryGet(eid, out var ue)) {
+                        ue.FromModIdx = modIdx;
+                        ue.TargetNs = d.Target;
+                        if (ue.TargetNs == 0) {
+                            ue.TargetNs = d.Name;
+                        }
+                        ue.Line = d.Line;
+                    }
                 }
             }
         }
         di = AddU32(di, 1);
     }
+    return regErrs;
 }
 
 [Capability(Fs)]
@@ -304,27 +411,35 @@ u32 AppLoadAndVerifyDep(
     }
 
     using var depRootBuf = Arena.Scratch(4.KB);
-    AppJoinPath(callerDir, depRelPath, depRootBuf);
+    if (!AppJoinPath(callerDir, depRelPath, depRootBuf)) {
+        AppEmitPkgErr(
+            pkgDiags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "dependency path exceeds 4 KB path buffer",
+            "shorten the dependency path in `dekker.toml`",
+            "use a shorter relative path for the dependency",
+        );
+
+        return 1;
+    }
 
     // 1. Direct `.dmeta` binary dependency
     if (AppPathEndsWithDmeta(depRootBuf.AsStr())) {
         using var dmetaBuf = Arena.Scratch(1.MB);
         if (!ReadSourceFile(depRootBuf.AsStr(), dmetaBuf)) {
-            if (pkgDiags.LiveCount < 256) {
-                EmitDiag(
-                    pkgDiags,
-                    text,
-                    "DK-E709",
-                    "dependency",
-                    depLine,
-                    1,
-                    0,
-                    1,
-                    "failed to read dependency `.dmeta` file",
-                    "check the dependency `path` in `dekker.toml`",
-                    "fix the dependency `.dmeta` path",
-                );
-            }
+            AppEmitPkgErr(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "failed to read dependency `.dmeta` file",
+                "check the dependency `path` in `dekker.toml`",
+                "fix the dependency `.dmeta` path",
+            );
 
             return 1;
         }
@@ -335,25 +450,34 @@ u32 AppLoadAndVerifyDep(
         DmtaHexDigest(d32, hexBuf);
         var summary = DmtaDecodeBinary(dmetaBuf, text, bckiBuf);
         if (summary.Ok == 0) {
-            if (pkgDiags.LiveCount < 256) {
-                EmitDiag(
+            AppEmitPkgErr(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "failed to decode dependency `.dmeta` artifact (corrupt or invalid format)",
+                "rebuild the dependency `.dmeta` artifact",
+                "regenerate the `.dmeta` file",
+            );
+
+            return 1;
+        }
+        if (summary.Namespace != 0) {
+            if (modNs.LiveCount >= 256) {
+                AppEmitPkgErr(
                     pkgDiags,
                     text,
                     "DK-E709",
                     "dependency",
                     depLine,
-                    1,
-                    0,
-                    1,
-                    "failed to decode dependency `.dmeta` artifact (corrupt or invalid format)",
-                    "rebuild the dependency `.dmeta` artifact",
-                    "regenerate the `.dmeta` file",
+                    "package exceeds Stage 1 limit of 256 module namespaces",
+                    "reduce the number of modules and dependencies in the package",
+                    "split the package so total modules and dependencies stay within 256",
                 );
-            }
 
-            return 1;
-        }
-        if (modNs.LiveCount < 256 && summary.Namespace != 0) {
+                return 1;
+            }
             var nid = modNs.Spawn();
             if (modNs.TryGet(nid, out var mn)) {
                 mn.ModIdx = nid.Slot;
@@ -374,36 +498,83 @@ u32 AppLoadAndVerifyDep(
     // 2. Source dependency directory (`<depRoot>/dekker.toml`) or fallback `<depRoot>/<depName>.dmeta`
     using var depTomlPath = Arena.Scratch(4.KB);
     if (AppPathEndsWithToml(depRootBuf.AsStr())) {
+        if (depRootBuf.UsedBytes >= 4095) {
+            AppEmitPkgErr(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "dependency manifest path exceeds 4 KB path buffer",
+                "shorten the dependency path in `dekker.toml`",
+                "use a shorter relative path for the dependency",
+            );
+
+            return 1;
+        }
         depTomlPath.AppendStr(depRootBuf.AsStr());
-    } else {
-        AppJoinPath(depRootBuf.AsStr(), "dekker.toml", depTomlPath);
+    } else if (!AppJoinPath(depRootBuf.AsStr(), "dekker.toml", depTomlPath)) {
+        AppEmitPkgErr(
+            pkgDiags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "dependency manifest path exceeds 4 KB path buffer",
+            "shorten the dependency path in `dekker.toml`",
+            "use a shorter relative path for the dependency",
+        );
+
+        return 1;
     }
 
     using var depTomlBuf = Arena.Scratch(64.KB);
     if (!ReadSourceFile(depTomlPath.AsStr(), depTomlBuf)) {
         // Fallback to `<depRoot>/<depName>.dmeta`
+        if (StrLen(depName) >= 4089) {
+            AppEmitPkgErr(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "dependency name exceeds 4 KB fallback path buffer",
+                "use a shorter dependency name in `dekker.toml`",
+                "shorten the dependency name",
+            );
+
+            return 1;
+        }
         using var fbName = Arena.Scratch(4.KB);
         fbName.AppendStr(depName);
         fbName.AppendStr(".dmeta");
         using var fbPath = Arena.Scratch(4.KB);
-        AppJoinPath(depRootBuf.AsStr(), fbName.AsStr(), fbPath);
+        if (!AppJoinPath(depRootBuf.AsStr(), fbName.AsStr(), fbPath)) {
+            AppEmitPkgErr(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "dependency fallback `.dmeta` path exceeds 4 KB path buffer",
+                "shorten the dependency path or name in `dekker.toml`",
+                "use a shorter dependency path",
+            );
+
+            return 1;
+        }
         using var fbBuf = Arena.Scratch(1.MB);
         if (!ReadSourceFile(fbPath.AsStr(), fbBuf)) {
-            if (pkgDiags.LiveCount < 256) {
-                EmitDiag(
-                    pkgDiags,
-                    text,
-                    "DK-E709",
-                    "dependency",
-                    depLine,
-                    1,
-                    0,
-                    1,
-                    "failed to read dependency manifest or `.dmeta` artifact",
-                    "ensure `<dep>/dekker.toml` or `<dep>/<name>.dmeta` exists",
-                    "fix the dependency path",
-                );
-            }
+            AppEmitPkgErr(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "failed to read dependency manifest or `.dmeta` artifact",
+                "ensure `<dep>/dekker.toml` or `<dep>/<name>.dmeta` exists",
+                "fix the dependency path",
+            );
 
             return 1;
         }
@@ -414,25 +585,34 @@ u32 AppLoadAndVerifyDep(
         DmtaHexDigest(d32Fb, hexFb);
         var sumFb = DmtaDecodeBinary(fbBuf, text, bckiFb);
         if (sumFb.Ok == 0) {
-            if (pkgDiags.LiveCount < 256) {
-                EmitDiag(
+            AppEmitPkgErr(
+                pkgDiags,
+                text,
+                "DK-E709",
+                "dependency",
+                depLine,
+                "failed to decode fallback dependency `.dmeta` artifact",
+                "rebuild the dependency `.dmeta` artifact",
+                "regenerate the `.dmeta` file",
+            );
+
+            return 1;
+        }
+        if (sumFb.Namespace != 0) {
+            if (modNs.LiveCount >= 256) {
+                AppEmitPkgErr(
                     pkgDiags,
                     text,
                     "DK-E709",
                     "dependency",
                     depLine,
-                    1,
-                    0,
-                    1,
-                    "failed to decode fallback dependency `.dmeta` artifact",
-                    "rebuild the dependency `.dmeta` artifact",
-                    "regenerate the `.dmeta` file",
+                    "package exceeds Stage 1 limit of 256 module namespaces",
+                    "reduce the number of modules and dependencies in the package",
+                    "split the package so total modules and dependencies stay within 256",
                 );
-            }
 
-            return 1;
-        }
-        if (modNs.LiveCount < 256 && sumFb.Namespace != 0) {
+                return 1;
+            }
             var nidFb = modNs.Spawn();
             if (modNs.TryGet(nidFb, out var mnFb)) {
                 mnFb.ModIdx = nidFb.Slot;
@@ -456,6 +636,34 @@ u32 AppLoadAndVerifyDep(
     u32 mfstErrs = MfstParseManifest(depTomlBuf, depPkg, depMods, depSubDeps, text, pkgDiags);
     if (mfstErrs > 0) {
         return mfstErrs;
+    }
+    if (depMods.LiveCount == 0) {
+        if (depPkg.TryGetAt(0, out var depEntryPkg)) {
+            if (depEntryPkg.Entry != 0 && StrLen(text.Get(depEntryPkg.Entry)) > 0) {
+                var emId = depMods.Spawn();
+                if (depMods.TryGet(emId, out var em)) {
+                    em.Path = depEntryPkg.Entry;
+                    em.BatchId = 0;
+                    em.Line = 1;
+                }
+            }
+        }
+    }
+
+    u32 errCount = 0;
+    if (depSubDeps.LiveCount > 0) {
+        AppEmitPkgErr(
+            pkgDiags,
+            text,
+            "DK-E709",
+            "dependency",
+            depLine,
+            "transitive dependency manifests are not yet supported in Stage 1",
+            "declare dependencies directly in the root `dekker.toml` or use a prebuilt `.dmeta` artifact",
+            "flatten transitive dependencies into the root package manifest",
+        );
+
+        errCount = AddU32(errCount, 1);
     }
 
     using var depDirBuf = Arena.Scratch(4.KB);
