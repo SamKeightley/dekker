@@ -1278,3 +1278,126 @@ void LoopMutatesRegionColBad(Accounts r, Id<Accounts> id1) {
     );
 }
 
+#[test]
+fn control_flow_switch_with_and_defer_preserve_mutations_and_values() {
+    use dekker_dir::lower_to_dir;
+    use dekker_front::diag::DiagnosticBag;
+    use dekker_front::parser::parse_module;
+    use dekker_smt::{verify_module_with_mode, ProofStatus, SolverBackend, VerifyMode};
+
+    let src = r#"
+namespace Proof.ControlFlow;
+
+u32 SwitchExprRefutesZeroArm(u32 tag) {
+    u32 d = switch (tag) {
+        case 0: 10;
+        case 1: 20;
+        default: 0;
+    };
+    return 100 / d;
+}
+
+u32 SwitchExprProvesNonZeroArms(u32 tag) {
+    u32 d = switch (tag) {
+        case 0: 10;
+        case 1: 20;
+        default: 5;
+    };
+    return 100 / d;
+}
+
+u32 StmtSwitchMutationRefutes(u32 tag) {
+    u32 x = 5;
+    switch (tag) {
+        case 0: {
+            x = 0;
+        }
+        default: {
+            x = 4;
+        }
+    }
+    return 100 / x;
+}
+
+u32 StmtSwitchMutationProves(u32 tag) {
+    u32 x = 0;
+    switch (tag) {
+        case 0: {
+            x = 2;
+        }
+        default: {
+            x = 4;
+        }
+    }
+    return 100 / x;
+}
+
+u32 StmtWithMutationRefutes(u32? opt) {
+    u32 x = 5;
+    with (var v = opt) {
+        x = 0;
+    } else {
+        x = 5;
+    }
+    return 100 / x;
+}
+
+u32 DeferDoesNotRunBeforeBody() {
+    u32 x = 10;
+    defer {
+        x = 20;
+    }
+    return x - 15;
+}
+
+u32 DeferSeesBodyMutationAtReturn() {
+    u32 x = 10;
+    defer {
+        x -= 15;
+    }
+    x = 20;
+    return x;
+}
+"#;
+    let mut diags = DiagnosticBag::new();
+    let module = parse_module(src, &mut diags);
+    assert!(!diags.has_errors(), "{}", diags.to_human("cf.dk"));
+    let dir = lower_to_dir(&module, &mut diags);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    for (subject, kind) in [
+        ("SwitchExprRefutesZeroArm", "div_by_zero"),
+        ("StmtSwitchMutationRefutes", "div_by_zero"),
+        ("StmtWithMutationRefutes", "div_by_zero"),
+        ("DeferDoesNotRunBeforeBody", "underflow_guard"),
+    ] {
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| o.subject == subject && o.kind == kind && o.status == ProofStatus::Failed),
+            "{subject} must fail {kind}"
+        );
+    }
+
+    for (subject, kind) in [
+        ("SwitchExprProvesNonZeroArms", "div_by_zero"),
+        ("StmtSwitchMutationProves", "div_by_zero"),
+        ("DeferSeesBodyMutationAtReturn", "underflow_guard"),
+    ] {
+        let obs: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.subject == subject && o.kind == kind)
+            .collect();
+        assert!(!obs.is_empty(), "{subject} must emit {kind}");
+        assert!(
+            obs.iter().all(|o| o.status == ProofStatus::Proven),
+            "{subject} must prove {kind}: {:?}",
+            obs.iter()
+                .map(|o| (&o.description, o.status))
+                .collect::<Vec<_>>()
+        );
+    }
+}
