@@ -15,6 +15,17 @@ using Dekker1.OptIr;
 using Dekker1.OptUtil;
 using Dekker1.Token;
 
+[Static]
+region RegLoopSpans[1_024] {
+    u32 StartPos;
+    u32 EndPos;
+}
+
+[Static]
+region RegCallPositions[4_096] {
+    u32 Pos;
+}
+
 // Allocatable GPR masks (excludes rsp=4, rbp=5 on x64; sp=31, fp=29, lr=30, x18 on AAPCS64)
 pub u64 RegAllocatableGprMask(u8 targetAbi) {
     if (targetAbi == RegTargetAapcs64) {
@@ -69,7 +80,7 @@ pub u8 RegArgReg(u8 targetAbi, u8 abiKind, u8 regClass, u32 idx) {
             maxF = 4;
         }
         if (idx < maxF) {
-            return idx.ClampTo<u8>();
+            return AddU32(32, idx).ClampTo<u8>();
         }
         return RegPhysNone;
     }
@@ -104,7 +115,10 @@ pub u8 RegArgReg(u8 targetAbi, u8 abiKind, u8 regClass, u32 idx) {
 }
 
 pub u8 RegRetReg(u8 targetAbi, u8 regClass) {
-    if (targetAbi == RegTargetAapcs64 && regClass == RegClassFpr) {
+    if (regClass == RegClassFpr) {
+        return 32;
+    }
+    if (targetAbi == RegTargetAapcs64) {
         return 0;
     }
     return 0;
@@ -175,19 +189,32 @@ pub u32 RegBuildAbiSigsModule(
             }
             u8 rClass = RegClassGpr;
             u8 pReg = RegPhysNone;
+            bool win64C = cfg.TargetAbi == RegTargetWin64 && abiKind == LirAbiC;
             if (OptTyIsFloat(pTy)) {
                 rClass = RegClassFpr;
-                pReg = RegArgReg(cfg.TargetAbi, abiKind, rClass, fIdx);
+                u32 fSlot = fIdx;
+                if (win64C) {
+                    fSlot = pi;
+                }
+                pReg = RegArgReg(cfg.TargetAbi, abiKind, rClass, fSlot);
                 fIdx = AddU32(fIdx, 1);
             } else {
-                pReg = RegArgReg(cfg.TargetAbi, abiKind, rClass, gIdx);
+                u32 gSlot = gIdx;
+                if (win64C) {
+                    gSlot = pi;
+                }
+                pReg = RegArgReg(cfg.TargetAbi, abiKind, rClass, gSlot);
                 gIdx = AddU32(gIdx, 1);
             }
             u8 onStack = 0;
             i32 sOff = 0;
             if (pReg == RegPhysNone) {
                 onStack = 1;
-                sOff = AddU32(16, stackBytes).ClampTo<i32>();
+                u32 baseOff = 16;
+                if (win64C) {
+                    baseOff = 40;
+                }
+                sOff = AddU32(baseOff, stackBytes).ClampTo<i32>();
                 stackBytes = AddU32(stackBytes, 8);
             }
             if (abiArgs.LiveCount < 32_768) {
@@ -293,10 +320,14 @@ pub u32 RegBuildIntervalsFn(
         u32 vid = AddU32(vFirst, vi);
         u8 rClass = RegClassGpr;
         u32 spillSz = 8;
+        u32 initStart = u32.MaxValue;
         if (vid < vregs.LiveCount) {
             if (vregs.TryGetAt(vid, out var vr)) {
                 if (OptTyIsFloat(vr.Ty)) {
                     rClass = RegClassFpr;
+                }
+                if (vr.DefKind == LirDefParam) {
+                    initStart = 0;
                 }
                 u32 tb = OptTyBytes(vr.Ty);
                 if (tb > 0) {
@@ -308,7 +339,7 @@ pub u32 RegBuildIntervalsFn(
         if (ivs.TryGet(iid, out var iv)) {
             iv.FnId = fnId;
             iv.VRegId = vid;
-            iv.LiveStart = u32.MaxValue;
+            iv.LiveStart = initStart;
             iv.LiveEnd = 0;
             iv.UseCount = 0;
             iv.RegClass = rClass;
@@ -321,6 +352,11 @@ pub u32 RegBuildIntervalsFn(
         }
         vi = AddU32(vi, 1);
     }
+    using var loopSpans = RegLoopSpans.Init();
+    using var callPos = RegCallPositions.Init();
+    bool loopOverflow = false;
+    bool callOverflow = false;
+    u32 activeLoopStart = u32.MaxValue;
     u32 pos = 0;
     u32 bi = 0;
     while (bi < bCount) {
@@ -329,6 +365,20 @@ pub u32 RegBuildIntervalsFn(
             break;
         }
         if (blocks.TryGetAt(bid, out var blk)) {
+            if (blk.LoopDepth > 0 && activeLoopStart == u32.MaxValue) {
+                activeLoopStart = pos;
+            } else if (blk.LoopDepth == 0 && activeLoopStart != u32.MaxValue) {
+                if (loopSpans.LiveCount < 1_024) {
+                    var lid = loopSpans.Spawn();
+                    if (loopSpans.TryGet(lid, out var ls)) {
+                        ls.StartPos = activeLoopStart;
+                        ls.EndPos = pos;
+                    }
+                } else {
+                    loopOverflow = true;
+                }
+                activeLoopStart = u32.MaxValue;
+            }
             u32 pi = 0;
             while (pi < blk.PhiCount) {
                 u32 pid = AddU32(blk.PhiFirst, pi);
@@ -359,6 +409,20 @@ pub u32 RegBuildIntervalsFn(
                 }
                 pos = AddU32(pos, 1);
                 if (insts.TryGetAt(id, out var ins)) {
+                    if (
+                        ins.Op == LirOpCall
+                        || ins.Op == LirOpCallReg
+                        || ins.Op == LirOpDynDispatch
+                    ) {
+                        if (callPos.LiveCount < 4_096) {
+                            var cid = callPos.Spawn();
+                            if (callPos.TryGet(cid, out var cp)) {
+                                cp.Pos = pos;
+                            }
+                        } else {
+                            callOverflow = true;
+                        }
+                    }
                     if (ins.DstVReg != u32.MaxValue) {
                         RegExtendUse(ivs, ivBase, vFirst, vCount, ins.DstVReg, pos);
                     }
@@ -389,6 +453,67 @@ pub u32 RegBuildIntervalsFn(
             }
         }
         bi = AddU32(bi, 1);
+    }
+    if (activeLoopStart != u32.MaxValue) {
+        if (loopSpans.LiveCount < 1_024) {
+            var lid = loopSpans.Spawn();
+            if (loopSpans.TryGet(lid, out var ls)) {
+                ls.StartPos = activeLoopStart;
+                ls.EndPos = pos;
+            }
+        } else {
+            loopOverflow = true;
+        }
+    }
+
+    // Extend loop-carried intervals and mark CrossesCall fail-closed
+    vi = 0;
+    while (vi < vCount) {
+        u32 idx = AddU32(ivBase, vi);
+        if (idx >= ivs.LiveCount) {
+            break;
+        }
+        u32 lStart = u32.MaxValue;
+        u32 lEnd = 0;
+        if (ivs.TryGetAt(idx, out var iv)) {
+            lStart = iv.LiveStart;
+            lEnd = iv.LiveEnd;
+        }
+        if (lStart != u32.MaxValue) {
+            if (loopOverflow && lEnd < pos) {
+                lEnd = pos;
+            } else {
+                u32 li = 0;
+                while (li < loopSpans.LiveCount) {
+                    if (loopSpans.TryGetAt(li, out var ls)) {
+                        if (lStart < ls.EndPos && lEnd >= ls.StartPos && ls.EndPos > lEnd) {
+                            lEnd = ls.EndPos;
+                        }
+                    }
+                    li = AddU32(li, 1);
+                }
+            }
+            u8 crosses = 0;
+            if (callOverflow) {
+                crosses = 1;
+            } else {
+                u32 ci = 0;
+                while (ci < callPos.LiveCount) {
+                    if (callPos.TryGetAt(ci, out var cp)) {
+                        if (lStart < cp.Pos && lEnd > cp.Pos) {
+                            crosses = 1;
+                            break;
+                        }
+                    }
+                    ci = AddU32(ci, 1);
+                }
+            }
+            if (ivs.TryGetAt(idx, out var um)) {
+                um.LiveEnd = lEnd;
+                um.CrossesCall = crosses;
+            }
+        }
+        vi = AddU32(vi, 1);
     }
     return ivBase;
 }
