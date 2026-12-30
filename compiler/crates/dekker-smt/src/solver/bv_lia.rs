@@ -2288,63 +2288,73 @@ fn blast_bv_term(
             sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_xor)?
         }
         BvTerm::Neg(a) => {
-            let bits = blast_bv_term(a, sat)?;
-            let not: Vec<BlastLit> = bits.into_iter().map(BlastLit::negate).collect();
-            let one = {
-                let mut v = vec![BlastLit::Const(false); not.len()];
-                if !v.is_empty() {
-                    v[0] = BlastLit::Const(true);
-                }
-                v
-            };
-            sat.blast_add(&not, &one)
+            let bits = blast_bv_term(a, sat, deadline)?;
+            blast_neg_bits(sat, &bits)?
         }
         BvTerm::Add(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_add(&aa, &bb)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_add(&aa, &bb)?
         }
         BvTerm::Sub(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            let not: Vec<BlastLit> = bb.into_iter().map(BlastLit::negate).collect();
-            let sum = sat.blast_add(&aa, &not)?;
-            let mut one = vec![BlastLit::Const(false); sum.len()];
-            if !one.is_empty() {
-                one[0] = BlastLit::Const(true);
-            }
-            sat.blast_add(&sum, &one)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            blast_sub_bits(sat, &aa, &bb)?
         }
         BvTerm::Mul(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_mul(&aa, &bb)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_mul(&aa, &bb, deadline)?
         }
         BvTerm::ZeroExtend { extra, arg } => {
-            let mut bits = blast_bv_term(arg, sat)?;
+            let mut bits = blast_bv_term(arg, sat, deadline)?;
             bits.resize(bits.len() + *extra as usize, BlastLit::Const(false));
-            Some(bits)
+            bits
         }
         BvTerm::SignExtend { extra, arg } => {
-            let mut bits = blast_bv_term(arg, sat)?;
+            let mut bits = blast_bv_term(arg, sat, deadline)?;
             let sign = *bits.last().unwrap_or(&BlastLit::Const(false));
             bits.resize(bits.len() + *extra as usize, sign);
-            Some(bits)
+            bits
         }
         BvTerm::Extract { hi, lo, arg } => {
-            let bits = blast_bv_term(arg, sat)?;
-            Some(bits[*lo as usize..=*hi as usize].to_vec())
+            let bits = blast_bv_term(arg, sat, deadline)?;
+            bits[*lo as usize..=*hi as usize].to_vec()
+        }
+        BvTerm::Repeat { count, arg } => {
+            let bits = blast_bv_term(arg, sat, deadline)?;
+            let mut out = Vec::with_capacity(bits.len() * (*count as usize));
+            for _ in 0..*count {
+                out.extend_from_slice(&bits);
+            }
+            out
+        }
+        BvTerm::RotateLeft { amount, arg } => {
+            let mut bits = blast_bv_term(arg, sat, deadline)?;
+            if !bits.is_empty() {
+                let k = (*amount as usize) % bits.len();
+                bits.rotate_right(k);
+            }
+            bits
+        }
+        BvTerm::RotateRight { amount, arg } => {
+            let mut bits = blast_bv_term(arg, sat, deadline)?;
+            if !bits.is_empty() {
+                let k = (*amount as usize) % bits.len();
+                bits.rotate_left(k);
+            }
+            bits
         }
         BvTerm::Concat(a, b) => {
-            let hi = blast_bv_term(a, sat)?;
-            let mut lo = blast_bv_term(b, sat)?;
+            let hi = blast_bv_term(a, sat, deadline)?;
+            let mut lo = blast_bv_term(b, sat, deadline)?;
             lo.extend(hi);
-            Some(lo)
+            lo
         }
         BvTerm::Ite(c, t, e) => {
-            let lc = blast_bv_bool(c, sat)?;
-            let tt = blast_bv_term(t, sat)?;
-            let ee = blast_bv_term(e, sat)?;
+            let lc = blast_bv_bool(c, sat, deadline)?;
+            let tt = blast_bv_term(t, sat, deadline)?;
+            let ee = blast_bv_term(e, sat, deadline)?;
             if tt.len() != ee.len() {
                 return None;
             }
@@ -2352,9 +2362,218 @@ fn blast_bv_term(
             for i in 0..tt.len() {
                 out.push(sat.blast_ite(lc, tt[i], ee[i])?);
             }
-            Some(out)
+            out
         }
+        BvTerm::Shl(a, s) => blast_shift(sat, a, s, ShiftKind::Shl, deadline)?,
+        BvTerm::Lshr(a, s) => blast_shift(sat, a, s, ShiftKind::Lshr, deadline)?,
+        BvTerm::Ashr(a, s) => blast_shift(sat, a, s, ShiftKind::Ashr, deadline)?,
+        BvTerm::Udiv(a, b) => blast_udiv(sat, a, b, false, deadline)?,
+        BvTerm::Urem(a, b) => blast_udiv(sat, a, b, true, deadline)?,
+        BvTerm::Sdiv(a, b) => blast_sdiv(sat, a, b, false, deadline)?,
+        BvTerm::Srem(a, b) => blast_sdiv(sat, a, b, true, deadline)?,
+        BvTerm::Smod(a, b) => blast_smod(sat, a, b, deadline)?,
+    };
+    sat.bv_memo.insert(term.clone(), out.clone());
+    Some(out)
+}
+
+fn blast_flip_msb(mut bits: Vec<BlastLit>) -> Vec<BlastLit> {
+    if let Some(msb) = bits.last_mut() {
+        *msb = msb.negate();
     }
+    bits
+}
+
+enum ShiftKind {
+    Shl,
+    Lshr,
+    Ashr,
+}
+
+fn blast_shift(
+    sat: &mut SatBlaster,
+    a: &BvTerm,
+    s: &BvTerm,
+    kind: ShiftKind,
+    deadline: Option<Instant>,
+) -> Option<Vec<BlastLit>> {
+    let mut cur = blast_bv_term(a, sat, deadline)?;
+    let shift = blast_bv_term(s, sat, deadline)?;
+    let width = cur.len();
+    let fill = match kind {
+        ShiftKind::Ashr => *cur.last().unwrap_or(&BlastLit::Const(false)),
+        _ => BlastLit::Const(false),
+    };
+    let mut stage = 1usize;
+    for bit in &shift {
+        if stage >= width {
+            let mut next = Vec::with_capacity(width);
+            for c in &cur {
+                next.push(sat.blast_ite(*bit, fill, *c)?);
+            }
+            cur = next;
+            continue;
+        }
+        let mut next = vec![fill; width];
+        match kind {
+            ShiftKind::Shl => {
+                next[..stage].fill(BlastLit::Const(false));
+                next[stage..width].copy_from_slice(&cur[..(width - stage)]);
+            }
+            ShiftKind::Lshr | ShiftKind::Ashr => {
+                next[..(width - stage)].copy_from_slice(&cur[stage..width]);
+            }
+        }
+        let mut muxed = Vec::with_capacity(width);
+        for i in 0..width {
+            muxed.push(sat.blast_ite(*bit, next[i], cur[i])?);
+        }
+        cur = muxed;
+        stage = stage.saturating_mul(2);
+    }
+    Some(cur)
+}
+
+fn blast_udiv(
+    sat: &mut SatBlaster,
+    a: &BvTerm,
+    b: &BvTerm,
+    rem: bool,
+    deadline: Option<Instant>,
+) -> Option<Vec<BlastLit>> {
+    let aa = blast_bv_term(a, sat, deadline)?;
+    let bb = blast_bv_term(b, sat, deadline)?;
+    if aa.len() != bb.len() {
+        return None;
+    }
+    blast_udiv_bits(sat, &aa, &bb, rem, deadline)
+}
+
+fn blast_sub_bits(sat: &mut SatBlaster, a: &[BlastLit], b: &[BlastLit]) -> Option<Vec<BlastLit>> {
+    let not: Vec<BlastLit> = b.iter().copied().map(BlastLit::negate).collect();
+    let sum = sat.blast_add(a, &not)?;
+    let mut one = vec![BlastLit::Const(false); sum.len()];
+    if !one.is_empty() {
+        one[0] = BlastLit::Const(true);
+    }
+    sat.blast_add(&sum, &one)
+}
+
+fn blast_sdiv(
+    sat: &mut SatBlaster,
+    a: &BvTerm,
+    b: &BvTerm,
+    rem: bool,
+    deadline: Option<Instant>,
+) -> Option<Vec<BlastLit>> {
+    let aa = blast_bv_term(a, sat, deadline)?;
+    let bb = blast_bv_term(b, sat, deadline)?;
+    let sa = *aa.last()?;
+    let sb = *bb.last()?;
+    let abs_a = blast_abs(sat, &aa, sa)?;
+    let abs_b = blast_abs(sat, &bb, sb)?;
+    let u = blast_udiv_bits(sat, &abs_a, &abs_b, rem, deadline)?;
+    let neg = blast_neg_bits(sat, &u)?;
+    let sel = if rem { sa } else { sat.blast_xor(sa, sb)? };
+    let mut out = Vec::with_capacity(u.len());
+    for i in 0..u.len() {
+        out.push(sat.blast_ite(sel, neg[i], u[i])?);
+    }
+    Some(out)
+}
+
+fn blast_smod(
+    sat: &mut SatBlaster,
+    a: &BvTerm,
+    b: &BvTerm,
+    deadline: Option<Instant>,
+) -> Option<Vec<BlastLit>> {
+    let aa = blast_bv_term(a, sat, deadline)?;
+    let bb = blast_bv_term(b, sat, deadline)?;
+    let sa = *aa.last()?;
+    let sb = *bb.last()?;
+    let abs_a = blast_abs(sat, &aa, sa)?;
+    let abs_b = blast_abs(sat, &bb, sb)?;
+    let u = blast_udiv_bits(sat, &abs_a, &abs_b, true, deadline)?;
+    let mut u_zero = BlastLit::Const(true);
+    for &bit in &u {
+        u_zero = sat.blast_and(u_zero, bit.negate())?;
+    }
+    let neg_u = blast_neg_bits(sat, &u)?;
+    let neg_u_plus_b = sat.blast_add(&neg_u, &bb)?;
+    let u_plus_b = sat.blast_add(&u, &bb)?;
+    // Case selection when u != 0:
+    //   sa=0, sb=0 -> u
+    //   sa=1, sb=0 -> -u + b
+    //   sa=0, sb=1 -> u + b
+    //   sa=1, sb=1 -> -u
+    let mut out = Vec::with_capacity(u.len());
+    for i in 0..u.len() {
+        let sb0 = sat.blast_ite(sa, neg_u_plus_b[i], u[i])?;
+        let sb1 = sat.blast_ite(sa, neg_u[i], u_plus_b[i])?;
+        let nz = sat.blast_ite(sb, sb1, sb0)?;
+        out.push(sat.blast_ite(u_zero, u[i], nz)?);
+    }
+    Some(out)
+}
+
+fn blast_udiv_bits(
+    sat: &mut SatBlaster,
+    aa: &[BlastLit],
+    bb: &[BlastLit],
+    rem: bool,
+    deadline: Option<Instant>,
+) -> Option<Vec<BlastLit>> {
+    let width = aa.len();
+    let mut b_zero = BlastLit::Const(true);
+    for bit in bb {
+        b_zero = sat.blast_and(b_zero, bit.negate())?;
+    }
+    let mut rem_bits = vec![BlastLit::Const(false); width];
+    let mut quot = vec![BlastLit::Const(false); width];
+    for i in (0..width).rev() {
+        if (i & 15) == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return None;
+        }
+        rem_bits.rotate_right(1);
+        rem_bits[0] = aa[i];
+        let ge = sat.blast_ult(&rem_bits, bb)?.negate();
+        quot[i] = ge;
+        let sub = blast_sub_bits(sat, &rem_bits, bb)?;
+        let mut next = Vec::with_capacity(width);
+        for j in 0..width {
+            next.push(sat.blast_ite(ge, sub[j], rem_bits[j])?);
+        }
+        rem_bits = next;
+    }
+    let mut out = if rem { rem_bits } else { quot };
+    let div0 = if rem {
+        aa.to_vec()
+    } else {
+        vec![BlastLit::Const(true); width]
+    };
+    for i in 0..width {
+        out[i] = sat.blast_ite(b_zero, div0[i], out[i])?;
+    }
+    Some(out)
+}
+
+fn blast_abs(sat: &mut SatBlaster, bits: &[BlastLit], sign: BlastLit) -> Option<Vec<BlastLit>> {
+    let neg = blast_neg_bits(sat, bits)?;
+    let mut out = Vec::with_capacity(bits.len());
+    for i in 0..bits.len() {
+        out.push(sat.blast_ite(sign, neg[i], bits[i])?);
+    }
+    Some(out)
+}
+
+fn blast_neg_bits(sat: &mut SatBlaster, bits: &[BlastLit]) -> Option<Vec<BlastLit>> {
+    let not: Vec<BlastLit> = bits.iter().copied().map(BlastLit::negate).collect();
+    let mut one = vec![BlastLit::Const(false); not.len()];
+    if !one.is_empty() {
+        one[0] = BlastLit::Const(true);
+    }
+    sat.blast_add(&not, &one)
 }
 
 // ----- SAT / CDCL -----
@@ -2379,6 +2598,10 @@ struct SatBlaster {
     clauses: Vec<Vec<i32>>,
     bool_vars: BTreeMap<String, i32>,
     bv_vars: BTreeMap<String, Vec<i32>>,
+    bv_memo: BTreeMap<BvTerm, Vec<BlastLit>>,
+    bool_memo: BTreeMap<BvBool, BlastLit>,
+    and_gates: BTreeMap<(i32, i32), i32>,
+    xor_gates: BTreeMap<(i32, i32), i32>,
     overflow: bool,
 }
 
@@ -2389,6 +2612,10 @@ impl SatBlaster {
             clauses: Vec::new(),
             bool_vars: BTreeMap::new(),
             bv_vars: BTreeMap::new(),
+            bv_memo: BTreeMap::new(),
+            bool_memo: BTreeMap::new(),
+            and_gates: BTreeMap::new(),
+            xor_gates: BTreeMap::new(),
             overflow: false,
         }
     }
@@ -2442,29 +2669,25 @@ impl SatBlaster {
             (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(a),
             (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(false)),
             (BlastLit::Lit(x), BlastLit::Lit(y)) => {
+                let key = if x < y { (x, y) } else { (y, x) };
+                if let Some(&z) = self.and_gates.get(&key) {
+                    return Some(BlastLit::Lit(z));
+                }
                 let z = self.fresh()?;
-                self.add_clause(vec![-z, x]);
-                self.add_clause(vec![-z, y]);
-                self.add_clause(vec![z, -x, -y]);
+                if !self.add_clause(vec![-z, x])
+                    || !self.add_clause(vec![-z, y])
+                    || !self.add_clause(vec![z, -x, -y])
+                {
+                    return None;
+                }
+                self.and_gates.insert(key, z);
                 Some(BlastLit::Lit(z))
             }
         }
     }
 
     fn blast_or(&mut self, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
-        match (a, b) {
-            (BlastLit::Const(true), _) | (_, BlastLit::Const(true)) => Some(BlastLit::Const(true)),
-            (BlastLit::Const(false), x) | (x, BlastLit::Const(false)) => Some(x),
-            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(a),
-            (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(true)),
-            (BlastLit::Lit(x), BlastLit::Lit(y)) => {
-                let z = self.fresh()?;
-                self.add_clause(vec![z, -x]);
-                self.add_clause(vec![z, -y]);
-                self.add_clause(vec![-z, x, y]);
-                Some(BlastLit::Lit(z))
-            }
-        }
+        Some(self.blast_and(a.negate(), b.negate())?.negate())
     }
 
     fn blast_xor(&mut self, a: BlastLit, b: BlastLit) -> Option<BlastLit> {
@@ -2474,12 +2697,23 @@ impl SatBlaster {
             (BlastLit::Lit(x), BlastLit::Lit(y)) if x == y => Some(BlastLit::Const(false)),
             (BlastLit::Lit(x), BlastLit::Lit(y)) if x == -y => Some(BlastLit::Const(true)),
             (BlastLit::Lit(x), BlastLit::Lit(y)) => {
+                let vx = x.abs();
+                let vy = y.abs();
+                let neg = (x < 0) ^ (y < 0);
+                let key = if vx < vy { (vx, vy) } else { (vy, vx) };
+                if let Some(&z) = self.xor_gates.get(&key) {
+                    return Some(BlastLit::Lit(if neg { -z } else { z }));
+                }
                 let z = self.fresh()?;
-                self.add_clause(vec![-z, x, y]);
-                self.add_clause(vec![-z, -x, -y]);
-                self.add_clause(vec![z, -x, y]);
-                self.add_clause(vec![z, x, -y]);
-                Some(BlastLit::Lit(z))
+                if !self.add_clause(vec![-z, vx, vy])
+                    || !self.add_clause(vec![-z, -vx, -vy])
+                    || !self.add_clause(vec![z, -vx, vy])
+                    || !self.add_clause(vec![z, vx, -vy])
+                {
+                    return None;
+                }
+                self.xor_gates.insert(key, z);
+                Some(BlastLit::Lit(if neg { -z } else { z }))
             }
         }
     }
@@ -2492,6 +2726,7 @@ impl SatBlaster {
         match c {
             BlastLit::Const(true) => Some(t),
             BlastLit::Const(false) => Some(e),
+            BlastLit::Lit(_) if t == e => Some(t),
             BlastLit::Lit(_) => {
                 let a = self.blast_and(c, t)?;
                 let b = self.blast_and(c.negate(), e)?;
@@ -2533,18 +2768,27 @@ impl SatBlaster {
         Some(out)
     }
 
-    fn blast_mul(&mut self, a: &[BlastLit], b: &[BlastLit]) -> Option<Vec<BlastLit>> {
+    fn blast_mul(
+        &mut self,
+        a: &[BlastLit],
+        b: &[BlastLit],
+        deadline: Option<Instant>,
+    ) -> Option<Vec<BlastLit>> {
         let n = a.len();
         if n != b.len() {
             return None;
         }
         let mut acc = vec![BlastLit::Const(false); n];
-        for i in 0..n {
+        for (i, &bi) in b.iter().enumerate() {
+            if (i & 15) == 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+                return None;
+            }
+            if bi == BlastLit::Const(false) {
+                continue;
+            }
             let mut row = vec![BlastLit::Const(false); n];
-            for j in 0..n {
-                if j >= i {
-                    row[j] = self.blast_and(a[j - i], b[i])?;
-                }
+            for j in i..n {
+                row[j] = self.blast_and(a[j - i], bi)?;
             }
             acc = self.blast_add(&acc, &row)?;
         }
@@ -2579,8 +2823,9 @@ impl SatBlaster {
         Some(lt)
     }
 
-    fn solve(&self) -> SmtAnswer {
-        self.solve_with_limit(MAX_CDCL_CONFLICTS)
+    fn solve_with_limit(&self, max_decisions: usize, deadline: Option<Instant>) -> SmtAnswer {
+        let mut fuel = max_decisions;
+        self.solve_model_with_budget(&mut fuel, deadline).0
     }
 
     fn solve_with_limit(&self, max_decisions: usize) -> SmtAnswer {
