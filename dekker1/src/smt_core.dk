@@ -1776,6 +1776,319 @@ void SmtcReduceMerkleLevel(Arena levelBuf, u32 leafCount, Arena outRoot32) {
     }
 }
 
+u32 SmtcArenaSliceCmpStr(in Arena pool, u32 start, u32 len, str s) {
+    u32 sLen = StrLen(s);
+    u32 n = len;
+    if (sLen < n) {
+        n = sLen;
+    }
+    u32 i = 0;
+    while (i < n) {
+        u8 ca = pool.ByteAt(AddU32(start, i));
+        u8 cb = StrByteAt(s, i);
+        if (ca < cb) {
+            return 0;
+        }
+        if (ca > cb) {
+            return 2;
+        }
+        i = AddU32(i, 1);
+    }
+    if (len < sLen) {
+        return 0;
+    }
+    if (len > sLen) {
+        return 2;
+    }
+    return 1;
+}
+
+void SmtcCapSetAddSorted(SmtcCapSet caps, Arena capPool, str item) {
+    u32 iLen = StrLen(item);
+    if (iLen == 0) {
+        return;
+    }
+    u32 i = 0;
+    while (i < caps.LiveCount) {
+        if (caps.TryGetAt(i, out var existing)) {
+            if (SmtcArenaSliceCmpStr(capPool, existing.Start, existing.Len, item) == 1) {
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (caps.LiveCount >= 128) {
+        return;
+    }
+    u32 startOff = capPool.UsedBytes;
+    if (!SmtcPushStr(capPool, item)) {
+        return;
+    }
+    var cid = caps.Spawn();
+    u32 pos = cid.Slot;
+    while (pos > 0) {
+        u32 prevPos = SubU32(pos, 1);
+        u32 prevStart = 0;
+        u32 prevLen = 0;
+        if (caps.TryGetAt(prevPos, out var prev)) {
+            prevStart = prev.Start;
+            prevLen = prev.Len;
+        }
+        if (SmtcArenaSliceCmpStr(capPool, prevStart, prevLen, item) == 2) {
+            if (caps.TryGetAt(pos, out var cur)) {
+                cur.Start = prevStart;
+                cur.Len = prevLen;
+            }
+            pos = prevPos;
+        } else {
+            break;
+        }
+    }
+    if (caps.TryGetAt(pos, out var ins)) {
+        ins.Start = startOff;
+        ins.Len = iLen;
+    }
+}
+
+void SmtcCapSetAddCsv(SmtcCapSet caps, Arena capPool, str csv) {
+    u32 len = StrLen(csv);
+    u32 start = 0;
+    u32 i = 0;
+    using var tok = Arena.Scratch(1.KB);
+    while (i <= len) {
+        bool atSep = i == len;
+        if (!atSep) {
+            u8 ch = StrByteAt(csv, i);
+            if (ch == 44 || ch == 91 || ch == 93) {
+                atSep = true;
+            }
+        }
+        if (atSep) {
+            u32 s = start;
+            while (s < i && SmtcIsSpaceByte(StrByteAt(csv, s))) {
+                s = AddU32(s, 1);
+            }
+            u32 e = i;
+            while (e > s && SmtcIsSpaceByte(StrByteAt(csv, SubU32(e, 1)))) {
+                e = SubU32(e, 1);
+            }
+            if (e > s) {
+                tok.Reset();
+                u32 k = s;
+                while (k < e) {
+                    SmtcPushByte(tok, StrByteAt(csv, k));
+                    k = AddU32(k, 1);
+                }
+                str tStr = tok.AsStr();
+                if (SmtcStrStartsWith(tStr, "Capability.")) {
+                    using var stripped = Arena.Scratch(1.KB);
+                    u32 tLen = StrLen(tStr);
+                    u32 p = 11;
+                    while (p < tLen) {
+                        SmtcPushByte(stripped, StrByteAt(tStr, p));
+                        p = AddU32(p, 1);
+                    }
+                    SmtcCapSetAddSorted(caps, capPool, stripped.AsStr());
+                } else {
+                    SmtcCapSetAddSorted(caps, capPool, tStr);
+                }
+            }
+            start = AddU32(i, 1);
+        }
+        if (i == len) {
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SmtcPushCapSetCsv(in SmtcCapSet caps, in Arena capPool, Arena outBuf) {
+    u32 i = 0;
+    while (i < caps.LiveCount) {
+        if (caps.TryGetAt(i, out var c)) {
+            if (i > 0) {
+                SmtcPushByte(outBuf, 44);
+            }
+            u32 k = 0;
+            while (k < c.Len) {
+                SmtcPushByte(outBuf, capPool.ByteAt(AddU32(c.Start, k)));
+                k = AddU32(k, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SmtcPushCapSetJsonElems(in SmtcCapSet caps, in Arena capPool, Arena outBuf) {
+    using var itemBuf = Arena.Scratch(1.KB);
+    u32 i = 0;
+    while (i < caps.LiveCount) {
+        if (caps.TryGetAt(i, out var c)) {
+            if (i > 0) {
+                SmtcPushStr(outBuf, ", ");
+            }
+            itemBuf.Reset();
+            u32 k = 0;
+            while (k < c.Len) {
+                SmtcPushByte(itemBuf, capPool.ByteAt(AddU32(c.Start, k)));
+                k = AddU32(k, 1);
+            }
+            SmtcPushByte(outBuf, 34);
+            SmtcPushJsonEsc(outBuf, itemBuf.AsStr());
+            SmtcPushByte(outBuf, 34);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SmtcEmitSortedCapCsv(str csv, Arena outBuf) {
+    if (StrLen(csv) == 0) {
+        return;
+    }
+    using var capSet = SmtcCapSet.Init();
+    using var capPool = Arena.Scratch(4.KB);
+    SmtcCapSetAddCsv(capSet, capPool, csv);
+    SmtcPushCapSetCsv(capSet, capPool, outBuf);
+}
+
+void SmtcEmitSortedCapJsonElems(str csv, Arena outBuf) {
+    if (StrLen(csv) == 0) {
+        return;
+    }
+    using var capSet = SmtcCapSet.Init();
+    using var capPool = Arena.Scratch(4.KB);
+    SmtcCapSetAddCsv(capSet, capPool, csv);
+    SmtcPushCapSetJsonElems(capSet, capPool, outBuf);
+}
+
+void SmtcEmitCapabilitiesUsedJson(in Decls decls, in Attrs attrs, in Text text, Arena outBuf) {
+    using var capSet = SmtcCapSet.Init();
+    using var capPool = Arena.Scratch(4.KB);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.HasCapFs == 1) {
+                SmtcCapSetAddSorted(capSet, capPool, "Fs");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    i = 0;
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (a.OwnerKind == 1) {
+                str aName = text.Get(a.Name);
+                if (StrEq(aName, "Capability")) {
+                    SmtcCapSetAddCsv(capSet, capPool, text.Get(a.ArgsRaw));
+                } else if (StrEq(aName, "using") && a.OwnerSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(a.OwnerSlot, out var ownerDecl)) {
+                        if (ownerDecl.Tag == DeclsTag.FnDecl) {
+                            SmtcCapSetAddCsv(capSet, capPool, text.Get(a.ArgsRaw));
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    SmtcPushCapSetJsonElems(capSet, capPool, outBuf);
+}
+
+u32 SmtcCmpDepKey(in MfstDeps deps, in Text text, u32 idxA, u32 idxB) {
+    if (!deps.TryGetAt(idxA, out var a)) {
+        return 1;
+    }
+    if (!deps.TryGetAt(idxB, out var b)) {
+        return 1;
+    }
+    u32 c1 = SmtcStrCmp(text.Get(a.Name), text.Get(b.Name));
+    if (c1 != 1) {
+        return c1;
+    }
+    u32 c2 = SmtcStrCmp(text.Get(a.Version), text.Get(b.Version));
+    if (c2 != 1) {
+        return c2;
+    }
+    return SmtcStrCmp(text.Get(a.Sha256Pin), text.Get(b.Sha256Pin));
+}
+
+void SmtcSortDepIdx(in MfstDeps deps, in Text text, SmtcDepSortIdx depIdx, u32 dCount) {
+    u32 i = 0;
+    while (i < dCount) {
+        if (depIdx.LiveCount < 64) {
+            var dId = depIdx.Spawn();
+            if (depIdx.TryGet(dId, out var de)) {
+                de.Idx = i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 a = 1;
+    while (a < dCount) {
+        u32 curD = 0;
+        if (depIdx.TryGetAt(a, out var da)) {
+            curD = da.Idx;
+        }
+        u32 bPos = a;
+        while (bPos > 0) {
+            u32 prevD = 0;
+            if (depIdx.TryGetAt(SubU32(bPos, 1), out var dp)) {
+                prevD = dp.Idx;
+            }
+            if (SmtcCmpDepKey(deps, text, prevD, curD) != 2) {
+                break;
+            }
+            if (depIdx.TryGetAt(bPos, out var db)) {
+                db.Idx = prevD;
+            }
+            bPos = SubU32(bPos, 1);
+        }
+        if (depIdx.TryGetAt(bPos, out var df)) {
+            df.Idx = curD;
+        }
+        a = AddU32(a, 1);
+    }
+}
+
+void SmtcEmitDepProofRootsJson(in MfstDeps deps, in Text text, Arena outBuf) {
+    u32 dCount = deps.LiveCount;
+    if (dCount > 64) {
+        dCount = 64;
+    }
+    SmtcPushStr(outBuf, "  \"dependency_proof_roots\": [");
+    if (dCount > 0) {
+        using var depIdx = SmtcDepSortIdx.Init();
+        SmtcSortDepIdx(deps, text, depIdx, dCount);
+        SmtcPushByte(outBuf, 10);
+        u32 i = 0;
+        while (i < dCount) {
+            u32 di = 0;
+            if (depIdx.TryGetAt(i, out var dr)) {
+                di = dr.Idx;
+            }
+            if (deps.TryGetAt(di, out var dp)) {
+                SmtcPushStr(outBuf, "    { \"package\": \"");
+                SmtcPushJsonEsc(outBuf, text.Get(dp.Name));
+                SmtcPushStr(outBuf, "\", \"version\": \"");
+                SmtcPushJsonEsc(outBuf, text.Get(dp.Version));
+                SmtcPushStr(outBuf, "\", \"dmeta_sha256\": \"");
+                SmtcPushJsonEsc(outBuf, text.Get(dp.Sha256Pin));
+                SmtcPushStr(outBuf, "\", \"proof_merkle_root\": null, \"capabilities\": [");
+                SmtcEmitSortedCapJsonElems(text.Get(dp.AllowCapsCsv), outBuf);
+                SmtcPushStr(outBuf, "] }");
+                if (AddU32(i, 1) < dCount) {
+                    SmtcPushByte(outBuf, 44);
+                }
+                SmtcPushByte(outBuf, 10);
+            }
+            i = AddU32(i, 1);
+        }
+        SmtcPushStr(outBuf, "  ],\n");
+    } else {
+        SmtcPushStr(outBuf, "],\n");
+    }
+}
+
 pub void SmtcComputeMerkleRoots(
     in SmtcObligations obs,
     str astShaHex,
@@ -1832,58 +2145,13 @@ pub void SmtcComputeMerkleRoots(
     SmtcReduceMerkleLevel(levelBuf, count, ownRoot32);
     DmtaHexDigest(ownRoot32, ownRootHex);
 
-    // Dependency chain Merkle root
+    // Dependency chain Merkle root (sorted by full tuple (Name, Version, Sha256Pin))
     using var depIdx = SmtcDepSortIdx.Init();
     u32 dCount = deps.LiveCount;
     if (dCount > 64) {
         dCount = 64;
     }
-    i = 0;
-    while (i < dCount) {
-        if (depIdx.LiveCount < 64) {
-            var dId = depIdx.Spawn();
-            if (depIdx.TryGet(dId, out var de)) {
-                de.Idx = i;
-            }
-        }
-        i = AddU32(i, 1);
-    }
-
-    // Simple insertion sort for <= 64 deps
-    u32 a = 1;
-    while (a < dCount) {
-        u32 curD = 0;
-        if (depIdx.TryGetAt(a, out var da)) {
-            curD = da.Idx;
-        }
-        u32 bPos = a;
-        while (bPos > 0) {
-            u32 prevD = 0;
-            if (depIdx.TryGetAt(SubU32(bPos, 1), out var dp)) {
-                prevD = dp.Idx;
-            }
-            bool swapNeed = false;
-            if (deps.TryGetAt(prevD, out var d1)) {
-                if (deps.TryGetAt(curD, out var d2)) {
-                    u32 cmpD = SmtcStrCmp(text.Get(d1.Name), text.Get(d2.Name));
-                    if (cmpD == 2) {
-                        swapNeed = true;
-                    }
-                }
-            }
-            if (!swapNeed) {
-                break;
-            }
-            if (depIdx.TryGetAt(bPos, out var db)) {
-                db.Idx = prevD;
-            }
-            bPos = SubU32(bPos, 1);
-        }
-        if (depIdx.TryGetAt(bPos, out var df)) {
-            df.Idx = curD;
-        }
-        a = AddU32(a, 1);
-    }
+    SmtcSortDepIdx(deps, text, depIdx, dCount);
 
     using var depLevelBuf = Arena.Scratch(4.KB);
     i = 0;
@@ -1903,7 +2171,7 @@ pub void SmtcComputeMerkleRoots(
             SmtcPushStr(leafIn, text.Get(dep.Sha256Pin));
             SmtcPushByte(leafIn, 0);
             SmtcPushByte(leafIn, 0);
-            SmtcPushStr(leafIn, text.Get(dep.AllowCapsCsv));
+            SmtcEmitSortedCapCsv(text.Get(dep.AllowCapsCsv), leafIn);
             DmtaSha256Arena(leafIn, leafIn.UsedBytes, leafDigest);
             u32 b = 0;
             while (b < 32) {
@@ -1949,6 +2217,9 @@ pub void SmtcComputeMerkleRoots(
 // JSON Emitters: `dekker.proofs/0.1` & `dekker.smt/0.1`
 // ============================================================================
 str SmtcOverallStatusStr(in SmtcObligations obs, u32 mode) {
+    if (obs.LiveCount >= 32_768) {
+        return "FAILED";
+    }
     u32 i = 0;
     bool hasFailed = false;
     bool hasUnimpl = false;
@@ -1987,6 +2258,7 @@ void SmtcPushTwoDigitId(Arena outBuf, u32 num) {
 pub void SmtcEmitProofsJson(
     in Decls decls,
     in Members members,
+    in Attrs attrs,
     in MfstPackage pkg,
     in MfstDeps deps,
     in SmtcObligations obs,
