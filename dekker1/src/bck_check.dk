@@ -3820,6 +3820,386 @@ BchkVal BchkCheckBinaryExpr(
         if (!BchkUnitsEq(units, text, lu, ru)) {
             BchkEmitDiag(
                 ctx,
+                diags,
+                text,
+                "DK-E312",
+                "E_UNIT_MISMATCH",
+                line,
+                "physical unit mismatch in additive arithmetic",
+                "operands of `+` and `-` must carry identical physical unit dimensions",
+                "align physical unit dimensions",
+            );
+
+            return BchkMakeUnknownVal();
+        }
+        resUnit = lu;
+    } else if (opKind == TokenKind.Star) {
+        resUnit = BchkUnitMul(units, text, lu, ru);
+    } else if (opKind == TokenKind.Slash) {
+        resUnit = BchkUnitDiv(units, text, lu, ru);
+    } else if (opKind == TokenKind.Percent) {
+        if (ru != 0 && BchkUnitCount(units, ru) > 0 && !BchkUnitsEq(units, text, lu, ru)) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E312",
+                "E_UNIT_MISMATCH",
+                line,
+                "physical unit mismatch in `%`",
+                "align units in remainder operation",
+                "use dimensionless divisor or matching units",
+            );
+
+            return BchkMakeUnknownVal();
+        }
+        resUnit = lu;
+    }
+
+    // Determine numeric result kind/subkind
+    u32 resKind = 6;
+    u32 resSub = 0;
+    u32 lSub = 0;
+    u32 rSub = 0;
+    if (tyPool.TryGetAt(lv.TyIdx, out var lt)) {
+        lSub = lt.SubKind;
+    }
+    if (tyPool.TryGetAt(rv.TyIdx, out var rt)) {
+        rSub = rt.SubKind;
+    }
+    if (lk == 4 || rk == 4) {
+        resKind = 4;
+        if (lk == 4) {
+            resSub = lSub;
+        } else {
+            resSub = rSub;
+        }
+    } else if (lk == 7 || rk == 7) {
+        resKind = 7;
+    } else if (lk == 3 && rk == 3) {
+        resKind = 3;
+        u32 cm = BchkIntCommon(lSub, rSub);
+        if (cm != 0) {
+            resSub = cm;
+        } else {
+            resSub = lSub;
+        }
+    } else if (lk == 3) {
+        resKind = 3;
+        resSub = lSub;
+    } else if (rk == 3) {
+        resKind = 3;
+        resSub = rSub;
+    }
+    u32 outTy = BchkAddType(tyPool, resKind, resSub, 0, 0, 0, resUnit, 0, 0, 0, isSec);
+    return BchkMakeRval(outTy, isSec);
+}
+
+bool BchkIsSecretIndexMethod(str mName) {
+    if (
+        StrEq(mName, "u8")
+        || StrEq(mName, "u16_le")
+        || StrEq(mName, "u32_le")
+        || StrEq(mName, "u64_le")
+        || StrEq(mName, "u16_be")
+        || StrEq(mName, "u32_be")
+        || StrEq(mName, "u64_be")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(mName, "slice")
+        || StrEq(mName, "subslice")
+        || StrEq(mName, "get")
+        || StrEq(mName, "at")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+BchkVal BchkCheckCapNsCall(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    str nsStr,
+    str methStr,
+    u32 argFirst,
+    u32 line,
+    u32 depth,
+) {
+    BchkRequireCap(ctx, fnCaps, text, diags, nsStr, line);
+
+    // Check arguments (and forbid secret leak into public I/O sinks)
+    u32 curA = argFirst;
+    u32 guard = 0;
+    while (curA != u32.MaxValue && guard < 64) {
+        if (args.TryGetAt(curA, out var al)) {
+            BchkVal av = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                al.ExprSlot,
+                0,
+                AddU32(depth, 1),
+            );
+
+            if (av.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E922",
+                    "E_SECRET_LEAK",
+                    line,
+                    "cannot pass `secret` data to capability/effect sink",
+                    "never pass `secret` data to public I/O or external sinks without explicit declassification",
+                    "remove `secret` argument from capability call",
+                );
+            }
+
+            curA = al.NextArg;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+
+    u32 polyErr = 0;
+    if (ctx.TryGetAt(0, out var ce)) {
+        polyErr = ce.CurRetErrTy;
+    }
+    if (polyErr == 0) {
+        polyErr = BchkAddType(tyPool, 21, 0, text.Intern("IoErr"), 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    if (StrEq(nsStr, "Console")) {
+        u32 unitTy = BchkAddType(tyPool, 1, 0, text.Intern("unit"), 0, 0, 0, 0, 0, 0, 0);
+        return BchkMakeRval(unitTy, 0);
+    }
+    if (StrEq(nsStr, "Clock")) {
+        u32 msUnit = BchkUnitBase(units, text.Intern("ms"));
+        u32 i64Ms = BchkAddType(tyPool, 3, 9, text.Intern("i64"), 0, 0, msUnit, 0, 0, 0, 0);
+        return BchkMakeRval(i64Ms, 0);
+    }
+    if (StrEq(nsStr, "Net") && StrEq(methStr, "recv_bounded")) {
+        u32 u8Ty = BchkAddType(tyPool, 3, 1, text.Intern("u8"), 0, 0, 0, 0, 0, 0, 0);
+        u32 slTy = BchkAddType(tyPool, 8, 0, text.Intern("Slice"), 0, 0, 0, u8Ty, 0, 0, 0);
+        u32 resTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, slTy, polyErr, 0, 0);
+        u32 sDepth = 1;
+        if (ctx.TryGetAt(0, out var cd)) {
+            sDepth = cd.ScopeDepth;
+        }
+        BchkVal v = BchkMakeRval(resTy, 0);
+        v.OriginKind = 2;
+        v.OriginDepth = sDepth;
+        return v;
+    }
+    if (StrEq(nsStr, "Store") && StrEq(methStr, "append_batch")) {
+        u32 u64Ty = BchkAddType(tyPool, 3, 4, text.Intern("u64"), 0, 0, 0, 0, 0, 0, 0);
+        u32 resTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, u64Ty, polyErr, 0, 0);
+        return BchkMakeRval(resTy, 0);
+    }
+    if (StrEq(nsStr, "Fs") || StrEq(nsStr, "Env") || StrEq(nsStr, "Net") || StrEq(nsStr, "Store")) {
+        u32 strTy = BchkAddType(tyPool, 5, 0, text.Intern("Text"), 0, 0, 0, 0, 0, 0, 0);
+        u32 resTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, strTy, polyErr, 0, 0);
+        return BchkMakeRval(resTy, 0);
+    }
+    return BchkMakeUnknownVal();
+}
+
+BchkVal BchkCheckMethodCall(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    BchkCtx ctx,
+    BchkUnitCur uCur,
+    BchkUnits units,
+    BchkTypePool tyPool,
+    in BchkStates states,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in BchkVariants variants,
+    in BchkVariantArms varms,
+    in BchkConsts consts,
+    BchkAliases aliases,
+    in BchkFns fns,
+    in BchkFnParams fnParams,
+    BchkCallEdges callEdges,
+    in BchkFnCaps fnCaps,
+    in BchkEffects effects,
+    BchkLocals locals,
+    BchkMoveSnap moveSnap,
+    BchkBorrowBuf borrowBuf,
+    BchkArmCov armCov,
+    BchkBindBuf bindBuf,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+    u32 recvSlot,
+    BchkVal recvVal,
+    str methStr,
+    u32 argFirst,
+    u32 line,
+    u32 depth,
+) {
+    if (StrEq(methStr, "as_link")) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "unforgeable `Link[T @G]` cannot be forged via `.as_link()`",
+            "mint `Link[T @G]` handles exclusively from a `topology` pool",
+            "replace `.as_link()` with `pool.mint(...)`",
+        );
+
+        return BchkMakeUnknownVal();
+    }
+
+    u32 rk = BchkTyKind(tyPool, recvVal.TyIdx);
+    u32 rInner = BchkTyInner(tyPool, recvVal.TyIdx);
+
+    // Slice[T] methods
+    if (rk == 8) {
+        if (BchkIsSecretIndexMethod(methStr)) {
+            u32 curA = argFirst;
+            u32 guard = 0;
+            while (curA != u32.MaxValue && guard < 16) {
+                if (args.TryGetAt(curA, out var al)) {
+                    BchkVal av = BchkCheckExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        ctx,
+                        uCur,
+                        units,
+                        tyPool,
+                        states,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        consts,
+                        aliases,
+                        fns,
+                        fnParams,
+                        callEdges,
+                        fnCaps,
+                        effects,
+                        locals,
+                        moveSnap,
+                        borrowBuf,
+                        armCov,
+                        bindBuf,
+                        holes,
+                        text,
+                        diags,
+                        al.ExprSlot,
+                        0,
+                        AddU32(depth, 1),
+                    );
+
+                    if (av.IsSecret == 1) {
+                        BchkEmitDiag(
+                            ctx,
+                            diags,
+                            text,
+                            "DK-E921",
+                            "E_SECRET_INDEX",
+                            line,
+                            "cannot index slice memory with `secret` offset or length",
+                            "never index memory or arrays with `secret` data; scan linearly in constant time",
+                            "replace secret-dependent indexing with constant-time linear scan",
+                        );
+                    }
+
+                    curA = al.NextArg;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+            u32 outSec = recvVal.IsSecret | BchkTySecret(tyPool, rInner);
+            if (StrEq(methStr, "slice") || StrEq(methStr, "subslice")) {
+                BchkVal sv = BchkMakeRval(recvVal.TyIdx, recvVal.IsSecret);
+                sv.OriginKind = recvVal.OriginKind;
+                sv.OriginDepth = recvVal.OriginDepth;
+                return sv;
+            }
+            if (StrEq(methStr, "get")) {
+                u32 optT = BchkAddType(tyPool, 19, 0, 0, 0, 0, 0, rInner, 0, 0, outSec);
+                BchkVal gv = BchkMakeRval(optT, outSec);
+                gv.OriginKind = recvVal.OriginKind;
+                gv.OriginDepth = recvVal.OriginDepth;
+                return gv;
+            }
+            if (StrEq(methStr, "at")) {
+                return BchkMakeRval(rInner, outSec);
+            }
+            u32 retIntK = 1;
+            if (StrEq(methStr, "u16_le") || StrEq(methStr, "u16_be")) {
+                retIntK = 2;
+            } else if (StrEq(methStr, "u32_le") || StrEq(methStr, "u32_be")) {
+                retIntK = 3;
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
