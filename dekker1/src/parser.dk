@@ -449,6 +449,73 @@ bool IsKw(in ParseState ps, in Tokens tokens, in Text text, str word) {
     return IsWordAt(tokens, text, GetPos(ps), word);
 }
 
+bool ClsIsHardStmtKeyword(str word) {
+    if (
+        StrEq(word, "if")
+        || StrEq(word, "else")
+        || StrEq(word, "while")
+        || StrEq(word, "for")
+        || StrEq(word, "foreach")
+        || StrEq(word, "parallel")
+        || StrEq(word, "return")
+        || StrEq(word, "break")
+        || StrEq(word, "continue")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "var")
+        || StrEq(word, "using")
+        || StrEq(word, "namespace")
+        || StrEq(word, "struct")
+        || StrEq(word, "wire")
+        || StrEq(word, "enum")
+        || StrEq(word, "columns")
+        || StrEq(word, "interface")
+        || StrEq(word, "implement")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "region")
+        || StrEq(word, "variant")
+        || StrEq(word, "case")
+        || StrEq(word, "default")
+        || StrEq(word, "pipeline")
+        || StrEq(word, "claim")
+        || StrEq(word, "verify")
+        || StrEq(word, "pub")
+        || StrEq(word, "const")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(word, "comptime")
+        || StrEq(word, "ghost")
+        || StrEq(word, "defer")
+        || StrEq(word, "todo")
+        || StrEq(word, "is")
+        || StrEq(word, "some")
+        || StrEq(word, "include")
+        || StrEq(word, "async")
+        || StrEq(word, "extern")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool ClsIsNameTokenAt(in Tokens tokens, in Text text, u32 idx) {
+    var k = PeekKindAt(tokens, idx);
+    if (k == TokenKind.Ident) {
+        return true;
+    }
+    if (k == TokenKind.Keyword) {
+        return !ClsIsHardStmtKeyword(text.Get(PeekLexemeAt(tokens, idx)));
+    }
+    return false;
+}
+
 bool EatKind(ParseState ps, in Tokens tokens, TokenKind target) {
     if (PeekKind(ps, tokens) == target) {
         Advance(ps);
@@ -465,13 +532,38 @@ bool EatWord(ParseState ps, in Tokens tokens, in Text text, str word) {
     return false;
 }
 
-bool ExpectKind(ParseState ps, in Tokens tokens, TokenKind target) {
+bool ExpectKindDiag(
+    ParseState ps,
+    in Tokens tokens,
+    Text text,
+    Diagnostics diags,
+    TokenKind target,
+    str msg,
+) {
     if (PeekKind(ps, tokens) == target) {
         Advance(ps);
         return true;
     }
-    RecordError(ps, false);
+    if (PeekKind(ps, tokens) == TokenKind.ForeignIdiom) {
+        ClsEmitForeignDiag(ps, tokens, text, diags, GetPos(ps));
+        return false;
+    }
+    ClsEmitDiagAt(ps, tokens, text, diags, GetPos(ps), false, "DK-E100", "parse", msg, "", "");
     return false;
+}
+
+void ClsSyncToSemiOrBrace(ParseState ps, in Tokens tokens) {
+    while (!IsAtEof(ps, tokens)) {
+        var k = PeekKind(ps, tokens);
+        if (k == TokenKind.Semi) {
+            Advance(ps);
+            return;
+        }
+        if (k == TokenKind.RBrace) {
+            return;
+        }
+        Advance(ps);
+    }
 }
 
 void SkipBalanced(ParseState ps, in Tokens tokens, TokenKind openK, TokenKind closeK) {
@@ -482,9 +574,7 @@ void SkipBalanced(ParseState ps, in Tokens tokens, TokenKind openK, TokenKind cl
     while (!IsAtEof(ps, tokens) && depth > 0) {
         var k = PeekKind(ps, tokens);
         if (k == openK) {
-            if (depth < u32.MaxValue) {
-                depth += 1;
-            }
+            depth = AddU32(depth, 1);
         } else if (k == closeK) {
             depth = SubU32(depth, 1);
         }
@@ -496,33 +586,57 @@ void SkipGenericAngles(ParseState ps, in Tokens tokens) {
     if (PeekKind(ps, tokens) != TokenKind.LAngle) {
         return;
     }
-    u32 depth = 0;
-    while (!IsAtEof(ps, tokens)) {
+    u32 depth = 1;
+    Advance(ps);
+    while (!IsAtEof(ps, tokens) && depth > 0) {
         var k = PeekKind(ps, tokens);
+        if (k == TokenKind.Semi || k == TokenKind.LBrace || k == TokenKind.RBrace) {
+            return;
+        }
         if (k == TokenKind.LAngle) {
-            if (depth < u32.MaxValue) {
-                depth += 1;
-            }
+            depth = AddU32(depth, 1);
             Advance(ps);
         } else if (k == TokenKind.RAngle) {
             depth = SubU32(depth, 1);
             Advance(ps);
-            if (depth == 0) {
-                return;
+        } else if (k == TokenKind.Shr) {
+            if (depth >= 2) {
+                depth = SubU32(depth, 2);
+            } else {
+                depth = 0;
             }
+            Advance(ps);
         } else {
             Advance(ps);
         }
     }
 }
 
-// Parses a qualified identifier (e.g. `Dekker1.Parser`) and returns its interned TextId
-TextId ParseQualIdent(ParseState ps, in Tokens tokens, Text text) {
+// Parses a qualified identifier (e.g. `Dekker1.Parser`), intercepting wildcard `.*` -> DK-T011
+TextId ParseQualIdent(ParseState ps, in Tokens tokens, Text text, Diagnostics diags) {
     var first = PeekLexeme(ps, tokens);
-    if (PeekKind(ps, tokens) == TokenKind.Ident || PeekKind(ps, tokens) == TokenKind.Keyword) {
+    var k0 = PeekKind(ps, tokens);
+    if (k0 == TokenKind.Ident || k0 == TokenKind.Keyword) {
         Advance(ps);
+    } else if (k0 == TokenKind.ForeignIdiom) {
+        ClsEmitForeignDiag(ps, tokens, text, diags, GetPos(ps));
+        Advance(ps);
+        return first;
     } else {
-        RecordError(ps, false);
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            GetPos(ps),
+            false,
+            "DK-E101",
+            "parse",
+            "expected qualified identifier",
+            "",
+            "",
+        );
+
         return first;
     }
     if (PeekKind(ps, tokens) != TokenKind.Dot) {
@@ -531,6 +645,25 @@ TextId ParseQualIdent(ParseState ps, in Tokens tokens, Text text) {
     using var nameBuf = Arena.Scratch(4.KB);
     nameBuf.AppendStr(text.Get(first));
     while (EatKind(ps, tokens, TokenKind.Dot)) {
+        if (PeekKind(ps, tokens) == TokenKind.Star) {
+            ClsEmitDiagAt(
+                ps,
+                tokens,
+                text,
+                diags,
+                GetPos(ps),
+                true,
+                "DK-T011",
+                "foreign_idiom",
+                "wildcard `using *` imports are forbidden in Dekker",
+                "Explicit imports keep symbol resolution deterministic for humans and agents (Law 10).",
+                "Import explicit namespaces or symbols instead of `.*`.",
+            );
+
+            Advance(ps);
+            nameBuf.AppendStr(".*");
+            break;
+        }
         nameBuf.AppendByte(46);
         var part = PeekLexeme(ps, tokens);
         nameBuf.AppendStr(text.Get(part));
@@ -545,60 +678,30 @@ u32 SkipGenericAnglesAt(in Tokens tokens, u32 idx) {
     if (PeekKindAt(tokens, idx) != TokenKind.LAngle) {
         return idx;
     }
-    u32 depth = 0;
-    u32 cur = idx;
-    while (PeekKindAt(tokens, cur) != TokenKind.Eof) {
+    u32 depth = 1;
+    u32 cur = AddU32(idx, 1);
+    u32 steps = 0;
+    while (PeekKindAt(tokens, cur) != TokenKind.Eof && depth > 0 && steps < 128) {
         var k = PeekKindAt(tokens, cur);
+        if (k == TokenKind.Semi || k == TokenKind.LBrace || k == TokenKind.RBrace) {
+            return idx;
+        }
         if (k == TokenKind.LAngle) {
-            if (depth < u32.MaxValue) {
-                depth += 1;
-            }
-            if (cur < u32.MaxValue) {
-                cur += 1;
-            }
+            depth = AddU32(depth, 1);
         } else if (k == TokenKind.RAngle) {
             depth = SubU32(depth, 1);
-            if (cur < u32.MaxValue) {
-                cur += 1;
+        } else if (k == TokenKind.Shr) {
+            if (depth >= 2) {
+                depth = SubU32(depth, 2);
+            } else {
+                return idx;
             }
-            if (depth == 0) {
-                return cur;
-            }
-        } else if (cur < u32.MaxValue) {
-            cur += 1;
         }
+        cur = AddU32(cur, 1);
+        steps = AddU32(steps, 1);
     }
-
-    return cur;
-}
-
-u32 SkipTypeTokensAt(in Tokens tokens, u32 idx) {
-    var k0 = PeekKindAt(tokens, idx);
-    if (k0 != TokenKind.Ident && k0 != TokenKind.Keyword) {
+    if (depth != 0) {
         return idx;
-    }
-    u32 cur = AddU32(idx, 1);
-    while (PeekKindAt(tokens, cur) == TokenKind.Dot) {
-        if (cur < u32.MaxValue) {
-            cur += 1;
-        }
-        if (PeekKindAt(tokens, cur) != TokenKind.Eof) {
-            if (cur < u32.MaxValue) {
-                cur += 1;
-            }
-        }
-    }
-    cur = SkipGenericAnglesAt(tokens, cur);
-    if (PeekKindAt(tokens, cur) == TokenKind.Question) {
-        if (cur < u32.MaxValue) {
-            cur += 1;
-        }
-    }
-    if (PeekKindAt(tokens, cur) == TokenKind.Bang) {
-        if (cur < u32.MaxValue) {
-            cur += 1;
-        }
-        cur = SkipTypeTokensAt(tokens, cur);
     }
     return cur;
 }
