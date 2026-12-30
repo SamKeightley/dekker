@@ -9890,6 +9890,386 @@ void DtypCheckStmt(
                     consts,
                     gparams,
                     text,
+                    st,
+                    diags,
+                    s.TypeSlot,
+                    s.Line,
+                    0,
+                );
+
+                DtypCheckRefinementOnTypeSlot(
+                    s.TypeSlot,
+                    s.Line,
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    consts,
+                    aliases,
+                    locals,
+                    lvals,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    AddU32(depth, 1),
+                );
+            }
+
+            DtypTy declTy = DtypUnknownTy();
+            if (s.TypeSlot != u32.MaxValue || s.VarType != 0) {
+                declTy = DtypResolveTypeNode(
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    s.TypeSlot,
+                    s.VarType,
+                    s.Line,
+                    0,
+                );
+            }
+
+            u32 prevGhost = 0;
+            if (isGhostLocal) {
+                if (st.TryGetAt(0, out var curSt)) {
+                    prevGhost = curSt.GhostDepth;
+                    curSt.GhostDepth = AddU32(curSt.GhostDepth, 1);
+                }
+            }
+            DtypTy initTy = DtypCheckExpr(
+                s.InitExpr,
+                declTy,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (isGhostLocal) {
+                if (st.TryGetAt(0, out var restSt)) {
+                    restSt.GhostDepth = prevGhost;
+                }
+            }
+            if (declTy.Kind != 0) {
+                DtypCheckAssignCompat(
+                    declTy,
+                    initTy,
+                    s.InitExpr,
+                    s.Line,
+                    exprs,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                );
+            }
+
+            u32 locFlags = 0;
+            if (isConstLocal) {
+                locFlags = locFlags | 1;
+                var ev = DtypEvalConstExpr(
+                    s.InitExpr,
+                    decls,
+                    exprs,
+                    consts,
+                    locals,
+                    lvals,
+                    text,
+                    st,
+                    diags,
+                    false,
+                    0,
+                );
+
+                if (ev.ValKind != 0) {
+                    DtypBindLocalVal(lvals, st, s.VarName, ev);
+                } else {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "local `const ",
+                        s.VarName,
+                        "` initializer must be a compile-time constant",
+                        "use a compile-time constant expression or declare a non-`const` local",
+                        "replace with a constant expression",
+                    );
+                }
+            }
+
+            if (isGhostLocal) {
+                locFlags = locFlags | 2;
+            }
+            DtypTy boundTy = declTy;
+            if (boundTy.Kind == 0) {
+                boundTy = initTy;
+            }
+            DtypBindLocal(locals, st, s.VarName, boundTy, locFlags);
+        }
+        case StmtsTag.Assign: {
+            u32 gDepth = 0;
+            if (st.TryGetAt(0, out var curSt)) {
+                gDepth = curSt.GhostDepth;
+            }
+            bool targetIsGhost = false;
+            if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                if (te.Tag == ExprsTag.Ident) {
+                    u32 locIdx = DtypFindLocalIdx(locals, te.Sym);
+                    if (locIdx != u32.MaxValue) {
+                        if (locals.TryGetAt(locIdx, out var loc)) {
+                            if ((loc.Flags & 1) != 0) {
+                                DtypEmitErrSym(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E306",
+                                    "effects",
+                                    s.Line,
+                                    "cannot assign to immutable `const` local `",
+                                    te.Sym,
+                                    "`",
+                                    "remove `const` or avoid reassigning the constant binding",
+                                    "declare the binding without `const` if mutation is intended",
+                                );
+                            }
+
+                            if ((loc.Flags & 2) != 0) {
+                                targetIsGhost = true;
+                            }
+                            if (gDepth > 0 && !targetIsGhost) {
+                                DtypEmitErrSym(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E326",
+                                    "contract",
+                                    s.Line,
+                                    "`ghost` block cannot mutate runtime variable `",
+                                    te.Sym,
+                                    "`",
+                                    "`ghost` code may only mutate `ghost` variables and `ghost` columns",
+                                    "declare the mutated variable as `ghost` or move the write out of `ghost`",
+                                );
+                            } else if (gDepth == 0 && targetIsGhost) {
+                                DtypEmitErrSym(
+                                    st,
+                                    diags,
+                                    text,
+                                    "DK-E326",
+                                    "contract",
+                                    s.Line,
+                                    "cannot mutate `ghost` variable `",
+                                    te.Sym,
+                                    "` in runtime code",
+                                    "wrap mutations to `ghost` variables inside a `ghost { ... }` block",
+                                    "move the assignment inside `ghost { ... }`",
+                                );
+                            }
+                        }
+                    } else if (DtypFindConstIdx(consts, text, te.Sym) != u32.MaxValue) {
+                        DtypEmitErrSym(
+                            st,
+                            diags,
+                            text,
+                            "DK-E306",
+                            "effects",
+                            s.Line,
+                            "cannot assign to module `const` `",
+                            te.Sym,
+                            "`",
+                            "module `const` bindings are immutable",
+                            "remove the assignment to the `const` binding",
+                        );
+                    }
+                } else if (te.Tag == ExprsTag.Field) {
+                    targetIsGhost = DtypTargetIsGhostColumn(
+                        s.TargetExpr,
+                        decls,
+                        members,
+                        exprs,
+                        locals,
+                        text,
+                    );
+
+                    if (gDepth > 0 && !targetIsGhost) {
+                        DtypEmitErr(
+                            st,
+                            diags,
+                            text,
+                            "DK-E326",
+                            "contract",
+                            s.Line,
+                            "`ghost` block cannot mutate non-ghost runtime field or column",
+                            "only `ghost` variables and `ghost` columns may be mutated inside `ghost { ... }`",
+                            "mark the target column `ghost` or move the assignment outside `ghost`",
+                        );
+                    }
+                }
+            }
+
+            // Temporarily elevate ghost depth if target is ghost so DtypCheckExpr doesn't double-report read on LHS
+            u32 savedG = gDepth;
+            if (targetIsGhost && gDepth == 0) {
+                if (st.TryGetAt(0, out var gSt)) {
+                    gSt.GhostDepth = 1;
+                }
+            }
+            DtypTy lhsTy = DtypCheckExpr(
+                s.TargetExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (targetIsGhost && savedG == 0) {
+                if (st.TryGetAt(0, out var gRest)) {
+                    gRest.GhostDepth = 0;
+                }
+            }
+            DtypTy rhsWant = lhsTy;
+            if (s.AssignOp == TokenKind.StarEq || s.AssignOp == TokenKind.SlashEq) {
+                if (lhsTy.Kind == 4) {
+                    rhsWant = DtypFloatTy(lhsTy.Bits, u32.MaxValue);
+                }
+            }
+            DtypTy rhsTy = DtypCheckExpr(
+                s.ValueExpr,
+                rhsWant,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (rhsWant.Kind != 0) {
+                DtypCheckAssignCompat(
+                    rhsWant,
+                    rhsTy,
+                    s.ValueExpr,
+                    s.Line,
+                    exprs,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                );
+            }
+        }
+        case StmtsTag.ExprStmt: {
+            DtypCheckExpr(
+                s.ExprSlot,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+        }
+        case StmtsTag.IfStmt: {
+            if ((s.StmtFlags & 4) != 0) {
+                // `comptime if (cond)`: evaluate at compile time & SKIP dead branch!
+                var ev = DtypEvalConstExpr(
+                    s.CondExpr,
+                    decls,
+                    exprs,
+                    consts,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
