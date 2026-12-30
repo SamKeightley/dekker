@@ -5390,6 +5390,386 @@ void BcstEmitAssignLeaf(
                 line,
             );
 
+            return;
+        }
+        colTy = BcstNodeTypeId(nodes, storeVal);
+        if (vi2.Found == 1) {
+            colTy = vi2.TypeId;
+        }
+        flA = BcastPackFlags(BcastStratumS0, 0, false, false, false, false);
+        handleN = BcstPushNodeChecked(
+            nodes,
+            st,
+            text,
+            diags,
+            BcastOpOp,
+            flA,
+            colTy,
+            storeVal,
+            BcstSymKey32(text, te.Sym),
+            7,
+            line,
+        );
+
+        if (vi2.Found == 1 && vi2.ScopeIdx < scope.LiveCount) {
+            if (scope.TryGetAt(vi2.ScopeIdx, out var scUpd)) {
+                scUpd.NodeId = handleN;
+            }
+        }
+        return;
+    }
+
+    flA = BcastPackFlags(BcastStratumS2, 0, false, false, false, false);
+    BcstPushNodeChecked(
+        nodes,
+        st,
+        text,
+        diags,
+        BcastOpOp,
+        flA,
+        BcstTyIdVoid,
+        rhsNode,
+        idOrTargetNode,
+        7,
+        line,
+    );
+}
+
+// Leaf statement control-node emitter (NEVER calls BcstLowerExpr -> shallow stack!)
+void BcstEmitStmtLeaf(
+    in Decls decls,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in BcastTypes types,
+    in BcastDynTables dynTables,
+    BcstVarScope scope,
+    BcstRegWork workQ,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    BcastRegions regions,
+    BcastArgs bArgs,
+    u32 stmtSlot,
+    u32 exprNodeA,
+    u32 exprNodeB,
+    u32 preScopeHead,
+    u32 depth,
+) {
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    u32 line = s.Line;
+    u32 curFn = 0;
+    u32 curReg = u32.MaxValue;
+    u32 curSc = preScopeHead;
+    if (st.TryGetAt(0, out var st0)) {
+        curFn = st0.CurFnIdx;
+        curReg = st0.CurRegId;
+    }
+    u32 rA = u32.MaxValue;
+    u32 rB = u32.MaxValue;
+    u32 aux1 = 0;
+    u16 tyA = BcstTyIdVoid;
+    u8 flA = BcastPackFlags(BcastStratumS0, 0, false, false, false, false);
+
+    switch (s.Tag) {
+        case StmtsTag.VarDecl: {
+            tyA = BcstResolveTypeId(types, typeNodes, dynTables, s.VarType, s.TypeSlot, text);
+            if (tyA == BcstTyIdVoid && exprNodeA != u32.MaxValue) {
+                tyA = BcstNodeTypeId(nodes, exprNodeA);
+            }
+            aux1 = BcstTypeDynTableId(types, tyA);
+            if (BcstExprIsArenaScratchCall(exprs, text, s.InitExpr)) {
+                rA = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpOp,
+                    flA,
+                    BcstTyIdArena,
+                    256,
+                    BcstSymKey32(text, s.VarName),
+                    8,
+                    line,
+                );
+
+                if (st.TryGetAt(0, out var sScr)) {
+                    sScr.CurScratchNode = rA;
+                    sScr.CurScratchSym = s.VarName;
+                }
+            } else {
+                rA = BcstPushNodeChecked(
+                    nodes,
+                    st,
+                    text,
+                    diags,
+                    BcastOpOp,
+                    flA,
+                    tyA,
+                    exprNodeA,
+                    BcstSymKey32(text, s.VarName),
+                    11,
+                    line,
+                );
+            }
+
+            TextId vRegName = 0;
+            rB = 0;
+            if (aux1 != u32.MaxValue) {
+                rB = 3;
+            } else if (
+                s.VarType != 0
+                && BcstIsRegionDeclName(decls, text, BcstStripTypeSuffix(text, s.VarType))
+            ) {
+                vRegName = BcstStripTypeSuffix(text, s.VarType);
+                rB = 1;
+            } else {
+                vRegName = BcstExprInitRegionName(decls, exprs, text, s.InitExpr);
+                if (vRegName != 0) {
+                    rB = 1;
+                }
+            }
+            BcstScopePush(scope, st, s.VarName, rA, tyA, vRegName, aux1, rB, 0);
+        }
+        case StmtsTag.IfStmt: {
+            aux1 = curSc;
+            if (st.TryGetAt(0, out var stAft)) {
+                aux1 = stAft.CurScopeHead;
+            }
+            rA = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegGammaArm,
+                BcastStratumS0,
+                0,
+                line,
+            );
+
+            if (rA != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rA,
+                    1,
+                    s.ThenFirst,
+                    u32.MaxValue,
+                    0,
+                    aux1,
+                    AddU32(depth, 1),
+                    0,
+                    0,
+                    0,
+                    0,
+                    line,
+                );
+            }
+
+            if (s.ElseFirst != u32.MaxValue) {
+                rB = BcstAllocRegion(
+                    regions,
+                    st,
+                    text,
+                    diags,
+                    curFn,
+                    curReg,
+                    BcastRegGammaArm,
+                    BcastStratumS0,
+                    0,
+                    line,
+                );
+
+                if (rB != u32.MaxValue) {
+                    BcstEnqueueWork(
+                        workQ,
+                        st,
+                        text,
+                        diags,
+                        rB,
+                        1,
+                        s.ElseFirst,
+                        u32.MaxValue,
+                        0,
+                        curSc,
+                        AddU32(depth, 1),
+                        0,
+                        0,
+                        0,
+                        0,
+                        line,
+                    );
+                }
+            }
+
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpGamma,
+                flA,
+                BcstTyIdVoid,
+                exprNodeA,
+                rA,
+                rB,
+                line,
+            );
+        }
+        case StmtsTag.WhenStmt: {
+            rA = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegGammaArm,
+                BcastStratumS0,
+                0,
+                line,
+            );
+
+            if (rA != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rA,
+                    1,
+                    s.ThenFirst,
+                    u32.MaxValue,
+                    0,
+                    curSc,
+                    AddU32(depth, 1),
+                    0,
+                    0,
+                    0,
+                    0,
+                    line,
+                );
+            }
+
+            if (s.ElseFirst != u32.MaxValue) {
+                rB = BcstAllocRegion(
+                    regions,
+                    st,
+                    text,
+                    diags,
+                    curFn,
+                    curReg,
+                    BcastRegGammaArm,
+                    BcastStratumS0,
+                    0,
+                    line,
+                );
+
+                if (rB != u32.MaxValue) {
+                    BcstEnqueueWork(
+                        workQ,
+                        st,
+                        text,
+                        diags,
+                        rB,
+                        1,
+                        s.ElseFirst,
+                        u32.MaxValue,
+                        0,
+                        curSc,
+                        AddU32(depth, 1),
+                        0,
+                        0,
+                        0,
+                        0,
+                        line,
+                    );
+                }
+            }
+
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpGamma,
+                flA,
+                BcstTyIdVoid,
+                exprNodeA,
+                rA,
+                rB,
+                line,
+            );
+        }
+        case StmtsTag.SwitchStmt: {
+            if (s.ArmFirst != u32.MaxValue) {
+                if (arms.TryGetAt(s.ArmFirst, out var a0)) {
+                    aux1 = exprNodeA;
+                    if (a0.PatKind != 0 && exprNodeB != u32.MaxValue) {
+                        aux1 = BcstPushNodeChecked(
+                            nodes,
+                            st,
+                            text,
+                            diags,
+                            BcastOpCmp,
+                            BcastPackFlags(BcastStratumS0, 0, true, false, false, false),
+                            BcstTyIdBool,
+                            exprNodeA,
+                            exprNodeB,
+                            0,
+                            line,
+                        );
+                    }
+
+                    rA = BcstAllocRegion(
+                        regions,
+                        st,
+                        text,
+                        diags,
+                        curFn,
+                        curReg,
+                        BcastRegGammaArm,
+                        BcastStratumS0,
+                        0,
+                        line,
+                    );
+
+                    if (rA != u32.MaxValue) {
+                        BcstEnqueueWork(
+                            workQ,
+                            st,
+                            text,
+                            diags,
+                            rA,
+                            1,
+                            a0.BodyFirst,
+                            u32.MaxValue,
+                            0,
+                            curSc,
+                            AddU32(depth, 1),
+                            a0.BindVar,
+                            0,
+                            0,
+                            BcstTyIdU32,
+                            line,
+                        );
+                    }
+
+                    if (a0.NextArm != u32.MaxValue) {
+                        rB = BcstAllocRegion(
+                            regions,
+                            st,
+                            text,
+                            diags,
+                            curFn,
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
