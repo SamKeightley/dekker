@@ -1406,6 +1406,14 @@ bool BckParseIsNoArgDeclAttr(str nameStr) {
     if (StrEq(nameStr, "noalloc") || StrEq(nameStr, "inline") || StrEq(nameStr, "packed")) {
         return true;
     }
+    if (
+        StrEq(nameStr, "low_power")
+        || StrEq(nameStr, "regcall")
+        || StrEq(nameStr, "vectorize")
+        || StrEq(nameStr, "noinline")
+    ) {
+        return true;
+    }
     return false;
 }
 
