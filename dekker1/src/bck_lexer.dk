@@ -1,0 +1,46 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.BckLexer;
+
+using Dekker1.Diag;
+using Dekker1.Token;
+
+// Stage 1 Clean C-Brace (.bck) LL(1) lexer entrypoint (fleshed out in PR A Wave 1)
+pub LexStats LexBckSource(str src, Text text, Tokens tokens, Diagnostics diags) {
+    u32 srcLen = StrLen(src);
+    var eofSym = text.Intern("");
+    var tokId = tokens.Spawn();
+    if (tokens.TryGet(tokId, out var t)) {
+        t.Kind = TokenKind.Eof;
+        t.Lexeme = eofSym;
+        t.Offset = srcLen;
+        t.Len = 0;
+        t.Line = 1;
+        t.Col = 1;
+    }
+    if (diags.LiveCount > u32.MaxValue) {
+        return LexStats {
+            TokenCount = 0,
+            KeywordCount = 0,
+            IdentCount = 0,
+            LiteralCount = 0,
+            ForeignIdiomCount = 0,
+            UnknownCount = 0,
+            LineCount = 1,
+        };
+    }
+    return LexStats {
+        TokenCount = 0,
+        KeywordCount = 0,
+        IdentCount = 0,
+        LiteralCount = 0,
+        ForeignIdiomCount = 0,
+        UnknownCount = 0,
+        LineCount = 1,
+    };
+}
