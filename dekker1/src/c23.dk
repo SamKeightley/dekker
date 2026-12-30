@@ -18997,3 +18997,383 @@ void C23fEmitCallExpr(
                                     aliases,
                                     reachCols,
                                     monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    GetArgExprAt(args, argFirst, 0),
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushStr(outBuf, "))");
+                                return;
+                            }
+                            if (StrEq(method, "AsSliceRange") && argCount == 1) {
+                                C23hPushStr(outBuf, "dk_slice_range_new((uint32_t)(");
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    GetArgExprAt(args, argFirst, 0),
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushStr(outBuf, "), (");
+                                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                                C23hPushStr(outBuf, ")->len)");
+                                return;
+                            }
+                            if (StrEq(method, "Reset") && argCount == 0) {
+                                C23hPushStr(outBuf, "dk_slice_builder_reset(");
+                                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                                C23hPushByte(outBuf, 41);
+                                return;
+                            }
+                        }
+                        if (v.Kind == 15 || v.Kind == 16) {
+                            // Channel<OwnedId<R>, Cap>
+                            if (C23pEmitChannelExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                callExprSlot,
+                                text,
+                                outBuf,
+                            )) {
+                                return;
+                            }
+                            if (StrEq(method, "Send") && argCount == 1) {
+                                C23hPushStr(outBuf, "dk_c23f_chan_send(");
+                                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                                C23hPushStr(outBuf, ", ");
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    GetArgExprAt(args, argFirst, 0),
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushByte(outBuf, 41);
+                                return;
+                            }
+                            if (StrEq(method, "TrySend") && argCount == 1) {
+                                C23hPushStr(outBuf, "dk_c23f_chan_try_send_opt(");
+                                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                                C23hPushStr(outBuf, ", ");
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    GetArgExprAt(args, argFirst, 0),
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushByte(outBuf, 41);
+                                return;
+                            }
+                            if (StrEq(method, "TryRecv") && argCount == 0) {
+                                C23hPushStr(outBuf, "dk_c23f_chan_try_recv_opt(");
+                                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                                C23hPushByte(outBuf, 41);
+                                return;
+                            }
+                            if (StrEq(method, "Close") && argCount == 0) {
+                                C23hPushStr(outBuf, "dk_channel_close(");
+                                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                                C23hPushByte(outBuf, 41);
+                                return;
+                            }
+                        }
+                        if (
+                            (v.Kind == 17 || v.Kind == 18)
+                            && StrEq(method, "Slice")
+                            && argCount == 2
+                        ) {
+                            if (v.Kind == 18) {
+                                C23hPushStr(outBuf, "(DkRoSpan_");
+                            } else {
+                                C23hPushStr(outBuf, "(DkSpan_");
+                            }
+                            C23hMangleTypeAtom(aliases, text, text.Get(v.RegionName), outBuf);
+                            C23hPushStr(outBuf, "){ .ptr = ((");
+                            C23hPushStr(outBuf, bName);
+                            C23hPushStr(outBuf, ").ptr ? (");
+                            C23hPushStr(outBuf, bName);
+                            C23hPushStr(outBuf, ").ptr + dk_c23f_span_slice_check((uint32_t)(");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                GetArgExprAt(args, argFirst, 0),
+                                text,
+                                outBuf,
+                            );
+
+                            C23hPushStr(outBuf, "), (uint32_t)(");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                GetArgExprAt(args, argFirst, 1),
+                                text,
+                                outBuf,
+                            );
+
+                            C23hPushStr(outBuf, "), (");
+                            C23hPushStr(outBuf, bName);
+                            C23hPushStr(outBuf, ").len) : NULL), .len = (uint32_t)(");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                GetArgExprAt(args, argFirst, 1),
+                                text,
+                                outBuf,
+                            );
+
+                            C23hPushStr(outBuf, ") }");
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (ce.Tag == ExprsTag.Ident) {
+        str fnStr = text.Get(ce.Sym);
+        if ((StrEq(fnStr, "Print") || StrEq(fnStr, "PrintLn")) && argCount == 1) {
+            C23fEmitPrintArg(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+        if (StrEq(fnStr, "PrintStr") && argCount == 1) {
+            C23hPushStr(outBuf, "printf(\"%s\\n\", (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+            return;
+        }
+        if (StrEq(fnStr, "PrintU64") && argCount == 2) {
+            C23hPushStr(outBuf, "printf(\"%s: %\" PRIu64 \"\\n\", (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), (uint64_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 1),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+            return;
+        }
+        if (StrEq(fnStr, "PrintI64") && argCount == 2) {
+            C23hPushStr(outBuf, "printf(\"%s: %\" PRId64 \"\\n\", (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), (int64_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
