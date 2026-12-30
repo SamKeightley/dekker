@@ -394,15 +394,377 @@ u32 DocStrCmp(str a, str b) {
     return 1;
 }
 
-u32 DocSkipBom(str src) {
-    u32 srcLen = StrLen(src);
-    if (
-        srcLen >= 3
-        && StrByteAt(src, 0) == 239
-        && StrByteAt(src, 1) == 187
-        && StrByteAt(src, 2) == 191
-    ) {
-        return 3;
+bool DocStrStartsWith(str s, str pfx) {
+    u32 ls = StrLen(s);
+    u32 lp = StrLen(pfx);
+    if (ls < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        if (StrByteAt(s, i) != StrByteAt(pfx, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool DocArenaEqStr(in Arena buf, u32 start, u32 end, str s) {
+    if (end < start || end > buf.UsedBytes) {
+        return false;
+    }
+    u32 rlen = SubU32(end, start);
+    if (rlen != StrLen(s)) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < rlen) {
+        if (buf.ByteAt(AddU32(start, i)) != StrByteAt(s, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool DocArenaStartsWithStr(in Arena buf, u32 start, u32 end, str pfx) {
+    if (end < start || end > buf.UsedBytes) {
+        return false;
+    }
+    u32 lp = StrLen(pfx);
+    if (SubU32(end, start) < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        if (buf.ByteAt(AddU32(start, i)) != StrByteAt(pfx, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool DocArenaStartsWithCi(in Arena buf, u32 start, u32 end, str lowerPfx) {
+    if (end < start || end > buf.UsedBytes) {
+        return false;
+    }
+    u32 lp = StrLen(lowerPfx);
+    if (SubU32(end, start) < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        u8 cb = DocAsciiLower(buf.ByteAt(AddU32(start, i)));
+        if (cb != StrByteAt(lowerPfx, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+void DocBufPushByte(Arena dst, u8 b) {
+    if (dst.UsedBytes < dst.CapacityBytes) {
+        dst.AppendByte(b);
+    }
+}
+
+void DocBufPushStr(Arena dst, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return;
+    }
+    if (len <= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        dst.AppendStr(s);
+    }
+}
+
+void DocBufPushRange(Arena dst, in Arena src, u32 start, u32 end) {
+    if (end <= start || start >= src.UsedBytes) {
+        return;
+    }
+    u32 clamped = end;
+    if (clamped > src.UsedBytes) {
+        clamped = src.UsedBytes;
+    }
+    u32 i = start;
+    while (i < clamped) {
+        if (dst.UsedBytes >= dst.CapacityBytes) {
+            break;
+        }
+        dst.AppendByte(src.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+}
+
+TextId DocInternRange(in Arena src, u32 start, u32 end, Text text) {
+    using var tmp = Arena.Scratch(16.KB);
+    DocBufPushRange(tmp, src, start, end);
+    return text.Intern(tmp.AsStr());
+}
+
+TextId DocInternLowerRange(in Arena src, u32 start, u32 end, Text text) {
+    using var tmp = Arena.Scratch(16.KB);
+    if (end > start && start < src.UsedBytes) {
+        u32 clamped = end;
+        if (clamped > src.UsedBytes) {
+            clamped = src.UsedBytes;
+        }
+        u32 i = start;
+        while (i < clamped) {
+            DocBufPushByte(tmp, DocAsciiLower(src.ByteAt(i)));
+            i = AddU32(i, 1);
+        }
+    }
+    return text.Intern(tmp.AsStr());
+}
+
+TextId DocInternLowerStr(str s, Text text) {
+    using var tmp = Arena.Scratch(4.KB);
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        DocBufPushByte(tmp, DocAsciiLower(StrByteAt(s, i)));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(tmp.AsStr());
+}
+
+void DocAppendU64Dec(Arena dst, u64 v) {
+    if (SubU32(dst.CapacityBytes, dst.UsedBytes) >= 24) {
+        dst.AppendU64(v);
+    }
+}
+
+void DocAppendU32Dec(Arena dst, u32 v) {
+    DocAppendU64Dec(dst, v.ProvenTo<u64>());
+}
+
+void DocAppendU32Pad2(Arena dst, u32 v) {
+    if (v < 10) {
+        DocBufPushByte(dst, 48);
+    }
+    DocAppendU32Dec(dst, v);
+}
+
+void DocAppendI64Dec(Arena dst, i64 v) {
+    if (v >= 0) {
+        DocAppendU64Dec(dst, v.ClampTo<u64>());
+        return;
+    }
+    DocBufPushByte(dst, 45);
+    if (v < -9_223_372_036_854_775_807) {
+        DocBufPushStr(dst, "9223372036854775808");
+        return;
+    }
+    i64 pos = -v;
+    DocAppendU64Dec(dst, pos.ClampTo<u64>());
+}
+
+void DocAppendSlugStr(Arena dst, str s) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(s, i);
+        if (b >= 65 && b <= 90) {
+            DocBufPushByte(dst, b + 32);
+        } else if ((b >= 97 && b <= 122) || (b >= 48 && b <= 57)) {
+            DocBufPushByte(dst, b);
+        } else {
+            DocBufPushByte(dst, 45);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DocAppendSlugRange(Arena dst, in Arena src, u32 start, u32 end) {
+    if (end <= start || start >= src.UsedBytes) {
+        return;
+    }
+    u32 clamped = end;
+    if (clamped > src.UsedBytes) {
+        clamped = src.UsedBytes;
+    }
+    u32 i = start;
+    while (i < clamped) {
+        u8 b = src.ByteAt(i);
+        if (b >= 65 && b <= 90) {
+            DocBufPushByte(dst, b + 32);
+        } else if ((b >= 97 && b <= 122) || (b >= 48 && b <= 57)) {
+            DocBufPushByte(dst, b);
+        } else {
+            DocBufPushByte(dst, 45);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DocAppendHtmlEscByte(Arena dst, u8 b) {
+    if (b == 38) {
+        DocBufPushStr(dst, "&amp;");
+    } else if (b == 60) {
+        DocBufPushStr(dst, "&lt;");
+    } else if (b == 62) {
+        DocBufPushStr(dst, "&gt;");
+    } else if (b == 34) {
+        DocBufPushStr(dst, "&quot;");
+    } else {
+        DocBufPushByte(dst, b);
+    }
+}
+
+void DocAppendHtmlEscStr(Arena dst, str s) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        DocAppendHtmlEscByte(dst, StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+void DocAppendHtmlEscRange(Arena dst, in Arena src, u32 start, u32 end) {
+    if (end <= start || start >= src.UsedBytes) {
+        return;
+    }
+    u32 clamped = end;
+    if (clamped > src.UsedBytes) {
+        clamped = src.UsedBytes;
+    }
+    u32 i = start;
+    while (i < clamped) {
+        DocAppendHtmlEscByte(dst, src.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+}
+
+void DocAppendJsonEscByte(Arena dst, u8 b) {
+    if (b == 34) {
+        DocBufPushStr(dst, "\\\"");
+    } else if (b == 92) {
+        DocBufPushStr(dst, "\\\\");
+    } else if (b == 10) {
+        DocBufPushStr(dst, "\\n");
+    } else if (b == 13) {
+        DocBufPushStr(dst, "\\r");
+    } else if (b == 9) {
+        DocBufPushStr(dst, "\\t");
+    } else if (b < 32) {
+        u32 bv = b.ProvenTo<u32>();
+        DocBufPushStr(dst, "\\u00");
+        DocBufPushByte(dst, DocHexDigitLower(bv >> 4));
+        DocBufPushByte(dst, DocHexDigitLower(bv & 15));
+    } else {
+        DocBufPushByte(dst, b);
+    }
+}
+
+void DocAppendJsonEscStr(Arena dst, str s) {
+    u32 len = StrLen(s);
+    u32 i = 0;
+    while (i < len) {
+        DocAppendJsonEscByte(dst, StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
+void DocAppendJsonEscRange(Arena dst, in Arena src, u32 start, u32 end) {
+    if (end <= start || start >= src.UsedBytes) {
+        return;
+    }
+    u32 clamped = end;
+    if (clamped > src.UsedBytes) {
+        clamped = src.UsedBytes;
+    }
+    u32 i = start;
+    while (i < clamped) {
+        DocAppendJsonEscByte(dst, src.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+}
+
+// Exact match to doc.rs::escape_json_for_html_script on trimmed search JSON
+void DocAppendScriptSafeJson(Arena dst, in Arena jsonBuf) {
+    u32 end = jsonBuf.UsedBytes;
+    while (end > 0 && DocIsAsciiSpace(jsonBuf.ByteAt(SubU32(end, 1)))) {
+        end = SubU32(end, 1);
+    }
+    u32 i = 0;
+    while (i < end) {
+        u8 b = jsonBuf.ByteAt(i);
+        if (b == 60) {
+            DocBufPushStr(dst, "\\u003c");
+            i = AddU32(i, 1);
+        } else if (b == 62) {
+            DocBufPushStr(dst, "\\u003e");
+            i = AddU32(i, 1);
+        } else if (b == 38) {
+            DocBufPushStr(dst, "\\u0026");
+            i = AddU32(i, 1);
+        } else if (
+            b == 226
+            && AddU32(i, 2) < end
+            && jsonBuf.ByteAt(AddU32(i, 1)) == 128
+            && jsonBuf.ByteAt(AddU32(i, 2)) == 168
+        ) {
+            DocBufPushStr(dst, "\\u2028");
+            i = AddU32(i, 3);
+        } else if (
+            b == 226
+            && AddU32(i, 2) < end
+            && jsonBuf.ByteAt(AddU32(i, 1)) == 128
+            && jsonBuf.ByteAt(AddU32(i, 2)) == 169
+        ) {
+            DocBufPushStr(dst, "\\u2029");
+            i = AddU32(i, 3);
+        } else {
+            DocBufPushByte(dst, b);
+            i = AddU32(i, 1);
+        }
+    }
+}
+
+// Parses decimal, 0x hex, or 0b binary u64 ignoring `_`; returns u64.MaxValue on invalid input
+u64 DocParseU64Strict(str raw) {
+    u32 len = StrLen(raw);
+    u32 s = 0;
+    while (s < len && DocIsAsciiSpace(StrByteAt(raw, s))) {
+        s = AddU32(s, 1);
+    }
+    u32 e = len;
+    while (e > s && DocIsAsciiSpace(StrByteAt(raw, SubU32(e, 1)))) {
+        e = SubU32(e, 1);
+    }
+    if (s >= e) {
+        return u64.MaxValue;
+    }
+    u64 base = 10;
+    if (SubU32(e, s) >= 2 && StrByteAt(raw, s) == 48) {
+        u8 p = StrByteAt(raw, AddU32(s, 1));
+        if (p == 120 || p == 88) {
+            base = 16;
+            s = AddU32(s, 2);
+        } else if (p == 98 || p == 66) {
+            base = 2;
+            s = AddU32(s, 2);
+        }
+    }
+    bool anyDigit = false;
+    u64 acc = 0;
+    u32 i = s;
+    while (i < e) {
+        u8 ch = StrByteAt(raw, i);
+        if (ch != 95) {
+            u64 d = 99;
+            if (ch >= 48 && ch <= 57) {
+                d = (ch - 48).ProvenTo<u64>();
+            } else if (base == 16 && ch >= 65 && ch <= 70) {
+                d = (ch - 55).ProvenTo<u64>();
+            } else if (base == 16 && ch >= 97 && ch <= 102) {
+                d = (ch - 87).ProvenTo<u64>();
+            }
+            if (d >= base) {
     }
     return 0;
 }
