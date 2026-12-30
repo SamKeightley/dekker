@@ -10684,6 +10684,386 @@ u32 SchkSymSubstParams(SchkSymNodes nodes, u32 nIdx, u32 subP0, u32 subP1, u32 d
             return subP0;
         }
         return subP1;
+    }
+    if (kind == 3) {
+        u32 nr = SchkSymSubstParams(nodes, lhs, subP0, subP1, nextD);
+        return SchkSymNewUnary(nodes, op, nr, isBool);
+    }
+    if (kind == 4) {
+        u32 nl = SchkSymSubstParams(nodes, lhs, subP0, subP1, nextD);
+        u32 nr = SchkSymSubstParams(nodes, rhs, subP0, subP1, nextD);
+        return SchkSymNewBin(nodes, op, nl, nr, isBool);
+    }
+    if (kind == 5) {
+        u32 nc = SchkSymSubstParams(nodes, cond, subP0, subP1, nextD);
+        u32 nt = SchkSymSubstParams(nodes, lhs, subP0, subP1, nextD);
+        u32 ne = SchkSymSubstParams(nodes, rhs, subP0, subP1, nextD);
+        return SchkSymNewIte(nodes, nc, nt, ne, isBool);
+    }
+    if (kind == 6) {
+        u32 nb = SchkSymSubstParams(nodes, lhs, subP0, subP1, nextD);
+        return SchkSymNewBitSlice(nodes, nb, auxA, auxB);
+    }
+    if (kind == 7) {
+        u32 nb2 = SchkSymSubstParams(nodes, lhs, subP0, subP1, nextD);
+        return SchkSymNewBitIndex(nodes, nb2, auxA);
+    }
+    return u32.MaxValue;
+}
+
+u32 SchkSymEnvLookup(in SchkSymEnv env, TextId varName) {
+    u32 i = env.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (env.TryGetAt(i, out var e)) {
+            if (e.Active == 1 && e.VarName == varName) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+void SchkSymEnvPush(SchkSymEnv env, TextId varName, u32 nodeIdx) {
+    if (varName == 0 || env.LiveCount >= 256) {
+        return;
+    }
+    var eid = env.Spawn();
+    if (env.TryGet(eid, out var e)) {
+        e.VarName = varName;
+        e.NodeIdx = nodeIdx;
+        e.Active = 1;
+    }
+}
+
+void SchkSymEnvDeactivateFrom(SchkSymEnv env, u32 mark) {
+    u32 i = mark;
+    while (i < env.LiveCount) {
+        if (env.TryGetAt(i, out var e)) {
+            e.Active = 0;
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 SchkSymEvalExpr(
+    u32 exprIdx,
+    SchkLatDomain dom,
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Text text,
+    SchkSymNodes nodes,
+    in SchkSymEnv env,
+    u32 inlineDepth,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 36) {
+        return u32.MaxValue;
+    }
+    u32 cur = SchkUnwrapMoveExpr(exprs, exprIdx);
+    if (!exprs.TryGetAt(cur, out var e)) {
+        return u32.MaxValue;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (e.Tag == ExprsTag.IntLit) {
+        SchkIntParse ip = SchkParseIntLitStr(text.Get(e.Raw));
+        if (ip.Valid == 0) {
+            return u32.MaxValue;
+        }
+        return SchkSymNewInt(nodes, ip.Val);
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        u32 bv = 0;
+        if (e.BoolVal != 0) {
+            bv = 1;
+        }
+        return SchkSymNewBool(nodes, bv);
+    }
+    if (e.Tag == ExprsTag.CharLit) {
+        SchkIntParse cp = SchkParseCharLitStr(text.Get(e.Raw));
+        if (cp.Valid == 0) {
+            return u32.MaxValue;
+        }
+        return SchkSymNewInt(nodes, cp.Val);
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 eIdx = SchkSymEnvLookup(env, e.Sym);
+        if (eIdx != u32.MaxValue) {
+            if (env.TryGetAt(eIdx, out var ev)) {
+                return ev.NodeIdx;
+            }
+        }
+        SchkIntParse ci = SchkEvalConstIntExpr(decls, exprs, text, cur, 0);
+        if (ci.Valid == 1) {
+            return SchkSymNewInt(nodes, ci.Val);
+        }
+        u32 cb = SchkEvalConstBoolExpr(decls, exprs, text, cur, 0);
+        if (cb == 2) {
+            return SchkSymNewBool(nodes, 1);
+        }
+        if (cb == 1) {
+            return SchkSymNewBool(nodes, 0);
+        }
+        return u32.MaxValue;
+    }
+    if (e.Tag == ExprsTag.Field) {
+        SchkIntParse fi = SchkEvalConstIntExpr(decls, exprs, text, cur, 0);
+        if (fi.Valid == 1) {
+            return SchkSymNewInt(nodes, fi.Val);
+        }
+        return u32.MaxValue;
+    }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        if (e.ConversionKind != 3) {
+            return u32.MaxValue;
+        }
+        SchkLatDomain tDom = SchkLatDomainOfType(
+            decls,
+            typeNodes,
+            text,
+            e.ConversionTarget,
+            u32.MaxValue,
+            0,
+        );
+
+        if (!SchkLatDomainsEqual(tDom, dom)) {
+            return u32.MaxValue;
+        }
+        return SchkSymEvalExpr(
+            e.ConversionSource,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            nodes,
+            env,
+            inlineDepth,
+            nextD,
+        );
+    }
+
+    if (e.Tag == ExprsTag.IndexExpr) {
+        if (dom.IsBool != 0 || dom.IsSigned != 0) {
+            return u32.MaxValue;
+        }
+        SchkIntParse kp = SchkEvalConstIntExpr(decls, exprs, text, e.RhsExpr, 0);
+        if (kp.Valid == 0 || kp.Val.Neg != 0 || kp.Val.Hi != 0) {
+            return u32.MaxValue;
+        }
+        if (kp.Val.Lo >= SchkU32ToU64(dom.Bits)) {
+            return u32.MaxValue;
+        }
+        u32 baseN = SchkSymEvalExpr(
+            e.LhsExpr,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            nodes,
+            env,
+            inlineDepth,
+            nextD,
+        );
+
+        return SchkSymNewBitIndex(nodes, baseN, kp.Val.Lo.ClampTo<u32>());
+    }
+    if (e.Tag == ExprsTag.BitSliceExpr) {
+        if (dom.IsBool != 0 || dom.IsSigned != 0) {
+            return u32.MaxValue;
+        }
+        SchkIntParse hiP = SchkEvalConstIntExpr(decls, exprs, text, e.RhsExpr, 0);
+        SchkIntParse loP = SchkEvalConstIntExpr(decls, exprs, text, e.InnerExpr, 0);
+        if (hiP.Valid == 0 || loP.Valid == 0 || hiP.Val.Neg != 0 || loP.Val.Neg != 0) {
+            return u32.MaxValue;
+        }
+        if (hiP.Val.Hi != 0 || loP.Val.Hi != 0) {
+            return u32.MaxValue;
+        }
+        if (hiP.Val.Lo < loP.Val.Lo || hiP.Val.Lo >= SchkU32ToU64(dom.Bits)) {
+            return u32.MaxValue;
+        }
+        u32 baseN = SchkSymEvalExpr(
+            e.LhsExpr,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            nodes,
+            env,
+            inlineDepth,
+            nextD,
+        );
+
+        return SchkSymNewBitSlice(
+            nodes,
+            baseN,
+            hiP.Val.Lo.ClampTo<u32>(),
+            loP.Val.Lo.ClampTo<u32>(),
+        );
+    }
+
+    if (e.Tag == ExprsTag.Unary) {
+        u32 rn = SchkSymEvalExpr(
+            e.RhsExpr,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            nodes,
+            env,
+            inlineDepth,
+            nextD,
+        );
+
+        if (rn == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        u32 rBool = SchkSymNodeIsBool(nodes, rn);
+        if (e.OpKind == TokenKind.Bang && rBool == 1) {
+            return SchkSymNewUnary(nodes, TokenKind.Bang, rn, 1);
+        }
+        if ((e.OpKind == TokenKind.Minus || e.OpKind == TokenKind.Tilde) && rBool == 0) {
+            return SchkSymNewUnary(nodes, e.OpKind, rn, 0);
+        }
+        return u32.MaxValue;
+    }
+    if (e.Tag == ExprsTag.Binary) {
+        u32 ln = SchkSymEvalExpr(
+            e.LhsExpr,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            nodes,
+            env,
+            inlineDepth,
+            nextD,
+        );
+
+        u32 rn = SchkSymEvalExpr(
+            e.RhsExpr,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            nodes,
+            env,
+            inlineDepth,
+            nextD,
+        );
+
+        if (ln == u32.MaxValue || rn == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        u32 lBool = SchkSymNodeIsBool(nodes, ln);
+        u32 rBool = SchkSymNodeIsBool(nodes, rn);
+        if (e.OpKind == TokenKind.AndAnd || e.OpKind == TokenKind.OrOr) {
+            if (lBool == 1 && rBool == 1) {
+                return SchkSymNewBin(nodes, e.OpKind, ln, rn, 1);
+            }
+            return u32.MaxValue;
+        }
+        if (e.OpKind == TokenKind.EqEq || e.OpKind == TokenKind.NotEq) {
+            if (lBool == rBool) {
+                u32 eqN = SchkSymNewBin(nodes, TokenKind.EqEq, ln, rn, 1);
+                if (e.OpKind == TokenKind.NotEq) {
+                    return SchkSymNewUnary(nodes, TokenKind.Bang, eqN, 1);
+                }
+                return eqN;
+            }
+            return u32.MaxValue;
+        }
+        if (
+            e.OpKind == TokenKind.LAngle
+            || e.OpKind == TokenKind.Le
+            || e.OpKind == TokenKind.RAngle
+            || e.OpKind == TokenKind.Ge
+        ) {
+            if (lBool == 0 && rBool == 0) {
+                return SchkSymNewBin(nodes, e.OpKind, ln, rn, 1);
+            }
+            return u32.MaxValue;
+        }
+        if (lBool == 1 && rBool == 1) {
+            if (e.OpKind == TokenKind.Amp) {
+                return SchkSymNewBin(nodes, TokenKind.AndAnd, ln, rn, 1);
+            }
+            if (e.OpKind == TokenKind.Pipe) {
+                return SchkSymNewBin(nodes, TokenKind.OrOr, ln, rn, 1);
+            }
+            if (e.OpKind == TokenKind.Caret) {
+                u32 eqN2 = SchkSymNewBin(nodes, TokenKind.EqEq, ln, rn, 1);
+                return SchkSymNewUnary(nodes, TokenKind.Bang, eqN2, 1);
+            }
+            return u32.MaxValue;
+        }
+        if (lBool != 0 || rBool != 0) {
+            return u32.MaxValue;
+        }
+        if (e.OpKind == TokenKind.Shl || e.OpKind == TokenKind.Shr) {
+            if (nodes.TryGetAt(rn, out var rLit)) {
+                if (rLit.Kind == 0) {
+                    return SchkSymNewBin(nodes, e.OpKind, ln, rn, 0);
+                }
+            }
+            return u32.MaxValue;
+        }
+        bool isArith = e.OpKind == TokenKind.Plus || e.OpKind == TokenKind.Minus || e.OpKind == TokenKind.Star || e.OpKind == TokenKind.WrapAdd || e.OpKind == TokenKind.WrapSub || e.OpKind == TokenKind.WrapMul;
+
+        bool isSatOrBit = e.OpKind == TokenKind.SatAdd || e.OpKind == TokenKind.SatSub || e.OpKind == TokenKind.Amp || e.OpKind == TokenKind.Pipe || e.OpKind == TokenKind.Caret;
+
+        if (isArith || isSatOrBit) {
+            return SchkSymNewBin(nodes, e.OpKind, ln, rn, 0);
+        }
+        return u32.MaxValue;
+    }
+    if (e.Tag == ExprsTag.SwitchExpr) {
+        u32 scrN = SchkSymEvalExpr(
+            e.ScrutineeExpr,
+            dom,
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
 }
 
 pub void SchkVerifyCrdtLattices(
