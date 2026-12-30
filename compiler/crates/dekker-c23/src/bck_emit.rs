@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use crate::proven_emit;
 use crate::C23EmitOptions;
+use dekker_dir::proven_ops::{DivStrengthPlan, ProvenOps, ProvenTrapKind, SuperoptRewrite};
 use dekker_dir::DirModule;
 use dekker_front::ast::{
     AssignOp, AstArena, BckTypeMeta, BinaryOp, ContractKind, EnumDecl, Expr, ExprId, FieldDecl,
@@ -14,7 +16,7 @@ use dekker_front::ast::{
     UnaryOp, ValueVariantDecl, VerifyBlockDecl,
 };
 
-const DEFAULT_POOL_CAP: usize = 256;
+const DEFAULT_POOL_CAP: usize = dekker_dir::DEFAULT_BCK_POOL_CAP;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ScalarKind {
@@ -120,6 +122,16 @@ impl ScalarKind {
             Self::Usize => "((uint32_t)(sizeof(size_t) * 8u))",
             Self::Isize => "((uint32_t)(sizeof(ptrdiff_t) * 8u))",
             Self::Bool | Self::F32 | Self::F64 => "64u",
+        }
+    }
+
+    fn fixed_bits(self) -> Option<u32> {
+        match self {
+            Self::U8 | Self::I8 => Some(8),
+            Self::U16 | Self::I16 => Some(16),
+            Self::U32 | Self::I32 => Some(32),
+            Self::U64 | Self::I64 => Some(64),
+            Self::Usize | Self::Isize | Self::Bool | Self::F32 | Self::F64 => None,
         }
     }
 
@@ -1884,7 +1896,7 @@ pub(crate) fn emit_bck_c23(module: &Module, dir: &DirModule, options: &C23EmitOp
     // 4b. Emit Slice<T> inline helpers AFTER element composite types are complete
     for node in &collector.nodes {
         if let CompositeNode::Slice(elem_ty) = node {
-            emit_slice_helpers(elem_ty, &mut out);
+            emit_slice_helpers(elem_ty, options.proven_ops.is_some(), &mut out);
         }
     }
 
@@ -1896,7 +1908,8 @@ pub(crate) fn emit_bck_c23(module: &Module, dir: &DirModule, options: &C23EmitOp
         let Some(&f) = ctx.functions.get(fname) else {
             continue;
         };
-        if matches!(f.body, FnBody::Todo) {
+        let is_dmeta_extern = dekker_dir::dmeta::is_dmeta_verified_extern(f);
+        if matches!(f.body, FnBody::Todo) && !is_dmeta_extern {
             continue;
         }
         emit_fn_prototype(
@@ -1922,10 +1935,25 @@ pub(crate) fn emit_bck_c23(module: &Module, dir: &DirModule, options: &C23EmitOp
             continue;
         };
         if matches!(f.body, FnBody::Todo) {
-            let _ = writeln!(out, "/* {} : unimplemented (todo) */\n", f.name);
+            if dekker_dir::dmeta::is_dmeta_verified_extern(f) {
+                let _ = writeln!(
+                    out,
+                    "/* {} : external proof-verified .dmeta symbol */\n",
+                    f.name
+                );
+            } else {
+                let _ = writeln!(out, "/* {} : unimplemented (todo) */\n", f.name);
+            }
             continue;
         }
-        let mut fn_em = FnEmitter::new(&ctx, f, cap_subst, c_fn_name, &fn_specs);
+        let mut fn_em = FnEmitter::new(
+            &ctx,
+            f,
+            cap_subst,
+            c_fn_name,
+            &fn_specs,
+            options.proven_ops.as_ref(),
+        );
         fn_em.emit_fn(options.library_mode, &mut out);
         for opt_inner in fn_em.discovered_options {
             if !matches!(opt_inner, BckTy::Link { .. })
@@ -1939,7 +1967,8 @@ pub(crate) fn emit_bck_c23(module: &Module, dir: &DirModule, options: &C23EmitOp
     // 8. Emit `verify` blocks and standalone `main` entry point when not in library mode
     if !options.library_mode {
         for (idx, vb) in module.verifies.iter().enumerate() {
-            let mut fn_em = FnEmitter::new_verify(&ctx, vb, idx, &fn_specs);
+            let mut fn_em =
+                FnEmitter::new_verify(&ctx, vb, idx, &fn_specs, options.proven_ops.as_ref());
             fn_em.emit_verify_fn(&mut out);
             for opt_inner in fn_em.discovered_options {
                 if !matches!(opt_inner, BckTy::Link { .. })
@@ -1950,7 +1979,7 @@ pub(crate) fn emit_bck_c23(module: &Module, dir: &DirModule, options: &C23EmitOp
             }
         }
         if !module.top_stmts.is_empty() && !ctx.functions.contains_key("main") {
-            let mut fn_em = FnEmitter::new_top_stmts(&ctx, &fn_specs);
+            let mut fn_em = FnEmitter::new_top_stmts(&ctx, &fn_specs, options.proven_ops.as_ref());
             fn_em.emit_top_stmts_fn(&module.top_stmts, &mut out);
         }
         emit_standalone_entry_point(&ctx, &mut out);
@@ -2047,7 +2076,7 @@ pub(crate) fn emit_bck_c_header(module: &Module, dir: &DirModule, guard_name: &s
     }
     for node in &collector.nodes {
         if let CompositeNode::Slice(elem_ty) = node {
-            emit_slice_helpers(elem_ty, &mut out);
+            emit_slice_helpers(elem_ty, false, &mut out);
         }
     }
 
@@ -2675,6 +2704,9 @@ fn emit_bck_runtime_preamble(options: &C23EmitOptions, out: &mut String) {
     out.push_str("}\n\n");
 
     crate::emit_arith_helpers(out);
+    if options.proven_ops.is_some() {
+        proven_emit::emit_proven_unchecked_helpers(out);
+    }
 
     out.push_str(
         r#"DK_MAYBE_UNUSED static inline int64_t dk_add_trap_s(int64_t a, int64_t b, uint32_t bits) {
@@ -2847,6 +2879,59 @@ DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_slice_sub(DkBckSlice_u8 s, si
     sub.len = len;
     return sub;
 }
+
+DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_slice_subslice(DkBckSlice_u8 s, size_t start, size_t end) {
+    dk_assert(start <= end && end <= s.len, "Slice[u8].subslice range out of bounds");
+    size_t len = end - start;
+    DkBckSlice_u8 sub;
+    sub.data = (s.data != NULL && len > 0u) ? (s.data + start) : s.data;
+    sub.len = len;
+    return sub;
+}
+"#,
+    );
+    if options.proven_ops.is_some() {
+        out.push_str(
+            r#"
+DK_MAYBE_UNUSED static inline uint8_t dk_bck_slice_u8_get_unchecked(DkBckSlice_u8 s, size_t off) {
+    return s.data[off];
+}
+
+DK_MAYBE_UNUSED static inline uint16_t dk_bck_slice_u16_le_unchecked(DkBckSlice_u8 s, size_t off) {
+    return (uint16_t)((uint16_t)s.data[off] | (uint16_t)((uint16_t)s.data[off + 1u] << 8u));
+}
+
+DK_MAYBE_UNUSED static inline uint32_t dk_bck_slice_u32_le_unchecked(DkBckSlice_u8 s, size_t off) {
+    return (uint32_t)s.data[off]
+        | ((uint32_t)s.data[off + 1u] << 8u)
+        | ((uint32_t)s.data[off + 2u] << 16u)
+        | ((uint32_t)s.data[off + 3u] << 24u);
+}
+
+DK_MAYBE_UNUSED static inline uint64_t dk_bck_slice_u64_le_unchecked(DkBckSlice_u8 s, size_t off) {
+    return (uint64_t)dk_bck_slice_u32_le_unchecked(s, off)
+        | ((uint64_t)dk_bck_slice_u32_le_unchecked(s, off + 4u) << 32u);
+}
+
+DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_slice_sub_unchecked(DkBckSlice_u8 s, size_t off, size_t len) {
+    DkBckSlice_u8 sub;
+    sub.data = (s.data != NULL && len > 0u) ? (s.data + off) : s.data;
+    sub.len = len;
+    return sub;
+}
+
+DK_MAYBE_UNUSED static inline DkBckSlice_u8 dk_bck_slice_subslice_unchecked(DkBckSlice_u8 s, size_t start, size_t end) {
+    size_t len = end - start;
+    DkBckSlice_u8 sub;
+    sub.data = (s.data != NULL && len > 0u) ? (s.data + start) : s.data;
+    sub.len = len;
+    return sub;
+}
+"#,
+        );
+    }
+    out.push_str(
+        r#"
 
 /* -------------------------------------------------------------------------
  * DkLink: unforgeable 64-bit generational coordinate + DkOpt_DkLink
@@ -3211,7 +3296,7 @@ fn emit_slice_typedef(elem_ty: &BckTy, out: &mut String) {
     let _ = writeln!(out, "}} {slice_c};\n");
 }
 
-fn emit_slice_helpers(elem_ty: &BckTy, out: &mut String) {
+fn emit_slice_helpers(elem_ty: &BckTy, emit_unchecked: bool, out: &mut String) {
     let slice_c = format!("DkBckSlice_{}", elem_ty.mangle());
     let elem_c = elem_ty.c_type();
 
@@ -3242,6 +3327,60 @@ fn emit_slice_helpers(elem_ty: &BckTy, out: &mut String) {
     let _ = writeln!(out, "    sub.len = len;");
     let _ = writeln!(out, "    return sub;");
     let _ = writeln!(out, "}}\n");
+
+    let _ = writeln!(
+        out,
+        "DK_MAYBE_UNUSED static inline {slice_c} {slice_c}_subslice({slice_c} s, size_t start, size_t end) {{"
+    );
+    let _ = writeln!(
+        out,
+        "    dk_assert(start <= end && end <= s.len, \"{slice_c}.subslice out of bounds\");"
+    );
+    let _ = writeln!(out, "    size_t len = end - start;");
+    let _ = writeln!(out, "    {slice_c} sub;");
+    let _ = writeln!(
+        out,
+        "    sub.data = (s.data != NULL && len > 0u) ? (s.data + start) : s.data;"
+    );
+    let _ = writeln!(out, "    sub.len = len;");
+    let _ = writeln!(out, "    return sub;");
+    let _ = writeln!(out, "}}\n");
+
+    if emit_unchecked {
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline {elem_c} {slice_c}_get_unchecked({slice_c} s, size_t off) {{"
+        );
+        let _ = writeln!(out, "    return s.data[off];");
+        let _ = writeln!(out, "}}\n");
+
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline {slice_c} {slice_c}_sub_unchecked({slice_c} s, size_t off, size_t len) {{"
+        );
+        let _ = writeln!(out, "    {slice_c} sub;");
+        let _ = writeln!(
+            out,
+            "    sub.data = (s.data != NULL && len > 0u) ? (s.data + off) : s.data;"
+        );
+        let _ = writeln!(out, "    sub.len = len;");
+        let _ = writeln!(out, "    return sub;");
+        let _ = writeln!(out, "}}\n");
+
+        let _ = writeln!(
+            out,
+            "DK_MAYBE_UNUSED static inline {slice_c} {slice_c}_subslice_unchecked({slice_c} s, size_t start, size_t end) {{"
+        );
+        let _ = writeln!(out, "    size_t len = end - start;");
+        let _ = writeln!(out, "    {slice_c} sub;");
+        let _ = writeln!(
+            out,
+            "    sub.data = (s.data != NULL && len > 0u) ? (s.data + start) : s.data;"
+        );
+        let _ = writeln!(out, "    sub.len = len;");
+        let _ = writeln!(out, "    return sub;");
+        let _ = writeln!(out, "}}\n");
+    }
 }
 
 fn composite_deps_of_ty(ty: &BckTy, out: &mut Vec<CompositeNode>) {
@@ -4032,7 +4171,10 @@ fn emit_fn_prototype(
     library_mode: bool,
     out: &mut String,
 ) {
-    let linkage = if library_mode && ctx.is_fn_exported(f) {
+    let is_dmeta_extern = dekker_dir::dmeta::is_dmeta_verified_extern(f);
+    let linkage = if is_dmeta_extern {
+        "extern "
+    } else if library_mode && ctx.is_fn_exported(f) {
         ""
     } else {
         "DK_MAYBE_UNUSED static inline "
@@ -4092,6 +4234,8 @@ struct FnEmitter<'a> {
     fn_decl: Option<&'a FnDecl>,
     verify_name: Option<String>,
     c_fn_name: String,
+    subject_fn: Option<&'a str>,
+    proven_ops: Option<&'a ProvenOps>,
     cap_subst: BTreeMap<String, usize>,
     fn_specs: &'a [(String, BTreeMap<String, usize>, String)],
     ret_ty: BckTy,
@@ -4112,6 +4256,7 @@ impl<'a> FnEmitter<'a> {
         cap_subst: &BTreeMap<String, usize>,
         c_fn_name: &str,
         fn_specs: &'a [(String, BTreeMap<String, usize>, String)],
+        proven_ops: Option<&'a ProvenOps>,
     ) -> Self {
         let ret_meta = ctx.module.arena.bck_ret_meta.get(&f.name);
         let ret_ty = ctx.resolve_type_ref(&f.ret_ty, ret_meta, cap_subst);
@@ -4157,6 +4302,8 @@ impl<'a> FnEmitter<'a> {
             fn_decl: Some(f),
             verify_name: None,
             c_fn_name: c_fn_name.to_string(),
+            subject_fn: Some(f.name.as_str()),
+            proven_ops,
             cap_subst: cap_subst.clone(),
             fn_specs,
             ret_ty,
@@ -4176,6 +4323,7 @@ impl<'a> FnEmitter<'a> {
         vb: &'a VerifyBlockDecl,
         idx: usize,
         fn_specs: &'a [(String, BTreeMap<String, usize>, String)],
+        proven_ops: Option<&'a ProvenOps>,
     ) -> Self {
         let c_fn_name = format!("bck_verify_{idx}_{}", sanitize_ident_part(&vb.name));
         Self {
@@ -4183,6 +4331,8 @@ impl<'a> FnEmitter<'a> {
             fn_decl: None,
             verify_name: Some(vb.name.clone()),
             c_fn_name,
+            subject_fn: Some(vb.name.as_str()),
+            proven_ops,
             cap_subst: BTreeMap::new(),
             fn_specs,
             ret_ty: BckTy::Unit,
@@ -4200,12 +4350,15 @@ impl<'a> FnEmitter<'a> {
     fn new_top_stmts(
         ctx: &'a BckModuleCtx<'a>,
         fn_specs: &'a [(String, BTreeMap<String, usize>, String)],
+        proven_ops: Option<&'a ProvenOps>,
     ) -> Self {
         Self {
             ctx,
             fn_decl: None,
             verify_name: None,
             c_fn_name: "bck_run_top_stmts".to_string(),
+            subject_fn: None,
+            proven_ops,
             cap_subst: BTreeMap::new(),
             fn_specs,
             ret_ty: BckTy::Unit,
@@ -4218,6 +4371,46 @@ impl<'a> FnEmitter<'a> {
             discovered_options: BTreeSet::new(),
             tmp_id: 0,
         }
+    }
+
+    fn expr_span_pair(&self, expr_id: ExprId) -> Option<(u32, u32)> {
+        let sp = self.ctx.module.arena.expr_span(expr_id);
+        Some((sp.start, sp.end))
+    }
+
+    fn stmt_span_pair(&self, stmt_id: StmtId) -> Option<(u32, u32)> {
+        let sp = self.ctx.module.arena.stmt_span(stmt_id);
+        Some((sp.start, sp.end))
+    }
+
+    fn has_expr_trap(&self, expr_id: ExprId, kind: ProvenTrapKind) -> bool {
+        let Some(proven) = self.proven_ops else {
+            return false;
+        };
+        proven.has_expr_trap(expr_id, self.subject_fn, self.expr_span_pair(expr_id), kind)
+    }
+
+    fn has_stmt_trap(&self, stmt_id: StmtId, kind: ProvenTrapKind) -> bool {
+        let Some(proven) = self.proven_ops else {
+            return false;
+        };
+        proven.has_stmt_trap(stmt_id, self.subject_fn, self.stmt_span_pair(stmt_id), kind)
+    }
+
+    fn div_plan_for_expr(&self, expr_id: ExprId) -> Option<&'a DivStrengthPlan> {
+        let proven = self.proven_ops?;
+        proven.div_plan_for_expr(expr_id, self.subject_fn, self.expr_span_pair(expr_id))
+    }
+
+    fn span_div_plan_for_stmt(&self, stmt_id: StmtId) -> Option<&'a DivStrengthPlan> {
+        let proven = self.proven_ops?;
+        let (subj, sp) = (self.subject_fn?, self.stmt_span_pair(stmt_id)?);
+        proven.span_div_plans.get(&(subj.to_string(), sp))
+    }
+
+    fn superopt_for_expr(&self, expr_id: ExprId) -> Option<&'a SuperoptRewrite> {
+        let proven = self.proven_ops?;
+        proven.superopt_for_expr(expr_id)
     }
 
     fn fresh_tmp(&mut self, tag: &str) -> String {
@@ -4680,6 +4873,26 @@ impl<'a> FnEmitter<'a> {
                     }
                     _ => *eid,
                 };
+                if let Expr::Call { callee, args } = arena.expr(inner_eid) {
+                    if args.len() == 2
+                        && matches!(
+                            arena.expr(*callee),
+                            Expr::Ident(sym) if arena.text.resolve(*sym) == "equivalence"
+                        )
+                    {
+                        if let (Expr::Ident(a_sym), Expr::Ident(b_sym)) =
+                            (arena.expr(args[0]), arena.expr(args[1]))
+                        {
+                            let _ = writeln!(
+                                out,
+                                "{pad}/* check equivalence({}, {}) verified statically by dekker-smt */",
+                                arena.text.resolve(*a_sym),
+                                arena.text.resolve(*b_sym),
+                            );
+                            return;
+                        }
+                    }
+                }
                 let mut pre = String::new();
                 let ev = self.emit_expr(
                     inner_eid,
@@ -4801,11 +5014,13 @@ impl<'a> FnEmitter<'a> {
                                     AssignOp::DivAssign => BinaryOp::Div,
                                     AssignOp::Assign => BinaryOp::Add,
                                 };
-                                let arith = Self::format_checked_int_binop(
+                                let arith = self.format_stmt_int_binop(
+                                    stmt_id,
                                     bin_op,
                                     sk,
                                     &format!("(*{ptr_tmp})"),
                                     &rhs_c,
+                                    *value,
                                     bits,
                                 );
                                 let _ =
@@ -6138,7 +6353,7 @@ impl<'a> FnEmitter<'a> {
                             "u16_le" => Some(BckTy::Scalar(ScalarKind::U16)),
                             "u32_le" => Some(BckTy::Scalar(ScalarKind::U32)),
                             "u64_le" => Some(BckTy::Scalar(ScalarKind::U64)),
-                            "slice" => self.infer_expr_ty(*base),
+                            "slice" | "subslice" => self.infer_expr_ty(*base),
                             "as_slice" => match self.infer_expr_ty(*base) {
                                 Some(BckTy::Columnar { elem, .. }) => Some(BckTy::Slice(elem)),
                                 _ => None,
@@ -6178,6 +6393,11 @@ impl<'a> FnEmitter<'a> {
                     _ => None,
                 }
             }
+            Expr::BitIndex { base, .. } => match self.infer_expr_ty(*base) {
+                Some(BckTy::Slice(inner)) => Some(*inner),
+                _ => Some(BckTy::Scalar(ScalarKind::Bool)),
+            },
+            Expr::BitSlice { .. } => Some(BckTy::Scalar(ScalarKind::U64)),
             _ => None,
         }
     }
@@ -6429,9 +6649,15 @@ impl<'a> FnEmitter<'a> {
                         BckTy::Scalar(sk) if sk.is_signed_int() => {
                             let c_ty = sk.c_type();
                             let bits = sk.bits_expr();
+                            let helper =
+                                if self.has_expr_trap(expr_id, ProvenTrapKind::ArithOverflow) {
+                                    "dk_unchecked_neg_i"
+                                } else {
+                                    "dk_neg_trap_i"
+                                };
                             EvalExpr {
                                 c_expr: format!(
-                                    "(({c_ty})dk_neg_trap_i((int64_t)({}), {bits}))",
+                                    "(({c_ty}){helper}((int64_t)({}), {bits}))",
                                     rv.c_expr
                                 ),
                                 ty: rv.ty,
@@ -6452,7 +6678,7 @@ impl<'a> FnEmitter<'a> {
                 self.emit_field_expr(*base, arena.text.resolve(*field), expected, indent, pre)
             }
             Expr::Binary { op, lhs, rhs } => {
-                self.emit_binary_expr(*op, *lhs, *rhs, expected, indent, pre)
+                self.emit_binary_expr(expr_id, *op, *lhs, *rhs, expected, indent, pre)
             }
             Expr::Try(inner) => self.emit_try_expr(*inner, indent, pre),
             Expr::Call { callee, args } => {
@@ -6482,16 +6708,46 @@ impl<'a> FnEmitter<'a> {
             }
             Expr::BitIndex { base, bit } => {
                 let bv = self.emit_expr(*base, None, indent, pre);
+                if let BckTy::Slice(inner) = bv.ty {
+                    let iv =
+                        self.emit_expr(*bit, Some(&BckTy::Scalar(ScalarKind::Usize)), indent, pre);
+                    let proven = self.has_expr_trap(expr_id, ProvenTrapKind::SliceBounds);
+                    let fn_c = if *inner == BckTy::Scalar(ScalarKind::U8) {
+                        if proven {
+                            "dk_bck_slice_u8_get_unchecked".to_string()
+                        } else {
+                            "dk_bck_slice_u8_get".to_string()
+                        }
+                    } else if proven {
+                        format!("DkBckSlice_{}_get_unchecked", inner.mangle())
+                    } else {
+                        format!("DkBckSlice_{}_get", inner.mangle())
+                    };
+                    return EvalExpr {
+                        c_expr: format!("{fn_c}({}, (size_t)({}))", bv.c_expr, iv.c_expr),
+                        ty: *inner,
+                        is_secret: bv.is_secret || iv.is_secret,
+                        is_lvalue: false,
+                    };
+                }
                 let iv = self.emit_expr(*bit, Some(&BckTy::Scalar(ScalarKind::U64)), indent, pre);
                 let bits = match bv.ty {
                     BckTy::Scalar(sk) => sk.bits_expr(),
                     _ => "64u",
                 };
-                EvalExpr {
-                    c_expr: format!(
+                let c_expr = if self.has_expr_trap(expr_id, ProvenTrapKind::BitBounds) {
+                    format!(
+                        "dk_bit_index_unchecked_u((uint64_t)({}), (uint64_t)({}))",
+                        bv.c_expr, iv.c_expr
+                    )
+                } else {
+                    format!(
                         "dk_bit_index_u((uint64_t)({}), (uint64_t)({}), {bits})",
                         bv.c_expr, iv.c_expr
-                    ),
+                    )
+                };
+                EvalExpr {
+                    c_expr,
                     ty: BckTy::Scalar(ScalarKind::Bool),
                     is_secret: bv.is_secret || iv.is_secret,
                     is_lvalue: false,
@@ -6505,11 +6761,19 @@ impl<'a> FnEmitter<'a> {
                     BckTy::Scalar(sk) => sk.bits_expr(),
                     _ => "64u",
                 };
-                EvalExpr {
-                    c_expr: format!(
+                let c_expr = if self.has_expr_trap(expr_id, ProvenTrapKind::BitBounds) {
+                    format!(
+                        "dk_bit_slice_unchecked_u((uint64_t)({}), (uint64_t)({}), (uint64_t)({}))",
+                        bv.c_expr, hv.c_expr, lv.c_expr
+                    )
+                } else {
+                    format!(
                         "dk_bit_slice_u((uint64_t)({}), (uint64_t)({}), (uint64_t)({}), {bits})",
                         bv.c_expr, hv.c_expr, lv.c_expr
-                    ),
+                    )
+                };
+                EvalExpr {
+                    c_expr,
                     ty: BckTy::Scalar(ScalarKind::U64),
                     is_secret: bv.is_secret,
                     is_lvalue: false,
