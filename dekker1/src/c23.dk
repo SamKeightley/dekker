@@ -17477,3 +17477,383 @@ void C23fEmitRegionMethodCall(
             aliases,
             reachCols,
             monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            innerA,
+            text,
+            outBuf,
+        );
+
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Drop") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_region_free(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "PageFlip") && argCount == 1) {
+        u32 a0 = GetArgExprAt(args, argFirst, 0);
+        u32 innerA = a0;
+        if (exprs.TryGetAt(a0, out var ae0)) {
+            if (ae0.Tag == ExprsTag.MoveExpr) {
+                innerA = ae0.InnerExpr;
+            }
+        }
+        C23hPushStr(outBuf, "dk_assert(dk_region_page_flip_transfer(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        if (exprs.TryGetAt(innerA, out var se)) {
+            if (se.Tag == ExprsTag.Ident) {
+                u32 sSlot = C23fFindActiveVar(vars, se.Sym);
+                if (sSlot != u32.MaxValue) {
+                    C23fEmitVarPtr(vars, text, sSlot, outBuf);
+                }
+            }
+        }
+        C23hPushStr(outBuf, "), \"page flip transfer failed\")");
+        return;
+    }
+    if (StrEq(method, "PageFlipSwap") && argCount == 1) {
+        u32 a0 = GetArgExprAt(args, argFirst, 0);
+        C23hPushStr(outBuf, "dk_assert(dk_region_page_flip_swap(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        if (exprs.TryGetAt(a0, out var se)) {
+            if (se.Tag == ExprsTag.Ident) {
+                u32 sSlot = C23fFindActiveVar(vars, se.Sym);
+                if (sSlot != u32.MaxValue) {
+                    C23fEmitVarPtr(vars, text, sSlot, outBuf);
+                }
+            }
+        }
+        C23hPushStr(outBuf, "), \"page flip swap failed\")");
+        return;
+    }
+    if (StrEq(method, "SweepOrphans") && argCount == 1) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_sweep_orphans(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        u32 pArg = GetArgExprAt(args, argFirst, 0);
+        if (exprs.TryGetAt(pArg, out var pe)) {
+            if (pe.Tag == ExprsTag.Ident) {
+                u32 pSlot = C23fFindActiveVar(vars, pe.Sym);
+                if (pSlot != u32.MaxValue) {
+                    C23fEmitVarPtr(vars, text, pSlot, outBuf);
+                }
+            }
+        }
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "FreezeBase") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_freeze_base(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "DiscardDeltas") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_discard_deltas(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "FlushDeltas") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_flush_deltas(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Intern") || StrEq(method, "TryIntern") || StrEq(method, "Find")) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        if (StrEq(method, "Intern")) {
+            C23hPushStr(outBuf, "_intern(");
+        } else if (StrEq(method, "TryIntern")) {
+            C23hPushStr(outBuf, "_try_intern(");
+        } else {
+            C23hPushStr(outBuf, "_find(");
+        }
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        u32 curI = argFirst;
+        while (curI != u32.MaxValue) {
+            if (args.TryGetAt(curI, out var ial)) {
+                C23hPushStr(outBuf, ", ");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    ial.ExprSlot,
+                    text,
+                    outBuf,
+                );
+
+                curI = ial.NextArg;
+            } else {
+                break;
+            }
+        }
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Freeze") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_freeze(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "Reclaim") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_reclaim(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "ColumnSpan") && argCount == 1) {
+        u32 colArg = GetArgExprAt(args, argFirst, 0);
+        if (exprs.TryGetAt(colArg, out var ceCol)) {
+            if (ceCol.Tag == ExprsTag.Ident) {
+                C23hPushStr(outBuf, "dk_");
+                C23hPushStr(outBuf, rName);
+                if (isConst == 1) {
+                    C23hPushStr(outBuf, "_ro_col_span_");
+                } else {
+                    C23hPushStr(outBuf, "_col_span_");
+                }
+                C23hPushStr(outBuf, text.Get(ceCol.Sym));
+                C23hPushByte(outBuf, 40);
+                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                C23hPushByte(outBuf, 41);
+                return;
+            }
+        }
+    }
+    if (StrEq(method, "Sum") && argCount == 1) {
+        u32 colArg = GetArgExprAt(args, argFirst, 0);
+        if (exprs.TryGetAt(colArg, out var ceCol)) {
+            if (ceCol.Tag == ExprsTag.Ident) {
+                C23hPushStr(outBuf, "dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_sum_");
+                C23hPushStr(outBuf, text.Get(ceCol.Sym));
+                C23hPushByte(outBuf, 40);
+                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                C23hPushByte(outBuf, 41);
+                return;
+            }
+        }
+    }
+    if (StrEq(method, "AdviseCold") && argCount == 1) {
+        u32 colArg = GetArgExprAt(args, argFirst, 0);
+        if (exprs.TryGetAt(colArg, out var ceCol)) {
+            if (ceCol.Tag == ExprsTag.Ident) {
+                C23hPushStr(outBuf, "dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_advise_cold_");
+                C23hPushStr(outBuf, text.Get(ceCol.Sym));
+                C23hPushByte(outBuf, 40);
+                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                C23hPushByte(outBuf, 41);
+                return;
+            }
+        }
+    }
+    if (StrEq(method, "AcquireOwnedDefault") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_acquire_owned_default(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "TryAcquireOwnedDefault") && argCount == 0) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_try_acquire_owned_default(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "ReadOnlyColumnSpan") && argCount == 1) {
+        u32 colArg = GetArgExprAt(args, argFirst, 0);
+        if (exprs.TryGetAt(colArg, out var ceCol)) {
+            if (ceCol.Tag == ExprsTag.Ident) {
+                C23hPushStr(outBuf, "dk_");
+                C23hPushStr(outBuf, rName);
+                C23hPushStr(outBuf, "_ro_col_span_");
+                C23hPushStr(outBuf, text.Get(ceCol.Sym));
+                C23hPushByte(outBuf, 40);
+                C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                C23hPushByte(outBuf, 41);
+                return;
+            }
+        }
+    }
+    if ((StrEq(method, "Merge") || StrEq(method, "MergeFrom")) && argCount == 1) {
+        u32 oArg = GetArgExprAt(args, argFirst, 0);
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_merge(");
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        C23hPushStr(outBuf, ", ");
+        if (exprs.TryGetAt(oArg, out var oe)) {
+            if (oe.Tag == ExprsTag.Ident) {
+                u32 oSlot = C23fFindActiveVar(vars, oe.Sym);
+                if (oSlot != u32.MaxValue) {
+                    C23fEmitVarPtr(vars, text, oSlot, outBuf);
+                }
+            }
+        }
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    if (StrEq(method, "MigrateTo") && argCount == 1) {
+        u32 dArg = GetArgExprAt(args, argFirst, 0);
+        if (exprs.TryGetAt(dArg, out var de)) {
+            if (de.Tag == ExprsTag.Ident) {
+                u32 dSlot = C23fFindActiveVar(vars, de.Sym);
+                if (dSlot != u32.MaxValue) {
+                    if (vars.TryGetAt(dSlot, out var dv)) {
+                        C23hPushStr(outBuf, "dk_migrate_");
+                        C23hPushStr(outBuf, rName);
+                        C23hPushStr(outBuf, "_to_");
+                        C23hPushStr(outBuf, text.Get(dv.RegionName));
+                        C23hPushByte(outBuf, 40);
+                        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+                        C23hPushStr(outBuf, ", ");
+                        C23fEmitVarPtr(vars, text, dSlot, outBuf);
+                        C23hPushByte(outBuf, 41);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    u32 implSlot = C23fFindImplFnSlot(decls, text, rName, method);
+    if (implSlot != u32.MaxValue) {
+        C23hPushStr(outBuf, "dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushByte(outBuf, 95);
+        C23hPushStr(outBuf, method);
+        C23hPushByte(outBuf, 40);
+        C23fEmitVarPtr(vars, text, vSlot, outBuf);
+        if (argFirst != u32.MaxValue) {
+            C23hPushStr(outBuf, ", ");
+            u32 pFirst = u32.MaxValue;
+            if (decls.TryGetAt(implSlot, out var id)) {
+                pFirst = id.ParamFirst;
+            }
+            C23fEmitUserFnCallArgs(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                pFirst,
+                argFirst,
+                text,
+                outBuf,
+            );
+        }
+
+        C23hPushByte(outBuf, 41);
+        return;
+    }
+    u32 sinkCall = callExprSlot;
+    if (sinkCall == u32.MaxValue) {
+        C23hPushStr(outBuf, "0");
+        return;
+    }
+    C23hPushStr(outBuf, "0");
+}
+
+void C23fEmitCallExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 callExprSlot,
+    u32 calleeSlot,
+    u32 argFirst,
+    u32 argCount,
+    Text text,
+    Arena outBuf,
+) {
+    if (!exprs.TryGetAt(calleeSlot, out var ce)) {
+        C23hPushStr(outBuf, "0");
+        return;
+    }
+    if (ce.Tag == ExprsTag.Field) {
+        str method = text.Get(ce.FieldName);
+
+        // String literal `.AsBytes()`
+        if (StrEq(method, "AsBytes") && argCount == 0) {
+            var baseInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
