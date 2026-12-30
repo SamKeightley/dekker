@@ -1637,3 +1637,364 @@ u32 CastParseAttrLists(
     }
     return head;
 }
+
+u32 CastParseType(
+    CastState st,
+    in Arena srcBuf,
+    in Tokens tokens,
+    Text text,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+    Arena scratch,
+) {
+    if (!CastEnterDepth(st)) {
+        return u32.MaxValue;
+    }
+    var first = CastExpectIdent(st, tokens, text);
+    if (!first.Ok) {
+        CastLeaveDepth(st);
+        return u32.MaxValue;
+    }
+    var firstStr = text.Get(first.Sym);
+    if (StrEq(firstStr, "fn") && CastPeekKind(st, tokens) == TokenKind.LParen) {
+        CastAdvance(st);
+        u32 mark = scratch.Mark();
+        scratch.AppendByte(40);
+        u32 pCount = 0;
+        while (CastPeekKind(st, tokens) != TokenKind.RParen && !CastIsEof(st, tokens)) {
+            u32 pty = CastParseType(
+                st,
+                srcBuf,
+                tokens,
+                text,
+                types,
+                meta,
+                contracts,
+                stmts,
+                exprs,
+                eaux,
+                scratch,
+            );
+
+            if (pty == u32.MaxValue) {
+                break;
+            }
+            if (pCount > 0) {
+                scratch.AppendStr(", ");
+            }
+            CastFormatTypeRef(types, text, pty, scratch);
+            pCount = AddU32(pCount, 1);
+            if (!CastEatKind(st, tokens, TokenKind.Comma)) {
+                break;
+            }
+        }
+        CastExpectKind(st, tokens, TokenKind.RParen);
+        CastExpectKind(st, tokens, TokenKind.Arrow);
+        u32 rty = CastParseType(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            scratch,
+        );
+
+        scratch.AppendStr(") -> ");
+        if (rty != u32.MaxValue) {
+            CastFormatTypeRef(types, text, rty, scratch);
+        }
+        var sigSym = CastInternMark(scratch, mark, text);
+        CastLeaveDepth(st);
+        return CastAllocType(
+            st,
+            types,
+            first.Sym,
+            sigSym,
+            1,
+            0,
+            0,
+            0,
+            u32.MaxValue,
+            first.StartOff,
+            first.EndOff,
+        );
+    }
+
+    u32 nameMark = scratch.Mark();
+    scratch.AppendStr(firstStr);
+    while (CastEatKind(st, tokens, TokenKind.Dot)) {
+        var seg = CastExpectIdent(st, tokens, text);
+        if (!seg.Ok) {
+            break;
+        }
+        scratch.AppendByte(46);
+        scratch.AppendStr(text.Get(seg.Sym));
+    }
+    var nameSym = CastInternMark(scratch, nameMark, text);
+
+    u32 hasUnit = 0;
+    TextId unitSym = 0;
+    if (CastEatKind(st, tokens, TokenKind.LAngle)) {
+        u32 uMark = scratch.Mark();
+        u32 depth = 1;
+        bool hasPrev = false;
+        TextId prevSym = 0;
+        while (!CastIsEof(st, tokens) && depth > 0) {
+            var k = CastPeekKind(st, tokens);
+            var lex = text.Get(CastPeekLex(st, tokens));
+            if (k == TokenKind.LAngle) {
+                CastAdvance(st);
+                depth = AddU32(depth, 1);
+                prevSym = CastJoinTokAppend(scratch, hasPrev, prevSym, "<", text);
+                hasPrev = true;
+            } else if (k == TokenKind.RAngle) {
+                CastAdvance(st);
+                depth = SubU32(depth, 1);
+                if (depth > 0) {
+                    prevSym = CastJoinTokAppend(scratch, hasPrev, prevSym, ">", text);
+                    hasPrev = true;
+                }
+            } else if (k == TokenKind.Shr) {
+                CastAdvance(st);
+                if (depth >= 2) {
+                    depth = SubU32(depth, 2);
+                    if (depth > 0) {
+                        prevSym = CastJoinTokAppend(scratch, hasPrev, prevSym, ">", text);
+                        prevSym = CastJoinTokAppend(scratch, true, prevSym, ">", text);
+                        hasPrev = true;
+                    } else {
+                        prevSym = CastJoinTokAppend(scratch, hasPrev, prevSym, ">", text);
+                        hasPrev = true;
+                    }
+                } else {
+                    depth = 0;
+                    if (st.TryGetAt(0, out var sp)) {
+                        sp.PendingRAngle = AddU32(sp.PendingRAngle, 1);
+                    }
+                }
+            } else {
+                CastAdvance(st);
+                prevSym = CastJoinTokAppend(scratch, hasPrev, prevSym, lex, text);
+                hasPrev = true;
+            }
+        }
+        unitSym = CastInternMark(scratch, uMark, text);
+        hasUnit = 1;
+    }
+
+    u32 optional = 0;
+    if (CastEatKind(st, tokens, TokenKind.Question)) {
+        optional = 1;
+    }
+
+    u32 hasRef = 0;
+    TextId refSym = 0;
+    if (CastEatKw(st, tokens, text, "where")) {
+        u32 refExpr = CastParseExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            0,
+            scratch,
+        );
+
+        if (refExpr != u32.MaxValue) {
+            u32 rMark = scratch.Mark();
+            CastFormatExprCanonical(exprs, eaux, meta, text, refExpr, scratch);
+            refSym = CastInternMark(scratch, rMark, text);
+            hasRef = 1;
+        }
+    }
+
+    u32 errSlot = u32.MaxValue;
+    if (CastEatKind(st, tokens, TokenKind.Bang)) {
+        errSlot = CastParseType(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            scratch,
+        );
+    }
+
+    CastLeaveDepth(st);
+    return CastAllocType(
+        st,
+        types,
+        nameSym,
+        unitSym,
+        hasUnit,
+        optional,
+        refSym,
+        hasRef,
+        errSlot,
+        first.StartOff,
+        first.EndOff,
+    );
+}
+
+// Lookahead matching Stage 0 parser.rs::skip_type_tokens_at
+u32 CastSkipTypeTokensAt(in Tokens tokens, in Text text, u32 startIdx, u32 depth) {
+    if (depth > 8) {
+        return u32.MaxValue;
+    }
+    if (!CastIsIdentAt(tokens, text, startIdx)) {
+        return u32.MaxValue;
+    }
+    u32 off = startIdx;
+    var firstWord = text.Get(CastLexAt(tokens, off));
+    if (StrEq(firstWord, "fn") && CastKindAt(tokens, AddU32(off, 1)) == TokenKind.LParen) {
+        off = AddU32(off, 2);
+        u32 pdepth = 1;
+        u32 lim = AddU32(off, 128);
+        while (pdepth > 0) {
+            if (off >= lim) {
+                return u32.MaxValue;
+            }
+            var k = CastKindAt(tokens, off);
+            if (k == TokenKind.LParen) {
+                pdepth = AddU32(pdepth, 1);
+            } else if (k == TokenKind.RParen) {
+                pdepth = SubU32(pdepth, 1);
+            } else if (k == TokenKind.Eof || k == TokenKind.Semi || k == TokenKind.LBrace) {
+                return u32.MaxValue;
+            }
+            off = AddU32(off, 1);
+        }
+        if (CastKindAt(tokens, off) != TokenKind.Arrow) {
+            return u32.MaxValue;
+        }
+        return CastSkipTypeTokensAt(tokens, text, AddU32(off, 1), AddU32(depth, 1));
+    }
+    off = AddU32(off, 1);
+    while (CastKindAt(tokens, off) == TokenKind.Dot) {
+        off = AddU32(off, 1);
+        if (!CastIsIdentAt(tokens, text, off)) {
+            return u32.MaxValue;
+        }
+        off = AddU32(off, 1);
+    }
+    if (CastKindAt(tokens, off) == TokenKind.LAngle) {
+        u32 adepth = 1;
+        off = AddU32(off, 1);
+        u32 limA = AddU32(off, 64);
+        while (adepth > 0) {
+            if (off >= limA) {
+                return u32.MaxValue;
+            }
+            var ka = CastKindAt(tokens, off);
+            if (ka == TokenKind.LAngle) {
+                adepth = AddU32(adepth, 1);
+            } else if (ka == TokenKind.RAngle) {
+                adepth = SubU32(adepth, 1);
+            } else if (ka == TokenKind.Shr) {
+                if (adepth >= 2) {
+                    adepth = SubU32(adepth, 2);
+                } else {
+                    return u32.MaxValue;
+                }
+            } else if (ka == TokenKind.Eof || ka == TokenKind.Semi || ka == TokenKind.LBrace) {
+                return u32.MaxValue;
+            }
+            off = AddU32(off, 1);
+        }
+    }
+    if (CastKindAt(tokens, off) == TokenKind.Question) {
+        off = AddU32(off, 1);
+    }
+    if (CastIsWordAt(tokens, text, off, "where")) {
+        off = AddU32(off, 1);
+        u32 pdepthW = 0;
+        u32 bdepthW = 0;
+        bool prevEnd = false;
+        u32 limW = AddU32(off, 128);
+        while (off < limW) {
+            var kw = CastKindAt(tokens, off);
+            if (pdepthW == 0 && bdepthW == 0) {
+                if (
+                    kw == TokenKind.Eof
+                    || kw == TokenKind.Semi
+                    || kw == TokenKind.Comma
+                    || kw == TokenKind.RParen
+                    || kw == TokenKind.RBrace
+                    || kw == TokenKind.LBrace
+                ) {
+                    break;
+                }
+                if (kw == TokenKind.Bang && prevEnd) {
+                    break;
+                }
+                if (CastIsIdentAt(tokens, text, off) && prevEnd) {
+                    break;
+                }
+            }
+            if (kw == TokenKind.LParen) {
+                pdepthW = AddU32(pdepthW, 1);
+                prevEnd = false;
+            } else if (kw == TokenKind.RParen) {
+                pdepthW = SubU32(pdepthW, 1);
+                prevEnd = true;
+            } else if (kw == TokenKind.LBracket) {
+                bdepthW = AddU32(bdepthW, 1);
+                prevEnd = false;
+            } else if (kw == TokenKind.RBracket) {
+                bdepthW = SubU32(bdepthW, 1);
+                prevEnd = true;
+            } else if (
+                CastIsIdentAt(tokens, text, off)
+                || kw == TokenKind.IntLit
+                || kw == TokenKind.FloatLit
+                || kw == TokenKind.StrLit
+                || kw == TokenKind.CharLit
+            ) {
+                prevEnd = true;
+            } else if (
+                CastIsWordAt(tokens, text, off, "true")
+                || CastIsWordAt(tokens, text, off, "false")
+                || CastIsWordAt(tokens, text, off, "none")
+            ) {
+                prevEnd = true;
+            } else {
+                prevEnd = false;
+            }
+            off = AddU32(off, 1);
+        }
+        if (!prevEnd) {
+            return u32.MaxValue;
+        }
+    }
+    if (CastKindAt(tokens, off) == TokenKind.Bang) {
+        return CastSkipTypeTokensAt(tokens, text, AddU32(off, 1), AddU32(depth, 1));
+    }
+    return off;
+}
+
+bool CastLooksLikeTypedLocal(in CastState st, in Tokens tokens, in Text text) {
+    u32 after = CastSkipTypeTokensAt(tokens, text, CastGetPos(st), 0);
+    if (after == u32.MaxValue) {
+        return false;
+    }
+    return CastIsIdentAt(tokens, text, after);
+}
