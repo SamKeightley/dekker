@@ -3661,6 +3661,7 @@ DirTy CheckExpr(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.InnerExpr,
                 locals,
@@ -3685,7 +3686,10 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.InnerExpr,
                 locals,
@@ -3721,7 +3725,10 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.ScrutineeExpr,
                 locals,
@@ -3752,7 +3759,10 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.SourceExpr,
                 locals,
@@ -3760,6 +3770,62 @@ DirTy CheckExpr(
                 dc,
                 diags,
             );
+
+            DirTy joinSrc = MakeUnknownTy();
+            if (e.JoinTarget != u32.MaxValue) {
+                joinSrc = CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    e.JoinTarget,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+            }
+
+            if (e.JoinPred != u32.MaxValue) {
+                PushScope(ctx);
+                DirTy curL = MakeTy(14, src.Name);
+                if (src.Kind != 13) {
+                    curL = MakeUnknownTy();
+                }
+                DirTy curR = MakeTy(14, joinSrc.Name);
+                if (joinSrc.Kind != 13) {
+                    curR = MakeUnknownTy();
+                }
+                if (e.JoinParamL != 0) {
+                    BindLocal(locals, ctx, e.JoinParamL, curL, 0, 0);
+                }
+                if (e.JoinParamR != 0) {
+                    BindLocal(locals, ctx, e.JoinParamR, curR, 0, 0);
+                }
+                CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    e.JoinPred,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+
+                PopScope(ctx, locals);
+            }
 
             DirTy last = MakeUnknownTy();
             if (e.WhereBody != u32.MaxValue) {
@@ -3774,7 +3840,10 @@ DirTy CheckExpr(
                     params,
                     members,
                     args,
+                    arms,
+                    stmts,
                     exprs,
+                    typeNodes,
                     text,
                     e.WhereBody,
                     locals,
@@ -3792,12 +3861,22 @@ DirTy CheckExpr(
                     curTy2 = MakeUnknownTy();
                 }
                 BindLocal(locals, ctx, e.AggParam, curTy2, 0, 0);
+                if (e.AggParamR != 0) {
+                    DirTy curTyR = MakeTy(14, joinSrc.Name);
+                    if (joinSrc.Kind != 13) {
+                        curTyR = MakeUnknownTy();
+                    }
+                    BindLocal(locals, ctx, e.AggParamR, curTyR, 0, 0);
+                }
                 last = CheckExpr(
                     decls,
                     params,
                     members,
                     args,
+                    arms,
+                    stmts,
                     exprs,
+                    typeNodes,
                     text,
                     e.AggBody,
                     locals,
@@ -3807,6 +3886,9 @@ DirTy CheckExpr(
                 );
 
                 PopScope(ctx, locals);
+            }
+            if (e.AggOp != 0 && StrEq(text.Get(e.AggOp), "count")) {
+                return MakeTy(17, 0);
             }
             DirTy opt = MakeTy(15, last.Name);
             opt.InnerKind = last.Kind;
@@ -3861,6 +3943,7 @@ void CheckWritable(
 }
 
 void BindTryGetCursor(
+    in Decls decls,
     in Exprs exprs,
     in ArgLinks args,
     in Text text,
@@ -3879,6 +3962,17 @@ void BindTryGetCursor(
     }
 
     TextId regVar = TryGetRegionVar(exprs, condExpr);
+    if (TryGetIsTryDecode(exprs, text, condExpr)) {
+        DirTy stTy = MakeUnknownTy();
+        if (regVar != 0) {
+            TextId sSym = FindStructNameByBase(decls, text, text.Get(regVar));
+            if (sSym != 0) {
+                stTy = MakeTy(12, sSym);
+            }
+        }
+        BindLocal(locals, ctx, outName, stTy, 0, 1);
+        return;
+    }
     DirTy cursor = MakeUnknownTy();
     u32 mut = 1;
     if (regVar != 0) {
@@ -3918,6 +4012,7 @@ void CheckStmt(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in TypeNodes typeNodes,
     Text text,
     u32 stmtSlot,
     DirLocals locals,
@@ -3938,7 +4033,10 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.InitExpr,
                 locals,
@@ -3950,11 +4048,12 @@ void CheckStmt(
             DirTy bindTy = initTy;
             if (s.VarType != 0) {
                 TextId tp = 0;
+                u32 gf = CtxGenericFirst(ctx);
                 if (ctx.TryGetAt(0, out var cst)) {
                     tp = cst.TypeParam;
                 }
 
-                if (!TypeNameKnown(decls, text, s.VarType, tp, dc)) {
+                if (!TypeNameKnown(decls, typeNodes, text, s.VarType, tp, gf, dc)) {
                     BumpTypeErrorSym(
                         dc,
                         diags,
@@ -3970,7 +4069,7 @@ void CheckStmt(
                     );
                 }
 
-                DirTy declTy = ResolveTypeSym(decls, text, s.VarType, tp);
+                DirTy declTy = ResolveTypeSym(decls, typeNodes, text, s.VarType, tp, gf);
                 if (!TypesCompatible(text, declTy, initTy)) {
                     BumpTypeErrorSym(
                         dc,
@@ -4014,7 +4113,10 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.TargetExpr,
                 locals,
@@ -4028,7 +4130,10 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ValueExpr,
                 locals,
@@ -4072,7 +4177,10 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ExprSlot,
                 locals,
@@ -4090,7 +4198,10 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.CondExpr,
                 locals,
@@ -4116,7 +4227,7 @@ void CheckStmt(
             bool negated = TryGetIsNegated(exprs, s.CondExpr);
             PushScope(ctx);
             if (!negated) {
-                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+                BindTryGetCursor(decls, exprs, args, text, s.CondExpr, locals, ctx, dc);
             }
             BindIsPat(exprs, s.CondExpr, locals, ctx);
             CheckStmtChainTy(
@@ -4127,6 +4238,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ThenFirst,
                 locals,
@@ -4137,11 +4249,11 @@ void CheckStmt(
 
             PopScope(ctx, locals);
             if (negated && StmtChainReturns(stmts, arms, s.ThenFirst)) {
-                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+                BindTryGetCursor(decls, exprs, args, text, s.CondExpr, locals, ctx, dc);
             }
             PushScope(ctx);
             if (negated) {
-                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+                BindTryGetCursor(decls, exprs, args, text, s.CondExpr, locals, ctx, dc);
             }
             CheckStmtChainTy(
                 decls,
@@ -4151,6 +4263,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ElseFirst,
                 locals,
@@ -4162,12 +4275,15 @@ void CheckStmt(
             PopScope(ctx, locals);
         }
         case StmtsTag.SwitchStmt: {
-            CheckExpr(
+            DirTy scrTy = CheckExpr(
                 decls,
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ScrutineeExpr,
                 locals,
@@ -4179,13 +4295,16 @@ void CheckStmt(
             u32 curArm = s.ArmFirst;
             while (curArm != u32.MaxValue) {
                 if (arms.TryGetAt(curArm, out var arm)) {
-                    if (arm.PatExpr != u32.MaxValue) {
+                    if (arm.PatExpr != u32.MaxValue && arm.PatKind == 1) {
                         CheckExpr(
                             decls,
                             params,
                             members,
                             args,
+                            arms,
+                            stmts,
                             exprs,
+                            typeNodes,
                             text,
                             arm.PatExpr,
                             locals,
@@ -4196,6 +4315,7 @@ void CheckStmt(
                     }
 
                     PushScope(ctx);
+                    BindSwitchArmVar(locals, ctx, scrTy, arm.PatKind, arm.BindVar);
                     CheckStmtChainTy(
                         decls,
                         params,
@@ -4204,6 +4324,7 @@ void CheckStmt(
                         arms,
                         stmts,
                         exprs,
+                        typeNodes,
                         text,
                         arm.BodyFirst,
                         locals,
@@ -4225,7 +4346,10 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.CondExpr,
                 locals,
@@ -4262,6 +4386,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
@@ -4292,6 +4417,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.InitStmt,
                 locals,
@@ -4306,7 +4432,10 @@ void CheckStmt(
                     params,
                     members,
                     args,
+                    arms,
+                    stmts,
                     exprs,
+                    typeNodes,
                     text,
                     s.CondExpr,
                     locals,
@@ -4324,6 +4453,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.StepStmt,
                 locals,
@@ -4340,6 +4470,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
@@ -4355,13 +4486,220 @@ void CheckStmt(
                 }
             }
         }
+        case StmtsTag.RangeForStmt: {
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.CondExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.ValueExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            if (ctx.TryGetAt(0, out var rfst)) {
+                if (rfst.LoopDepth < u32.MaxValue) {
+                    rfst.LoopDepth += 1;
+                }
+            }
+            PushScope(ctx);
+            BindLocal(locals, ctx, s.LoopVar, MakeTy(3, 0), 0, 1);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
+            if (ctx.TryGetAt(0, out var rfst2)) {
+                if (rfst2.LoopDepth > 0) {
+                    rfst2.LoopDepth = SubU32(rfst2.LoopDepth, 1);
+                }
+            }
+        }
+        case StmtsTag.WithStmt: {
+            DirTy wInitTy = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.InitExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            DirTy wBindTy = MakeUnknownTy();
+            if (wInitTy.Kind == 15 && wInitTy.InnerKind != 0) {
+                wBindTy = MakeTy(wInitTy.InnerKind, wInitTy.ErrName);
+            }
+            u32 wMut = 1;
+            TextId wRegVar = TryGetRegionVar(exprs, s.InitExpr);
+            if (wRegVar != 0) {
+                u32 wLs = FindLocalSlot(locals, wRegVar);
+                if (wLs != u32.MaxValue) {
+                    if (locals.TryGetAt(wLs, out var wLoc)) {
+                        if (wLoc.IsIn == 1 || wLoc.MutableRegion == 0) {
+                            wMut = 0;
+                        }
+                    }
+                }
+            }
+            PushScope(ctx);
+            BindLocal(locals, ctx, s.LoopVar, wBindTy, 0, wMut);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
+            if (s.ElseFirst != u32.MaxValue) {
+                PushScope(ctx);
+                CheckStmtChainTy(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    s.ElseFirst,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+
+                PopScope(ctx, locals);
+            }
+        }
+        case StmtsTag.DeferStmt: {
+            PushScope(ctx);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
+        }
+        case StmtsTag.GhostBlock: {
+            return;
+        }
+        case StmtsTag.SnapshotStmt: {
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.RegionExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PushScope(ctx);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
+        }
         case StmtsTag.ForeachStmt: {
             DirTy rty = CheckExpr(
                 decls,
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.RegionExpr,
                 locals,
@@ -4390,7 +4728,10 @@ void CheckStmt(
                 }
             }
             PushScope(ctx);
-            DirTy cur = MakeTy(14, rty.Name);
+            DirTy cur = MakeUnknownTy();
+            if (rty.Kind == 13 || rty.Name != 0) {
+                cur = MakeTy(14, rty.Name);
+            }
             u32 mutR = 1;
             if (exprs.TryGetAt(s.RegionExpr, out var re)) {
                 if (re.Tag == ExprsTag.Ident) {
@@ -4413,6 +4754,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
@@ -4438,6 +4780,7 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
@@ -4476,7 +4819,10 @@ void CheckStmt(
                     params,
                     members,
                     args,
+                    arms,
+                    stmts,
                     exprs,
+                    typeNodes,
                     text,
                     s.ValueExpr,
                     locals,
@@ -4560,6 +4906,7 @@ void CheckStmtChainTy(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in TypeNodes typeNodes,
     Text text,
     u32 firstStmt,
     DirLocals locals,
@@ -4580,6 +4927,7 @@ void CheckStmtChainTy(
             arms,
             stmts,
             exprs,
+            typeNodes,
             text,
             cur,
             locals,
@@ -4594,9 +4942,11 @@ void CheckStmtChainTy(
 
 void CheckUnknownTypeSym(
     in Decls decls,
+    in TypeNodes typeNodes,
     Text text,
     TextId tySym,
     TextId typeParam,
+    u32 genericFirst,
     u32 line,
     DirCounters dc,
     Diagnostics diags,
@@ -4604,7 +4954,7 @@ void CheckUnknownTypeSym(
     if (tySym == 0) {
         return;
     }
-    if (!TypeNameKnown(decls, text, tySym, typeParam, dc)) {
+    if (!TypeNameKnown(decls, typeNodes, text, tySym, typeParam, genericFirst, dc)) {
         BumpTypeErrorSym(
             dc,
             diags,
@@ -4629,6 +4979,7 @@ void CheckFnBodyTypes(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in TypeNodes typeNodes,
     Text text,
     u32 declSlot,
     DirLocals locals,
