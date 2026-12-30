@@ -1,0 +1,384 @@
+//! Stage 1 Deterministic Fixed-Point Roofline & [LowPower] Energy Estimator (`inspect perf`, P5.2).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.OptPerf;
+
+using Dekker1.Ast;
+using Dekker1.LirIr;
+using Dekker1.OptIr;
+using Dekker1.OptPgo;
+using Dekker1.OptUtil;
+using Dekker1.Token;
+
+u64 OptpSatAdd(u64 a, u64 b) {
+    if (a > u64.MaxValue - b) {
+        return u64.MaxValue;
+    }
+    return a + b;
+}
+
+u64 OptpSatMul(u64 a, u64 b) {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    if (a > u64.MaxValue / b) {
+        return u64.MaxValue;
+    }
+    return a * b;
+}
+
+u64 OptpBlockWeight(u32 loopDepth, u64 pgoCnt) {
+    if (pgoCnt > 0) {
+        return pgoCnt;
+    }
+    if (loopDepth == 0) {
+        return 1;
+    }
+    if (loopDepth == 1) {
+        return 16;
+    }
+    if (loopDepth == 2) {
+        return 256;
+    }
+    return 4_096;
+}
+
+u8 OptpClassifyBottleneck(u32 aiX1000, u64 memBytes) {
+    if (memBytes == 0 || aiX1000 >= 4_000) {
+        return OptBotCompute;
+    }
+    if (aiX1000 >= 1_000) {
+        return OptBotL1;
+    }
+    if (aiX1000 >= 250) {
+        return OptBotL2;
+    }
+    return OptBotDram;
+}
+
+u32 OptpCalcRatioPct(u64 num, u64 den) {
+    if (den == 0) {
+        return 0;
+    }
+    u64 scaled = OptpSatMul(num, 100);
+    u64 pct = scaled / den;
+    if (pct > 100) {
+        return 100;
+    }
+    return pct.ClampTo<u32>();
+}
+
+u32 OptpCalcAiX1000(u64 ops, u64 bytes) {
+    if (bytes == 0) {
+        return 10_000;
+    }
+    u64 scaled = OptpSatMul(ops, 1_000);
+    u64 ai = scaled / bytes;
+    if (ai > 1_000_000) {
+        return 1_000_000;
+    }
+    return ai.ClampTo<u32>();
+}
+
+u32 OptpCalcEnergyX100(u64 wOps, u64 memB, u64 strB, u32 spills, u32 brs, u8 isLowP) {
+    // Lower is better: ALU=1, mem=4/8B, stream=2/8B (no RFO), spill=12, branch=6; [LowPower] saves 15%
+    u64 cost = OptpSatAdd(wOps, OptpSatMul(memB / 8, 4));
+    cost = OptpSatAdd(cost, OptpSatMul(strB / 8, 2));
+    cost = OptpSatAdd(cost, OptpSatMul(spills.ProvenTo<u64>(), 12));
+    cost = OptpSatAdd(cost, OptpSatMul(brs.ProvenTo<u64>(), 6));
+    if (isLowP != 0) {
+        cost = OptpSatMul(cost, 85) / 100;
+    }
+    u64 den = wOps;
+    if (den == 0) {
+        den = 1;
+    }
+    u64 score = OptpSatMul(cost, 100) / den;
+    if (score > 100_000) {
+        return 100_000;
+    }
+    return score.ClampTo<u32>();
+}
+
+u32 OptpColBytes(in LirCols lCols, u32 colIdx) {
+    if (colIdx < lCols.LiveCount) {
+        if (lCols.TryGetAt(colIdx, out var c)) {
+            if (c.ElemBytes > 0) {
+                return c.ElemBytes;
+            }
+        }
+    }
+    return 8;
+}
+
+pub OptPerfSummary OptPerfAnalyzeModule(
+    in Decls decls,
+    in Attrs attrs,
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirCols lCols,
+    in OptPgoCounts pgoCounts,
+    in RegAbiSigs abiSigs,
+    in RegIntervals intervals,
+    OptConfig cfg,
+    in Text text,
+    OptPerfFns perfFns,
+) {
+    u64 totOps = 0;
+    u64 totFlops = 0;
+    u64 totMem = 0;
+    u64 totStream = 0;
+    u64 totSimd = 0;
+    u64 totScalar = 0;
+    u32 totSel = 0;
+    u32 totBr = 0;
+    u32 totSpill = 0;
+    u32 maxFrame = 0;
+    u32 totLoops = 0;
+    u32 lowPFns = 0;
+    u32 regCFns = 0;
+
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        if (!lFns.TryGetAt(fi, out var f)) {
+            fi = AddU32(fi, 1);
+            continue;
+        }
+        u8 isLowP = cfg.LowPower;
+        if (
+            f.DeclSlot < decls.LiveCount
+            && OptFnHasAttr(attrs, text, f.DeclSlot, "LowPower", "low_power")
+        ) {
+            isLowP = 1;
+        }
+        u8 isRegC = 0;
+        if (f.AbiKind == LirAbiRegCall) {
+            isRegC = 1;
+        } else if (fi < abiSigs.LiveCount) {
+            if (abiSigs.TryGetAt(fi, out var sig)) {
+                if (sig.AbiKind == LirAbiRegCall) {
+                    isRegC = 1;
+                }
+            }
+        }
+        if (isLowP != 0) {
+            lowPFns = AddU32(lowPFns, 1);
+        }
+        if (isRegC != 0) {
+            regCFns = AddU32(regCFns, 1);
+        }
+        if (f.FrameBytes > maxFrame) {
+            maxFrame = f.FrameBytes;
+        }
+
+        u64 fnOps = 0;
+        u64 fnFlops = 0;
+        u64 fnMem = 0;
+        u64 fnStr = 0;
+        u64 fnSimd = 0;
+        u64 fnPgo = 0;
+        u32 fnInsts = 0;
+        u32 fnLoops = 0;
+        u32 fnSel = 0;
+        u32 fnBr = 0;
+        u32 bi = 0;
+        while (bi < f.BlockCount) {
+            u32 bid = AddU32(f.BlockFirst, bi);
+            if (lBlocks.TryGetAt(bid, out var blk)) {
+                if (blk.LoopDepth > 0) {
+                    fnLoops = AddU32(fnLoops, 1);
+                }
+                u64 pgoW = OptLookupPgoWeight(pgoCounts, f.Name, blk.LocalIdx);
+                fnPgo = OptpSatAdd(fnPgo, pgoW);
+                u64 w = OptpBlockWeight(blk.LoopDepth, pgoW);
+                u32 ii = 0;
+                while (ii < blk.InstCount) {
+                    u32 iid = AddU32(blk.InstFirst, ii);
+                    if (lInsts.TryGetAt(iid, out var ins)) {
+                        fnInsts = AddU32(fnInsts, 1);
+                        u8 op = ins.Op;
+                        u64 lanes = 1;
+                        if ((ins.Flags & LirIflagSimd) != 0) {
+                            lanes = 4;
+                            fnSimd = OptpSatAdd(fnSimd, OptpSatMul(w, lanes));
+                        }
+                        if (op == LirOpSelect) {
+                            fnSel = AddU32(fnSel, 1);
+                        } else if (op == LirOpCondBr || op == LirOpSwitch) {
+                            fnBr = AddU32(fnBr, 1);
+                        }
+                        if (op >= LirOpFAdd && op <= LirOpFNeg) {
+                            fnFlops = OptpSatAdd(fnFlops, OptpSatMul(w, lanes));
+                            fnOps = OptpSatAdd(fnOps, OptpSatMul(w, lanes));
+                        } else if (op >= LirOpAdd && op <= LirOpSelect) {
+                            fnOps = OptpSatAdd(fnOps, OptpSatMul(w, lanes));
+                        } else if (op == LirOpLoad || op == LirOpStore) {
+                            u32 bs32 = OptTyBytes(ins.Ty);
+                            u64 bs = bs32.ProvenTo<u64>();
+                            u64 mult = 1;
+                            if (op == LirOpStore) {
+                                mult = 2;
+                            }
+                            fnMem = OptpSatAdd(fnMem, OptpSatMul(w, OptpSatMul(bs, mult)));
+                        } else if (op == LirOpStoreNt) {
+                            u32 bs32 = OptTyBytes(ins.Ty);
+                            u64 bs = bs32.ProvenTo<u64>();
+                            fnStr = OptpSatAdd(fnStr, OptpSatMul(w, bs));
+                        } else if (op == LirOpLoadCol || op == LirOpStoreCol) {
+                            u32 bs32 = OptpColBytes(lCols, ins.SrcA);
+                            u64 bs = bs32.ProvenTo<u64>();
+                            u64 mult = 1;
+                            if (op == LirOpStoreCol) {
+                                mult = 2;
+                            }
+                            fnMem = OptpSatAdd(
+                                fnMem,
+                                OptpSatMul(w, OptpSatMul(lanes, OptpSatMul(bs, mult))),
+                            );
+                        } else if (op == LirOpStoreColNt) {
+                            u32 bs32 = OptpColBytes(lCols, ins.SrcA);
+                            u64 bs = bs32.ProvenTo<u64>();
+                            fnStr = OptpSatAdd(fnStr, OptpSatMul(w, OptpSatMul(lanes, bs)));
+                        }
+                    }
+                    ii = AddU32(ii, 1);
+                }
+            }
+            bi = AddU32(bi, 1);
+        }
+
+        u32 fnSpills = 0;
+        u32 vi = 0;
+        while (vi < f.VRegCount) {
+            u32 vid = AddU32(f.VRegFirst, vi);
+            if (vid < intervals.LiveCount) {
+                if (intervals.TryGetAt(vid, out var iv)) {
+                    if (iv.FnId == fi && iv.IsSpilled != 0) {
+                        fnSpills = AddU32(fnSpills, 1);
+                    }
+                }
+            }
+            vi = AddU32(vi, 1);
+        }
+
+        u64 fnBytes = OptpSatAdd(fnMem, fnStr);
+        u32 fnAi = OptpCalcAiX1000(fnOps, fnBytes);
+        u8 fnBot = OptpClassifyBottleneck(fnAi, fnBytes);
+        u32 fnEng = OptpCalcEnergyX100(fnOps, fnMem, fnStr, fnSpills, fnBr, isLowP);
+        if (perfFns.LiveCount < 8_192) {
+            var pid = perfFns.Spawn();
+            if (perfFns.TryGet(pid, out var pf)) {
+                pf.FnId = fi;
+                pf.FnName = f.Name;
+                pf.InstCount = fnInsts;
+                pf.LoopCount = fnLoops;
+                pf.WeightedOps = fnOps;
+                pf.WeightedFlops = fnFlops;
+                pf.MemBytes = fnMem;
+                pf.StreamBytes = fnStr;
+                pf.SimdOps = fnSimd;
+                pf.SelectOps = fnSel;
+                pf.BranchOps = fnBr;
+                pf.SpillCount = fnSpills;
+                pf.FrameBytes = f.FrameBytes;
+                pf.AiX1000 = fnAi;
+                pf.EnergyScoreX100 = fnEng;
+                pf.Bottleneck = fnBot;
+                pf.IsLowPower = isLowP;
+                pf.IsRegCall = isRegC;
+                pf.PgoWeight = fnPgo;
+            }
+        }
+        totOps = OptpSatAdd(totOps, fnOps);
+        totFlops = OptpSatAdd(totFlops, fnFlops);
+        totMem = OptpSatAdd(totMem, fnMem);
+        totStream = OptpSatAdd(totStream, fnStr);
+        totSimd = OptpSatAdd(totSimd, fnSimd);
+        if (fnOps >= fnSimd) {
+            totScalar = OptpSatAdd(totScalar, fnOps - fnSimd);
+        }
+        totSel = AddU32(totSel, fnSel);
+        totBr = AddU32(totBr, fnBr);
+        totSpill = AddU32(totSpill, fnSpills);
+        totLoops = AddU32(totLoops, fnLoops);
+        fi = AddU32(fi, 1);
+    }
+
+    u64 totBytes = OptpSatAdd(totMem, totStream);
+    u32 totAi = OptpCalcAiX1000(totOps, totBytes);
+    u8 totBot = OptpClassifyBottleneck(totAi, totBytes);
+    u32 totSimdPct = OptpCalcRatioPct(totSimd, totOps);
+    u32 totBrPct = OptpCalcRatioPct(totSel.ProvenTo<u64>(), AddU32(totSel, totBr).ProvenTo<u64>());
+    u32 totEng = OptpCalcEnergyX100(totOps, totMem, totStream, totSpill, totBr, cfg.LowPower);
+    return OptPerfSummary {
+        Ok = true,
+        OptMode = cfg.Mode,
+        TargetAbi = cfg.TargetAbi,
+        FnCount = lFns.LiveCount,
+        LoopCount = totLoops,
+        TotalWeightedOps = totOps,
+        TotalWeightedFlops = totFlops,
+        TotalMemBytes = totMem,
+        TotalStreamBytes = totStream,
+        SimdOps = totSimd,
+        ScalarOps = totScalar,
+        SelectOps = totSel,
+        BranchOps = totBr,
+        SpillCount = totSpill,
+        MaxFrameBytes = maxFrame,
+        AiX1000 = totAi,
+        SimdPct = totSimdPct,
+        BranchlessPct = totBrPct,
+        EnergyScoreX100 = totEng,
+        Bottleneck = totBot,
+        LowPowerFns = lowPFns,
+        RegCallFns = regCFns,
+    };
+}
+
+pub bool OptPerfFormatText(OptPerfSummary sum, in OptPerfFns perfFns, in Text text, Arena outBuf) {
+    bool isOk = OptPushStr(outBuf, "=== Dekker Stage 1 Roofline Performance Estimate ===\n");
+    isOk = isOk && OptPushStr(outBuf, "opt=") && OptPushStr(outBuf, OptModeName(sum.OptMode)) && OptPushStr(outBuf, " target=") && OptPushStr(outBuf, RegTargetName(sum.TargetAbi)) && OptPushStr(outBuf, " bot=") && OptPushStr(outBuf, OptBottleneckName(sum.Bottleneck));
+    isOk = isOk && OptPushStr(outBuf, " ai_x1000=") && OptPushU32(outBuf, sum.AiX1000) && OptPushStr(outBuf, " simd_pct=") && OptPushU32(outBuf, sum.SimdPct) && OptPushStr(outBuf, " branchless_pct=") && OptPushU32(outBuf, sum.BranchlessPct);
+    isOk = isOk && OptPushStr(outBuf, " energy_x100=") && OptPushU32(outBuf, sum.EnergyScoreX100) && OptPushStr(outBuf, " spills=") && OptPushU32(outBuf, sum.SpillCount) && OptPushStr(outBuf, " regcall=") && OptPushU32(outBuf, sum.RegCallFns) && OptPushStr(outBuf, " lowpower=") && OptPushU32(outBuf, sum.LowPowerFns) && OptPushByte(outBuf, 10);
+    u32 i = 0;
+    while (isOk && i < perfFns.LiveCount && i < 64) {
+        if (perfFns.TryGetAt(i, out var pf)) {
+            isOk = isOk && OptPushStr(outBuf, "  fn ") && OptPushStr(outBuf, text.Get(pf.FnName)) && OptPushStr(outBuf, " insts=") && OptPushU32(outBuf, pf.InstCount) && OptPushStr(outBuf, " ai_x1000=") && OptPushU32(outBuf, pf.AiX1000) && OptPushStr(outBuf, " energy_x100=") && OptPushU32(outBuf, pf.EnergyScoreX100) && OptPushStr(outBuf, " spills=") && OptPushU32(outBuf, pf.SpillCount) && OptPushStr(outBuf, " bot=") && OptPushStr(outBuf, OptBottleneckName(pf.Bottleneck)) && OptPushByte(outBuf, 10);
+        }
+        i = AddU32(i, 1);
+    }
+    return isOk;
+}
+
+pub bool OptPerfFormatJson(OptPerfSummary sum, in OptPerfFns perfFns, in Text text, Arena outBuf) {
+    bool isOk = OptPushStr(outBuf, "{\"ok\":");
+    if (sum.Ok) {
+        isOk = isOk && OptPushStr(outBuf, "true");
+    } else {
+        isOk = isOk && OptPushStr(outBuf, "false");
+    }
+    isOk = isOk && OptPushStr(outBuf, ",\"opt_mode\":\"") && OptPushStr(outBuf, OptModeName(sum.OptMode)) && OptPushStr(outBuf, "\",\"target\":\"") && OptPushStr(outBuf, RegTargetName(sum.TargetAbi)) && OptPushStr(outBuf, "\",\"bottleneck\":\"") && OptPushStr(outBuf, OptBottleneckName(sum.Bottleneck));
+    isOk = isOk && OptPushStr(outBuf, "\",\"fns\":") && OptPushU32(outBuf, sum.FnCount) && OptPushStr(outBuf, ",\"loops\":") && OptPushU32(outBuf, sum.LoopCount) && OptPushStr(outBuf, ",\"weighted_ops\":") && OptPushU64(outBuf, sum.TotalWeightedOps);
+    isOk = isOk && OptPushStr(outBuf, ",\"mem_bytes\":") && OptPushU64(outBuf, sum.TotalMemBytes) && OptPushStr(outBuf, ",\"stream_bytes\":") && OptPushU64(outBuf, sum.TotalStreamBytes) && OptPushStr(outBuf, ",\"ai_x1000\":") && OptPushU32(outBuf, sum.AiX1000);
+    isOk = isOk && OptPushStr(outBuf, ",\"simd_pct\":") && OptPushU32(outBuf, sum.SimdPct) && OptPushStr(outBuf, ",\"branchless_pct\":") && OptPushU32(outBuf, sum.BranchlessPct) && OptPushStr(outBuf, ",\"energy_x100\":") && OptPushU32(outBuf, sum.EnergyScoreX100);
+    isOk = isOk && OptPushStr(outBuf, ",\"spills\":") && OptPushU32(outBuf, sum.SpillCount) && OptPushStr(outBuf, ",\"max_frame_bytes\":") && OptPushU32(outBuf, sum.MaxFrameBytes) && OptPushStr(outBuf, ",\"lowpower_fns\":") && OptPushU32(outBuf, sum.LowPowerFns) && OptPushStr(outBuf, ",\"regcall_fns\":") && OptPushU32(outBuf, sum.RegCallFns) && OptPushStr(outBuf, ",\"per_fn\":[");
+    u32 i = 0;
+    while (isOk && i < perfFns.LiveCount && i < 64) {
+        if (i > 0) {
+            isOk = isOk && OptPushByte(outBuf, 44);
+        }
+        if (perfFns.TryGetAt(i, out var pf)) {
+            isOk = isOk && OptPushStr(outBuf, "{\"fn\":\"") && OptPushJsonEsc(outBuf, text.Get(pf.FnName)) && OptPushStr(outBuf, "\",\"insts\":") && OptPushU32(outBuf, pf.InstCount) && OptPushStr(outBuf, ",\"ai_x1000\":") && OptPushU32(outBuf, pf.AiX1000) && OptPushStr(outBuf, ",\"energy_x100\":") && OptPushU32(outBuf, pf.EnergyScoreX100) && OptPushStr(outBuf, ",\"spills\":") && OptPushU32(outBuf, pf.SpillCount) && OptPushStr(outBuf, ",\"bottleneck\":\"") && OptPushStr(outBuf, OptBottleneckName(pf.Bottleneck)) && OptPushStr(outBuf, "\"}");
+        }
+        i = AddU32(i, 1);
+    }
+    return isOk && OptPushStr(outBuf, "]}");
+}
