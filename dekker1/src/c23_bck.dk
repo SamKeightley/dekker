@@ -9890,6 +9890,386 @@ C23bVal C23bEmitReceiverMethodCall(
                     arms,
                     stmts,
                     exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    valE2,
+                    u8Ty,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                valC2 = C23bCoerceVal(schemas, variants, types, comps, text, vv, u8Ty);
+            }
+            C23hEmitIndent(preBuf, indent);
+            C23hPushStr(preBuf, "dk_bck_mmio_write_u8(");
+            C23hPushStr(preBuf, text.Get(recvPtr));
+            C23hPushStr(preBuf, ", ");
+            C23hPushStr(preBuf, text.Get(offC2));
+            C23hPushStr(preBuf, ", ");
+            C23hPushStr(preBuf, text.Get(valC2));
+            C23hEmitLn(preBuf, ");");
+            return C23bMakeUnitVal(text);
+        }
+    }
+
+    // SpscRing methods
+    if (rk == 17) {
+        u32 rElem = C23bTypeInner(types, recvTy);
+        if (StrEq(mname, "try_push")) {
+            TextId vC = 0;
+            if (a0Expr != u32.MaxValue) {
+                var ev = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    a0Expr,
+                    rElem,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                vC = C23bCoerceVal(schemas, variants, types, comps, text, ev, rElem);
+            } else {
+                vC = C23bMaterializeZero(
+                    ctx,
+                    types,
+                    schemas,
+                    variants,
+                    comps,
+                    text,
+                    rElem,
+                    indent,
+                    preBuf,
+                );
+            }
+
+            C23bEmitTypeC(types, text, recvTy, outE);
+            C23hPushStr(outE, "_try_push(");
+            C23hPushStr(outE, text.Get(recvPtr));
+            C23hPushStr(outE, ", ");
+            C23hPushStr(outE, text.Get(vC));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), C23bMkScalar(types, 1), 0, 0);
+        }
+        if (StrEq(mname, "push_drop_oldest")) {
+            if (a0Expr != u32.MaxValue) {
+                var ev2 = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    a0Expr,
+                    rElem,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                TextId vC2 = C23bCoerceVal(schemas, variants, types, comps, text, ev2, rElem);
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, recvTy, preBuf);
+                C23hPushStr(preBuf, "_push_drop_oldest(");
+                C23hPushStr(preBuf, text.Get(recvPtr));
+                C23hPushStr(preBuf, ", ");
+                C23hPushStr(preBuf, text.Get(vC2));
+                C23hEmitLn(preBuf, ");");
+            }
+            return C23bMakeUnitVal(text);
+        }
+        if (StrEq(mname, "pop")) {
+            u32 optR = C23bMkOption(types, rElem);
+            C23bVisitCompositeType(schemas, variants, types, comps, text, optR);
+            C23bEmitTypeC(types, text, recvTy, outE);
+            C23hPushStr(outE, "_pop(");
+            C23hPushStr(outE, text.Get(recvPtr));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), optR, recvSec, 0);
+        }
+    }
+
+    // ReadFile.lines()
+    if (rk == 5 && StrEq(mname, "lines")) {
+        u32 errTy = C23bEnclosingErrTy(ctx, types);
+        if (expectedTy != u32.MaxValue && C23bTypeKind(types, expectedTy) == 14) {
+            errTy = C23bTypeErr(types, expectedTy);
+        }
+        u32 linesTy = C23bInternType(types, 7, 0, 0, 0, 0, 0, 0, u32.MaxValue);
+        u32 resTy = C23bMkResult(types, linesTy, errTy);
+        C23bVisitCompositeType(schemas, variants, types, comps, text, resTy);
+        TextId lTmp = C23bFreshTmp(ctx, text, "lines");
+        TextId eTmp = C23bFreshTmp(ctx, text, "ioerr");
+        TextId rTmp = C23bFreshTmp(ctx, text, "lres");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "DkBckLines ");
+        C23hPushStr(preBuf, text.Get(lTmp));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "DkBckIoErr ");
+        C23hPushStr(preBuf, text.Get(eTmp));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, indent);
+        C23bEmitTypeC(types, text, resTy, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(rTmp));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "if (dk_bck_read_file_lines_raw(");
+        C23hPushStr(preBuf, text.Get(recvVal));
+        C23hPushStr(preBuf, ", &");
+        C23hPushStr(preBuf, text.Get(lTmp));
+        C23hPushStr(preBuf, ", &");
+        C23hPushStr(preBuf, text.Get(eTmp));
+        C23hEmitLn(preBuf, ")) {");
+        C23hEmitIndent(preBuf, AddU32(indent, 1));
+        C23hPushStr(preBuf, text.Get(rTmp));
+        C23hPushStr(preBuf, " = ");
+        C23bEmitTypeC(types, text, resTy, preBuf);
+        C23hPushStr(preBuf, "_ok(");
+        C23hPushStr(preBuf, text.Get(lTmp));
+        C23hEmitLn(preBuf, ");");
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "} else {");
+        if (C23bTypeKind(types, errTy) == 8) {
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, text.Get(rTmp));
+            C23hPushStr(preBuf, " = ");
+            C23bEmitTypeC(types, text, resTy, preBuf);
+            C23hPushStr(preBuf, "_err(");
+            C23hPushStr(preBuf, text.Get(eTmp));
+            C23hEmitLn(preBuf, ");");
+        } else {
+            TextId ze = C23bMaterializeZero(
+                ctx,
+                types,
+                schemas,
+                variants,
+                comps,
+                text,
+                errTy,
+                AddU32(indent, 1),
+                preBuf,
+            );
+
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, "(void)");
+            C23hPushStr(preBuf, text.Get(eTmp));
+            C23hEmitLn(preBuf, ";");
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, text.Get(rTmp));
+            C23hPushStr(preBuf, " = ");
+            C23bEmitTypeC(types, text, resTy, preBuf);
+            C23hPushStr(preBuf, "_err(");
+            C23hPushStr(preBuf, text.Get(ze));
+            C23hEmitLn(preBuf, ");");
+        }
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "}");
+        return C23bMakeVal(rTmp, resTy, 0, 0);
+    }
+
+    // WriteDir.write_atomic(name, content)
+    if (rk == 6 && StrEq(mname, "write_atomic")) {
+        u32 strTy = C23bMkStr(types);
+        TextId nameC = text.Intern("dk_bck_str_new(\"\", 0u)");
+        TextId bodyC = text.Intern("dk_bck_str_new(\"\", 0u)");
+        if (a0Expr != u32.MaxValue) {
+            var nv = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                a0Expr,
+                strTy,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            nameC = nv.ExprSym;
+        }
+        if (a1Expr != u32.MaxValue) {
+            var bv = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                a1Expr,
+                strTy,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            bodyC = bv.ExprSym;
+        }
+        u32 errTyW = C23bEnclosingErrTy(ctx, types);
+        if (expectedTy != u32.MaxValue && C23bTypeKind(types, expectedTy) == 14) {
+            errTyW = C23bTypeErr(types, expectedTy);
+        }
+        u32 resTyW = C23bMkResult(types, 0, errTyW);
+        C23bVisitCompositeType(schemas, variants, types, comps, text, resTyW);
+        TextId eTmpW = C23bFreshTmp(ctx, text, "werr");
+        TextId rTmpW = C23bFreshTmp(ctx, text, "wres");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "DkBckIoErr ");
+        C23hPushStr(preBuf, text.Get(eTmpW));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, indent);
+        C23bEmitTypeC(types, text, resTyW, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(rTmpW));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "if (dk_bck_write_dir_write_atomic_raw(");
+        C23hPushStr(preBuf, text.Get(recvVal));
+        C23hPushStr(preBuf, ", ");
+        C23hPushStr(preBuf, text.Get(nameC));
+        C23hPushStr(preBuf, ", ");
+        C23hPushStr(preBuf, text.Get(bodyC));
+        C23hPushStr(preBuf, ", &");
+        C23hPushStr(preBuf, text.Get(eTmpW));
+        C23hEmitLn(preBuf, ")) {");
+        C23hEmitIndent(preBuf, AddU32(indent, 1));
+        C23hPushStr(preBuf, text.Get(rTmpW));
+        C23hPushStr(preBuf, " = ");
+        C23bEmitTypeC(types, text, resTyW, preBuf);
+        C23hEmitLn(preBuf, "_ok((uint8_t)0u);");
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "} else {");
+        if (C23bTypeKind(types, errTyW) == 8) {
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, text.Get(rTmpW));
+            C23hPushStr(preBuf, " = ");
+            C23bEmitTypeC(types, text, resTyW, preBuf);
+            C23hPushStr(preBuf, "_err(");
+            C23hPushStr(preBuf, text.Get(eTmpW));
+            C23hEmitLn(preBuf, ");");
+        } else {
+            TextId zeW = C23bMaterializeZero(
+                ctx,
+                types,
+                schemas,
+                variants,
+                comps,
+                text,
+                errTyW,
+                AddU32(indent, 1),
+                preBuf,
+            );
+
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, "(void)");
+            C23hPushStr(preBuf, text.Get(eTmpW));
+            C23hEmitLn(preBuf, ";");
+            C23hEmitIndent(preBuf, AddU32(indent, 1));
+            C23hPushStr(preBuf, text.Get(rTmpW));
+            C23hPushStr(preBuf, " = ");
+            C23bEmitTypeC(types, text, resTyW, preBuf);
+            C23hPushStr(preBuf, "_err(");
+            C23hPushStr(preBuf, text.Get(zeW));
+            C23hEmitLn(preBuf, ");");
+        }
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "}");
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
