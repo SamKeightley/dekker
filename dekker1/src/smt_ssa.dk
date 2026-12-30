@@ -5333,6 +5333,386 @@ u32 SssaLowerExpr(
                     facts,
                     deltas,
                     pureCalls,
+                    subst,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    al.ExprSlot,
+                    SssaUnknownType(),
+                    AddU32(depth, 1),
+                );
+
+                curF = al.NextArg;
+            } else {
+                break;
+            }
+            guard = AddU32(guard, 1);
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.IndexExpr) {
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.LhsExpr,
+            SssaUnknownType(),
+            AddU32(depth, 1),
+        );
+
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.RhsExpr,
+            SssaUnknownType(),
+            AddU32(depth, 1),
+        );
+
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.TryFallbackExpr) {
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.LhsExpr,
+            expectedTy,
+            AddU32(depth, 1),
+        );
+
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.RhsExpr,
+            expectedTy,
+            AddU32(depth, 1),
+        );
+
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+}
+
+u32 SssaLowerBinaryExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaFacts facts,
+    SssaSumDelta deltas,
+    SssaPureCalls pureCalls,
+    SssaSubst subst,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 exprIdx,
+    TokenKind op,
+    u32 lhsExpr,
+    u32 rhsExpr,
+    SssaTypeInfo expectedTy,
+    u32 depth,
+) {
+    u32 curStmt = u32.MaxValue;
+    if (st.TryGetAt(0, out var s0)) {
+        curStmt = s0.CurStmtSlot;
+    }
+
+    // Short-circuiting logical && and || (push guard while evaluating RHS!)
+    if (op == TokenKind.AndAnd || op == TokenKind.OrOr) {
+        u32 lhsT = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            lhsExpr,
+            SssaBoolType(text),
+            AddU32(depth, 1),
+        );
+
+        u32 savedF = SssaGetFactCount(st);
+        if (op == TokenKind.AndAnd) {
+            SssaPushFactFlattened(terms, st, vars, facts, lhsT, 1, 0);
+        } else {
+            SssaPushFactFlattened(terms, st, vars, facts, SssaMkNot(terms, lhsT), 1, 0);
+        }
+        u32 rhsT = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            rhsExpr,
+            SssaBoolType(text),
+            AddU32(depth, 1),
+        );
+
+        SssaSetFactCount(st, savedF);
+        if (op == TokenKind.AndAnd) {
+            return SssaMkBin(terms, 12, lhsT, rhsT);
+        }
+        return SssaMkBin(terms, 13, lhsT, rhsT);
+    }
+
+    // Contract implication `=>`
+    if (op == TokenKind.FatArrow) {
+        u32 lhsT = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            lhsExpr,
+            SssaBoolType(text),
+            AddU32(depth, 1),
+        );
+
+        u32 rhsT = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            rhsExpr,
+            SssaBoolType(text),
+            AddU32(depth, 1),
+        );
+
+        return SssaMkBin(terms, 14, lhsT, rhsT);
+    }
+
+    // Determine operand integer type for arithmetic/shift/bitwise ops
+    SssaTypeInfo lTy = SssaInferExprType(
+        decls,
+        members,
+        exprs,
+        typeNodes,
+        st,
+        vars,
+        text,
+        lhsExpr,
+        0,
+    );
+
+    SssaTypeInfo rTy = SssaInferExprType(
+        decls,
+        members,
+        exprs,
+        typeNodes,
+        st,
+        vars,
+        text,
+        rhsExpr,
+        0,
+    );
+
+    SssaTypeInfo opTy = lTy;
+    if (opTy.Kind != 1 && opTy.Kind != 3) {
+        if (rTy.Kind == 1 || rTy.Kind == 3) {
+            opTy = rTy;
+        } else if (expectedTy.Kind == 1 || expectedTy.Kind == 3) {
+            opTy = expectedTy;
+        }
+    }
+
+    u32 lhsT = SssaLowerExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        st,
+        terms,
+        ssaDecls,
+        vars,
+        facts,
+        deltas,
+        pureCalls,
+        subst,
+        opts,
+        text,
+        obs,
+        scratchModel,
+        lhsExpr,
+        opTy,
+        AddU32(depth, 1),
+    );
+
+    u32 rhsT = SssaLowerExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        st,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
