@@ -8371,6 +8371,386 @@ u32 SsolLiaEncodeNode(
                 heap,
                 wh,
                 wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                ch,
+                AddU32(depth, 1),
+            );
+
+            acc = SsolTseitinAnd(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                acc,
+                rhs,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (k == 7) {
+        u32 acc = 4_294_967_295;
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            u32 rhs = SsolLiaEncodeNode(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaAtoms,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                ch,
+                AddU32(depth, 1),
+            );
+
+            acc = SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, acc, rhs);
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    return 4_294_967_293;
+}
+
+// Lookup atom index in liaAtoms (u32.MaxValue if not found)
+u32 SsolLiaLookupAtomIdx(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaAtoms liaAtoms,
+    u32 kind,
+    u32 refId,
+) {
+    u32 i = 0;
+    while (i < liaAtoms.LiveCount) {
+        u32 ak = 0;
+        u32 ar = 0;
+        if (liaAtoms.TryGetAt(i, out var atm)) {
+            ak = atm.Kind;
+            ar = atm.RefId;
+        }
+        if (ak == kind) {
+            if (kind == 0 && ar == refId) {
+                return i;
+            }
+            if (kind == 1 && SsolLinEqual(linExprs, linTerms, ar, refId)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool SsolLiaEvalSkel(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaNodes nodes,
+    in SsolLiaArgs nArgs,
+    in SsolLiaAtoms liaAtoms,
+    in SsolCnfVars vars,
+    u32 nodeId,
+    u32 depth,
+) {
+    if (nodeId == u32.MaxValue || depth >= 96) {
+        return false;
+    }
+    u32 k = 0;
+    u32 a = 0;
+    u32 b = 0;
+    if (nodes.TryGetAt(nodeId, out var nd)) {
+        k = nd.Kind;
+        a = nd.A;
+        b = nd.B;
+    }
+    if (k == 0) {
+        return true;
+    }
+    if (k == 1) {
+        return false;
+    }
+    if (k == 2 || k == 3) {
+        u32 ak = 0;
+        if (k == 3) {
+            ak = 1;
+        }
+        u32 aIdx = SsolLiaLookupAtomIdx(linExprs, linTerms, liaAtoms, ak, a);
+        if (aIdx == u32.MaxValue) {
+            return false;
+        }
+        u32 lit = 0;
+        if (liaAtoms.TryGetAt(aIdx, out var atm)) {
+            lit = atm.Lit;
+        }
+        return SsolCdclLitVal(vars, lit) == 1;
+    }
+    if (k == 5) {
+        return !SsolLiaEvalSkel(
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            liaAtoms,
+            vars,
+            a,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (k == 6) {
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            if (!SsolLiaEvalSkel(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaAtoms,
+                vars,
+                ch,
+                AddU32(depth, 1),
+            )) {
+                return false;
+            }
+            i = AddU32(i, 1);
+        }
+        return true;
+    }
+    if (k == 7) {
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            if (SsolLiaEvalSkel(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaAtoms,
+                vars,
+                ch,
+                AddU32(depth, 1),
+            )) {
+                return true;
+            }
+            i = AddU32(i, 1);
+        }
+        return false;
+    }
+    return false;
+}
+
+void SsolLiaCollectRelevant(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaNodes nodes,
+    in SsolLiaArgs nArgs,
+    SsolLiaAtoms liaAtoms,
+    in SsolCnfVars vars,
+    u32 stamp,
+    u32 nodeId,
+    bool wantTrue,
+    u32 depth,
+) {
+    if (nodeId == u32.MaxValue || depth >= 96) {
+        return;
+    }
+    u32 k = 0;
+    u32 a = 0;
+    u32 b = 0;
+    if (nodes.TryGetAt(nodeId, out var nd)) {
+        k = nd.Kind;
+        a = nd.A;
+        b = nd.B;
+    }
+    if (k == 3) {
+        u32 aIdx = SsolLiaLookupAtomIdx(linExprs, linTerms, liaAtoms, 1, a);
+        if (aIdx != u32.MaxValue) {
+            if (liaAtoms.TryGetAt(aIdx, out var am)) {
+                am.RelStamp = stamp;
+            }
+        }
+        return;
+    }
+    if (k == 5) {
+        SsolLiaCollectRelevant(
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            liaAtoms,
+            vars,
+            stamp,
+            a,
+            !wantTrue,
+            AddU32(depth, 1),
+        );
+
+        return;
+    }
+    if ((k == 6 && wantTrue) || (k == 7 && !wantTrue)) {
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            SsolLiaCollectRelevant(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaAtoms,
+                vars,
+                stamp,
+                ch,
+                wantTrue,
+                AddU32(depth, 1),
+            );
+
+            i = AddU32(i, 1);
+        }
+        return;
+    }
+    if ((k == 7 && wantTrue) || (k == 6 && !wantTrue)) {
+        u32 i = 0;
+        while (i < b) {
+            u32 ch = u32.MaxValue;
+            if (nArgs.TryGetAt(AddU32(a, i), out var ae)) {
+                ch = ae.NodeId;
+            }
+            bool ev = SsolLiaEvalSkel(
+                linExprs,
+                linTerms,
+                nodes,
+                nArgs,
+                liaAtoms,
+                vars,
+                ch,
+                AddU32(depth, 1),
+            );
+
+            if (ev == wantTrue) {
+                SsolLiaCollectRelevant(
+                    linExprs,
+                    linTerms,
+                    nodes,
+                    nArgs,
+                    liaAtoms,
+                    vars,
+                    stamp,
+                    ch,
+                    wantTrue,
+                    AddU32(depth, 1),
+                );
+
+                return;
+            }
+            i = AddU32(i, 1);
+        }
+    }
+}
+
+// Concrete soundness check: evaluates raw LIA formula under concrete model.
+// Returns 0=False, 1=True, 2=Error/Overflow.
+u32 SsolLiaEvalConcrete(
+    in SsolLinExprs linExprs,
+    in SsolLinTerms linTerms,
+    in SsolLiaNodes nodes,
+    in SsolLiaArgs nArgs,
+    in SsolLiaVars liaVars,
+    in SsolLiaBools liaBools,
+    u32 nodeId,
+    u32 depth,
+) {
+    if (nodeId == u32.MaxValue || depth >= 96) {
+        return 2;
+    }
+    u32 k = 0;
+    u32 a = 0;
+    u32 b = 0;
+    if (nodes.TryGetAt(nodeId, out var nd)) {
+        k = nd.Kind;
+        a = nd.A;
+        b = nd.B;
+    } else {
+        return 2;
+    }
+    if (k == 0) {
+        return 1;
+    }
+    if (k == 1) {
+        return 0;
+    }
+    if (k == 2) {
+        if (liaBools.TryGetAt(a, out var bv)) {
+            if (bv.BoolVal != 0) {
+                return 1;
+            }
+            return 0;
+        }
+        return 2;
+    }
+    if (k == 3 || k == 4) {
+        SsolI128Res ev = SsolLinEval(linExprs, linTerms, liaVars, a);
+        if (ev.Valid == 0) {
+            return 2;
+        }
+        if (k == 3) {
+            if (!SsolIsPos128(ev.Val)) {
+                return 1;
+            }
+            return 0;
+        }
+        if (SsolIsZero128(ev.Val)) {
+            return 1;
+        }
+        return 0;
+    }
+    if (k == 5) {
+        u32 r = SsolLiaEvalConcrete(
+            linExprs,
+            linTerms,
+            nodes,
+            nArgs,
+            liaVars,
+            liaBools,
+            a,
+            AddU32(depth, 1),
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
