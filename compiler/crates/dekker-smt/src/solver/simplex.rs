@@ -374,3 +374,379 @@ fn solve_integer(
         }
     }
 }
+
+fn expand_cut_provenance(
+    core: &[usize],
+    cut_provenance: &BTreeMap<usize, BTreeSet<usize>>,
+) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let mut stack: Vec<usize> = core.to_vec();
+    let mut visited_cuts = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if let Some(deps) = cut_provenance.get(&id) {
+            if visited_cuts.insert(id) {
+                stack.extend(deps.iter().copied());
+            }
+        } else {
+            out.insert(id);
+        }
+    }
+    out
+}
+
+fn filter_aux_ids_set(core: BTreeSet<usize>) -> Vec<usize> {
+    core.into_iter().filter(|id| *id < BRANCH_ID_BASE).collect()
+}
+
+fn build_tableau(
+    vars: &[String],
+    constraints: &[NamedLinConstraint],
+) -> Result<Tableau, LiaSolveResult> {
+    let mut names: Vec<String> = vars.to_vec();
+    for c in constraints {
+        for name in c.coeffs.keys() {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.clone());
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+
+    let n = names.len();
+    let mut tab = Tableau {
+        names,
+        is_int_var: vec![true; n],
+        basic: vec![false; n],
+        rows: vec![BTreeMap::new(); n],
+        beta: vec![Rat::zero(); n],
+        lower: vec![None; n],
+        upper: vec![None; n],
+        cut_provenance: BTreeMap::new(),
+        next_cut_seq: 0,
+    };
+
+    for c in constraints {
+        let Some((constant, row)) = normalize_tableau_row(c, &tab.names)? else {
+            return Err(LiaSolveResult::Unknown);
+        };
+        let nonzero = row.len();
+        let unary = if nonzero == 1 {
+            row.iter().next().map(|(&idx, &coeff)| (idx, coeff))
+        } else {
+            None
+        };
+        if nonzero == 0 {
+            let unsat = match c.kind {
+                LinConstraintKind::EqZero => !constant.is_zero(),
+                LinConstraintKind::LeZero => constant.is_positive(),
+            };
+            if unsat {
+                return Err(LiaSolveResult::Unsat(vec![c.id]));
+            }
+            continue;
+        }
+        if nonzero == 1 {
+            let (idx, coeff) = unary.expect("unary constraint");
+            let Some(rhs) = constant.checked_neg().and_then(|v| v.checked_div(coeff)) else {
+                return Err(LiaSolveResult::Unknown);
+            };
+            match c.kind {
+                LinConstraintKind::EqZero => {
+                    if let Some(core) = assert_lower(&mut tab, idx, rhs, c.id) {
+                        return Err(LiaSolveResult::Unsat(core));
+                    }
+                    if let Some(core) = assert_upper(&mut tab, idx, rhs, c.id) {
+                        return Err(LiaSolveResult::Unsat(core));
+                    }
+                }
+                LinConstraintKind::LeZero => {
+                    if coeff.is_positive() {
+                        if let Some(core) = assert_upper(&mut tab, idx, rhs, c.id) {
+                            return Err(LiaSolveResult::Unsat(core));
+                        }
+                    } else if let Some(core) = assert_lower(&mut tab, idx, rhs, c.id) {
+                        return Err(LiaSolveResult::Unsat(core));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let slack = tab.names.len();
+        let slack_is_int = row.values().all(|coeff| coeff.is_integer());
+        tab.names.push(format!("__slack_{}", c.id));
+        tab.is_int_var.push(slack_is_int);
+        tab.basic.push(true);
+        tab.rows.push(row);
+        tab.beta.push(Rat::zero());
+        tab.lower.push(None);
+        tab.upper.push(None);
+        let Some(bound) = constant.checked_neg() else {
+            return Err(LiaSolveResult::Unknown);
+        };
+        match c.kind {
+            LinConstraintKind::LeZero => {
+                tab.upper[slack] = Some(Bound {
+                    value: bound,
+                    id: Some(c.id),
+                });
+            }
+            LinConstraintKind::EqZero => {
+                tab.lower[slack] = Some(Bound {
+                    value: bound,
+                    id: Some(c.id),
+                });
+                tab.upper[slack] = Some(Bound {
+                    value: bound,
+                    id: Some(c.id),
+                });
+            }
+        }
+    }
+
+    for i in 0..tab.names.len() {
+        if tab.basic[i] {
+            continue;
+        }
+        tab.beta[i] = clamp_beta(tab.lower[i].as_ref(), tab.upper[i].as_ref());
+    }
+    if recompute_basic(&mut tab).is_none() {
+        return Err(LiaSolveResult::Unknown);
+    }
+    Ok(tab)
+}
+
+type NormalizedRow = (Rat, BTreeMap<usize, Rat>);
+
+fn normalize_tableau_row(
+    c: &NamedLinConstraint,
+    names: &[String],
+) -> Result<Option<NormalizedRow>, LiaSolveResult> {
+    let Some(constant) = Rat::new(c.constant.n, c.constant.d) else {
+        return Ok(None);
+    };
+    let mut row = BTreeMap::new();
+    for (name, raw) in &c.coeffs {
+        let Some(coeff) = Rat::new(raw.n, raw.d) else {
+            return Ok(None);
+        };
+        if coeff.is_zero() {
+            continue;
+        }
+        let Some(idx) = names.iter().position(|n| n == name) else {
+            return Ok(None);
+        };
+        row.insert(idx, coeff);
+    }
+    if row.is_empty() {
+        return Ok(Some((constant, row)));
+    }
+    // Attempt exact integer GCD tightening (`sum a_j x_j <= floor(rhs / gcd)`).
+    if let Some(tightened) = try_gcd_tighten_row(c.id, c.kind, constant, &row)? {
+        return Ok(Some(tightened));
+    }
+    Ok(Some((constant, row)))
+}
+
+fn try_gcd_tighten_row(
+    id: usize,
+    kind: LinConstraintKind,
+    constant: Rat,
+    row: &BTreeMap<usize, Rat>,
+) -> Result<Option<NormalizedRow>, LiaSolveResult> {
+    let mut lcm = constant.d;
+    for r in row.values() {
+        let Some(g) = gcd_i128(lcm, r.d) else {
+            return Ok(None);
+        };
+        let Some(next_lcm) = (lcm / g).checked_mul(r.d) else {
+            return Ok(None);
+        };
+        lcm = next_lcm;
+    }
+    let Some(a0) = constant.n.checked_mul(lcm / constant.d) else {
+        return Ok(None);
+    };
+    let Some(mut rhs) = a0.checked_neg() else {
+        return Ok(None);
+    };
+    let mut int_coeffs = BTreeMap::new();
+    let mut g = 0i128;
+    for (&idx, r) in row {
+        let Some(ai) = r.n.checked_mul(lcm / r.d) else {
+            return Ok(None);
+        };
+        let Some(abs_ai) = ai.checked_abs() else {
+            return Ok(None);
+        };
+        g = if g == 0 {
+            abs_ai
+        } else {
+            match gcd_i128(g, abs_ai) {
+                Some(v) => v,
+                None => return Ok(None),
+            }
+        };
+        int_coeffs.insert(idx, ai);
+    }
+    if g <= 1 {
+        return Ok(None);
+    }
+    match kind {
+        LinConstraintKind::EqZero => {
+            if rhs % g != 0 {
+                return Err(LiaSolveResult::Unsat(vec![id]));
+            }
+            rhs /= g;
+        }
+        LinConstraintKind::LeZero => {
+            let Some(tight) = rhs.checked_div_euclid(g) else {
+                return Ok(None);
+            };
+            rhs = tight;
+        }
+    }
+    let Some(new_const) = rhs.checked_neg().map(Rat::int) else {
+        return Ok(None);
+    };
+    let mut new_row = BTreeMap::new();
+    for (idx, ai) in int_coeffs {
+        new_row.insert(idx, Rat::int(ai / g));
+    }
+    Ok(Some((new_const, new_row)))
+}
+
+fn assert_lower(tab: &mut Tableau, idx: usize, value: Rat, id: usize) -> Option<Vec<usize>> {
+    if let Some(upper) = &tab.upper[idx] {
+        if matches!(value.cmp_rat(upper.value), Some(Ordering::Greater)) {
+            let mut core = vec![id];
+            if let Some(uid) = upper.id {
+                core.push(uid);
+            }
+            core.sort_unstable();
+            core.dedup();
+            return Some(core);
+        }
+    }
+    let replace = match &tab.lower[idx] {
+        None => true,
+        Some(cur) => matches!(value.cmp_rat(cur.value), Some(Ordering::Greater)),
+    };
+    if replace {
+        tab.lower[idx] = Some(Bound {
+            value,
+            id: Some(id),
+        });
+    }
+    None
+}
+
+fn assert_upper(tab: &mut Tableau, idx: usize, value: Rat, id: usize) -> Option<Vec<usize>> {
+    if let Some(lower) = &tab.lower[idx] {
+        if matches!(value.cmp_rat(lower.value), Some(Ordering::Less)) {
+            let mut core = vec![id];
+            if let Some(lid) = lower.id {
+                core.push(lid);
+            }
+            core.sort_unstable();
+            core.dedup();
+            return Some(core);
+        }
+    }
+    let replace = match &tab.upper[idx] {
+        None => true,
+        Some(cur) => matches!(value.cmp_rat(cur.value), Some(Ordering::Less)),
+    };
+    if replace {
+        tab.upper[idx] = Some(Bound {
+            value,
+            id: Some(id),
+        });
+    }
+    None
+}
+
+fn clamp_beta(lo: Option<&Bound>, hi: Option<&Bound>) -> Rat {
+    let zero = Rat::zero();
+    match (lo, hi) {
+        (Some(l), Some(u)) => {
+            if matches!(zero.cmp_rat(l.value), Some(Ordering::Less)) {
+                l.value
+            } else if matches!(zero.cmp_rat(u.value), Some(Ordering::Greater)) {
+                u.value
+            } else {
+                zero
+            }
+        }
+        (Some(l), None) => {
+            if matches!(zero.cmp_rat(l.value), Some(Ordering::Less)) {
+                l.value
+            } else {
+                zero
+            }
+        }
+        (None, Some(u)) => {
+            if matches!(zero.cmp_rat(u.value), Some(Ordering::Greater)) {
+                u.value
+            } else {
+                zero
+            }
+        }
+        (None, None) => zero,
+    }
+}
+
+fn recompute_basic(tab: &mut Tableau) -> Option<()> {
+    for i in 0..tab.names.len() {
+        if !tab.basic[i] {
+            continue;
+        }
+        let mut acc = Rat::zero();
+        for (&j, coeff) in &tab.rows[i] {
+            acc = acc.checked_add(coeff.checked_mul(tab.beta[j])?)?;
+        }
+        tab.beta[i] = acc;
+    }
+    Some(())
+}
+
+fn bound_violated(tab: &Tableau, i: usize) -> bool {
+    if let Some(lo) = &tab.lower[i] {
+        if matches!(tab.beta[i].cmp_rat(lo.value), Some(Ordering::Less)) {
+            return true;
+        }
+    }
+    if let Some(hi) = &tab.upper[i] {
+        if matches!(tab.beta[i].cmp_rat(hi.value), Some(Ordering::Greater)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn below_lower(tab: &Tableau, i: usize) -> bool {
+    tab.lower[i]
+        .as_ref()
+        .is_some_and(|lo| matches!(tab.beta[i].cmp_rat(lo.value), Some(Ordering::Less)))
+}
+
+fn above_upper(tab: &Tableau, i: usize) -> bool {
+    tab.upper[i]
+        .as_ref()
+        .is_some_and(|hi| matches!(tab.beta[i].cmp_rat(hi.value), Some(Ordering::Greater)))
+}
+
+fn can_increase(tab: &Tableau, j: usize) -> bool {
+    match &tab.upper[j] {
+        Some(u) => matches!(tab.beta[j].cmp_rat(u.value), Some(Ordering::Less)),
+        None => true,
+    }
+}
+
+fn can_decrease(tab: &Tableau, j: usize) -> bool {
+    match &tab.lower[j] {
+        Some(l) => matches!(tab.beta[j].cmp_rat(l.value), Some(Ordering::Greater)),
+        None => true,
+    }
+}
