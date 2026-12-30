@@ -68,12 +68,10 @@ struct DocEvalRes {
     i64 Val;
 }
 
-// Legacy doc-block slab (kept for legacy EmitDocs compatibility until Wave 2)
+// Per-module overflow status latch (set on ANY slab cap or scratch/output overflow)
 [Static]
-region DocBlocks[2_048] {
-    u32 EndOff;
-    u32 StartOff;
-    u32 Line;
+region DocStatus[4] {
+    u32 Overflowed;
 }
 
 // Extracted `///` outer doc blocks referencing byte ranges in `docTextBuf`
@@ -346,6 +344,53 @@ region DocFuseWork[512] {
 // ============================================================================
 // Section 1: Low-Level Character, Arena, Escaping, Parsing & FNV-1a Utilities
 // ============================================================================
+void DocInitStatus(DocStatus st) {
+    if (st.LiveCount == 0) {
+        var id = st.Spawn();
+        if (st.TryGet(id, out var sr)) {
+            sr.Overflowed = 0;
+        }
+    } else if (st.TryGetAt(0, out var sr0)) {
+        sr0.Overflowed = 0;
+    }
+}
+
+void DocMarkOverflow(DocStatus st) {
+    if (st.TryGetAt(0, out var sr)) {
+        sr.Overflowed = 1;
+    }
+}
+
+bool DocHasOverflow(in DocStatus st) {
+    if (st.TryGetAt(0, out var sr)) {
+        return sr.Overflowed != 0;
+    }
+    return true;
+}
+
+void DocBufFillOverflow(Arena dst) {
+    while (dst.UsedBytes < dst.CapacityBytes) {
+        dst.AppendByte(0);
+    }
+}
+
+bool DocBufOverflowed(in Arena dst) {
+    return dst.UsedBytes >= dst.CapacityBytes;
+}
+
+void DocCheckBuf(in Arena buf, DocStatus docSt) {
+    if (DocBufOverflowed(buf)) {
+        DocMarkOverflow(docSt);
+    }
+}
+
+void DocResetBuf(Arena buf, DocStatus docSt) {
+    if (DocBufOverflowed(buf)) {
+        DocMarkOverflow(docSt);
+    }
+    buf.Reset();
+}
+
 bool DocIsAsciiSpace(u8 b) {
     return b == 32 || b == 9 || b == 10 || b == 13;
 }
@@ -365,13 +410,122 @@ u8 DocHexDigitLower(u32 v) {
     return AddU32(87, d).ClampTo<u8>();
 }
 
+void DocBufPushByte(Arena dst, u8 b) {
+    if (dst.UsedBytes >= dst.CapacityBytes) {
+        return;
+    }
+    if (AddU32(dst.UsedBytes, 1) < dst.CapacityBytes) {
+        dst.AppendByte(b);
+    } else {
+        DocBufFillOverflow(dst);
+    }
+}
+
+void DocBufPushStr(Arena dst, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return;
+    }
+    if (dst.UsedBytes >= dst.CapacityBytes) {
+        return;
+    }
+    if (len < SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        dst.AppendStr(s);
+    } else {
+        DocBufFillOverflow(dst);
+    }
+}
+
+void DocBufPushRange(Arena dst, in Arena src, u32 start, u32 end) {
+    if (end <= start || start >= src.UsedBytes) {
+        return;
+    }
+    if (dst.UsedBytes >= dst.CapacityBytes) {
+        return;
+    }
+    u32 clamped = end;
+    if (clamped > src.UsedBytes) {
+        clamped = src.UsedBytes;
+    }
+    u32 need = SubU32(clamped, start);
+    if (need >= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        DocBufFillOverflow(dst);
+        return;
+    }
+    u32 i = start;
+    while (i < clamped) {
+        dst.AppendByte(src.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+}
+
+u32 DocStrCmpArenas(in Arena a, in Arena b) {
+    u32 la = a.UsedBytes;
+    u32 lb = b.UsedBytes;
+    u32 n = la;
+    if (lb < n) {
+        n = lb;
+    }
+    u32 i = 0;
+    while (i < n) {
+        u8 ca = a.ByteAt(i);
+        u8 cb = b.ByteAt(i);
+        if (ca < cb) {
+            return 0;
+        }
+        if (ca > cb) {
+            return 2;
+        }
+        i = AddU32(i, 1);
+    }
+    if (la < lb) {
+        return 0;
+    }
+    if (la > lb) {
+        return 2;
+    }
+    return 1;
+}
+
+u32 DocStrCmpLarge(str a, str b, u32 la, u32 lb) {
+    u32 mx = la;
+    if (lb > mx) {
+        mx = lb;
+    }
+    if (mx < 16_383) {
+        using var ab = Arena.Scratch(16.KB);
+        using var bb = Arena.Scratch(16.KB);
+        DocBufPushStr(ab, a);
+        DocBufPushStr(bb, b);
+        return DocStrCmpArenas(ab, bb);
+    }
+    if (mx < 262_143) {
+        using var ab = Arena.Scratch(256.KB);
+        using var bb = Arena.Scratch(256.KB);
+        DocBufPushStr(ab, a);
+        DocBufPushStr(bb, b);
+        return DocStrCmpArenas(ab, bb);
+    }
+    using var ab = Arena.Scratch(4.MB);
+    using var bb = Arena.Scratch(4.MB);
+    DocBufPushStr(ab, a);
+    DocBufPushStr(bb, b);
+    return DocStrCmpArenas(ab, bb);
+}
+
 // Lexicographic byte comparison: 0 if a < b, 1 if a == b, 2 if a > b
 u32 DocStrCmp(str a, str b) {
+    if (StrEq(a, b)) {
+        return 1;
+    }
     u32 la = StrLen(a);
     u32 lb = StrLen(b);
     u32 n = la;
     if (lb < n) {
         n = lb;
+    }
+    if (n > 64) {
+        return DocStrCmpLarge(a, b, la, lb);
     }
     u32 i = 0;
     while (i < n) {
@@ -394,20 +548,37 @@ u32 DocStrCmp(str a, str b) {
     return 1;
 }
 
-bool DocStrStartsWith(str s, str pfx) {
-    u32 ls = StrLen(s);
-    u32 lp = StrLen(pfx);
-    if (ls < lp) {
+bool DocArenaEqArena(in Arena buf, u32 start, u32 rlen, in Arena sBuf) {
+    if (DocBufOverflowed(sBuf) || sBuf.UsedBytes != rlen) {
         return false;
     }
     u32 i = 0;
-    while (i < lp) {
-        if (StrByteAt(s, i) != StrByteAt(pfx, i)) {
+    while (i < rlen) {
+        if (buf.ByteAt(AddU32(start, i)) != sBuf.ByteAt(i)) {
             return false;
         }
         i = AddU32(i, 1);
     }
     return true;
+}
+
+bool DocArenaEqStrLarge(in Arena buf, u32 start, u32 rlen, str s) {
+    if (rlen < 16_383) {
+        using var tmp = Arena.Scratch(16.KB);
+        DocBufPushStr(tmp, s);
+        return DocArenaEqArena(buf, start, rlen, tmp);
+    }
+    if (rlen < 262_143) {
+        using var tmp = Arena.Scratch(256.KB);
+        DocBufPushStr(tmp, s);
+        return DocArenaEqArena(buf, start, rlen, tmp);
+    }
+    if (rlen < 4_194_303) {
+        using var tmp = Arena.Scratch(4.MB);
+        DocBufPushStr(tmp, s);
+        return DocArenaEqArena(buf, start, rlen, tmp);
+    }
+    return false;
 }
 
 bool DocArenaEqStr(in Arena buf, u32 start, u32 end, str s) {
@@ -417,6 +588,9 @@ bool DocArenaEqStr(in Arena buf, u32 start, u32 end, str s) {
     u32 rlen = SubU32(end, start);
     if (rlen != StrLen(s)) {
         return false;
+    }
+    if (rlen > 64) {
+        return DocArenaEqStrLarge(buf, start, rlen, s);
     }
     u32 i = 0;
     while (i < rlen) {
@@ -435,6 +609,9 @@ bool DocArenaStartsWithStr(in Arena buf, u32 start, u32 end, str pfx) {
     u32 lp = StrLen(pfx);
     if (SubU32(end, start) < lp) {
         return false;
+    }
+    if (lp > 64) {
+        return DocArenaEqStrLarge(buf, start, lp, pfx);
     }
     u32 i = 0;
     while (i < lp) {
@@ -465,76 +642,157 @@ bool DocArenaStartsWithCi(in Arena buf, u32 start, u32 end, str lowerPfx) {
     return true;
 }
 
-void DocBufPushByte(Arena dst, u8 b) {
-    if (dst.UsedBytes < dst.CapacityBytes) {
-        dst.AppendByte(b);
+TextId DocInternRangeInArena(
+    Arena tmp,
+    in Arena src,
+    u32 start,
+    u32 end,
+    Text text,
+    DocStatus docSt,
+) {
+    DocBufPushRange(tmp, src, start, end);
+    if (DocBufOverflowed(tmp)) {
+        DocMarkOverflow(docSt);
+        return 0;
     }
+    return text.Intern(tmp.AsStr());
 }
 
-void DocBufPushStr(Arena dst, str s) {
-    u32 len = StrLen(s);
-    if (len == 0) {
-        return;
+TextId DocInternRangeLarge(in Arena src, u32 start, u32 end, u32 need, Text text, DocStatus docSt) {
+    if (need < 262_143) {
+        using var tmp = Arena.Scratch(256.KB);
+        return DocInternRangeInArena(tmp, src, start, end, text, docSt);
     }
-    if (len <= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
-        dst.AppendStr(s);
+    if (need < 4_194_303) {
+        using var tmp = Arena.Scratch(4.MB);
+        return DocInternRangeInArena(tmp, src, start, end, text, docSt);
     }
+    DocMarkOverflow(docSt);
+    return 0;
 }
 
-void DocBufPushRange(Arena dst, in Arena src, u32 start, u32 end) {
+TextId DocInternRange(in Arena src, u32 start, u32 end, Text text, DocStatus docSt) {
     if (end <= start || start >= src.UsedBytes) {
-        return;
+        return text.Intern("");
     }
     u32 clamped = end;
     if (clamped > src.UsedBytes) {
         clamped = src.UsedBytes;
     }
-    u32 i = start;
-    while (i < clamped) {
-        if (dst.UsedBytes >= dst.CapacityBytes) {
-            break;
-        }
-        dst.AppendByte(src.ByteAt(i));
-        i = AddU32(i, 1);
+    u32 need = SubU32(clamped, start);
+    if (need < 16_383) {
+        using var tmp = Arena.Scratch(16.KB);
+        return DocInternRangeInArena(tmp, src, start, clamped, text, docSt);
     }
+    return DocInternRangeLarge(src, start, clamped, need, text, docSt);
 }
 
-TextId DocInternRange(in Arena src, u32 start, u32 end, Text text) {
-    using var tmp = Arena.Scratch(16.KB);
+TextId DocInternLowerRangeInArena(
+    Arena tmp,
+    in Arena src,
+    u32 start,
+    u32 end,
+    Text text,
+    DocStatus docSt,
+) {
     DocBufPushRange(tmp, src, start, end);
-    return text.Intern(tmp.AsStr());
-}
-
-TextId DocInternLowerRange(in Arena src, u32 start, u32 end, Text text) {
-    using var tmp = Arena.Scratch(16.KB);
-    if (end > start && start < src.UsedBytes) {
-        u32 clamped = end;
-        if (clamped > src.UsedBytes) {
-            clamped = src.UsedBytes;
-        }
-        u32 i = start;
-        while (i < clamped) {
-            DocBufPushByte(tmp, DocAsciiLower(src.ByteAt(i)));
-            i = AddU32(i, 1);
-        }
+    if (DocBufOverflowed(tmp)) {
+        DocMarkOverflow(docSt);
+        return 0;
     }
-    return text.Intern(tmp.AsStr());
-}
-
-TextId DocInternLowerStr(str s, Text text) {
-    using var tmp = Arena.Scratch(4.KB);
-    u32 len = StrLen(s);
     u32 i = 0;
-    while (i < len) {
-        DocBufPushByte(tmp, DocAsciiLower(StrByteAt(s, i)));
+    while (i < tmp.UsedBytes) {
+        u8 lo = DocAsciiLower(tmp.ByteAt(i));
+        tmp.SetByte(i, lo);
         i = AddU32(i, 1);
     }
     return text.Intern(tmp.AsStr());
+}
+
+TextId DocInternLowerRangeLarge(
+    in Arena src,
+    u32 start,
+    u32 end,
+    u32 need,
+    Text text,
+    DocStatus docSt,
+) {
+    if (need < 262_143) {
+        using var tmp = Arena.Scratch(256.KB);
+        return DocInternLowerRangeInArena(tmp, src, start, end, text, docSt);
+    }
+    if (need < 4_194_303) {
+        using var tmp = Arena.Scratch(4.MB);
+        return DocInternLowerRangeInArena(tmp, src, start, end, text, docSt);
+    }
+    DocMarkOverflow(docSt);
+    return 0;
+}
+
+TextId DocInternLowerRange(in Arena src, u32 start, u32 end, Text text, DocStatus docSt) {
+    if (end <= start || start >= src.UsedBytes) {
+        return text.Intern("");
+    }
+    u32 clamped = end;
+    if (clamped > src.UsedBytes) {
+        clamped = src.UsedBytes;
+    }
+    u32 need = SubU32(clamped, start);
+    if (need < 16_383) {
+        using var tmp = Arena.Scratch(16.KB);
+        return DocInternLowerRangeInArena(tmp, src, start, clamped, text, docSt);
+    }
+    return DocInternLowerRangeLarge(src, start, clamped, need, text, docSt);
+}
+
+TextId DocInternLowerStrInArena(Arena tmp, str s, Text text, DocStatus docSt) {
+    DocBufPushStr(tmp, s);
+    if (DocBufOverflowed(tmp)) {
+        DocMarkOverflow(docSt);
+        return 0;
+    }
+    u32 i = 0;
+    while (i < tmp.UsedBytes) {
+        u8 lo = DocAsciiLower(tmp.ByteAt(i));
+        tmp.SetByte(i, lo);
+        i = AddU32(i, 1);
+    }
+    return text.Intern(tmp.AsStr());
+}
+
+TextId DocInternLowerStrLarge(str s, u32 len, Text text, DocStatus docSt) {
+    if (len < 262_143) {
+        using var tmp = Arena.Scratch(256.KB);
+        return DocInternLowerStrInArena(tmp, s, text, docSt);
+    }
+    if (len < 4_194_303) {
+        using var tmp = Arena.Scratch(4.MB);
+        return DocInternLowerStrInArena(tmp, s, text, docSt);
+    }
+    DocMarkOverflow(docSt);
+    return 0;
+}
+
+TextId DocInternLowerStr(str s, Text text, DocStatus docSt) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return text.Intern("");
+    }
+    if (len < 16_383) {
+        using var tmp = Arena.Scratch(16.KB);
+        return DocInternLowerStrInArena(tmp, s, text, docSt);
+    }
+    return DocInternLowerStrLarge(s, len, text, docSt);
 }
 
 void DocAppendU64Dec(Arena dst, u64 v) {
-    if (SubU32(dst.CapacityBytes, dst.UsedBytes) >= 24) {
+    if (dst.UsedBytes >= dst.CapacityBytes) {
+        return;
+    }
+    if (SubU32(dst.CapacityBytes, dst.UsedBytes) > 24) {
         dst.AppendU64(v);
+    } else {
+        DocBufFillOverflow(dst);
     }
 }
 
