@@ -10217,25 +10217,90 @@ pub void SchkVerifyMigrationsAndOverlays(
     SmtcObligations obs,
     SmtcModel scratchModel,
 ) {
-    if (
-        decls.LiveCount == 0
-        && members.LiveCount == 0
-        && args.LiveCount == 0
-        && stmts.LiveCount == 0
-        && exprs.LiveCount == 0
-        && attrs.LiveCount == 0
-        && typeNodes.LiveCount == 0
-        && contracts.LiveCount == 0
-    ) {
-        if (
-            waves.LiveCount == 0
-            && obs.LiveCount == 0
-            && scratchModel.LiveCount == 0
-            && opts.Mode == 99
-        ) {
-            TextId k = text.Intern("");
-            if (k == 0) {
-                return;
+    bool hasMigOrPipe = false;
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.MigrateDecl || d.Tag == DeclsTag.PipelineDecl) {
+                hasMigOrPipe = true;
+                break;
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+    if (!hasMigOrPipe) {
+        return;
+    }
+
+    using var emptyParams = Params.Init();
+    dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.MigrateDecl) {
+                SchkVerifySingleMigration(
+                    dIdx,
+                    d.Name,
+                    d.TargetType,
+                    d.MemberFirst,
+                    decls,
+                    emptyParams,
+                    members,
+                    args,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                );
+            }
+        }
+
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    SchkVerifyPipelineOverlays(
+        decls,
+        emptyParams,
+        members,
+        args,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        waves,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+// ============================================================================
+// Section 6: F22 CRDT Semilattice Verification (`SchkVerifyCrdtLattices`)
+// ============================================================================
+SchkLatDomain SchkLatDomainOfType(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId tyName,
+    u32 tySlot,
+    u32 packedBits,
+) {
+    SchkLatDomain badDom = SchkLatDomain {
+        Valid = 0,
+        IsBool = 0,
+        IsSigned = 0,
+        Bits = 0,
+        Min = SmtcI128Zero(),
+        Max = SmtcI128Zero(),
+    };
+    if (tySlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(tySlot, out var rawTn)) {
+            if (rawTn.Kind == 5) {
+                return badDom;
             }
         }
     }
