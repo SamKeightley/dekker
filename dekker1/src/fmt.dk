@@ -1197,6 +1197,386 @@ void FmtSiftDownTopItem(FmtTopItems items, u32 start, u32 end) {
         root = swapIdx;
     }
 }
+
+void FmtSortTopItems(FmtTopItems items) {
+    u32 n = items.LiveCount;
+    if (n < 2) {
+        return;
+    }
+    u32 start = SubU32(n, 2) / 2;
+    while (true) {
+        FmtSiftDownTopItem(items, start, SubU32(n, 1));
+        if (start == 0) {
+            break;
+        }
+        start = SubU32(start, 1);
+    }
+    u32 end = SubU32(n, 1);
+    while (end > 0) {
+        FmtSwapTopItem(items, end, 0);
+        end = SubU32(end, 1);
+        FmtSiftDownTopItem(items, 0, end);
+    }
+}
+
+u32 FmtMaxU32(u32 a, u32 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+
+u32 FmtConsumeStmtSemi(in Arena srcBuf, u32 from) {
+    u32 len = srcBuf.UsedBytes;
+    u32 i = from;
+    while (i < len) {
+        if (i >= srcBuf.UsedBytes) {
+            break;
+        }
+        u8 b = srcBuf.ByteAt(i);
+        if (b == 59) {
+            return AddU32(i, 1);
+        }
+        if (
+            b == 32
+            || b == 9
+            || b == 13
+            || b == 40
+            || b == 41
+            || b == 93
+            || FmtIsAsciiAlnumOrUs(b)
+        ) {
+            i = AddU32(i, 1);
+        } else {
+            return from;
+        }
+    }
+    return from;
+}
+
+u32 FmtConsumeClosingBrace(in Arena srcBuf, u32 from) {
+    u32 len = srcBuf.UsedBytes;
+    u32 i = from;
+    while (i < len) {
+        if (i >= srcBuf.UsedBytes) {
+            break;
+        }
+        u8 b = srcBuf.ByteAt(i);
+        if (b == 32 || b == 9 || b == 13 || b == 10 || b == 59 || b == 41 || b == 123) {
+            i = AddU32(i, 1);
+        } else if (b == 47 && AddU32(i, 1) < len && srcBuf.ByteAt(AddU32(i, 1)) == 47) {
+            i = AddU32(i, 2);
+            while (i < len) {
+                if (i >= srcBuf.UsedBytes) {
+                    break;
+                }
+                if (srcBuf.ByteAt(i) == 10) {
+                    break;
+                }
+                i = AddU32(i, 1);
+            }
+        } else if (b == 125) {
+            return AddU32(i, 1);
+        } else {
+            return from;
+        }
+    }
+    return from;
+}
+
+u32 FmtExprEndOffset(
+    u32 exprSlot,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 128) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return 0;
+    }
+    u32 best = e.EndOff;
+    u32 nd = AddU32(depth, 1);
+    switch (e.Kind) {
+        case 9: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 10: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 11: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 12: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+            best = FmtMaxU32(best, FmtExprEndOffset(e.B, exprs, eaux, stmts, nd));
+        }
+        case 13: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+            best = FmtMaxU32(best, FmtExprEndOffset(e.B, exprs, eaux, stmts, nd));
+            best = FmtMaxU32(best, FmtExprEndOffset(e.C, exprs, eaux, stmts, nd));
+        }
+        case 14: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 15: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 20: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 22: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 23: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 24: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 27: {
+            if ((e.Flags & 1) != 0) {
+                best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+            }
+        }
+        case 28: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+        }
+        case 16: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+            best = FmtMaxU32(best, FmtExprEndOffset(e.B, exprs, eaux, stmts, nd));
+        }
+        case 17: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+            u32 curA = e.B;
+            while (curA != u32.MaxValue) {
+                if (!eaux.TryGetAt(curA, out var ax)) {
+                    break;
+                }
+                best = FmtMaxU32(best, FmtExprEndOffset(ax.Expr1, exprs, eaux, stmts, nd));
+                curA = ax.NextAux;
+            }
+        }
+        case 18: {
+            u32 curF = e.B;
+            while (curF != u32.MaxValue) {
+                if (!eaux.TryGetAt(curF, out var fx)) {
+                    break;
+                }
+                best = FmtMaxU32(best, FmtExprEndOffset(fx.Expr1, exprs, eaux, stmts, nd));
+                curF = fx.NextAux;
+            }
+        }
+        case 19: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+            u32 curSw = e.B;
+            while (curSw != u32.MaxValue) {
+                if (!eaux.TryGetAt(curSw, out var sw)) {
+                    break;
+                }
+                best = FmtMaxU32(best, sw.EndOff);
+                if (sw.TyOrPatKind == 0) {
+                    best = FmtMaxU32(best, FmtExprEndOffset(sw.Expr1, exprs, eaux, stmts, nd));
+                }
+                best = FmtMaxU32(best, FmtExprEndOffset(sw.Expr2, exprs, eaux, stmts, nd));
+                curSw = sw.NextAux;
+            }
+        }
+        case 25: {
+            best = FmtMaxU32(best, FmtExprEndOffset(e.A, exprs, eaux, stmts, nd));
+            u32 curQ = e.B;
+            while (curQ != u32.MaxValue) {
+                if (!eaux.TryGetAt(curQ, out var q)) {
+                    break;
+                }
+                if ((q.Flags & 4) != 0) {
+                    best = FmtMaxU32(best, FmtExprEndOffset(q.Expr1, exprs, eaux, stmts, nd));
+                }
+                best = FmtMaxU32(best, FmtExprEndOffset(q.Expr2, exprs, eaux, stmts, nd));
+                curQ = q.NextAux;
+            }
+        }
+        case 3: {
+            u32 curP = e.A;
+            while (curP != u32.MaxValue) {
+                if (!eaux.TryGetAt(curP, out var p)) {
+                    break;
+                }
+                if ((p.Flags & 1) != 0) {
+                    best = FmtMaxU32(best, FmtExprEndOffset(p.Expr1, exprs, eaux, stmts, nd));
+                }
+                curP = p.NextAux;
+            }
+        }
+        case 26: {
+            u32 curLp = e.A;
+            while (curLp != u32.MaxValue) {
+                if (!eaux.TryGetAt(curLp, out var lp)) {
+                    break;
+                }
+                best = FmtMaxU32(best, lp.EndOff);
+                curLp = lp.NextAux;
+            }
+            if ((e.Flags & 1) == 0) {
+                best = FmtMaxU32(best, FmtExprEndOffset(e.B, exprs, eaux, stmts, nd));
+            } else {
+                u32 curLs = e.B;
+                while (curLs != u32.MaxValue) {
+                    if (!stmts.TryGetAt(curLs, out var ls)) {
+                        break;
+                    }
+                    best = FmtMaxU32(best, ls.EndOff);
+                    curLs = ls.NextStmt;
+                }
+            }
+        }
+        default: {
+            return best;
+        }
+    }
+    return best;
+}
+
+bool FmtIsSingleIfStmt(in CastStmts stmts, u32 head) {
+    if (head == u32.MaxValue) {
+        return false;
+    }
+    if (!stmts.TryGetAt(head, out var s)) {
+        return false;
+    }
+    return s.NextStmt == u32.MaxValue && s.Kind == 3;
+}
+
+u32 FmtStmtEndOffset(
+    u32 stmtSlot,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastContracts contracts,
+    in CastMeta meta,
+    in Arena srcBuf,
+    u32 depth,
+) {
+    if (stmtSlot == u32.MaxValue || depth >= 128) {
+        return 0;
+    }
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return 0;
+    }
+    u32 best = s.EndOff;
+    u32 nd = AddU32(depth, 1);
+    u32 curC = s.ContractFirst;
+    while (curC != u32.MaxValue) {
+        if (!contracts.TryGetAt(curC, out var c)) {
+            break;
+        }
+        best = FmtMaxU32(best, c.EndOff);
+        if (c.ExprSlot != u32.MaxValue) {
+            best = FmtMaxU32(best, FmtExprEndOffset(c.ExprSlot, exprs, eaux, stmts, 0));
+        }
+        u32 curEx = c.ExtraFirst;
+        while (curEx != u32.MaxValue) {
+            if (!eaux.TryGetAt(curEx, out var ex)) {
+                break;
+            }
+            best = FmtMaxU32(best, FmtExprEndOffset(ex.Expr1, exprs, eaux, stmts, 0));
+            curEx = ex.NextAux;
+        }
+        curC = c.NextContract;
+    }
+    switch (s.Kind) {
+        case 0: {
+            best = FmtConsumeStmtSemi(
+                srcBuf,
+                FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0)),
+            );
+        }
+        case 1: {
+            u32 m1 = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            u32 m2 = FmtMaxU32(m1, FmtExprEndOffset(s.B, exprs, eaux, stmts, 0));
+            best = FmtConsumeStmtSemi(srcBuf, m2);
+        }
+        case 2: {
+            best = FmtConsumeStmtSemi(
+                srcBuf,
+                FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0)),
+            );
+        }
+        case 16: {
+            if (s.A != u32.MaxValue) {
+                best = FmtConsumeStmtSemi(
+                    srcBuf,
+                    FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0)),
+                );
+            }
+        }
+        case 3: {
+            best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            u32 curT = s.BodyFirst;
+            while (curT != u32.MaxValue) {
+                if (!stmts.TryGetAt(curT, out var ts)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curT, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curT = ts.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+            u32 curE = s.ElseFirst;
+            while (curE != u32.MaxValue) {
+                if (!stmts.TryGetAt(curE, out var es)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curE, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curE = es.NextStmt;
+            }
+            bool elseIsIf = FmtIsSingleIfStmt(stmts, s.ElseFirst);
+            if (s.ElseFirst != u32.MaxValue && !elseIsIf) {
+                best = FmtConsumeClosingBrace(srcBuf, best);
+            }
+        }
+        case 4: {
+            best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
+            u32 curB = s.BodyFirst;
+            while (curB != u32.MaxValue) {
+                if (!stmts.TryGetAt(curB, out var bs)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curB, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curB = bs.NextStmt;
+            }
+            best = FmtConsumeClosingBrace(srcBuf, best);
+            u32 curW = s.ElseFirst;
+            while (curW != u32.MaxValue) {
+                if (!stmts.TryGetAt(curW, out var ws)) {
+                    break;
+                }
+                best = FmtMaxU32(
+                    best,
+                    FmtStmtEndOffset(curW, stmts, exprs, eaux, contracts, meta, srcBuf, nd),
+                );
+
+                curW = ws.NextStmt;
+            }
+            if (s.ElseFirst != u32.MaxValue) {
+                best = FmtConsumeClosingBrace(srcBuf, best);
+            }
+        }
+        case 5: {
+            best = FmtMaxU32(best, FmtExprEndOffset(s.A, exprs, eaux, stmts, 0));
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
