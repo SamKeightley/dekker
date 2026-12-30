@@ -6480,6 +6480,386 @@ BchkVal BchkCheckExpr(
                 text,
                 diags,
                 e.LhsExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            BchkVal hiV = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.RhsExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            BchkVal loV = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.InnerExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            if (hiV.IsSecret == 1 || loV.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E921",
+                    "E_SECRET_INDEX",
+                    line,
+                    "cannot slice with `secret` bounds",
+                    "never index or slice with `secret` data",
+                    "use public slice bounds",
+                );
+            }
+
+            return BchkMakeRval(lv.TyIdx, lv.IsSecret);
+        }
+        case ExprsTag.MorphExpr: {
+            // Typestate transition: `e@TargetState(@field val, ...)`
+            BchkVal sv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.BaseExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            str targetSt = text.Get(e.FieldName);
+            u32 targetStIdx = BchkFindState(states, text, targetSt);
+            if (targetStIdx == u32.MaxValue) {
+                BchkEmitDiagSym(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E317",
+                    "E_TYPESTATE",
+                    line,
+                    "unknown target typestate `@",
+                    e.FieldName,
+                    "` in morph expression",
+                    "use a state declared in a `state` declaration",
+                    "replace with a valid state tag",
+                );
+            }
+
+            TextId scName = 0;
+            TextId brSym = 0;
+            if (tyPool.TryGetAt(sv.TyIdx, out var st)) {
+                scName = st.Name;
+                brSym = st.BrandSym;
+                if (st.Kind != 0 && st.Kind != 17) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E317",
+                        "E_TYPESTATE",
+                        line,
+                        "typestate morph requires a `schema` value",
+                        "apply `@State(...)` only to `iso` schema values",
+                        "morph a schema value",
+                    );
+                }
+            }
+
+            if (sv.TyIdx != 0 && sv.CapQual != 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E317",
+                    "E_TYPESTATE",
+                    line,
+                    "typestate morph requires an `iso` schema binding",
+                    "mark the schema binding `iso` before morphing its typestate",
+                    "take the binding as `iso`",
+                );
+            }
+
+            // Check field updates before consuming base (`e@Funded(@balance deposit - fee, @fee)`)
+            u32 scIdx = BchkFindSchema(schemas, text, text.Get(scName));
+            u32 curA = e.ArgFirst;
+            u32 guard = 0;
+            while (curA != u32.MaxValue && guard < 64) {
+                if (args.TryGetAt(curA, out var al)) {
+                    u32 fExp = 0;
+                    str lbl = text.Get(al.FieldName);
+                    if (scIdx != u32.MaxValue && StrLen(lbl) > 0) {
+                        u32 fSlot = BchkFindSchemaField(schemas, sfields, text, scIdx, lbl);
+                        if (fSlot != u32.MaxValue) {
+                            if (sfields.TryGetAt(fSlot, out var sf)) {
+                                fExp = sf.TyIdx;
+                            }
+                        }
+                    }
+                    BchkVal fv = BchkCheckExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        ctx,
+                        uCur,
+                        units,
+                        tyPool,
+                        states,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        consts,
+                        aliases,
+                        fns,
+                        fnParams,
+                        callEdges,
+                        fnCaps,
+                        effects,
+                        locals,
+                        moveSnap,
+                        borrowBuf,
+                        armCov,
+                        bindBuf,
+                        holes,
+                        text,
+                        diags,
+                        al.ExprSlot,
+                        fExp,
+                        AddU32(depth, 1),
+                    );
+
+                    BchkVerifyAssignable(
+                        units,
+                        tyPool,
+                        schemas,
+                        sfields,
+                        ctx,
+                        text,
+                        diags,
+                        fExp,
+                        fv,
+                        line,
+                        0,
+                    );
+
+                    curA = al.NextArg;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+
+            // Consume base binding (marks `e` moved -> subsequent use is `DK-E315`)
+            BchkConsumeExprIfAffine(exprs, ctx, locals, text, e.BaseExpr, true);
+
+            u32 newTy = BchkAddType(
+                tyPool,
+                17,
+                0,
+                scName,
+                brSym,
+                e.FieldName,
+                0,
+                0,
+                0,
+                1,
+                sv.IsSecret,
+            );
+
+            BchkVal mv = BchkMakeRval(newTy, sv.IsSecret);
+            mv.CapQual = 1;
+            mv.OriginKind = sv.OriginKind;
+            mv.OriginDepth = sv.OriginDepth;
+            return mv;
+        }
+        case ExprsTag.TryOp: {
+            BchkVal iv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.InnerExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            if (iv.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E920",
+                    "E_SECRET_BRANCH",
+                    line,
+                    "`?` propagation cannot branch on `secret` data",
+                    "never branch on `secret` data",
+                    "remove `?` on secret value",
+                );
+            }
+
+            u32 ik = BchkTyKind(tyPool, iv.TyIdx);
+            if (ik == 20 || ik == 19) {
+                u32 innerT = BchkTyInner(tyPool, iv.TyIdx);
+                BchkVal uv = BchkMakeRval(innerT, iv.IsSecret | BchkTySecret(tyPool, innerT));
+                uv.CapQual = BchkTyCap(tyPool, innerT);
+                uv.OriginKind = iv.OriginKind;
+                uv.OriginDepth = iv.OriginDepth;
+                return uv;
+            }
+            return iv;
+        }
+        case ExprsTag.TryFallbackExpr: {
+            // `lhs ?> rhs` (pipe-try): unwrap `T ! E` on `lhs`, then evaluate `rhs`
+            BchkVal lv = BchkCheckExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                ctx,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                consts,
+                aliases,
+                fns,
+                fnParams,
+                callEdges,
+                fnCaps,
+                effects,
+                locals,
+                moveSnap,
+                borrowBuf,
+                armCov,
+                bindBuf,
+                holes,
+                text,
+                diags,
+                e.LhsExpr,
+                0,
+                AddU32(depth, 1),
+            );
+
+            if (lv.IsSecret == 1) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E920",
+                    "E_SECRET_BRANCH",
+                    line,
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
