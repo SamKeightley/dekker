@@ -608,7 +608,7 @@ SsolI128Res SsolI128MulChk(SmtcI128 a, SmtcI128 b) {
     u64 hl = a1 *% b0;
     u64 hh = a1 *% b1;
     u64 mid = (ll >> 32) +% (lh & mask32) +% (hl & mask32);
-    u64 pLo = (ll & mask32) | (mid << 32);
+    u64 pLo = (ll & mask32) | ((mid & mask32) << 32);
     u64 pHi = hh +% (lh >> 32) +% (hl >> 32) +% (mid >> 32);
     if (na.Hi != 0) {
         if (nb.Lo != 0 && na.Hi > u64.MaxValue / nb.Lo) {
@@ -651,7 +651,8 @@ SsolU128DivRes SsolU128DivMod(u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
     while (step > 0) {
         step = SubU32(step, 1);
         u64 rCarry = (rHi >> 63) & 1;
-        rHi = (rHi << 1) | ((rLo >> 63) & 1);
+        u64 low63 = 9_223_372_036_854_775_807;
+        rHi = ((rHi & low63) << 1) | ((rLo >> 63) & 1);
         u64 aBit = 0;
         if (step >= 64) {
             u64 sh = (step -% 64).ClampTo<u64>() & 63;
@@ -660,7 +661,7 @@ SsolU128DivRes SsolU128DivMod(u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
             u64 sh2 = step.ClampTo<u64>() & 63;
             aBit = (aLo >> sh2) & 1;
         }
-        rLo = (rLo << 1) | aBit;
+        rLo = ((rLo & low63) << 1) | aBit;
         if (rCarry != 0 || SsolMagCmp(rHi, rLo, bHi, bLo) != 0) {
             u64 borrow = 0;
             if (rLo < bLo) {
@@ -15943,13 +15944,15 @@ SsolBvVal SsolBvValShlU(SsolBvVal a, u32 sh) {
     if (sh < 64) {
         u64 s64 = sh.ClampTo<u64>() & 63;
         u64 comp = (64 -% sh).ClampTo<u64>() & 63;
-        u64 lo = a.Lo << s64;
-        u64 hi = (a.Hi << s64) | (a.Lo >> comp);
+        u64 shMask = u64.MaxValue >> s64;
+        u64 lo = (a.Lo & shMask) << s64;
+        u64 hi = ((a.Hi & shMask) << s64) | (a.Lo >> comp);
         return SsolBvValMask(a.Width, hi, lo);
     }
     if (sh < 128) {
         u64 sh2 = (sh -% 64).ClampTo<u64>() & 63;
-        return SsolBvValMask(a.Width, a.Lo << sh2, 0);
+        u64 sh2Mask = u64.MaxValue >> sh2;
+        return SsolBvValMask(a.Width, (a.Lo & sh2Mask) << sh2, 0);
     }
     return SsolBvValMask(a.Width, 0, 0);
 }
@@ -15964,7 +15967,8 @@ SsolBvVal SsolBvValLshrU(SsolBvVal a, u32 sh) {
     if (sh < 64) {
         u64 s64 = sh.ClampTo<u64>() & 63;
         u64 comp = (64 -% sh).ClampTo<u64>() & 63;
-        u64 lo = (a.Lo >> s64) | (a.Hi << comp);
+        u64 compMask = u64.MaxValue >> comp;
+        u64 lo = (a.Lo >> s64) | ((a.Hi & compMask) << comp);
         u64 hi = a.Hi >> s64;
         return SsolBvValMask(a.Width, hi, lo);
     }
@@ -15986,7 +15990,7 @@ SsolBvVal SsolBvValMul(SsolBvVal a, SsolBvVal b) {
     u64 hl = a1 *% b0;
     u64 hh = a1 *% b1;
     u64 mid = (ll >> 32) +% (lh & mask32) +% (hl & mask32);
-    u64 pLo = (ll & mask32) | (mid << 32);
+    u64 pLo = (ll & mask32) | ((mid & mask32) << 32);
     u64 pHi = hh +% (lh >> 32) +% (hl >> 32) +% (mid >> 32) +% (a.Hi *% b.Lo) +% (a.Lo *% b.Hi);
     return SsolBvValMask(a.Width, pHi, pLo);
 }
