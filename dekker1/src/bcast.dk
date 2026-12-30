@@ -1,0 +1,158 @@
+//! Stage 1 AST/DIR -> 16-Byte BCAST RVSDG Lowerer, B3/C7 Stripper & Dyn Table Builder (Wave 0 Stub).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Bcast;
+
+using Dekker1.Ast;
+using Dekker1.BcastIr;
+using Dekker1.C23Helpers;
+using Dekker1.Diag;
+using Dekker1.DirEffects;
+using Dekker1.Token;
+
+pub u32 BcastBuildDynTables(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffReachable reachable,
+    u32 syntaxKind,
+    Text text,
+    Diagnostics diags,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    u32 touch = AddU32(
+        AddU32(decls.LiveCount, params.LiveCount),
+        AddU32(members.LiveCount, attrs.LiveCount),
+    );
+
+    touch = AddU32(touch, AddU32(typeNodes.LiveCount, reachable.LiveCount));
+    touch = AddU32(touch, AddU32(syntaxKind, diags.LiveCount));
+    touch = AddU32(touch, AddU32(dynTables.LiveCount, dynImpls.LiveCount));
+    if (touch == u32.MaxValue && StrLen(text.Get(0)) > 0) {
+        return 1;
+    }
+    return 0;
+}
+
+pub BcastSummary BcastLowerModule(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in DeffReachable reachable,
+    in C23hReachCols reachCols,
+    in C23hProvenElide provenElide,
+    in C23hOpts opts,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    BcastFns fns,
+    BcastRegions regions,
+    BcastTypes types,
+    BcastConsts consts,
+    BcastArgs bArgs,
+    BcastCols cols,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+    BcastDynCalls dynCalls,
+) {
+    u32 t1 = AddU32(
+        AddU32(decls.LiveCount, params.LiveCount),
+        AddU32(members.LiveCount, args.LiveCount),
+    );
+
+    u32 t2 = AddU32(
+        AddU32(arms.LiveCount, stmts.LiveCount),
+        AddU32(exprs.LiveCount, attrs.LiveCount),
+    );
+
+    u32 t3 = AddU32(
+        AddU32(typeNodes.LiveCount, contracts.LiveCount),
+        AddU32(fnEffects.LiveCount, waves.LiveCount),
+    );
+
+    u32 t4 = AddU32(
+        AddU32(reachable.LiveCount, reachCols.LiveCount),
+        AddU32(provenElide.LiveCount, opts.LiveCount),
+    );
+
+    u32 t5 = AddU32(
+        AddU32(nodes.LiveCount, fns.LiveCount),
+        AddU32(regions.LiveCount, types.LiveCount),
+    );
+
+    u32 t6 = AddU32(
+        AddU32(consts.LiveCount, bArgs.LiveCount),
+        AddU32(cols.LiveCount, dynTables.LiveCount),
+    );
+
+    u32 t7 = AddU32(AddU32(dynImpls.LiveCount, dynCalls.LiveCount), diags.LiveCount);
+    bool isOk = AddU32(AddU32(t1, t2), AddU32(t3, t4)) >= 0 && AddU32(AddU32(t5, t6), t7) >= 0 && StrLen(text.Get(0)) == 0;
+    return BcastSummary {
+        Ok = isOk,
+        NodeCount = nodes.LiveCount,
+        FnCount = fns.LiveCount,
+        LiveFnCount = 0,
+        StrippedFnCount = 0,
+        LiveColCount = 0,
+        StrippedColCount = 0,
+        RegionCount = regions.LiveCount,
+        DynTableCount = dynTables.LiveCount,
+        DynCallCount = dynCalls.LiveCount,
+        StratumS0Count = 0,
+        StratumS1Count = 0,
+        StratumS2Count = 0,
+        StratumS3Count = 0,
+        DpsCount = 0,
+        OmegaSimdCount = 0,
+        ErrorCount = 0,
+    };
+}
+
+pub u32 BcastVerify(
+    in BcastNodes nodes,
+    in BcastFns fns,
+    in BcastRegions regions,
+    in BcastTypes types,
+    in BcastConsts consts,
+    in BcastArgs bArgs,
+    in BcastCols cols,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in BcastDynCalls dynCalls,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 t1 = AddU32(
+        AddU32(nodes.LiveCount, fns.LiveCount),
+        AddU32(regions.LiveCount, types.LiveCount),
+    );
+
+    u32 t2 = AddU32(
+        AddU32(consts.LiveCount, bArgs.LiveCount),
+        AddU32(cols.LiveCount, dynTables.LiveCount),
+    );
+
+    u32 t3 = AddU32(AddU32(dynImpls.LiveCount, dynCalls.LiveCount), diags.LiveCount);
+    if (AddU32(AddU32(t1, t2), t3) == u32.MaxValue && StrLen(text.Get(0)) > 0) {
+        return 1;
+    }
+    return 0;
+}
