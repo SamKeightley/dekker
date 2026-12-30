@@ -1122,3 +1122,138 @@ claim "zero fuel" {
         .is_some_and(|c| c.contains("MaxSolverMs = 0")));
 }
 
+#[test]
+fn equivalence_ref_out_scalar_param_mutation_soundness() {
+    let src = r#"
+namespace P35RefOut;
+
+void RefInc(ref u32 x) {
+    x = x +% 1;
+}
+
+void OptNoop(ref u32 x) {
+}
+
+void OptIncWrapSub(ref u32 x) {
+    x = x -% 0xFFFFFFFF;
+}
+
+void RefEarlyBranch(ref u32 x, bool flag) {
+    if (flag) {
+        x = x +% 1;
+        return;
+    }
+    x = x +% 2;
+}
+
+void OptEarlyBranchEquiv(ref u32 y, bool f) {
+    if (f) {
+        y = y +% 1;
+    } else {
+        y = y +% 2;
+    }
+}
+
+void OptEarlyBranchBuggy(ref u32 y, bool f) {
+    if (f) {
+        y = y +% 1;
+    }
+    y = y +% 2;
+}
+
+void RefOutWrite(u32 a, out u32 res) {
+    res = a +% 5;
+}
+
+void OptOutWriteEquiv(u32 a, out u32 dst) {
+    dst = 5 +% a;
+}
+
+void OptOutWriteBuggy(u32 a, out u32 dst) {
+    dst = a +% 6;
+}
+
+void MutHelper(ref u32 v) {
+    v = v +% 1;
+}
+
+u32 CallsRefHelper(u32 x) {
+    MutHelper(ref x);
+    return x;
+}
+
+u32 IdentityU32(u32 x) {
+    return x;
+}
+
+void RefModeFn(ref u32 x) {
+    x = 1;
+}
+
+void OutModeFn(out u32 x) {
+    x = 1;
+}
+
+claim "ref and out scalar parameter equivalence" {
+    verify equivalence(RefInc, OptNoop);
+    verify equivalence(RefInc, OptIncWrapSub);
+    verify equivalence(RefEarlyBranch, OptEarlyBranchEquiv);
+    verify equivalence(RefEarlyBranch, OptEarlyBranchBuggy);
+    verify equivalence(RefOutWrite, OptOutWriteEquiv);
+    verify equivalence(RefOutWrite, OptOutWriteBuggy);
+    verify equivalence(RefModeFn, OutModeFn);
+    verify equivalence(CallsRefHelper, IdentityU32);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+
+    let find_eq = |subj: &str| {
+        report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "equivalence_claim" && o.subject == subj)
+            .unwrap_or_else(|| panic!("missing equivalence obligation `{subj}`"))
+    };
+
+    let ref_noop = find_eq("RefInc==OptNoop");
+    assert_eq!(
+        ref_noop.status,
+        ProofStatus::Failed,
+        "mutated ref param vs noop MUST fail"
+    );
+    assert!(
+        ref_noop
+            .counterexample
+            .as_deref()
+            .is_some_and(|c| c.contains("param x:")),
+        "counterexample must report mutated ref param divergence, got: {:?}",
+        ref_noop.counterexample
+    );
+
+    assert_eq!(find_eq("RefInc==OptIncWrapSub").status, ProofStatus::Proven);
+    assert_eq!(
+        find_eq("RefEarlyBranch==OptEarlyBranchEquiv").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(
+        find_eq("RefEarlyBranch==OptEarlyBranchBuggy").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(
+        find_eq("RefOutWrite==OptOutWriteEquiv").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(
+        find_eq("RefOutWrite==OptOutWriteBuggy").status,
+        ProofStatus::Failed
+    );
+    assert_eq!(find_eq("RefModeFn==OutModeFn").status, ProofStatus::Failed);
+    // Helper mutating a `ref` scalar parameter must fail closed (never Proven!).
+    assert_eq!(
+        find_eq("CallsRefHelper==IdentityU32").status,
+        ProofStatus::Unimplemented
+    );
+}
+
