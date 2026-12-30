@@ -7,7 +7,13 @@
 )]
 namespace Dekker1.Token;
 
-// Canonical Stage 1 token kinds mirroring dekker-front
+// Frontend syntax dialect (Classic `.dk` vs Clean C-Brace `.bck`)
+pub enum SyntaxStyle : u8 {
+    Classic = 0,
+    Clean = 1,
+}
+
+// Canonical Stage 1 token kinds mirroring dekker-front (.dk + .bck)
 pub enum TokenKind : u8 {
     Eof = 0,
     Ident = 1,
@@ -16,6 +22,9 @@ pub enum TokenKind : u8 {
     StrLit = 4,
     Keyword = 5,
     ForeignIdiom = 6,
+    CharLit = 7,
+    InterpStr = 8,
+    Newline = 9,
     LParen = 10,
     RParen = 11,
     LBrace = 12,
@@ -55,6 +64,24 @@ pub enum TokenKind : u8 {
     SlashEq = 46,
     WrapOp = 47,
     SatOp = 48,
+    At = 49,
+    Tilde = 50,
+    TildeArrow = 51,
+    QuestionGt = 52,
+    ColonColon = 53,
+    Arrow = 54,
+    Shl = 55,
+    Shr = 56,
+    DotDotEq = 57,
+    PercentEq = 58,
+    AmpEq = 59,
+    PipeEq = 60,
+    CaretEq = 61,
+    Hash = 62,
+    ColonAssign = 63,
+    LeftArrow = 64,
+    DoubleFatArrow = 65,
+    Ellipsis = 66,
     Unknown = 255,
 }
 
@@ -71,7 +98,7 @@ pub struct LexStats {
 
 // Flat SoA Token slab: zero malloc, cache-aligned columns, guard-paged isolation
 [Static]
-pub region Tokens[32_768] {
+pub region Tokens[131_072] {
     TokenKind Kind;
     TextId Lexeme;
     u32 Offset;
