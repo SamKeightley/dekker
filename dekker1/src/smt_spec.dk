@@ -12254,96 +12254,175 @@ void SspcVerifyBckDecl(
                             smtOk = false;
                         }
                     }
-                    SsolCheckVc(
-                        smt2,
-                        decls,
-                        params,
-                        members,
-                        typeNodes,
-                        verifyDeclIdx,
-                        vName,
-                        "bck_verify_check",
-                        vNameStr,
-                        chkExpr,
-                        cur,
-                        u32.MaxValue,
-                        0,
-                        0,
-                        ".bck verify check failed",
-                        opts,
-                        text,
-                        obs,
-                        scratchModel,
-                    );
+                    if (
+                        !smtOk
+                        || SspcBufTruncated(declBuf)
+                        || SspcBufTruncated(assertBuf)
+                        || SspcBufTruncated(smt2)
+                    ) {
+                        SspcEmitBckVerifyFail(
+                            verifyDeclIdx,
+                            vName,
+                            vNameStr,
+                            chkExpr,
+                            cur,
+                            "SMT-LIB2 encoding buffer exceeded (fail-closed)",
+                            text,
+                            obs,
+                        );
+                    } else {
+                        SsolCheckVc(
+                            smt2,
+                            decls,
+                            params,
+                            members,
+                            typeNodes,
+                            verifyDeclIdx,
+                            vName,
+                            "bck_verify_check",
+                            vNameStr,
+                            chkExpr,
+                            cur,
+                            u32.MaxValue,
+                            0,
+                            0,
+                            ".bck verify check failed",
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                        );
+                    }
                 }
             }
-        } else if (s.Tag == StmtsTag.VarDecl || s.Tag == StmtsTag.Assign) {
-            // Execute single binding statement without advancing NextStmt by executing only this stmt
-            // Handle VarDecl directly into locals
-            if (s.Tag == StmtsTag.VarDecl) {
-                u32 hBits = 64;
-                u32 hSigned = 1;
-                SspcEqVal declTy = SspcEqValErr(0, 0);
-                if (s.VarType != 0) {
-                    declTy = SspcEqClassifyType(decls, typeNodes, text, s.VarType, s.TypeSlot);
-                    if (declTy.Valid == 1) {
-                        hBits = declTy.Bits;
-                        hSigned = declTy.IsSigned;
+        } else if (s.Tag == StmtsTag.VarDecl) {
+            u32 hBits = 64;
+            u32 hSigned = 1;
+            SspcEqVal declTy = SspcEqValErr(0, 0);
+            if (s.VarType != 0) {
+                declTy = SspcEqClassifyType(decls, typeNodes, text, s.VarType, s.TypeSlot);
+                if (declTy.Valid == 1) {
+                    hBits = declTy.Bits;
+                    hSigned = declTy.IsSigned;
+                }
+            }
+            bool isHole = false;
+            if (s.InitExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(s.InitExpr, out var ie)) {
+                    if (ie.Tag == ExprsTag.HoleExpr) {
+                        isHole = true;
                     }
                 }
-                bool isHole = false;
-                if (s.InitExpr != u32.MaxValue) {
-                    if (exprs.TryGetAt(s.InitExpr, out var ie)) {
-                        if (ie.Tag == ExprsTag.HoleExpr) {
-                            isHole = true;
-                        }
-                    }
-                }
-                if (s.InitExpr == u32.MaxValue || isHole) {
-                    using var vN = Arena.Scratch(128);
-                    SmtcPushStr(vN, "v_");
-                    SmtcPushSanitizedIdent(vN, text.Get(s.VarName));
-                    SmtcPushByte(vN, 95);
-                    SmtcPushU64(vN, SspcEqNextTmp(meta).ClampTo<u64>());
-                    if (declTy.Valid == 1 && declTy.Kind == 1) {
-                        SspcEqDeclare(declBuf, vN.AsStr(), "Bool");
-                        SspcEqVal svB = SspcEqVal {
-                            Valid = 1,
-                            IsUnsupported = 0,
-                            Kind = 1,
-                            SmtExpr = text.Intern(vN.AsStr()),
-                            Bits = 1,
-                            IsSigned = 0,
-                            HasConst = 0,
-                            ConstVal = 0,
-                            RegIdx = u32.MaxValue,
-                            ErrMsg = 0,
-                        };
+            }
+            if (s.InitExpr == u32.MaxValue || isHole) {
+                using var vN = Arena.Scratch(128);
+                SmtcPushStr(vN, "v_");
+                SmtcPushSanitizedIdent(vN, text.Get(s.VarName));
+                SmtcPushByte(vN, 95);
+                SmtcPushU64(vN, SspcEqNextTmp(meta).ClampTo<u64>());
+                if (declTy.Valid == 1 && declTy.Kind == 1) {
+                    SspcEqDeclare(declBuf, vN.AsStr(), "Bool");
+                    SspcEqVal svB = SspcEqVal {
+                        Valid = 1,
+                        IsUnsupported = 0,
+                        Kind = 1,
+                        SmtExpr = text.Intern(vN.AsStr()),
+                        Bits = 1,
+                        IsSigned = 0,
+                        HasConst = 0,
+                        ConstVal = 0,
+                        RegIdx = u32.MaxValue,
+                        ErrMsg = 0,
+                    };
 
-                        SspcEqSetLocal(meta, locals, s.VarName, svB, 0, u32.MaxValue);
-                    } else {
-                        u32 bW = hBits;
-                        if (bW == 0) {
-                            bW = 64;
-                        }
-                        SspcEqDeclareBv(declBuf, vN.AsStr(), bW);
-                        SspcEqVal svI = SspcEqVal {
-                            Valid = 1,
-                            IsUnsupported = 0,
-                            Kind = 0,
-                            SmtExpr = text.Intern(vN.AsStr()),
-                            Bits = bW,
-                            IsSigned = hSigned,
-                            HasConst = 0,
-                            ConstVal = 0,
-                            RegIdx = u32.MaxValue,
-                            ErrMsg = 0,
-                        };
-
-                        SspcEqSetLocal(meta, locals, s.VarName, svI, 0, u32.MaxValue);
-                    }
+                    SspcEqSetLocal(meta, locals, s.VarName, svB, 0, u32.MaxValue);
                 } else {
-                    SspcEqExprRes ir = SspcEqEvalExpr(
+                    u32 bW = hBits;
+                    if (bW == 0) {
+                        bW = 64;
+                    }
+                    SspcEqDeclareBv(declBuf, vN.AsStr(), bW);
+                    SspcEqVal svI = SspcEqVal {
+                        Valid = 1,
+                        IsUnsupported = 0,
+                        Kind = 0,
+                        SmtExpr = text.Intern(vN.AsStr()),
+                        Bits = bW,
+                        IsSigned = hSigned,
+                        HasConst = 0,
+                        ConstVal = 0,
+                        RegIdx = u32.MaxValue,
+                        ErrMsg = 0,
+                    };
+
+                    SspcEqSetLocal(meta, locals, s.VarName, svI, 0, u32.MaxValue);
+                }
+            } else {
+                SspcEqExprRes ir = SspcEqEvalExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    s.InitExpr,
+                    st,
+                    hBits,
+                    hSigned,
+                    0,
+                );
+
+                st = ir.St;
+                if (ir.Val.Valid == 0 || st.Valid == 0 || st.IsUnsupported == 1) {
+                    SspcEmitBckVerifyFail(
+                        verifyDeclIdx,
+                        vName,
+                        vNameStr,
+                        s.InitExpr,
+                        cur,
+                        "failed to encode variable initializer in verify block (fail-closed)",
+                        text,
+                        obs,
+                    );
+
+                    return;
+                }
+                SspcEqVal vVal = ir.Val;
+                if (declTy.Valid == 1 && declTy.Kind == 0) {
+                    vVal = SspcEqCoerceInt(
+                        meta,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        vVal,
+                        declTy.IsSigned,
+                        declTy.Bits,
+                    );
+                }
+
+                SspcEqSetLocal(meta, locals, s.VarName, vVal, 0, u32.MaxValue);
+            }
+        } else if (s.Tag == StmtsTag.Assign) {
+            bool assignOk = false;
+            if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                if (te.Tag == ExprsTag.Ident) {
+                    st = SspcEqExecAssignIdent(
                         decls,
                         params,
                         members,
@@ -12351,7 +12430,9 @@ void SspcVerifyBckDecl(
                         arms,
                         stmts,
                         exprs,
+                        attrs,
                         typeNodes,
+                        contracts,
                         meta,
                         locals,
                         retLocals,
@@ -12364,38 +12445,91 @@ void SspcVerifyBckDecl(
                         declBuf,
                         assertBuf,
                         text,
-                        s.InitExpr,
+                        te.Sym,
+                        s.ValueExpr,
+                        s.AssignOp,
                         st,
-                        hBits,
-                        hSigned,
                         0,
                     );
 
-                    st = ir.St;
-                    if (ir.Val.Valid == 1) {
-                        SspcEqVal vVal = ir.Val;
-                        if (declTy.Valid == 1 && declTy.Kind == 0) {
-                            vVal = SspcEqCoerceInt(
-                                meta,
-                                declBuf,
-                                assertBuf,
-                                text,
-                                vVal,
-                                declTy.IsSigned,
-                                declTy.Bits,
-                            );
-                        }
+                    assignOk = st.Valid == 1;
+                } else if (te.Tag == ExprsTag.Field) {
+                    st = SspcEqExecAssignField(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        meta,
+                        locals,
+                        retLocals,
+                        cols,
+                        cursors,
+                        handles,
+                        snapLocals,
+                        snapCols,
+                        snapRets,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        te.BaseExpr,
+                        te.FieldName,
+                        s.ValueExpr,
+                        s.AssignOp,
+                        st,
+                        0,
+                    );
 
-                        SspcEqSetLocal(meta, locals, s.VarName, vVal, 0, u32.MaxValue);
-                    }
+                    assignOk = st.Valid == 1;
                 }
             }
+            if (!assignOk || st.IsUnsupported == 1) {
+                SspcEmitBckVerifyFail(
+                    verifyDeclIdx,
+                    vName,
+                    vNameStr,
+                    s.TargetExpr,
+                    cur,
+                    "failed to encode assignment in verify block (fail-closed)",
+                    text,
+                    obs,
+                );
+
+                return;
+            }
+        } else {
+            SspcEmitBckVerifyFail(
+                verifyDeclIdx,
+                vName,
+                vNameStr,
+                u32.MaxValue,
+                cur,
+                "unsupported statement in verify block (fail-closed)",
+                text,
+                obs,
+            );
+
+            return;
         }
         cur = s.NextStmt;
         guard = AddU32(guard, 1);
     }
-    if (unitTy.Valid == 0) {
-        return;
+    if (cur != u32.MaxValue) {
+        SspcEmitBckVerifyFail(
+            verifyDeclIdx,
+            vName,
+            vNameStr,
+            u32.MaxValue,
+            cur,
+            "verify block exceeds statement limit (fail-closed)",
+            text,
+            obs,
+        );
     }
 }
 
