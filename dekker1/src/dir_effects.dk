@@ -7266,6 +7266,386 @@ void DeffReachWalkExpr(
                 reachable,
                 marks,
                 queue,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.MoveExpr: {
+            DeffReachWalkExpr(
+                decls,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                buckets,
+                nextLinks,
+                text,
+                reachable,
+                marks,
+                queue,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.IsPat: {
+            DeffReachWalkExpr(
+                decls,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                buckets,
+                nextLinks,
+                text,
+                reachable,
+                marks,
+                queue,
+                e.ScrutineeExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.Query: {
+            DeffReachWalkExpr(
+                decls,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                buckets,
+                nextLinks,
+                text,
+                reachable,
+                marks,
+                queue,
+                e.SourceExpr,
+                nextD,
+            );
+
+            DeffReachWalkExpr(
+                decls,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                buckets,
+                nextLinks,
+                text,
+                reachable,
+                marks,
+                queue,
+                e.WhereBody,
+                nextD,
+            );
+
+            DeffReachWalkExpr(
+                decls,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                buckets,
+                nextLinks,
+                text,
+                reachable,
+                marks,
+                queue,
+                e.AggBody,
+                nextD,
+            );
+        }
+        case ExprsTag.SwitchExpr: {
+            DeffReachWalkExpr(
+                decls,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                buckets,
+                nextLinks,
+                text,
+                reachable,
+                marks,
+                queue,
+                e.ScrutineeExpr,
+                nextD,
+            );
+
+            u32 curA = e.ArgFirst;
+            u32 aG = 0;
+            while (curA != u32.MaxValue && aG < 128) {
+                if (!arms.TryGetAt(curA, out var arm)) {
+                    break;
+                }
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    arm.PatExpr,
+                    nextD,
+                );
+
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    arm.BodyFirst,
+                    nextD,
+                );
+
+                curA = arm.NextArm;
+                aG = AddU32(aG, 1);
+            }
+        }
+        case ExprsTag.InterpStr: {
+            u32 curI = e.ArgFirst;
+            u32 iG = 0;
+            while (curI != u32.MaxValue && iG < 128) {
+                if (!args.TryGetAt(curI, out var il)) {
+                    break;
+                }
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    il.ExprSlot,
+                    nextD,
+                );
+
+                curI = il.NextArg;
+                iG = AddU32(iG, 1);
+            }
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void DeffReachWalkStmtChain(
+    in Decls decls,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in Text text,
+    DeffReachable reachable,
+    DeffReachMarks marks,
+    DeffReachQueue queue,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (depth >= 64) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 16_384) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (s.TypeSlot != u32.MaxValue) {
+            DeffReachWalkTypeNode(
+                decls,
+                typeNodes,
+                buckets,
+                nextLinks,
+                text,
+                reachable,
+                marks,
+                queue,
+                s.TypeSlot,
+                0,
+            );
+        }
+
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.VarType,
+                );
+
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.InitExpr,
+                    0,
+                );
+            }
+            case StmtsTag.Assign: {
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.TargetExpr,
+                    0,
+                );
+
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.ValueExpr,
+                    0,
+                );
+            }
+            case StmtsTag.ExprStmt: {
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.ExprSlot,
+                    0,
+                );
+            }
+            case StmtsTag.CheckStmt: {
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.ExprSlot,
+                    0,
+                );
+            }
+            case StmtsTag.ReturnStmt: {
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.ValueExpr,
+                    0,
+                );
+            }
+            case StmtsTag.FailStmt: {
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.ValueExpr,
+                    0,
+                );
+            }
+            case StmtsTag.IfStmt: {
+                DeffReachWalkExpr(
+                    decls,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    s.CondExpr,
+                    0,
+                );
+
+                DeffReachWalkStmtChain(
+                    decls,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
