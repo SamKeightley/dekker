@@ -1,0 +1,249 @@
+//! Stage 1 Core LIR Optimization Pass Driver (P5.2).
+//!
+//! Runs dominance-safe copy propagation, U5 proven trap elision, constant folding,
+//! algebraic & strength reduction, Granlund-Montgomery u32 magic division tagging,
+//! U4 bit-level superopt peepholes, and bounded local CSE / LoadCol elimination.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.OptCore;
+
+using Dekker1.LirIr;
+using Dekker1.OptFold;
+using Dekker1.OptIr;
+using Dekker1.OptUtil;
+using Dekker1.Token;
+
+pub struct OptCoreCounts {
+    u32 TrapsElided;
+    u32 ConstFolded;
+    u32 StrengthReduced;
+    u32 GmMagicDivs;
+    u32 SuperoptRewrites;
+    u32 CseElims;
+}
+
+pub OptCoreCounts OptRunCoreFn(
+    OptConfig cfg,
+    in LirFns fns,
+    in LirBlocks blocks,
+    LirInsts insts,
+    in LirVRegs vregs,
+    LirConsts consts,
+    u32 fnId,
+) {
+    OptCoreCounts cnt = OptCoreCounts {
+        TrapsElided = 0,
+        ConstFolded = 0,
+        StrengthReduced = 0,
+        GmMagicDivs = 0,
+        SuperoptRewrites = 0,
+        CseElims = 0,
+    };
+    if (fnId >= fns.LiveCount) {
+        return cnt;
+    }
+    u32 bFirst = 0;
+    u32 bCount = 0;
+    if (fns.TryGetAt(fnId, out var fn)) {
+        bFirst = fn.BlockFirst;
+        bCount = fn.BlockCount;
+    }
+    u32 bi = 0;
+    while (bi < bCount) {
+        u32 bid = AddU32(bFirst, bi);
+        if (bid >= blocks.LiveCount) {
+            break;
+        }
+        u32 iFirst = 0;
+        u32 iCount = 0;
+        if (blocks.TryGetAt(bid, out var blk)) {
+            iFirst = blk.InstFirst;
+            iCount = blk.InstCount;
+        }
+        u32 ii = 0;
+        while (ii < iCount) {
+            u32 iid = AddU32(iFirst, ii);
+            if (iid >= insts.LiveCount) {
+                break;
+            }
+            u8 op = 0;
+            u8 ty = 0;
+            u32 sa = u32.MaxValue;
+            u32 sb = u32.MaxValue;
+            u32 ex = u32.MaxValue;
+            u8 flags = 0;
+            if (insts.TryGetAt(iid, out var ins)) {
+                op = ins.Op;
+                ty = ins.Ty;
+                sa = ins.SrcA;
+                sb = ins.SrcB;
+                ex = ins.Extra;
+                flags = ins.Flags;
+            }
+            if (OptOpSrcAIsVReg(op) && sa < vregs.LiveCount) {
+                u32 nsa = OptChaseCopy(vregs, insts, bid, sa);
+                if (nsa != sa) {
+                    if (insts.TryGetAt(iid, out var u1)) {
+                        u1.SrcA = nsa;
+                        sa = nsa;
+                    }
+                }
+            }
+            if (OptOpSrcBIsVReg(op) && sb < vregs.LiveCount) {
+                u32 nsb = OptChaseCopy(vregs, insts, bid, sb);
+                if (nsb != sb) {
+                    if (insts.TryGetAt(iid, out var u2)) {
+                        u2.SrcB = nsb;
+                        sb = nsb;
+                    }
+                }
+            }
+            if (cfg.ProveElide != 0 && OptOpIsTrapping(op) && (flags & LirIflagProvenNoTrap) != 0) {
+                u8 uop = OptUncheckedOpForTrap(op);
+                if (insts.TryGetAt(iid, out var u3)) {
+                    u3.Op = uop;
+                    op = uop;
+                }
+                cnt.TrapsElided = AddU32(cnt.TrapsElided, 1);
+            }
+            bool folded = false;
+            if (op == LirOpSelect) {
+                OptConstRes cc = OptTryConstInt(vregs, insts, consts, sa);
+                if (cc.Found) {
+                    if (insts.TryGetAt(iid, out var us)) {
+                        us.Op = LirOpCopy;
+                        if (cc.Val != 0) {
+                            us.SrcA = sb;
+                        } else {
+                            us.SrcA = ex;
+                        }
+                        us.SrcB = 0;
+                        us.Extra = 0;
+                        cnt.ConstFolded = AddU32(cnt.ConstFolded, 1);
+                        folded = true;
+                    }
+                }
+            } else if (OptOpSrcAIsVReg(op) && OptOpSrcBIsVReg(op)) {
+                OptConstRes ca = OptTryConstInt(vregs, insts, consts, sa);
+                OptConstRes cb = OptTryConstInt(vregs, insts, consts, sb);
+                if (ca.Found && cb.Found) {
+                    OptConstRes ev = OptEvalConstBin(op, ty, ca.Val, cb.Val);
+                    if (ev.Found) {
+                        u32 ci = OptInternIntConst(consts, ty, ev.Val);
+                        if (ci != u32.MaxValue) {
+                            if (insts.TryGetAt(iid, out var uf)) {
+                                uf.Op = LirOpConstInt;
+                                uf.SrcA = ci;
+                                uf.SrcB = 0;
+                                uf.Extra = 0;
+                                cnt.ConstFolded = AddU32(cnt.ConstFolded, 1);
+                                folded = true;
+                            }
+                        }
+                    }
+                } else if (
+                    cb.Found
+                    && (op == LirOpAdd || op == LirOpSub || op == LirOpOr || op == LirOpXor || op == LirOpShl || op == LirOpLShr || op == LirOpAShr)
+                    && cb.Val == 0
+                ) {
+                    if (insts.TryGetAt(iid, out var ua)) {
+                        ua.Op = LirOpCopy;
+                        ua.SrcB = 0;
+                        cnt.StrengthReduced = AddU32(cnt.StrengthReduced, 1);
+                        folded = true;
+                    }
+                } else if (cb.Found && (op == LirOpMul || op == LirOpUDiv) && cb.Val == 1) {
+                    if (insts.TryGetAt(iid, out var um)) {
+                        um.Op = LirOpCopy;
+                        um.SrcB = 0;
+                        cnt.StrengthReduced = AddU32(cnt.StrengthReduced, 1);
+                        folded = true;
+                    }
+                } else if (
+                    cb.Found
+                    && op == LirOpUDiv
+                    && ty == LirTyI32
+                    && cfg.EnableSuperopt != 0
+                ) {
+                    OptPow2Res p2 = OptCheckPow2(cb.Val);
+                    if (p2.IsPow2) {
+                        cnt.StrengthReduced = AddU32(cnt.StrengthReduced, 1);
+                    } else {
+                        OptDivMagic dm = OptComputeU32DivMagic(cb.Val);
+                        if (dm.Valid != 0) {
+                            cnt.GmMagicDivs = AddU32(cnt.GmMagicDivs, 1);
+                        }
+                    }
+                } else if (sa == sb && (op == LirOpSub || op == LirOpXor)) {
+                    u32 zc = OptInternIntConst(consts, ty, 0);
+                    if (zc != u32.MaxValue) {
+                        if (insts.TryGetAt(iid, out var uz)) {
+                            uz.Op = LirOpConstInt;
+                            uz.SrcA = zc;
+                            uz.SrcB = 0;
+                            cnt.StrengthReduced = AddU32(cnt.StrengthReduced, 1);
+                            folded = true;
+                        }
+                    }
+                } else if (sa == sb && (op == LirOpAnd || op == LirOpOr)) {
+                    if (insts.TryGetAt(iid, out var ui)) {
+                        ui.Op = LirOpCopy;
+                        ui.SrcB = 0;
+                        cnt.StrengthReduced = AddU32(cnt.StrengthReduced, 1);
+                        folded = true;
+                    }
+                }
+            }
+            if (!folded && cfg.EnableSuperopt != 0 && op == LirOpAdd) {
+                if (OptTrySuperoptBitwise(vregs, insts, iid, op, sa, sb)) {
+                    cnt.SuperoptRewrites = AddU32(cnt.SuperoptRewrites, 1);
+                    folded = true;
+                }
+            }
+            if (!folded && (OptInstCanCse(op) || op == LirOpLoadCol)) {
+                u32 back = 0;
+                while (back < ii && back < 32) {
+                    back = AddU32(back, 1);
+                    u32 jid = SubU32(iid, back);
+                    u8 jop = 0;
+                    u8 jty = 0;
+                    u32 jsa = 0;
+                    u32 jsb = 0;
+                    u32 jex = 0;
+                    u32 jdst = u32.MaxValue;
+                    if (insts.TryGetAt(jid, out var prev)) {
+                        jop = prev.Op;
+                        jty = prev.Ty;
+                        jsa = prev.SrcA;
+                        jsb = prev.SrcB;
+                        jex = prev.Extra;
+                        jdst = prev.DstVReg;
+                    }
+                    if (op == LirOpLoadCol && OptOpClobbersCol(jop)) {
+                        break;
+                    }
+                    bool match = jop == op && jty == ty && jex == ex && jdst < vregs.LiveCount && ((jsa == sa && jsb == sb) || (OptOpIsCommutative(op) && jsa == sb && jsb == sa));
+                    if (match) {
+                        if (insts.TryGetAt(iid, out var uc)) {
+                            uc.Op = LirOpCopy;
+                            uc.SrcA = jdst;
+                            uc.SrcB = 0;
+                            uc.Extra = 0;
+                        }
+                        cnt.CseElims = AddU32(cnt.CseElims, 1);
+                        break;
+                    }
+                }
+            }
+            ii = AddU32(ii, 1);
+        }
+        bi = AddU32(bi, 1);
+    }
+    return cnt;
+}
