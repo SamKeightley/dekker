@@ -5801,9 +5801,36 @@ pub ParseSummary ParseTokensWithDiagnostics(
             break;
         }
         u32 beforePos = GetPos(ps);
-        ParseTopDecl(ps, tokens, text, params, members, args, arms, decls, stmts, exprs);
+        ParseTopDecl(
+            ps,
+            tokens,
+            text,
+            params,
+            members,
+            args,
+            arms,
+            decls,
+            stmts,
+            exprs,
+            diags,
+            aux,
+        );
+
         if (GetPos(ps) == beforePos && !IsAtEof(ps, tokens)) {
-            RecordError(ps, false);
+            ClsEmitDiagAt(
+                ps,
+                tokens,
+                text,
+                diags,
+                GetPos(ps),
+                false,
+                "DK-E104",
+                "parse",
+                "unexpected token at top level",
+                "",
+                "",
+            );
+
             Advance(ps);
         }
     }
@@ -5835,7 +5862,6 @@ pub ParseSummary ParseTokensWithDiagnostics(
             ForeignIdiomErrors = st.ForeignIdiomErrors,
         };
     }
-
     return ParseSummary {
         Namespace = emptySym,
         SyntaxKind = 0,
