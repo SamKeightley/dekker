@@ -9288,7 +9288,154 @@ bool CastFragIsTwoByteOp(u8 b, u8 nx) {
     return b == 47 && nx == 61;
 }
 
-pub void CastCanonicalizeFragment(str raw, Arena outBuf) {
+u32 CastFragNextTokEnd(in Arena buf, u32 len, u32 start) {
+    u32 pos = start;
+    u8 b = buf.ByteAt(pos);
+    if (b == 34) {
+        return CastAdvanceQuoted(buf, len, pos, 34);
+    }
+    if (CastIsAsciiAlphaOrUs(b)) {
+        pos = AddU32(pos, 1);
+        while (pos < len && CastIsAsciiAlnumOrUs(buf.ByteAt(pos))) {
+            pos = AddU32(pos, 1);
+        }
+        return pos;
+    }
+    if (CastIsAsciiDigit(b)) {
+        if (
+            b == 48
+            && AddU32(pos, 1) < len
+            && (buf.ByteAt(AddU32(pos, 1)) == 120 || buf.ByteAt(AddU32(pos, 1)) == 88 || buf.ByteAt(AddU32(pos, 1)) == 98 || buf.ByteAt(AddU32(pos, 1)) == 66)
+        ) {
+            pos = AddU32(pos, 2);
+            while (pos < len && (CastIsAsciiHexDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)) {
+                pos = AddU32(pos, 1);
+            }
+            return pos;
+        }
+        while (pos < len && (CastIsAsciiDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)) {
+            pos = AddU32(pos, 1);
+        }
+        if (
+            AddU32(pos, 1) < len
+            && buf.ByteAt(pos) == 46
+            && CastIsAsciiDigit(buf.ByteAt(AddU32(pos, 1)))
+        ) {
+            pos = AddU32(pos, 1);
+            while (pos < len && (CastIsAsciiDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)) {
+                pos = AddU32(pos, 1);
+            }
+        }
+        if (pos < len) {
+            u8 sf = buf.ByteAt(pos);
+            if (sf == 102 || sf == 70 || sf == 109) {
+                pos = AddU32(pos, 1);
+            }
+        }
+        if (AddU32(pos, 2) < len && buf.ByteAt(pos) == 60) {
+            u32 look = AddU32(pos, 1);
+            if (look < len && CastIsAsciiAlphaOrUs(buf.ByteAt(look))) {
+                look = AddU32(look, 1);
+                while (look < len && CastIsAsciiAlnumOrUs(buf.ByteAt(look))) {
+                    look = AddU32(look, 1);
+                }
+                if (look < len && buf.ByteAt(look) == 62) {
+                    pos = AddU32(look, 1);
+                }
+            }
+        }
+        return pos;
+    }
+    u8 nx = 0;
+    if (AddU32(pos, 1) < len) {
+        nx = buf.ByteAt(AddU32(pos, 1));
+    }
+    if (CastFragIsTwoByteOp(b, nx)) {
+        return AddU32(pos, 2);
+    }
+    return AddU32(pos, 1);
+}
+
+bool CastValidateRawFragmentStr(str raw, Arena buf) {
+    u32 rlen = StrLen(raw);
+    if (rlen >= 16_384) {
+        return false;
+    }
+    if (rlen == 0) {
+        return true;
+    }
+    buf.Restore(0);
+    buf.AppendStr(raw);
+    u32 len = buf.UsedBytes;
+    u32 pos = 0;
+    u32 tokCount = 0;
+    while (pos < len) {
+        u8 b = buf.ByteAt(pos);
+        if (b == 32 || b == 9 || b == 13 || b == 10) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        if (tokCount >= 4_096) {
+            return false;
+        }
+        pos = CastFragNextTokEnd(buf, len, pos);
+        tokCount = AddU32(tokCount, 1);
+    }
+    return true;
+}
+
+pub bool CastValidateRawFragments(
+    in CastAttrArgs aargs,
+    in CastContracts contracts,
+    in CastDecls decls,
+    in Text text,
+) {
+    using var buf = Arena.Scratch(16.KB);
+    u32 aCount = aargs.LiveCount;
+    u32 ai = 0;
+    while (ai < aCount) {
+        if (aargs.TryGetAt(ai, out var a)) {
+            if (!CastValidateRawFragmentStr(text.Get(a.Value), buf)) {
+                return false;
+            }
+        }
+        ai = AddU32(ai, 1);
+    }
+    u32 cCount = contracts.LiveCount;
+    u32 ci = 0;
+    while (ci < cCount) {
+        if (contracts.TryGetAt(ci, out var c)) {
+            if (c.ExprSlot == u32.MaxValue) {
+                if (!CastValidateRawFragmentStr(text.Get(c.RawText), buf)) {
+                    return false;
+                }
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+    u32 dCount = decls.LiveCount;
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 1 && (d.Flags & 1) != 0) {
+                if (!CastValidateRawFragmentStr(text.Get(d.AuxSym), buf)) {
+                    return false;
+                }
+            } else if (d.Kind == 15 || d.Kind == 16) {
+                if (d.AuxSym != 0 && !CastValidateRawFragmentStr(text.Get(d.AuxSym), buf)) {
+                    return false;
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    return true;
+}
+
+pub bool CastCanonicalizeFragment(str raw, Arena outBuf) {
+    if (StrLen(raw) >= 16_384) {
+        return false;
+    }
     using var buf = Arena.Scratch(16.KB);
     using var toks = CastFragToks.Init();
     buf.AppendStr(raw);
@@ -9301,80 +9448,17 @@ pub void CastCanonicalizeFragment(str raw, Arena outBuf) {
             continue;
         }
         u32 start = pos;
-        if (b == 34) {
-            pos = CastAdvanceQuoted(buf, len, pos, 34);
-        } else if (CastIsAsciiAlphaOrUs(b)) {
-            pos = AddU32(pos, 1);
-            while (pos < len && CastIsAsciiAlnumOrUs(buf.ByteAt(pos))) {
-                pos = AddU32(pos, 1);
-            }
-        } else if (CastIsAsciiDigit(b)) {
-            if (
-                b == 48
-                && AddU32(pos, 1) < len
-                && (buf.ByteAt(AddU32(pos, 1)) == 120 || buf.ByteAt(AddU32(pos, 1)) == 88 || buf.ByteAt(AddU32(pos, 1)) == 98 || buf.ByteAt(AddU32(pos, 1)) == 66)
-            ) {
-                pos = AddU32(pos, 2);
-                while (
-                    pos < len
-                    && (CastIsAsciiHexDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)
-                ) {
-                    pos = AddU32(pos, 1);
-                }
-            } else {
-                while (pos < len && (CastIsAsciiDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)) {
-                    pos = AddU32(pos, 1);
-                }
-                if (
-                    AddU32(pos, 1) < len
-                    && buf.ByteAt(pos) == 46
-                    && CastIsAsciiDigit(buf.ByteAt(AddU32(pos, 1)))
-                ) {
-                    pos = AddU32(pos, 1);
-                    while (
-                        pos < len
-                        && (CastIsAsciiDigit(buf.ByteAt(pos)) || buf.ByteAt(pos) == 95)
-                    ) {
-                        pos = AddU32(pos, 1);
-                    }
-                }
-                if (pos < len) {
-                    u8 sf = buf.ByteAt(pos);
-                    if (sf == 102 || sf == 70 || sf == 109) {
-                        pos = AddU32(pos, 1);
-                    }
-                }
-                if (AddU32(pos, 2) < len && buf.ByteAt(pos) == 60) {
-                    u32 look = AddU32(pos, 1);
-                    if (look < len && CastIsAsciiAlphaOrUs(buf.ByteAt(look))) {
-                        look = AddU32(look, 1);
-                        while (look < len && CastIsAsciiAlnumOrUs(buf.ByteAt(look))) {
-                            look = AddU32(look, 1);
-                        }
-                        if (look < len && buf.ByteAt(look) == 62) {
-                            pos = AddU32(look, 1);
-                        }
-                    }
-                }
-            }
-        } else {
-            u8 nx = 0;
-            if (AddU32(pos, 1) < len) {
-                nx = buf.ByteAt(AddU32(pos, 1));
-            }
-            if (CastFragIsTwoByteOp(b, nx)) {
-                pos = AddU32(pos, 2);
-            } else {
-                pos = AddU32(pos, 1);
-            }
+        pos = CastFragNextTokEnd(buf, len, start);
+        if (toks.LiveCount >= 4_096) {
+            return false;
         }
-        if (toks.LiveCount < 4_096) {
-            var tid = toks.Spawn();
-            if (toks.TryGet(tid, out var tr)) {
-                tr.Start = start;
-                tr.Len = SubU32(pos, start);
-                tr.GenericAngle = 0;
-            }
+        var tid = toks.Spawn();
+        if (toks.TryGet(tid, out var tr)) {
+            tr.Start = start;
+            tr.Len = SubU32(pos, start);
+            tr.GenericAngle = 0;
+        } else {
+            return false;
         }
     }
 
@@ -9410,6 +9494,7 @@ pub void CastCanonicalizeFragment(str raw, Arena outBuf) {
     }
 
     // Emit tokens with exact fmt.rs::needs_space_before rules
+    u32 outMark = outBuf.Mark();
     u32 ei = 0;
     while (ei < tCount) {
         u32 cStart = 0;
@@ -9420,6 +9505,7 @@ pub void CastCanonicalizeFragment(str raw, Arena outBuf) {
             cLen = ct.Len;
             cGa = ct.GenericAngle;
         }
+        bool emitSpace = false;
         if (ei > 0) {
             u32 pStart = 0;
             u32 pLen = 0;
@@ -9499,9 +9585,18 @@ pub void CastCanonicalizeFragment(str raw, Arena outBuf) {
                     needSpace = false;
                 }
             }
-            if (needSpace) {
-                outBuf.AppendByte(32);
-            }
+            emitSpace = needSpace;
+        }
+        u32 need = cLen;
+        if (emitSpace) {
+            need = AddU32(need, 1);
+        }
+        if (SubU32(outBuf.CapacityBytes, outBuf.UsedBytes) <= need) {
+            outBuf.Restore(outMark);
+            return false;
+        }
+        if (emitSpace) {
+            outBuf.AppendByte(32);
         }
         u32 bi = 0;
         while (bi < cLen) {
@@ -9510,6 +9605,7 @@ pub void CastCanonicalizeFragment(str raw, Arena outBuf) {
         }
         ei = AddU32(ei, 1);
     }
+    return true;
 }
 
 claim "DEKKER1-CAST-01: Stage 1 canonical AST is deterministic with zero dynamic heap growth" {
