@@ -5318,6 +5318,386 @@ pub void SspcEmitFnRequiresAndReconcile(
     using var fnInfos = SspcReqFnInfo.Init();
     using var rw = SspcReqWork.Init();
     using var localTys = SspcReqLocalTys.Init();
+
+    // 1. Seed fnProven & SspcReqFnInfo for every FnDecl from existing obligations
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl) {
+                TextId subjSym = SspcFnSubject(decls, di, text);
+                u32 allProv = 1;
+                u32 hasFailedVc = 0;
+                if (d.IsTodo == 1) {
+                    allProv = 0;
+                }
+                u32 oi = 0;
+                while (oi < obs.LiveCount) {
+                    if (obs.TryGetAt(oi, out var ob)) {
+                        if (
+                            ob.DeclSlot == di
+                            || (ob.DeclSlot == u32.MaxValue && ob.Subject == subjSym)
+                        ) {
+                            if (ob.Status != 0) {
+                                allProv = 0;
+                            }
+                            if (ob.Status == 2) {
+                                hasFailedVc = 1;
+                            }
+                        }
+                    }
+                    oi = AddU32(oi, 1);
+                }
+
+                // Count non-trivial requires clauses on this function
+                u32 reqCount = 0;
+                u32 ci = 0;
+                while (ci < contracts.LiveCount) {
+                    if (contracts.TryGetAt(ci, out var c)) {
+                        if (c.OwnerKind == 0 && c.OwnerSlot == di && c.Kind == 0) {
+                            reqCount = AddU32(reqCount, 1);
+                        }
+                    }
+                    ci = AddU32(ci, 1);
+                }
+
+                SmtcSetFnProven(fnProven, di, subjSym, allProv, d.IsTodo, 0);
+                if (fnInfos.LiveCount < 8_192) {
+                    var fid = fnInfos.Spawn();
+                    if (fnInfos.TryGet(fid, out var fi)) {
+                        fi.DeclSlot = di;
+                        fi.Subject = subjSym;
+                        fi.TotalAstSites = 0;
+                        fi.Escaped = 0;
+                        fi.HasUnprovenReq = 0;
+                        fi.HasFailedVc = hasFailedVc;
+                        fi.Counted = 0;
+                        fi.ReqCount = reqCount;
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // 2. Emit `requires` obligations for every non-trivial requires clause (initially Failed)
+    u32 ci2 = 0;
+    while (ci2 < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci2, out var c)) {
+            if (c.OwnerKind == 0 && c.Kind == 0) {
+                u32 fnDeclIdx = c.OwnerSlot;
+                if (decls.TryGetAt(fnDeclIdx, out var fd)) {
+                    if (fd.Tag == DeclsTag.FnDecl && (fd.DeclFlags & 2) == 0) {
+                        TextId subjSym = SspcFnSubject(decls, fnDeclIdx, text);
+                        bool triv = SspcIsRequiresTriviallyTrue(
+                            decls,
+                            params,
+                            exprs,
+                            typeNodes,
+                            text,
+                            fnDeclIdx,
+                            c.ExprSlot,
+                        );
+
+                        using var smtBuf = Arena.Scratch(1.KB);
+                        using var descBuf = Arena.Scratch(512);
+                        using var cexBuf = Arena.Scratch(512);
+                        str rawStr = text.Get(c.RawText);
+                        SmtcPushStr(descBuf, "requires(");
+                        SmtcPushStr(descBuf, rawStr);
+                        SmtcPushByte(descBuf, 41);
+
+                        SmtcPushStr(smtBuf, "; Dekker VC: requires(");
+                        SspcPushSanitizedComment(smtBuf, rawStr);
+                        SmtcPushStr(smtBuf, ") on `");
+                        SspcPushSanitizedComment(smtBuf, text.Get(subjSym));
+                        SmtcPushStr(
+                            smtBuf,
+                            "`\n(set-logic QF_UF)\n(declare-const requires_holds Bool)\n",
+                        );
+
+                        if (triv) {
+                            SmtcPushStr(
+                                smtBuf,
+                                "(assert (= requires_holds true))\n(assert (not requires_holds))\n(check-sat)\n",
+                            );
+
+                            SspcAddDirectObligation(
+                                smtBuf,
+                                subjSym,
+                                "requires",
+                                descBuf.AsStr(),
+                                0,
+                                "",
+                                c.ExprSlot,
+                                u32.MaxValue,
+                                fnDeclIdx,
+                                ci2,
+                                text,
+                                obs,
+                            );
+                        } else {
+                            SmtcPushStr(
+                                smtBuf,
+                                "(assert (= requires_holds false))\n(assert (not requires_holds))\n(check-sat)\n",
+                            );
+
+                            SmtcPushStr(cexBuf, "unverified function precondition requires(");
+                            SmtcPushStr(cexBuf, rawStr);
+                            SmtcPushStr(cexBuf, "): no proven in-module call sites");
+                            SspcAddDirectObligation(
+                                smtBuf,
+                                subjSym,
+                                "requires",
+                                descBuf.AsStr(),
+                                2,
+                                cexBuf.AsStr(),
+                                c.ExprSlot,
+                                u32.MaxValue,
+                                fnDeclIdx,
+                                ci2,
+                                text,
+                                obs,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        ci2 = AddU32(ci2, 1);
+    }
+
+    // 3. Well-founded fixed-point compositional discharge
+    u32 iter = 0;
+    while (iter < 64) {
+        // Refresh HasUnprovenReq per function before this pass
+        u32 fi = 0;
+        while (fi < fnInfos.LiveCount) {
+            if (fnInfos.TryGetAt(fi, out var fReset)) {
+                fReset.HasUnprovenReq = 0;
+            }
+            fi = AddU32(fi, 1);
+        }
+        u32 oi = 0;
+        while (oi < obs.LiveCount) {
+            if (obs.TryGetAt(oi, out var obChk)) {
+                if (StrEq(text.Get(obChk.Kind), "requires") && obChk.Status != 0) {
+                    u32 fScan = 0;
+                    while (fScan < fnInfos.LiveCount) {
+                        if (fnInfos.TryGetAt(fScan, out var fs)) {
+                            if (fs.DeclSlot == obChk.DeclSlot) {
+                                fs.HasUnprovenReq = 1;
+                                break;
+                            }
+                        }
+                        fScan = AddU32(fScan, 1);
+                    }
+                }
+            }
+            oi = AddU32(oi, 1);
+        }
+
+        bool changed = false;
+        oi = 0;
+        while (oi < obs.LiveCount) {
+            u32 obStatus = 0;
+            TextId obKind = 0;
+            u32 obDecl = u32.MaxValue;
+            u32 obAux = u32.MaxValue;
+            TextId obSubj = 0;
+            if (obs.TryGetAt(oi, out var obCur)) {
+                obStatus = obCur.Status;
+                obKind = obCur.Kind;
+                obDecl = obCur.DeclSlot;
+                obAux = obCur.AuxSlot;
+                obSubj = obCur.Subject;
+            }
+            if (obStatus == 2 && StrEq(text.Get(obKind), "requires") && obDecl != u32.MaxValue) {
+                u32 reqExprIdx = u32.MaxValue;
+                TextId reqRawSym = 0;
+                if (obAux != u32.MaxValue) {
+                    if (contracts.TryGetAt(obAux, out var ct)) {
+                        reqExprIdx = ct.ExprSlot;
+                        reqRawSym = ct.RawText;
+                    }
+                }
+                u32 calleeReqCount = 1;
+                u32 fLookup = 0;
+                while (fLookup < fnInfos.LiveCount) {
+                    if (fnInfos.TryGetAt(fLookup, out var fl)) {
+                        if (fl.DeclSlot == obDecl) {
+                            calleeReqCount = fl.ReqCount;
+                            break;
+                        }
+                    }
+                    fLookup = AddU32(fLookup, 1);
+                }
+
+                // Count AST call sites and check for escaped references / direct const satisfaction
+                SspcCallCount cc = SspcCountAstCallSitesForFn(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    fnInfos,
+                    rw,
+                    localTys,
+                    obDecl,
+                    reqExprIdx,
+                );
+
+                if (cc.Escaped == 0 && cc.TotalSites > 0) {
+                    str calleeSubjStr = text.Get(obSubj);
+                    str reqRawStr = text.Get(reqRawSym);
+                    u32 matchedCallReqs = 0;
+                    bool allCallReqsProven = true;
+                    bool hasWfCaller = false;
+
+                    u32 cj = 0;
+                    while (cj < obs.LiveCount) {
+                        if (obs.TryGetAt(cj, out var cr)) {
+                            if (StrEq(text.Get(cr.Kind), "call_requires")) {
+                                if (SspcCallReqMatchesContract(
+                                    text.Get(cr.Desc),
+                                    cr.AuxSlot,
+                                    obDecl,
+                                    calleeSubjStr,
+                                    obAux,
+                                    reqRawStr,
+                                    calleeReqCount,
+                                )) {
+                                    matchedCallReqs = AddU32(matchedCallReqs, 1);
+                                    if (cr.Status != 0) {
+                                        allCallReqsProven = false;
+                                    } else if (SspcIsCallerWellFounded(
+                                        fnInfos,
+                                        cr.DeclSlot,
+                                        cr.Subject,
+                                    )) {
+                                        hasWfCaller = true;
+                                    }
+                                }
+                            }
+                        }
+                        cj = AddU32(cj, 1);
+                    }
+
+                    bool dischargedByWp = matchedCallReqs == cc.TotalSites && allCallReqsProven && hasWfCaller;
+                    bool dischargedByConst = allCallReqsProven && cc.ConstSatisfied == cc.TotalSites && cc.HasWellFoundedConstCaller == 1;
+
+                    if (dischargedByWp || dischargedByConst) {
+                        if (obs.TryGetAt(oi, out var obUpd)) {
+                            obUpd.Status = 0;
+                            obUpd.CexText = 0;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            oi = AddU32(oi, 1);
+        }
+        if (!changed) {
+            break;
+        }
+        iter = AddU32(iter, 1);
+    }
+
+    // 4. Final update of fnProven (`AllProven`, `HasFailedReq`) after reconciliation
+    u32 fiFinal = 0;
+    while (fiFinal < fnInfos.LiveCount) {
+        u32 dIdx = u32.MaxValue;
+        TextId subjSym = 0;
+        if (fnInfos.TryGetAt(fiFinal, out var fnI)) {
+            dIdx = fnI.DeclSlot;
+            subjSym = fnI.Subject;
+        }
+        if (dIdx != u32.MaxValue) {
+            u32 isTodo = 0;
+            if (decls.TryGetAt(dIdx, out var d)) {
+                isTodo = d.IsTodo;
+            }
+            u32 allProv = 1;
+            u32 hasFailedReq = 0;
+            if (isTodo == 1) {
+                allProv = 0;
+            }
+            u32 oi = 0;
+            while (oi < obs.LiveCount) {
+                if (obs.TryGetAt(oi, out var ob)) {
+                    if (
+                        ob.DeclSlot == dIdx
+                        || (ob.DeclSlot == u32.MaxValue && ob.Subject == subjSym)
+                    ) {
+                        if (ob.Status != 0) {
+                            allProv = 0;
+                            if (StrEq(text.Get(ob.Kind), "requires")) {
+                                hasFailedReq = 1;
+                            }
+                        }
+                    }
+                }
+                oi = AddU32(oi, 1);
+            }
+            SmtcSetFnProven(fnProven, dIdx, subjSym, allProv, isTodo, hasFailedReq);
+        }
+        fiFinal = AddU32(fiFinal, 1);
+    }
+
+    u32 keepUnused = AddU32(members.LiveCount, AddU32(scratchModel.LiveCount, opts.Mode));
+    if (keepUnused == u32.MaxValue) {
+        return;
+    }
+}
+
+// ============================================================================
+// Section 5: QF_BV Equivalence (`F1`) & `.bck` Verify/Check Engine
+// ============================================================================
+SspcEqVal SspcEqValErr(u32 isUnsup, TextId msg) {
+    return SspcEqVal {
+        Valid = 0,
+        IsUnsupported = isUnsup,
+        Kind = 0,
+        SmtExpr = 0,
+        Bits = 0,
+        IsSigned = 0,
+        HasConst = 0,
+        ConstVal = 0,
+        RegIdx = u32.MaxValue,
+        ErrMsg = msg,
+    };
+}
+
+SspcEqBool SspcEqBoolConst(Text text, u32 bVal) {
+    if (bVal != 0) {
+        return SspcEqBool {
+            Valid = 1,
+            IsUnsupported = 0,
+            SmtExpr = text.Intern("true"),
+            HasConst = 1,
+            ConstVal = 1,
+            ErrMsg = 0,
+        };
+    }
+    return SspcEqBool {
+        Valid = 1,
+        IsUnsupported = 0,
+        SmtExpr = text.Intern("false"),
+        HasConst = 1,
+        ConstVal = 0,
+        ErrMsg = 0,
+    };
+}
+
+SspcEqBool SspcEqBoolErr(u32 isUnsup, TextId msg) {
+    return SspcEqBool {
+        Valid = 0,
+        IsUnsupported = isUnsup,
+        SmtExpr = 0,
+        HasConst = 0,
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
