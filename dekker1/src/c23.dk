@@ -184,6 +184,22 @@ struct C23fIntWidth {
     u32 IsFloat;
 }
 
+struct C23fSelfTrack {
+    TextId Alias0;
+    TextId Alias1;
+    TextId Alias2;
+    TextId Alias3;
+    TextId Row0;
+    TextId Row1;
+    TextId Row2;
+    TextId Row3;
+    TextId Row4;
+    TextId Row5;
+    TextId Row6;
+    TextId Row7;
+    u32 Overflowed;
+}
+
 void EmitLn(Arena outBuf, str line) {
     outBuf.AppendStr(line);
     outBuf.AppendByte(10);
@@ -5853,6 +5869,7 @@ void C23fBuildAndLoadDynTables(
         if (dynImpls.TryGetAt(ii, out var imp)) {
             bool methodMut = C23fDynMethodMutatesSelf(
                 decls,
+                params,
                 args,
                 arms,
                 stmts,
@@ -31397,40 +31414,247 @@ void C23fEmitDynRuntimePreamble(Arena outBuf) {
     C23hEmitLn(outBuf, "");
 }
 
-TextId C23fExprRootIdent(in Exprs exprs, u32 exprSlot) {
+C23fSelfTrack C23fEmptySelfTrack() {
+    return C23fSelfTrack {
+        Alias0 = 0,
+        Alias1 = 0,
+        Alias2 = 0,
+        Alias3 = 0,
+        Row0 = 0,
+        Row1 = 0,
+        Row2 = 0,
+        Row3 = 0,
+        Row4 = 0,
+        Row5 = 0,
+        Row6 = 0,
+        Row7 = 0,
+        Overflowed = 0,
+    };
+}
+
+bool C23fSelfTrackIsAlias(C23fSelfTrack tr, in Text text, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    if (StrEq(text.Get(sym), "self")) {
+        return true;
+    }
+    return sym == tr.Alias0 || sym == tr.Alias1 || sym == tr.Alias2 || sym == tr.Alias3;
+}
+
+bool C23fSelfTrackIsRow(C23fSelfTrack tr, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    if (sym == tr.Row0 || sym == tr.Row1 || sym == tr.Row2 || sym == tr.Row3) {
+        return true;
+    }
+    return sym == tr.Row4 || sym == tr.Row5 || sym == tr.Row6 || sym == tr.Row7;
+}
+
+bool C23fSelfTrackIsSelfOrRow(C23fSelfTrack tr, in Text text, TextId sym) {
+    return C23fSelfTrackIsAlias(tr, text, sym) || C23fSelfTrackIsRow(tr, sym);
+}
+
+C23fSelfTrack C23fSelfTrackAddAlias(C23fSelfTrack tr, in Text text, TextId sym) {
+    if (sym == 0 || C23fSelfTrackIsAlias(tr, text, sym)) {
+        return tr;
+    }
+    C23fSelfTrack res = tr;
+    if (res.Alias0 == 0) {
+        res.Alias0 = sym;
+    } else if (res.Alias1 == 0) {
+        res.Alias1 = sym;
+    } else if (res.Alias2 == 0) {
+        res.Alias2 = sym;
+    } else if (res.Alias3 == 0) {
+        res.Alias3 = sym;
+    } else {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+C23fSelfTrack C23fSelfTrackAddRow(C23fSelfTrack tr, TextId sym) {
+    if (sym == 0 || C23fSelfTrackIsRow(tr, sym)) {
+        return tr;
+    }
+    C23fSelfTrack res = tr;
+    if (res.Row0 == 0) {
+        res.Row0 = sym;
+    } else if (res.Row1 == 0) {
+        res.Row1 = sym;
+    } else if (res.Row2 == 0) {
+        res.Row2 = sym;
+    } else if (res.Row3 == 0) {
+        res.Row3 = sym;
+    } else if (res.Row4 == 0) {
+        res.Row4 = sym;
+    } else if (res.Row5 == 0) {
+        res.Row5 = sym;
+    } else if (res.Row6 == 0) {
+        res.Row6 = sym;
+    } else if (res.Row7 == 0) {
+        res.Row7 = sym;
+    } else {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+bool C23fIsReadOnlyRegionMethod(str m) {
+    if (
+        StrEq(m, "TryGet")
+        || StrEq(m, "TryGetAt")
+        || StrEq(m, "TryGetSlot")
+        || StrEq(m, "Get")
+        || StrEq(m, "GetAt")
+        || StrEq(m, "Contains")
+        || StrEq(m, "IsAlive")
+        || StrEq(m, "IsValid")
+        || StrEq(m, "LiveCount")
+    ) {
+        return true;
+    }
+    return StrEq(m, "Capacity") || StrEq(m, "Count") || StrEq(m, "Len") || StrEq(m, "IsEmpty") || StrEq(m, "ReadOnlyColumnSpan") || StrEq(m, "ColumnReadOnlySpan") || StrEq(m, "Sum") || StrEq(m, "Find");
+}
+
+bool C23fExprIsSelfAlias(in Exprs exprs, in Text text, C23fSelfTrack tr, u32 exprSlot) {
     u32 cur = exprSlot;
     u32 steps = 0;
     while (cur != u32.MaxValue && steps < 16) {
         if (!exprs.TryGetAt(cur, out var e)) {
-            return 0;
+            return false;
         }
         if (e.Tag == ExprsTag.Ident) {
-            return e.Sym;
+            return C23fSelfTrackIsAlias(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool C23fExprIsSelfOrRowVar(in Exprs exprs, in Text text, C23fSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return C23fSelfTrackIsSelfOrRow(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool C23fExprRootIsSelfOrRow(
+    in Exprs exprs,
+    in Text text,
+    C23fSelfTrack tr,
+    u32 exprSlot,
+    bool includeRows,
+) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            if (C23fSelfTrackIsAlias(tr, text, e.Sym)) {
+                return true;
+            }
+            if (includeRows && C23fSelfTrackIsRow(tr, e.Sym)) {
+                return true;
+            }
+            return false;
         }
         if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
             cur = e.BaseExpr;
         } else if (e.Tag == ExprsTag.IndexExpr) {
             cur = e.LhsExpr;
-        } else if (e.Tag == ExprsTag.MoveExpr) {
+        } else if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
             cur = e.InnerExpr;
+        } else if (e.Tag == ExprsTag.Call) {
+            u32 nextCur = u32.MaxValue;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    nextCur = ce.BaseExpr;
+                }
+            }
+            cur = nextCur;
         } else {
-            return 0;
+            return false;
         }
         steps = AddU32(steps, 1);
     }
-    return 0;
+    return cur != u32.MaxValue;
 }
 
-bool C23fIsReadOnlyRegionMethod(str m) {
-    return StrEq(m, "TryGet") || StrEq(m, "TryGetAt") || StrEq(m, "TryGetSlot") || StrEq(m, "Get") || StrEq(m, "Count") || StrEq(m, "Len") || StrEq(m, "LiveCount") || StrEq(m, "Capacity") || StrEq(m, "IsAlive") || StrEq(m, "ReadOnlyColumnSpan") || StrEq(m, "Sum") || StrEq(m, "Find");
-}
-
-bool C23fIsSelfOrRowSym(in Text text, in Arena rowVars, TextId sym) {
-    if (sym == 0) {
+bool C23fExprYieldsSelfRow(in Exprs exprs, in Text text, C23fSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+            cur = e.InnerExpr;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return C23fSelfTrackIsRow(tr, e.Sym);
+        }
+        if (e.Tag == ExprsTag.IndexExpr) {
+            return C23fExprRootIsSelfOrRow(exprs, text, tr, e.LhsExpr, true);
+        }
+        if (e.Tag == ExprsTag.Call) {
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    str m = text.Get(ce.FieldName);
+                    if (
+                        StrEq(m, "Get")
+                        || StrEq(m, "GetAt")
+                        || StrEq(m, "TryGet")
+                        || StrEq(m, "TryGetAt")
+                        || StrEq(m, "TryGetSlot")
+                        || StrEq(m, "TryGetMut")
+                    ) {
+                        return C23fExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true);
+                    }
+                }
+            }
+        }
         return false;
     }
-    str s = text.Get(sym);
-    if (StrEq(s, "self")) {
+    return false;
+}
+
+bool C23fHelperParamIsIn(
+    in Decls decls,
+    in Params params,
+    Text text,
+    TextId calleeSym,
+    u32 argIdx,
+) {
+    if (calleeSym == 0) {
+        return false;
+    }
+    str rawName = text.Get(calleeSym);
+    if (StrEq(rawName, "DynPack")) {
         return true;
     }
     return C23fArenaContainsLine(rowVars, s);
