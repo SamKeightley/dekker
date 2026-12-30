@@ -10819,12 +10819,217 @@ pub void SssaVerifyFunction(
             typeNodes,
             st,
             terms,
-                return;
-            }
-        }
+            ssaDecls,
+            facts,
+            deltas,
+            u32.MaxValue,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            true,
+        );
+    }
+
+    if (hEns == 1 && (finTerm == 0 || eChk == 0)) {
+        SssaCheckFnEnsuresAtReturn(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            u32.MaxValue,
+            false,
+            u32.MaxValue,
+        );
+    }
+
+    // Keep unused parameters live for clean warning-free builds
+    u32 keepAttrs = attrs.LiveCount;
+    u32 keepElide = elide.LiveCount;
+    if (keepAttrs == u32.MaxValue && keepElide == u32.MaxValue) {
+        return;
     }
 }
 
+// ============================================================================
+// Section 8: `SssaHarvestSuperopt` (R036 Trap Elision, Div Magic & Peepholes)
+// ============================================================================
+// Exact overflow-free Hacker's Delight Ch. 10 `magicu` for non-pow2 `3 <= d <= u32.MaxValue`
+// Encodes `add_indicator` via `Magic > 4_294_967_295` (matching `c23.dk` `dk_div_magic_add_u32`!)
+SssaMagicRes SssaComputeU32DivMagic(u64 d) {
+    if (d <= 2 || d > 4_294_967_295) {
+        return SssaMagicRes { Valid = 0, Magic = 0, PostShift = 0 };
+    }
+    if ((d & (d - 1)) == 0) {
+        return SssaMagicRes { Valid = 0, Magic = 0, PostShift = 0 };
+    }
+    u64 two32 = 4_294_967_296;
+    u64 q = two32 / d;
+    u64 r = two32 % d;
+    u64 nc = (two32 - 1) - r;
+
+    u32 p = 32;
+    while (p <= 64) {
+        if (r != 0) {
+            u64 delta = d - r;
+            bool fits = false;
+            if (p == 64) {
+                fits = true;
+            } else {
+                u64 one64 = 1;
+                u64 twoP = one64 << p.ProvenTo<u64>();
+
+                // nc < 2^32 and delta < 2^32 => nc * delta < 2^64 (guaranteed overflow-free!)
+                if (nc <= u64.MaxValue / delta && nc * delta < twoP) {
+                    fits = true;
+                }
+            }
+            if (fits) {
+                u64 m = q + 1;
+                u32 postShift = SubU32(p, 32);
+                if (m < two32) {
+                    return SssaMagicRes { Valid = 1, Magic = m, PostShift = postShift };
+                }
+                if (m < (two32 << 1) && postShift >= 1) {
+                    // Preserve full 33-bit `m` (> 4_294_967_295) so c23.dk selects `dk_div_magic_add_u32`
+                    return SssaMagicRes { Valid = 1, Magic = m, PostShift = postShift };
+                }
+            }
+        }
+        if (p == 64) {
+            break;
+        }
+
+        // Incremental step: 2^(p+1) = 2 * (q * d + r)
+        if (q > (u64.MaxValue >> 1) || r > (u64.MaxValue >> 1)) {
+            break;
+        }
+        q = q << 1;
+        r = r << 1;
+        if (r >= d) {
+            q = q + 1;
+            r = r - d;
+        }
+        p = AddU32(p, 1);
+    }
+    return SssaMagicRes { Valid = 0, Magic = 0, PostShift = 0 };
+}
+
+u32 SssaTrailingZerosU64(u64 v) {
+    if (v == 0) {
+        return 64;
+    }
+    u32 k = 0;
+    u64 cur = v;
+    while ((cur & 1) == 0 && k < 64) {
+        cur = cur >> 1;
+        k = AddU32(k, 1);
+    }
+    return k;
+}
+
+bool SssaIsTrapFailed(in SssaFailTraps failTraps, u32 exprSlot, u32 stmtSlot, u32 trapBit) {
+    u32 i = 0;
+    while (i < failTraps.LiveCount) {
+        if (failTraps.TryGetAt(i, out var ft)) {
+            if (
+                ft.ExprSlot == exprSlot
+                && ft.StmtSlot == stmtSlot
+                && (ft.TrapMask & trapBit) != 0
+            ) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void SssaRecordFailTrap(SssaFailTraps failTraps, u32 exprSlot, u32 stmtSlot, u32 trapBit) {
+    u32 i = 0;
+    while (i < failTraps.LiveCount) {
+        if (failTraps.TryGetAt(i, out var ft)) {
+            if (ft.ExprSlot == exprSlot && ft.StmtSlot == stmtSlot) {
+                ft.TrapMask = ft.TrapMask | trapBit;
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (failTraps.LiveCount >= 4_096) {
+        return;
+    }
+    var fid = failTraps.Spawn();
+    if (failTraps.TryGet(fid, out var nft)) {
+        nft.ExprSlot = exprSlot;
+        nft.StmtSlot = stmtSlot;
+        nft.TrapMask = trapBit;
+    }
+}
+
+bool SssaExprsSamePureIdent(in Exprs exprs, u32 aIdx, u32 bIdx) {
+    if (aIdx == u32.MaxValue || bIdx == u32.MaxValue) {
+        return false;
+    }
+    TextId symA = 0;
+    if (exprs.TryGetAt(aIdx, out var ea)) {
+        if (ea.Tag == ExprsTag.Ident) {
+            symA = ea.Sym;
+        }
+    }
+    if (symA == 0) {
+        return false;
+    }
+    if (exprs.TryGetAt(bIdx, out var eb)) {
+        return eb.Tag == ExprsTag.Ident && eb.Sym == symA;
+    }
+    return false;
+}
+
+bool SssaExprIsPureIdent(in Exprs exprs, u32 idx) {
+    if (idx == u32.MaxValue) {
+        return false;
+    }
+    if (exprs.TryGetAt(idx, out var e)) {
+        return e.Tag == ExprsTag.Ident;
+    }
+    return false;
+}
+
+bool SssaExprIsZeroLit(in Exprs exprs, in Text text, u32 idx) {
+    if (idx == u32.MaxValue) {
+        return false;
+    }
+    if (exprs.TryGetAt(idx, out var e)) {
+        if (e.Tag == ExprsTag.IntLit) {
+            SmtcI128Parse p = SssaParseIntLit(text.Get(e.Raw));
+            return p.Valid == 1 && SssaI128IsZero(p.Val);
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// Public Entry Point 2: `SssaHarvestSuperopt` (Wave 0 Locked Signature)
+// ============================================================================
 pub void SssaHarvestSuperopt(
     in Decls decls,
     in Exprs exprs,
@@ -10833,16 +11038,128 @@ pub void SssaHarvestSuperopt(
     in Text text,
     SmtcElide elide,
 ) {
-    if (
-        decls.LiveCount == 0
-        && exprs.LiveCount == 0
-        && obs.LiveCount == 0
-        && elide.LiveCount == 0
-        && opts.EmitElide == 99
-    ) {
-        u32 keepLen = StrLen(text.Get(0));
-        if (keepLen == 0) {
-            return;
+    if (opts.EmitElide != 1 || opts.Mode != 0) {
+        return;
+    }
+
+    // Pass 1a: collect any non-proven trap sites so harvesting stays strictly fail-closed
+    using var failTraps = SssaFailTraps.Init();
+    u32 oi = 0;
+    while (oi < obs.LiveCount) {
+        if (obs.TryGetAt(oi, out var ob)) {
+            if (ob.Status != 0 && ob.TrapBit != 0) {
+                SssaRecordFailTrap(failTraps, ob.ExprSlot, ob.StmtSlot, ob.TrapBit);
+            }
         }
+        oi = AddU32(oi, 1);
+    }
+
+    // Pass 1b: record proven trap elisions into `elide`
+    oi = 0;
+    while (oi < obs.LiveCount) {
+        if (obs.TryGetAt(oi, out var ob)) {
+            if (
+                ob.Status == 0
+                && ob.TrapBit != 0
+                && (ob.ExprSlot != u32.MaxValue || ob.StmtSlot != u32.MaxValue)
+            ) {
+                if (!SssaIsTrapFailed(failTraps, ob.ExprSlot, ob.StmtSlot, ob.TrapBit)) {
+                    SmtcAddElide(elide, ob.ExprSlot, ob.StmtSlot, ob.TrapBit, 0, 0, 0, 0, 0);
+                }
+            }
+        }
+        oi = AddU32(oi, 1);
+    }
+
+    // Pass 2: division strength reduction (pow2 shift + u32 Granlund-Montgomery) & algebraic superopt
+    u32 elCount = elide.LiveCount;
+    u32 ei = 0;
+    while (ei < elCount) {
+        u32 eSlot = u32.MaxValue;
+        u32 sSlot = u32.MaxValue;
+        u32 tMask = 0;
+        if (elide.TryGetAt(ei, out var er)) {
+            eSlot = er.ExprSlot;
+            sSlot = er.StmtSlot;
+            tMask = er.TrapMask;
+        }
+        if (eSlot != u32.MaxValue) {
+            if (exprs.TryGetAt(eSlot, out var ex)) {
+                if (ex.Tag == ExprsTag.Binary) {
+                    TokenKind op = ex.OpKind;
+
+                    // Division / remainder strength reduction when TrapMask covers div (8)
+                    if ((tMask & 8) != 0 && (op == TokenKind.Slash || op == TokenKind.Percent)) {
+                        if (exprs.TryGetAt(ex.RhsExpr, out var re)) {
+                            if (re.Tag == ExprsTag.IntLit) {
+                                SmtcI128Parse dp = SssaParseIntLit(text.Get(re.Raw));
+                                if (
+                                    dp.Valid == 1
+                                    && dp.Val.Neg == 0
+                                    && dp.Val.Hi == 0
+                                    && dp.Val.Lo > 1
+                                ) {
+                                    u64 dVal = dp.Val.Lo;
+                                    if ((dVal & (dVal - 1)) == 0) {
+                                        u32 shiftK = SssaTrailingZerosU64(dVal);
+                                        if (shiftK >= 1 && shiftK < 64) {
+                                            SmtcAddElide(
+                                                elide,
+                                                eSlot,
+                                                sSlot,
+                                                8,
+                                                1,
+                                                shiftK,
+                                                0,
+                                                dVal,
+                                                0,
+                                            );
+                                        }
+                                    } else if (dVal <= 4_294_967_295) {
+                                        SssaMagicRes mr = SssaComputeU32DivMagic(dVal);
+                                        if (mr.Valid == 1) {
+                                            SmtcAddElide(
+                                                elide,
+                                                eSlot,
+                                                sSlot,
+                                                8,
+                                                2,
+                                                mr.PostShift,
+                                                mr.Magic,
+                                                dVal,
+                                                0,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Algebraic superopt rewrites (`x + x -> x << 1`, `x - x -> 0`, `x * 0 -> 0`)
+                    if ((tMask & 1) != 0 && op == TokenKind.Plus) {
+                        if (SssaExprsSamePureIdent(exprs, ex.LhsExpr, ex.RhsExpr)) {
+                            SmtcAddElide(elide, eSlot, sSlot, 1, 0, 0, 0, 0, 1);
+                        }
+                    } else if ((tMask & 2) != 0 && op == TokenKind.Minus) {
+                        if (SssaExprsSamePureIdent(exprs, ex.LhsExpr, ex.RhsExpr)) {
+                            SmtcAddElide(elide, eSlot, sSlot, 2, 0, 0, 0, 0, 2);
+                        }
+                    } else if ((tMask & 4) != 0 && op == TokenKind.Star) {
+                        bool lhsZero = SssaExprIsZeroLit(exprs, text, ex.LhsExpr) && SssaExprIsPureIdent(exprs, ex.RhsExpr);
+                        bool rhsZero = SssaExprIsZeroLit(exprs, text, ex.RhsExpr) && SssaExprIsPureIdent(exprs, ex.LhsExpr);
+                        if (lhsZero || rhsZero) {
+                            SmtcAddElide(elide, eSlot, sSlot, 4, 0, 0, 0, 0, 3);
+                        }
+                    }
+                }
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+
+    u32 keepDecls = decls.LiveCount;
+    if (keepDecls == u32.MaxValue) {
+        return;
     }
 }
