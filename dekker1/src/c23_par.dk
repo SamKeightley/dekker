@@ -1401,9 +1401,383 @@ pub void C23pEmitParRuntimeHelpers(
     in Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
-        return;
+    var usage = C23pScanParUsage(decls, stmts, exprs, attrs, typeNodes, text);
+    u32 singleDet = 0;
+    if (opts.LiveCount > 0) {
+        if (opts.TryGetAt(0, out var o)) {
+            singleDet = o.SingleThreadDet;
+        }
+    }
+    C23hEmitLn(outBuf, "#ifndef DK_STAGE1_PAR_HELPERS_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_STAGE1_PAR_HELPERS_DEFINED");
+    if (singleDet == 1) {
+        C23hEmitLn(outBuf, "#ifndef DK_SINGLE_THREAD_DETERMINISTIC");
+        C23hEmitLn(outBuf, "#define DK_SINGLE_THREAD_DETERMINISTIC 1");
+        C23hEmitLn(outBuf, "#endif");
+    }
+    C23hEmitLn(outBuf, "#ifndef DEKKER_REGION_PAR_H");
+    C23hEmitLn(outBuf, "#include \"dekker_region_par.h\"");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#ifndef DK_CHANNEL_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_CHANNEL_DEFINED");
+    C23hEmitLn(outBuf, "typedef DkIdChannel DkChannel;");
+    C23hEmitLn(outBuf, "#endif");
+    C23pEmitPtrCoercionHelpers(outBuf);
+    C23pEmitChannelHelpers(outBuf);
+    C23pEmitReduceMergeHelpers(outBuf);
+    if (
+        usage.HasPar == 1
+        || usage.HasChan == 1
+        || usage.HasReduce == 1
+        || usage.HasQuery == 1
+        || usage.HasPipe == 1
+        || singleDet <= 1
+    ) {
+        C23pEmitParForAndPipeTrampolines(outBuf);
+    }
+    C23hEmitLn(outBuf, "#endif /* DK_STAGE1_PAR_HELPERS_DEFINED */");
+    C23hEmitLn(outBuf, "");
+}
+
+// ============================================================================
+// Section 3: Channel Detection & Unified Cursor-Aware Expression Emitter
+// ============================================================================
+bool C23pModuleUsesChannel(in Exprs exprs, in TypeNodes typeNodes, in Text text) {
+    u32 tIdx = 0;
+    while (tIdx < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(tIdx, out var tn)) {
+            if (tn.Kind == 14 || StrEq(text.Get(tn.Name), "Channel")) {
+                return true;
+            }
+        }
+        tIdx = AddU32(tIdx, 1);
+    }
+    u32 eIdx = 0;
+    while (eIdx < exprs.LiveCount) {
+        if (exprs.TryGetAt(eIdx, out var e)) {
+            if (e.Tag == ExprsTag.Ident && StrEq(text.Get(e.Sym), "Channel")) {
+                return true;
+            }
+        }
+        eIdx = AddU32(eIdx, 1);
+    }
+    return false;
+}
+
+bool C23pTypeSlotIsChannel(in TypeNodes typeNodes, in Text text, u32 tySlot) {
+    if (tySlot == u32.MaxValue) {
+        return false;
+    }
+    if (!typeNodes.TryGetAt(tySlot, out var tn)) {
+        return false;
+    }
+    if (tn.Kind == 14) {
+        return true;
+    }
+    return StrEq(text.Get(tn.Name), "Channel");
+}
+
+u32 C23pResolveConstU32InDecls(in Decls decls, in Exprs exprs, in Text text, str name) {
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.ConstDecl && StrEq(text.Get(d.Name), name)) {
+                if (d.BodyFirst != u32.MaxValue) {
+                    if (exprs.TryGetAt(d.BodyFirst, out var ce)) {
+                        if (ce.Tag == ExprsTag.IntLit) {
+                            u64 val = AstParseU64Lit(text.Get(ce.Raw));
+                            if (val >= 2 && val <= u32.MaxValue.ProvenTo<u64>()) {
+                                return val.ProvenTo<u32>();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+    return 0;
+}
+
+u32 C23pExtractChannelCap(
+    in Decls decls,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    u32 tySlot,
+    in Text text,
+) {
+    u32 capNode = AstTypeArgAt(typeNodes, tySlot, 1);
+    if (capNode == u32.MaxValue) {
+        return 16;
+    }
+    if (!typeNodes.TryGetAt(capNode, out var cn)) {
+        return 16;
+    }
+    str raw = text.Get(cn.Name);
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return 16;
+    }
+    u64 parsed = 0;
+    u8 ch0 = StrByteAt(raw, 0);
+    if (ch0 >= 48 && ch0 <= 57) {
+        parsed = AstParseU64Lit(raw);
+    } else {
+        u32 cv = C23pResolveConstU32InDecls(decls, exprs, text, raw);
+        parsed = cv.ProvenTo<u64>();
+    }
+    if (parsed >= 2 && parsed <= 1073741824 && (parsed & (parsed - 1)) == 0) {
+        return parsed.ProvenTo<u32>();
+    }
+    return 16;
+}
+
+u32 C23pMatchChannelInitCap(
+    in Decls decls,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    u32 baseExpr,
+    in Text text,
+) {
+    if (baseExpr == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(baseExpr, out var be)) {
+        return 0;
+    }
+    if (be.Tag != ExprsTag.Ident) {
+        return 0;
+    }
+    str bName = text.Get(be.Sym);
+    if (StrEq(bName, "Channel")) {
+        if (be.TypeSlot != u32.MaxValue) {
+            return C23pExtractChannelCap(decls, exprs, typeNodes, be.TypeSlot, text);
+        }
+        return 16;
+    }
+
+    // Check `type MyChan = Channel<OwnedId<R>, Cap>;`
+    u32 aliasDecl = C23pFindDeclByTagAndName(decls, text, DeclsTag.TypeAliasDecl, bName);
+    if (aliasDecl != u32.MaxValue) {
+        if (decls.TryGetAt(aliasDecl, out var ad)) {
+            if (C23pTypeSlotIsChannel(typeNodes, text, ad.RetTypeSlot)) {
+                return C23pExtractChannelCap(decls, exprs, typeNodes, ad.RetTypeSlot, text);
+            }
+            if (StrEq(text.Get(ad.TargetType), "Channel")) {
+                return 16;
+            }
+        }
+    }
+    return 0;
+}
+
+bool C23pIsNonChannelMemberName(str fName) {
+    if (
+        StrEq(fName, "LiveCount")
+        || StrEq(fName, "Offset")
+        || StrEq(fName, "UsedBytes")
+        || StrEq(fName, "CapacityBytes")
+        || StrEq(fName, "Spawn")
+        || StrEq(fName, "SpawnDefault")
+        || StrEq(fName, "Destroy")
+        || StrEq(fName, "Release")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(fName, "TryGet")
+        || StrEq(fName, "TryGetAt")
+        || StrEq(fName, "Intern")
+        || StrEq(fName, "InternSlice")
+        || StrEq(fName, "Get")
+        || StrEq(fName, "AppendByte")
+        || StrEq(fName, "AppendStr")
+        || StrEq(fName, "AppendU64")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(fName, "AsStr")
+        || StrEq(fName, "Push")
+        || StrEq(fName, "Clear")
+        || StrEq(fName, "Reset")
+        || StrEq(fName, "Iter")
+        || StrEq(fName, "AsSliceRange")
+        || StrEq(fName, "Sum")
+        || StrEq(fName, "Merge")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(fName, "Freeze")
+        || StrEq(fName, "Reclaim")
+        || StrEq(fName, "MigrateTo")
+        || StrEq(fName, "AcquireOwned")
+        || StrEq(fName, "Compact")
+        || StrEq(fName, "SweepOrphans")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool C23pIsChannelOnlyMethod(str mName) {
+    if (
+        StrEq(mName, "Send")
+        || StrEq(mName, "TrySend")
+        || StrEq(mName, "TryRecv")
+        || StrEq(mName, "IsEmpty")
+        || StrEq(mName, "IsFull")
+        || StrEq(mName, "IsClosed")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool C23pIsChannelReceiverExpr(
+    in Decls decls,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    u32 baseExpr,
+    bool requireExplicitChanEvidence,
+    in Text text,
+) {
+    if (baseExpr == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(baseExpr, out var be)) {
+        return false;
+    }
+    if (C23pTypeSlotIsChannel(typeNodes, text, be.TypeSlot)) {
+        return true;
+    }
+    if (!C23pModuleUsesChannel(exprs, typeNodes, text)) {
+        return false;
+    }
+    if (be.Tag != ExprsTag.Ident) {
+        return false;
+    }
+    if (C23pIsDeclaredTypeSym(decls, text, be.Sym)) {
+        return false;
+    }
+    bool sawChanOp = false;
+    u32 i = 0;
+    while (i < exprs.LiveCount) {
+        if (exprs.TryGetAt(i, out var e)) {
+            if (e.Tag == ExprsTag.Field && e.BaseExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.BaseExpr, out var fbe)) {
+                    if (fbe.Tag == ExprsTag.Ident && fbe.Sym == be.Sym) {
+                        str fn = text.Get(e.FieldName);
+                        if (C23pIsNonChannelMemberName(fn)) {
+                            return false;
+                        }
+                        if (
+                            C23pIsChannelOnlyMethod(fn)
+                            || StrEq(fn, "Close")
+                            || StrEq(fn, "Free")
+                        ) {
+                            sawChanOp = true;
+                        }
+                    }
+                }
+            } else if (e.Tag == ExprsTag.IndexExpr && e.LhsExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.LhsExpr, out var ibe)) {
+                    if (ibe.Tag == ExprsTag.Ident && ibe.Sym == be.Sym) {
+                        return false;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (sawChanOp) {
+        return true;
+    }
+    if (requireExplicitChanEvidence) {
+        return false;
+    }
+    str vn = text.Get(be.Sym);
+    if (
+        StrEq(vn, "text")
+        || StrEq(vn, "outBuf")
+        || StrEq(vn, "range")
+        || StrEq(vn, "sr")
+        || StrEq(vn, "sb")
+    ) {
+        return false;
+    }
+    return true;
+}
+
+void C23pEmitBinOpTok(TokenKind opK, Arena outBuf) {
+    switch (opK) {
+        case TokenKind.Plus: {
+            C23hPushStr(outBuf, "+");
+        }
+        case TokenKind.WrapAdd: {
+            C23hPushStr(outBuf, "+");
+        }
+        case TokenKind.Minus: {
+            C23hPushStr(outBuf, "-");
+        }
+        case TokenKind.WrapSub: {
+            C23hPushStr(outBuf, "-");
+        }
+        case TokenKind.Star: {
+            C23hPushStr(outBuf, "*");
+        }
+        case TokenKind.WrapMul: {
+            C23hPushStr(outBuf, "*");
+        }
+        case TokenKind.Slash: {
+            C23hPushStr(outBuf, "/");
+        }
+        case TokenKind.Percent: {
+            C23hPushStr(outBuf, "%");
+        }
+        case TokenKind.EqEq: {
+            C23hPushStr(outBuf, "==");
+        }
+        case TokenKind.NotEq: {
+            C23hPushStr(outBuf, "!=");
+        }
+        case TokenKind.LAngle: {
+            C23hPushStr(outBuf, "<");
+        }
+        case TokenKind.RAngle: {
+            C23hPushStr(outBuf, ">");
+        }
+        case TokenKind.Le: {
+            C23hPushStr(outBuf, "<=");
+        }
+        case TokenKind.Ge: {
+            C23hPushStr(outBuf, ">=");
+        }
+        case TokenKind.AndAnd: {
+            C23hPushStr(outBuf, "&&");
+        }
+        case TokenKind.OrOr: {
+            C23hPushStr(outBuf, "||");
+        }
+        case TokenKind.Amp: {
+            C23hPushStr(outBuf, "&");
+        }
+        case TokenKind.Pipe: {
+            C23hPushStr(outBuf, "|");
+        }
+        case TokenKind.Caret: {
+            C23hPushStr(outBuf, "^");
+        }
+        case TokenKind.Shl: {
+            C23hPushStr(outBuf, "<<");
+        }
+        case TokenKind.Shr: {
+            C23hPushStr(outBuf, ">>");
+        }
+        default: {
+            C23hPushStr(outBuf, "+");
+        }
     }
 }
 
