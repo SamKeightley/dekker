@@ -24,7 +24,9 @@ pub region MfstPackage[4] {
     u32 ConstantTime;
     u32 NoDynamicGrowth;
     u32 MaxStackBytes;
-    u32 MaxMemoryBytes;
+    u64 MaxMemoryBytes;
+    u32 MaxSolverMs;
+    u32 HasMaxSolverMs;
     TextId ForbidCapsCsv;
 }
 
@@ -195,7 +197,9 @@ void MfstEmitErr(
     if (effLine == 0) {
         effLine = 1;
     }
-    EmitDiag(diags, text, code, category, effLine, 1, 0, 1, msg, "", repair);
+    if (diags.LiveCount < 256) {
+        EmitDiag(diags, text, code, category, effLine, 1, 0, 1, msg, "", repair);
+    }
 }
 
 void MfstCurAddErr(MfstCursor cur) {
@@ -850,6 +854,18 @@ bool MfstParseStrArray(
                     m.BatchId = 0;
                     m.Line = elemLine;
                 }
+            } else {
+                MfstEmitErr(
+                    diags,
+                    text,
+                    "DK-E709",
+                    "manifest",
+                    elemLine,
+                    "manifest exceeds maximum 256 modules",
+                    "reduce package `modules` count to <= 256",
+                );
+
+                MfstCurAddErr(cur);
             }
         } else if (mode == 1) {
             MfstStripCapPrefix(val, cleanCap);
@@ -1206,6 +1222,8 @@ pub u32 MfstParseManifest(
         pInit.NoDynamicGrowth = 0;
         pInit.MaxStackBytes = 0;
         pInit.MaxMemoryBytes = 0;
+        pInit.MaxSolverMs = 0;
+        pInit.HasMaxSolverMs = 0;
         pInit.ForbidCapsCsv = emptySym;
     }
 
@@ -1588,15 +1606,19 @@ pub u32 MfstParseManifest(
                 u64 val = MfstParseStrictU64(tomlBuf, cur, false, diags, text, flagBuf);
                 if (flagBuf.UsedBytes > 0) {
                     if (pkg.TryGetAt(0, out var p)) {
-                        p.MaxMemoryBytes = val.ClampTo<u32>();
+                        p.MaxMemoryBytes = val;
                     }
                     MfstSkipLineTail(tomlBuf, cur, diags, text);
                 } else {
                     MfstSkipToEol(tomlBuf, cur);
                 }
             } else if (StrEq(key, "max_solver_ms")) {
-                MfstParseStrictU64(tomlBuf, cur, true, diags, text, flagBuf);
+                u64 val = MfstParseStrictU64(tomlBuf, cur, true, diags, text, flagBuf);
                 if (flagBuf.UsedBytes > 0) {
+                    if (pkg.TryGetAt(0, out var p)) {
+                        p.MaxSolverMs = val.ClampTo<u32>();
+                        p.HasMaxSolverMs = 1;
+                    }
                     MfstSkipLineTail(tomlBuf, cur, diags, text);
                 } else {
                     MfstSkipToEol(tomlBuf, cur);
@@ -2090,7 +2112,7 @@ pub u32 MfstEnforcePackagePolicy(
                 }
                 if (pol.MaxMemoryBytes > 0 && MfstFindRawPolicyVal(raw, "MaxMemoryBytes", valBuf)) {
                     u64 modMem = AstParseU64Lit(valBuf.AsStr());
-                    if (modMem > pol.MaxMemoryBytes.ProvenTo<u64>()) {
+                    if (modMem > pol.MaxMemoryBytes) {
                         MfstEmitErr(
                             diags,
                             text,
@@ -2099,6 +2121,22 @@ pub u32 MfstEnforcePackagePolicy(
                             a.Line,
                             "module `MaxMemoryBytes` exceeds `dekker.toml` ceiling",
                             "lower `MaxMemoryBytes` to at most the manifest ceiling",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+                if (pol.HasMaxSolverMs == 1 && MfstFindRawPolicyVal(raw, "MaxSolverMs", valBuf)) {
+                    u64 modSolver = AstParseU64Lit(valBuf.AsStr());
+                    if (modSolver > pol.MaxSolverMs.ProvenTo<u64>()) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E703",
+                            "policy",
+                            a.Line,
+                            "module `MaxSolverMs` exceeds `dekker.toml` ceiling",
+                            "lower `MaxSolverMs` to at most the manifest ceiling",
                         );
 
                         errCount = AddU32(errCount, 1);
@@ -2135,7 +2173,114 @@ pub u32 MfstEnforcePackagePolicy(
         }
     }
 
+    // 3. Enforce `[policy].forbid_capabilities` against the package's own modules (`DK-E702`)
+    str forbidCsv = text.Get(pol.ForbidCapsCsv);
+    if (StrLen(forbidCsv) > 0) {
+        using var capTok = Arena.Scratch(4.KB);
+        using var capClean = Arena.Scratch(4.KB);
+        i = 0;
+        while (i < attrs.LiveCount) {
+            if (attrs.TryGetAt(i, out var a)) {
+                str aName = text.Get(a.Name);
+                if (StrEq(aName, "Capability") || StrEq(aName, "using")) {
+                    str rawCaps = text.Get(a.ArgsRaw);
+                    u32 rLen = StrLen(rawCaps);
+                    u32 start = 0;
+                    u32 k = 0;
+                    while (k <= rLen) {
+                        bool atSep = k == rLen;
+                        if (!atSep) {
+                            u8 ch = StrByteAt(rawCaps, k);
+                            if (ch == 44 || ch == 91 || ch == 93) {
+                                atSep = true;
+                            }
+                        }
+                        if (atSep) {
+                            capTok.Reset();
+                            u32 cIdx = start;
+                            while (cIdx < k) {
+                                MfstPushByte(capTok, StrByteAt(rawCaps, cIdx));
+                                cIdx = AddU32(cIdx, 1);
+                            }
+                            MfstStripCapPrefix(capTok.AsStr(), capClean);
+                            if (
+                                capClean.UsedBytes > 0
+                                && MfstCsvContains(forbidCsv, capClean.AsStr())
+                            ) {
+                                using var msg = Arena.Scratch(4.KB);
+                                MfstPushStr(msg, "module uses `Capability.");
+                                MfstPushStr(msg, capClean.AsStr());
+                                MfstPushStr(
+                                    msg,
+                                    "`, forbidden by `dekker.toml` `[policy].forbid_capabilities`",
+                                );
+
+                                MfstEmitErr(
+                                    diags,
+                                    text,
+                                    "DK-E702",
+                                    "capability_ceiling",
+                                    a.Line,
+                                    msg.AsStr(),
+                                    "remove the forbidden capability or update `[policy].forbid_capabilities` in `dekker.toml`",
+                                );
+
+                                errCount = AddU32(errCount, 1);
+                            }
+                            start = AddU32(k, 1);
+                        }
+                        k = AddU32(k, 1);
+                    }
+                }
+            }
+            i = AddU32(i, 1);
+        }
+
+        if (MfstCsvContains(forbidCsv, "Fs")) {
+            i = 0;
+            while (i < decls.LiveCount) {
+                if (decls.TryGetAt(i, out var d)) {
+                    if (d.HasCapFs == 1 && !MfstHasFsAttrForDecl(attrs, text, i, d.Line)) {
+                        MfstEmitErr(
+                            diags,
+                            text,
+                            "DK-E702",
+                            "capability_ceiling",
+                            d.Line,
+                            "module uses `Capability.Fs`, forbidden by `dekker.toml` `[policy].forbid_capabilities`",
+                            "remove `[Capability(Fs)]` or update `[policy].forbid_capabilities` in `dekker.toml`",
+                        );
+
+                        errCount = AddU32(errCount, 1);
+                    }
+                }
+                i = AddU32(i, 1);
+            }
+        }
+    }
+
     return errCount;
+}
+
+bool MfstHasFsAttrForDecl(in Attrs attrs, in Text text, u32 declSlot, u32 declLine) {
+    u32 i = 0;
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            str aName = text.Get(a.Name);
+            if (StrEq(aName, "Capability") || StrEq(aName, "using")) {
+                bool sameOwner = a.OwnerKind == 1 && a.OwnerSlot == declSlot;
+                bool sameLine = declLine > 0 && a.Line == declLine;
+                if (sameOwner || sameLine) {
+                    str raw = text.Get(a.ArgsRaw);
+                    if (MfstCsvContains(raw, "Fs") || MfstCsvContains(raw, "Capability.Fs")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
 }
 
 bool MfstFindRawPolicyVal(str rawArgs, str key, Arena outVal) {
@@ -2259,10 +2404,21 @@ pub u32 MfstVerifyUsingGraph(
     Diagnostics diags,
 ) {
     u32 n = modNs.LiveCount;
+    u32 errCount = 0;
     if (n > 256) {
+        MfstEmitErr(
+            diags,
+            text,
+            "DK-E709",
+            "import",
+            1,
+            "package module registry exceeds maximum 256 modules",
+            "reduce package modules to <= 256",
+        );
+
+        errCount = AddU32(errCount, 1);
         n = 256;
     }
-    u32 errCount = 0;
     using var nodes = MfstKahnNodes.Init();
     using var kEdges = MfstKahnEdges.Init();
 
@@ -2341,14 +2497,28 @@ pub u32 MfstVerifyUsingGraph(
                         }
                         k = AddU32(k, 1);
                     }
-                    if (!dup && kEdges.LiveCount < 1_024) {
-                        var eid = kEdges.Spawn();
-                        if (kEdges.TryGet(eid, out var ne)) {
-                            ne.FromIdx = depIdx;
-                            ne.ToIdx = e.FromModIdx;
-                        }
-                        if (nodes.TryGetAt(e.FromModIdx, out var toNd)) {
-                            toNd.InDeg = AddU32(toNd.InDeg, 1);
+                    if (!dup) {
+                        if (kEdges.LiveCount < 1_024) {
+                            var eid = kEdges.Spawn();
+                            if (kEdges.TryGet(eid, out var ne)) {
+                                ne.FromIdx = depIdx;
+                                ne.ToIdx = e.FromModIdx;
+                            }
+                            if (nodes.TryGetAt(e.FromModIdx, out var toNd)) {
+                                toNd.InDeg = AddU32(toNd.InDeg, 1);
+                            }
+                        } else {
+                            MfstEmitErr(
+                                diags,
+                                text,
+                                "DK-E709",
+                                "import",
+                                e.Line,
+                                "package `using` graph exceeds maximum 1,024 directed edges",
+                                "reduce cross-module `using` edges to <= 1,024",
+                            );
+
+                            errCount = AddU32(errCount, 1);
                         }
                     }
                 }
@@ -2417,29 +2587,58 @@ pub u32 MfstCheckUsingOrder(in MfstModules mods, in Decls decls, Text text, Diag
     using var edges = MfstUsingEdges.Init();
 
     u32 curModIdx = u32.MaxValue;
+    u32 capErrs = 0;
     u32 i = 0;
     while (i < decls.LiveCount) {
         if (decls.TryGetAt(i, out var d)) {
-            if (d.Tag == DeclsTag.ModuleHeaderDecl && modNs.LiveCount < 256) {
-                var id = modNs.Spawn();
-                curModIdx = id.Slot;
-                if (modNs.TryGet(id, out var mn)) {
-                    mn.ModIdx = id.Slot;
-                    mn.Namespace = d.Name;
-                }
-            } else if (d.Tag == DeclsTag.UsingDecl && edges.LiveCount < 1_024) {
-                u32 ownerMod = curModIdx;
-                if (ownerMod == u32.MaxValue) {
-                    ownerMod = 0;
-                }
-                var eid = edges.Spawn();
-                if (edges.TryGet(eid, out var ue)) {
-                    ue.FromModIdx = ownerMod;
-                    ue.TargetNs = d.Target;
-                    if (ue.TargetNs == 0) {
-                        ue.TargetNs = d.Name;
+            if (d.Tag == DeclsTag.ModuleHeaderDecl) {
+                if (modNs.LiveCount < 256) {
+                    var id = modNs.Spawn();
+                    curModIdx = id.Slot;
+                    if (modNs.TryGet(id, out var mn)) {
+                        mn.ModIdx = id.Slot;
+                        mn.Namespace = d.Name;
                     }
-                    ue.Line = d.Line;
+                } else {
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E709",
+                        "import",
+                        d.Line,
+                        "package exceeds maximum 256 module headers",
+                        "reduce package modules to <= 256",
+                    );
+
+                    capErrs = AddU32(capErrs, 1);
+                }
+            } else if (d.Tag == DeclsTag.UsingDecl) {
+                if (edges.LiveCount < 1_024) {
+                    u32 ownerMod = curModIdx;
+                    if (ownerMod == u32.MaxValue) {
+                        ownerMod = 0;
+                    }
+                    var eid = edges.Spawn();
+                    if (edges.TryGet(eid, out var ue)) {
+                        ue.FromModIdx = ownerMod;
+                        ue.TargetNs = d.Target;
+                        if (ue.TargetNs == 0) {
+                            ue.TargetNs = d.Name;
+                        }
+                        ue.Line = d.Line;
+                    }
+                } else {
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E709",
+                        "import",
+                        d.Line,
+                        "package exceeds maximum 1,024 `using` edges",
+                        "reduce cross-module `using` imports to <= 1,024",
+                    );
+
+                    capErrs = AddU32(capErrs, 1);
                 }
             }
         }
@@ -2449,12 +2648,26 @@ pub u32 MfstCheckUsingOrder(in MfstModules mods, in Decls decls, Text text, Diag
     if (modNs.LiveCount == 0) {
         // Fallback when AST has no `ModuleHeaderDecl`s (Classic `.dk`): register `mods` count
         u32 mi = 0;
-        while (mi < mods.LiveCount && modNs.LiveCount < 256) {
+        while (mi < mods.LiveCount) {
             if (mods.TryGetAt(mi, out var md)) {
-                var id = modNs.Spawn();
-                if (modNs.TryGet(id, out var mn)) {
-                    mn.ModIdx = id.Slot;
-                    mn.Namespace = md.Path;
+                if (modNs.LiveCount < 256) {
+                    var id = modNs.Spawn();
+                    if (modNs.TryGet(id, out var mn)) {
+                        mn.ModIdx = id.Slot;
+                        mn.Namespace = md.Path;
+                    }
+                } else {
+                    MfstEmitErr(
+                        diags,
+                        text,
+                        "DK-E709",
+                        "import",
+                        md.Line,
+                        "package exceeds maximum 256 modules",
+                        "reduce package modules to <= 256",
+                    );
+
+                    capErrs = AddU32(capErrs, 1);
                 }
             }
             mi = AddU32(mi, 1);
@@ -2462,9 +2675,9 @@ pub u32 MfstCheckUsingOrder(in MfstModules mods, in Decls decls, Text text, Diag
     }
 
     if (edges.LiveCount == 0) {
-        return 0;
+        return capErrs;
     }
-    return MfstVerifyUsingGraph(modNs, edges, true, text, diags);
+    return AddU32(capErrs, MfstVerifyUsingGraph(modNs, edges, true, text, diags));
 }
 
 // ============================================================================
