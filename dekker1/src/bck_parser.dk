@@ -3810,6 +3810,386 @@ void BckParseModuleHeader(
     ParseState ps,
     BckParseExtra ex,
     in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Members members,
+    Decls decls,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var nsSym = BckParseDottedPath(ps, tokens, diags, text, "expected module path after `module`");
+    if (ps.TryGetAt(0, out var st)) {
+        st.Namespace = nsSym;
+    }
+
+    u32 expHead = u32.MaxValue;
+    u32 expTail = u32.MaxValue;
+    u32 expCount = 0;
+    while (true) {
+        if (BckParseEatKw(ps, tokens, text, "exports")) {
+            if (BckParseExpectKind(
+                ps,
+                tokens,
+                diags,
+                text,
+                TokenKind.LBracket,
+                "expected `[` after `exports`",
+            )) {
+                while (
+                    !BckParseIsEof(ps, tokens)
+                    && BckParsePeekKind(ps, tokens) != TokenKind.RBracket
+                ) {
+                    u32 eLine = BckParsePeekLine(ps, tokens);
+                    var eSym = BckParsePeekLex(ps, tokens);
+                    if (!BckParseExpectIdent(
+                        ps,
+                        tokens,
+                        diags,
+                        text,
+                        "expected export identifier",
+                    )) {
+                        break;
+                    }
+                    u32 mSlot = BckParseAppendMember(
+                        members,
+                        expHead,
+                        expTail,
+                        eSym,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        eLine,
+                    );
+
+                    if (expHead == u32.MaxValue) {
+                        expHead = mSlot;
+                    }
+                    expTail = mSlot;
+                    expCount = AddU32(expCount, 1);
+                    if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
+                        break;
+                    }
+                }
+                BckParseExpectKind(
+                    ps,
+                    tokens,
+                    diags,
+                    text,
+                    TokenKind.RBracket,
+                    "expected `]` closing `exports [...]`",
+                );
+            }
+        } else if (BckParseIsKw(ps, tokens, text, "using")) {
+            BckParseUsingClause(ps, ex, tokens, diags, text);
+        } else {
+            break;
+        }
+    }
+
+    BckParseEatTerminator(ps, tokens, diags, text);
+    var dId = decls.Spawn(DeclsTag.ModuleHeaderDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = nsSym;
+        d.Line = line;
+        d.AttrCount = 0;
+        d.HasCapFs = 0;
+        d.Target = nsSym;
+        d.MemberCount = expCount;
+        d.MemberFirst = expHead;
+    }
+}
+
+void BckParseImportDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Decls decls,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var pathSym = BckParseDottedPath(
+        ps,
+        tokens,
+        diags,
+        text,
+        "expected import path after `import`",
+    );
+
+    BckParseEatTerminator(ps, tokens, diags, text);
+    var dId = decls.Spawn(DeclsTag.UsingDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = pathSym;
+        d.Line = line;
+        d.AttrCount = 0;
+        d.HasCapFs = 0;
+        d.Target = pathSym;
+    }
+    if (ps.TryGetAt(0, out var st)) {
+        st.UsingCount = AddU32(st.UsingCount, 1);
+    }
+}
+
+void BckParseConstDecl(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var cName = BckParsePeekLex(ps, tokens);
+    if (!BckParseExpectIdent(ps, tokens, diags, text, "expected constant identifier")) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    if (BckParseIsRealIdentAt(tokens, text, BckParseGetPos(ps))) {
+        BckParseEmitAtCur(
+            ps,
+            tokens,
+            diags,
+            text,
+            "DK-E154",
+            "E_PREFIX_TYPE",
+            "syntax",
+            "C-style prefix type in `const` declaration is forbidden; write `const NAME : Type := expr`",
+            "use postfix type syntax: `const NAME : Type := expr`",
+            "rewrite as `const NAME : Type := expr`",
+        );
+
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    if (!BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.Colon,
+        "expected `:` after constant name",
+    )) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    var cTy = BckParseType(ps, ex, tokens, diags, text);
+    if (!BckParseExpectBind(ps, tokens, diags, text, "expected `:=` in `const` declaration")) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    u32 initE = BckParseExpr(ps, ex, ranges, tokens, diags, text, args, arms, stmts, exprs);
+    BckParseEatTerminator(ps, tokens, diags, text);
+    var dId = decls.Spawn(DeclsTag.ConstDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = cName;
+        d.Line = line;
+        d.AttrCount = 0;
+        d.HasCapFs = 0;
+        d.RetType = cTy;
+        d.BodyFirst = initE;
+    }
+}
+
+void BckParseTypeAliasDecl(
+    ParseState ps,
+    BckParseExtra ex,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Decls decls,
+    u32 attrCount,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var tName = BckParsePeekLex(ps, tokens);
+    if (!BckParseExpectIdent(ps, tokens, diags, text, "expected type alias identifier")) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    if (!BckParseExpectBind(ps, tokens, diags, text, "expected `:=` in `type` declaration")) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    var baseTy = BckParseType(ps, ex, tokens, diags, text);
+    BckParseEatTerminator(ps, tokens, diags, text);
+    var dId = decls.Spawn(DeclsTag.TypeAliasDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = tName;
+        d.Line = line;
+        d.AttrCount = attrCount;
+        d.HasCapFs = 0;
+        d.RetType = baseTy;
+        d.TargetType = baseTy;
+    }
+}
+
+void BckParseStateDecl(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Members members,
+    Decls decls,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var sName = BckParsePeekLex(ps, tokens);
+    if (!BckParseExpectIdent(ps, tokens, diags, text, "expected state set identifier")) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    if (!BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.LBrace,
+        "expected `{` opening `state` declaration",
+    )) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    BckParseSkipNewlines(ps, tokens);
+    BckParseEatKind(ps, tokens, TokenKind.Pipe);
+    u32 mHead = u32.MaxValue;
+    u32 mTail = u32.MaxValue;
+    u32 mCount = 0;
+    while (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.RBrace) {
+        BckParseSkipNewlines(ps, tokens);
+        if (BckParsePeekKind(ps, tokens) == TokenKind.RBrace || BckParseIsEof(ps, tokens)) {
+            break;
+        }
+        u32 stLine = BckParsePeekLine(ps, tokens);
+        var stSym = BckParsePeekLex(ps, tokens);
+        if (!BckParseExpectIdent(ps, tokens, diags, text, "expected state name")) {
+            break;
+        }
+        u32 mSlot = BckParseAppendMember(members, mHead, mTail, stSym, 0, 0, 0, 0, 0, stLine);
+        if (mHead == u32.MaxValue) {
+            mHead = mSlot;
+        }
+        mTail = mSlot;
+        mCount = AddU32(mCount, 1);
+        BckParseSkipNewlines(ps, tokens);
+        if (!BckParseEatKind(ps, tokens, TokenKind.Pipe)) {
+            break;
+        }
+    }
+    BckParseSkipNewlines(ps, tokens);
+    BckParseExpectKind(
+        ps,
+        tokens,
+        diags,
+        text,
+        TokenKind.RBrace,
+        "expected `}` closing `state` declaration",
+    );
+
+    BckParseEatTerminator(ps, tokens, diags, text);
+
+    var dId = decls.Spawn(DeclsTag.StateDecl);
+    if (decls.TryGet(dId, out var d)) {
+        d.Name = sName;
+        d.Line = line;
+        d.AttrCount = 0;
+        d.HasCapFs = 0;
+        d.MemberCount = mCount;
+        d.MemberFirst = mHead;
+    }
+}
+
+void BckParseSchemaDecl(
+    ParseState ps,
+    BckParseExtra ex,
+    BckParseRanges ranges,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    u32 attrCount,
+) {
+    u32 line = BckParsePeekLine(ps, tokens);
+    BckParseAdvance(ps);
+    var sName = BckParsePeekLex(ps, tokens);
+    if (!BckParseExpectIdent(ps, tokens, diags, text, "expected schema identifier")) {
+        BckParseSyncToLineOrBrace(ps, tokens);
+        return;
+    }
+    BckParseDeclTypeParams(ps, ex, tokens, diags, text);
+
+    // Projection lens: `schema View := Base pick [f1, f2]`
+    if (BckParseEatBind(ps, tokens)) {
+        var baseName = BckParsePeekLex(ps, tokens);
+        if (!BckParseExpectIdent(ps, tokens, diags, text, "expected base schema identifier")) {
+            BckParseSyncToLineOrBrace(ps, tokens);
+            return;
+        }
+        if (!BckParseEatKw(ps, tokens, text, "pick")) {
+            BckParseEmitAtCur(
+                ps,
+                tokens,
+                diags,
+                text,
+                "DK-E100",
+                "E_PARSE",
+                "parse",
+                "expected `pick` in schema projection",
+                "write `schema View := Base pick [field1, field2]`",
+                "insert `pick`",
+            );
+
+            BckParseSyncToLineOrBrace(ps, tokens);
+            return;
+        }
+        u32 pHead = u32.MaxValue;
+        u32 pTail = u32.MaxValue;
+        u32 pCount = 0;
+        if (BckParseExpectKind(
+            ps,
+            tokens,
+            diags,
+            text,
+            TokenKind.LBracket,
+            "expected `[` after `pick`",
+        )) {
+            while (
+                !BckParseIsEof(ps, tokens)
+                && BckParsePeekKind(ps, tokens) != TokenKind.RBracket
+            ) {
+                u32 fLine = BckParsePeekLine(ps, tokens);
+                var fSym = BckParsePeekLex(ps, tokens);
+                if (!BckParseExpectIdent(
+                    ps,
+                    tokens,
+                    diags,
+                    text,
+                    "expected picked field identifier",
+                )) {
+                    break;
+                }
+                u32 mSlot = BckParseAppendMember(members, pHead, pTail, fSym, 0, 0, 0, 0, 0, fLine);
+                if (pHead == u32.MaxValue) {
+                    pHead = mSlot;
+                }
+                pTail = mSlot;
+                pCount = AddU32(pCount, 1);
+                if (!BckParseEatKind(ps, tokens, TokenKind.Comma)) {
+                    break;
+                }
+            }
 pub ParseSummary ParseBckTokens(
     in Tokens tokens,
     u32 tokenCount,
