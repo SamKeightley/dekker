@@ -20,6 +20,386 @@ pub region BchkHoles[1_024] {
     u32 ExprSlot;
 }
 
+// Compact expression evaluation result (32 bytes, stack-friendly)
+// CapQual: 0=val/none, 1=iso, 2=mut
+// OriginKind: 0=none, 1=param, 2=local
+struct BchkVal {
+    u32 TyIdx;
+    u32 CapQual;
+    u32 IsSecret;
+    u32 OriginKind;
+    u32 OriginDepth;
+    u32 IsMutPlace;
+    u32 LocalOwnerDepth;
+    u32 HasIsoOwn;
+}
+
+// Single-slot checker context
+// ProfileKind: 0=systems, 1=script, 2=app, 3=freestanding
+[Static]
+region BchkCtx[4] {
+    u32 ErrorCount;
+    u32 ProfileKind;
+    u32 HasModCeiling;
+    u32 CurFnDecl;
+    u32 CurFnIdx;
+    TextId CurFnName;
+    u32 CurFnIsr;
+    u32 CurFnHasAlloc;
+    u32 CurRetOkTy;
+    u32 CurRetErrTy;
+    u32 ScopeDepth;
+    u32 LoopDepth;
+    u32 InContract;
+    u32 InHandle;
+    u32 LocalStart;
+    u32 NextAnonBrand;
+}
+
+// Single-slot cursor for recursive physical unit expression parser
+[Static]
+region BchkUnitCur[4] {
+    u32 Pos;
+    u32 Failed;
+}
+
+// Abelian physical unit dimension vectors (up to 8 base units per dimension).
+// Exponents are biased by 1024 (`1024` == 0, `1025` == +1, `1023` == -1).
+// Slot 0 is ALWAYS reserved as dimensionless (`Count == 0`).
+[Static]
+region BchkUnits[4_096] {
+    u32 Count;
+    TextId K0;
+    TextId K1;
+    TextId K2;
+    TextId K3;
+    TextId K4;
+    TextId K5;
+    TextId K6;
+    TextId K7;
+    u32 E0;
+    u32 E1;
+    u32 E2;
+    u32 E3;
+    u32 E4;
+    u32 E5;
+    u32 E6;
+    u32 E7;
+}
+
+// Resolved type pool. Slot 0 is ALWAYS Unknown (`Kind == 0`).
+// Kind: 0=Unknown, 1=Unit, 2=Bool, 3=Int, 4=Float, 5=Str, 6=IntLit, 7=FloatLit,
+//       8=Slice, 9=Columnar, 10=Topology, 11=Link, 12=Mmio, 13=SpscRing,
+//       14=ReadFile, 15=WriteDir, 16=Lines, 17=Schema, 18=Variant,
+//       19=Optional, 20=Result, 21=BuiltinErr, 22=TypeParam
+// Int SubKind: 1=u8, 2=u16, 3=u32, 4=u64, 5=usize, 6=i8, 7=i16, 8=i32, 9=i64, 10=isize
+[Static]
+region BchkTypePool[8_192] {
+    u32 Kind;
+    u32 SubKind;
+    TextId Name;
+    TextId BrandSym;
+    TextId StateSym;
+    u32 UnitId;
+    u32 InnerIdx;
+    u32 ErrIdx;
+    u32 CapQual;
+    u32 IsSecret;
+}
+
+// Declared `state` tags mapped to their owning `StateDecl`
+[Static]
+region BchkStates[1_024] {
+    TextId StateName;
+    TextId SetName;
+}
+
+// Registered `schema` / `struct` declarations
+[Static]
+region BchkSchemas[1_024] {
+    TextId Name;
+    u32 DeclSlot;
+    TextId BrandParam;
+    u32 FieldFirst;
+    u32 FieldCount;
+    TextId PickBase;
+    u32 Line;
+    u32 VisitColor;
+    u32 CycleReported;
+}
+
+// Resolved fields of `BchkSchemas`
+[Static]
+region BchkSchemaFields[8_192] {
+    TextId Name;
+    u32 TyIdx;
+    u32 HasDefault;
+    u32 NextField;
+}
+
+// Registered `variant` / `enum` declarations
+[Static]
+region BchkVariants[1_024] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 ArmFirst;
+    u32 ArmCount;
+}
+
+// Variant arm definitions
+[Static]
+region BchkVariantArms[4_096] {
+    TextId VariantName;
+    TextId ArmName;
+    u32 PayFirst;
+    u32 NextArm;
+}
+
+// Registered `const` declarations
+[Static]
+region BchkConsts[1_024] {
+    TextId Name;
+    u32 TyIdx;
+}
+
+// Registered `type` alias declarations
+[Static]
+region BchkAliases[512] {
+    TextId Name;
+    u32 RawTypeSlot;
+    u32 ResolvedTyIdx;
+    u32 Resolving;
+}
+
+// Registered `fn` declarations + ISR/alloc tracking
+[Static]
+region BchkFns[2_048] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 RetOkTy;
+    u32 RetErrTy;
+    u32 ParamFirst;
+    u32 ParamCount;
+    u32 IsIsr;
+    u32 HasDirectAlloc;
+    u32 HasTransAlloc;
+    u32 Line;
+}
+
+// Resolved function parameters
+[Static]
+region BchkFnParams[8_192] {
+    TextId Name;
+    u32 TyIdx;
+    u32 ParamMode;
+    u32 IsSecret;
+    u32 HasDefault;
+    u32 NextParam;
+}
+
+// Direct intra-module call graph edges for transitive `@isr` allocation checking
+[Static]
+region BchkCallEdges[8_192] {
+    u32 CallerFnIdx;
+    u32 CalleeFnIdx;
+}
+
+// Declared `using [...]` capabilities (`OwnerFnSlot == u32.MaxValue` for module ceiling)
+[Static]
+region BchkFnCaps[4_096] {
+    u32 OwnerFnSlot;
+    TextId CapName;
+}
+
+// Registered `effect` / `interface` declarations
+[Static]
+region BchkEffects[512] {
+    TextId Name;
+    u32 DeclSlot;
+}
+
+// Lexical bindings for the function currently being checked
+[Static]
+region BchkLocals[4_096] {
+    TextId Name;
+    u32 TyIdx;
+    u32 CapQual;
+    u32 IsSecret;
+    u32 OriginKind;
+    u32 OriginDepth;
+    u32 LocalOwnerDepth;
+    u32 IsParam;
+    u32 IsMutPlace;
+    u32 IsIso;
+    u32 IsNonCopy;
+    u32 IsMoved;
+    u32 ScopeDepth;
+    u32 Active;
+    TextId LocalBrand;
+}
+
+// Move-state snapshots for control-flow branch merging (`if`/`when`/`match`)
+[Static]
+region BchkMoveSnap[8_192] {
+    u32 LocalIdx;
+    u32 PreMoved;
+    u32 MergedMoved;
+}
+
+// Disjoint access-path borrow scratch entries (`DK-E502`)
+[Static]
+region BchkBorrowBuf[2_048] {
+    TextId RootSym;
+    TextId FieldSym;
+    u32 IsExclusive;
+    u32 Line;
+}
+
+// Scratch covered arm names during `match` exhaustiveness checks (`DK-E320`)
+[Static]
+region BchkArmCov[2_048] {
+    TextId ArmName;
+}
+
+// Scratch positional/labeled argument binding during calls
+[Static]
+region BchkBindBuf[2_048] {
+    u32 ExprIdx;
+    u32 IsBound;
+}
+
+// =========================================================================
+// Diagnostics, String Utilities, & JSON Formatting
+// =========================================================================
+u32 BchkSafeLine(u32 line) {
+    if (line == 0) {
+        return 1;
+    }
+    return line;
+}
+
+void BchkEmitDiag(
+    BchkCtx ctx,
+    Diagnostics diags,
+    Text text,
+    str dkCode,
+    str bckCode,
+    u32 line,
+    str msg,
+    str hint,
+    str repair,
+) {
+    if (ctx.TryGetAt(0, out var c)) {
+        c.ErrorCount = AddU32(c.ErrorCount, 1);
+    }
+    if (diags.LiveCount >= 256) {
+        return;
+    }
+    EmitDiagWithBck(
+        diags,
+        text,
+        dkCode,
+        bckCode,
+        "semantic",
+        BchkSafeLine(line),
+        1,
+        0,
+        0,
+        msg,
+        hint,
+        repair,
+        "",
+    );
+}
+
+void BchkEmitDiagSym(
+    BchkCtx ctx,
+    Diagnostics diags,
+    Text text,
+    str dkCode,
+    str bckCode,
+    u32 line,
+    str prefix,
+    TextId nameSym,
+    str suffix,
+    str hint,
+    str repair,
+) {
+    using var buf = Arena.Scratch(1.KB);
+    buf.AppendStr(prefix);
+    if (nameSym != 0) {
+        buf.AppendStr(text.Get(nameSym));
+    }
+    buf.AppendStr(suffix);
+    BchkEmitDiag(ctx, diags, text, dkCode, bckCode, line, buf.AsStr(), hint, repair);
+}
+
+void BchkAppendJsonEscaped(Arena outBuf, str valStr) {
+    u32 len = StrLen(valStr);
+    u32 idx = 0;
+    while (idx < len) {
+        u8 ch = StrByteAt(valStr, idx);
+        if (ch == 34) {
+            outBuf.AppendStr("\\\"");
+        } else if (ch == 92) {
+            outBuf.AppendStr("\\\\");
+        } else if (ch == 8) {
+            outBuf.AppendStr("\\b");
+        } else if (ch == 12) {
+            outBuf.AppendStr("\\f");
+        } else if (ch == 10) {
+            outBuf.AppendStr("\\n");
+        } else if (ch == 13) {
+            outBuf.AppendStr("\\r");
+        } else if (ch == 9) {
+            outBuf.AppendStr("\\t");
+        } else if (ch < 32) {
+            outBuf.AppendStr("\\u00");
+            u8 hi = ch / 16;
+            u8 lo = ch % 16;
+            if (hi < 10) {
+                outBuf.AppendByte(48 + hi);
+            } else {
+                outBuf.AppendByte(55 + hi);
+            }
+            if (lo < 10) {
+                outBuf.AppendByte(48 + lo);
+            } else {
+                outBuf.AppendByte(55 + lo);
+            }
+        } else {
+            outBuf.AppendByte(ch);
+        }
+        idx = AddU32(idx, 1);
+    }
+}
+
+// Lexicographical byte comparison: 0 if a < b, 1 if a == b, 2 if a > b.
+u32 BchkStrCmp(str lhsStr, str rhsStr) {
+    u32 lenA = StrLen(lhsStr);
+    u32 lenB = StrLen(rhsStr);
+    u32 minLen = lenA;
+    if (lenB < minLen) {
+        minLen = lenB;
+    }
+    u32 idx = 0;
+    while (idx < minLen) {
+        u8 ba = StrByteAt(lhsStr, idx);
+        u8 bb = StrByteAt(rhsStr, idx);
+        if (ba < bb) {
+            return 0;
+        }
+        if (ba > bb) {
+            return 2;
+        }
+        idx = AddU32(idx, 1);
+    }
+    if (lenA < lenB) {
+        return 0;
+    }
+    if (lenA > lenB) {
+        return 2;
+    }
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
