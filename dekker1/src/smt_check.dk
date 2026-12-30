@@ -12964,6 +12964,386 @@ bool SchkCheckSingleLawSmt(
 
     if (obIdx != u32.MaxValue) {
         if (obs.TryGetAt(obIdx, out var ob)) {
+            return ob.Status == 0;
+        }
+    }
+    return false;
+}
+
+bool SchkEmitFailClosedThreeLaws(
+    u32 declIdx,
+    TextId subjectSym,
+    str labelStr,
+    str failReason,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    using var smtBuf = Arena.Scratch(2.KB);
+    SmtcPushStr(smtBuf, "; Fail-closed CRDT semilattice VC for `");
+    SchkPushSanitizedComment(smtBuf, text.Get(subjectSym));
+    SmtcPushStr(
+        smtBuf,
+        "`\n(set-logic QF_BOOL)\n(declare-const unsupported Bool)\n(assert unsupported)\n(check-sat)\n",
+    );
+
+    using var d1 = Arena.Scratch(1.KB);
+    SmtcPushStr(d1, labelStr);
+    SmtcPushStr(d1, " join-semilattice idempotence (`join(x, x) == x`)");
+    SchkCheckSingleLawSmt(
+        smtBuf,
+        declIdx,
+        subjectSym,
+        "crdt_idempotence",
+        d1.AsStr(),
+        failReason,
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    using var d2 = Arena.Scratch(1.KB);
+    SmtcPushStr(d2, labelStr);
+    SmtcPushStr(d2, " join-semilattice commutativity (`join(x, y) == join(y, x)`)");
+    SchkCheckSingleLawSmt(
+        smtBuf,
+        declIdx,
+        subjectSym,
+        "crdt_commutativity",
+        d2.AsStr(),
+        failReason,
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    using var d3 = Arena.Scratch(1.KB);
+    SmtcPushStr(d3, labelStr);
+    SmtcPushStr(
+        d3,
+        " join-semilattice associativity (`join(join(x, y), z) == join(x, join(y, z))`)",
+    );
+
+    SchkCheckSingleLawSmt(
+        smtBuf,
+        declIdx,
+        subjectSym,
+        "crdt_associativity",
+        d3.AsStr(),
+        failReason,
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    return false;
+}
+
+bool SchkVerifyTemplateThreeLaws(
+    u32 declIdx,
+    TextId subjectSym,
+    str labelStr,
+    in SchkSymNodes nodes,
+    u32 rootNode,
+    SchkLatDomain dom,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (rootNode == u32.MaxValue || dom.Valid == 0) {
+        return SchkEmitFailClosedThreeLaws(
+            declIdx,
+            subjectSym,
+            labelStr,
+            "CRDT lattice uses construct outside decidable QF_LIA/QF_BV fragment",
+            decls,
+            params,
+            members,
+            typeNodes,
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+    }
+
+    using var idemBuf = Arena.Scratch(16.KB);
+    using var commBuf = Arena.Scratch(16.KB);
+    using var assocBuf = Arena.Scratch(16.KB);
+    bool builtAll = false;
+
+    if (dom.IsBool == 1) {
+        using var jxx = Arena.Scratch(4.KB);
+        using var jxy = Arena.Scratch(4.KB);
+        using var jyx = Arena.Scratch(4.KB);
+        using var jyz = Arena.Scratch(4.KB);
+        using var jxyz = Arena.Scratch(4.KB);
+        using var jxYz = Arena.Scratch(4.KB);
+        if (
+            SchkEmitSymPureBool(nodes, rootNode, "x", "x", jxx, 0)
+            && SchkEmitSymPureBool(nodes, rootNode, "x", "y", jxy, 0)
+            && SchkEmitSymPureBool(nodes, rootNode, "y", "x", jyx, 0)
+            && SchkEmitSymPureBool(nodes, rootNode, "y", "z", jyz, 0)
+            && SchkEmitSymPureBool(nodes, rootNode, "xy", "z", jxyz, 0)
+            && SchkEmitSymPureBool(nodes, rootNode, "x", "yz", jxYz, 0)
+        ) {
+            SmtcPushStr(
+                idemBuf,
+                "; CRDT Idempotence\n(set-logic QF_BOOL)\n(declare-const x Bool)\n(assert (not (= ",
+            );
+
+            SmtcPushStr(idemBuf, jxx.AsStr());
+            SmtcPushStr(idemBuf, " x)))\n(check-sat)\n");
+
+            SmtcPushStr(
+                commBuf,
+                "; CRDT Commutativity\n(set-logic QF_BOOL)\n(declare-const x Bool)\n(declare-const y Bool)\n(assert (not (= ",
+            );
+
+            SmtcPushStr(commBuf, jxy.AsStr());
+            SmtcPushByte(commBuf, 32);
+            SmtcPushStr(commBuf, jyx.AsStr());
+            SmtcPushStr(commBuf, ")))\n(check-sat)\n");
+
+            SmtcPushStr(
+                assocBuf,
+                "; CRDT Associativity\n(set-logic QF_BOOL)\n(declare-const x Bool)\n(declare-const y Bool)\n(declare-const z Bool)\n(declare-const xy Bool)\n(declare-const yz Bool)\n(assert (= xy ",
+            );
+
+            SmtcPushStr(assocBuf, jxy.AsStr());
+            SmtcPushStr(assocBuf, "))\n(assert (= yz ");
+            SmtcPushStr(assocBuf, jyz.AsStr());
+            SmtcPushStr(assocBuf, "))\n(assert (not (= ");
+            SmtcPushStr(assocBuf, jxyz.AsStr());
+            SmtcPushByte(assocBuf, 32);
+            SmtcPushStr(assocBuf, jxYz.AsStr());
+            SmtcPushStr(assocBuf, ")))\n(check-sat)\n");
+            builtAll = true;
+        }
+    } else if (SchkSymIsLiaCompat(nodes, rootNode, 0)) {
+        // Law 1: Idempotence (QF_LIA)
+        using var d1 = Arena.Scratch(4.KB);
+        using var a1 = Arena.Scratch(8.KB);
+        using var t1 = SchkEmitTmp.Init();
+        SchkDeclLiaBoundedInput("x", dom.Min, dom.Max, d1, a1);
+        bool ok1 = SchkEmitLiaJoinApp(
+            nodes,
+            rootNode,
+            "x",
+            "x",
+            "j_xx",
+            dom.Min,
+            dom.Max,
+            d1,
+            a1,
+            t1,
+        );
+
+        // Law 2: Commutativity (QF_LIA)
+        using var d2 = Arena.Scratch(4.KB);
+        using var a2 = Arena.Scratch(8.KB);
+        using var t2 = SchkEmitTmp.Init();
+        SchkDeclLiaBoundedInput("x", dom.Min, dom.Max, d2, a2);
+        SchkDeclLiaBoundedInput("y", dom.Min, dom.Max, d2, a2);
+        bool ok2 = SchkEmitLiaJoinApp(nodes, rootNode, "x", "y", "j_xy", dom.Min, dom.Max, d2, a2, t2) && SchkEmitLiaJoinApp(nodes, rootNode, "y", "x", "j_yx", dom.Min, dom.Max, d2, a2, t2);
+
+        // Law 3: Associativity (QF_LIA)
+        using var d3 = Arena.Scratch(4.KB);
+        using var a3 = Arena.Scratch(8.KB);
+        using var t3 = SchkEmitTmp.Init();
+        SchkDeclLiaBoundedInput("x", dom.Min, dom.Max, d3, a3);
+        SchkDeclLiaBoundedInput("y", dom.Min, dom.Max, d3, a3);
+        SchkDeclLiaBoundedInput("z", dom.Min, dom.Max, d3, a3);
+        bool ok3 = SchkEmitLiaJoinApp(nodes, rootNode, "x", "y", "xy", dom.Min, dom.Max, d3, a3, t3) && SchkEmitLiaJoinApp(nodes, rootNode, "xy", "z", "lhs", dom.Min, dom.Max, d3, a3, t3) && SchkEmitLiaJoinApp(nodes, rootNode, "y", "z", "yz", dom.Min, dom.Max, d3, a3, t3) && SchkEmitLiaJoinApp(nodes, rootNode, "x", "yz", "rhs", dom.Min, dom.Max, d3, a3, t3);
+
+        if (ok1 && ok2 && ok3) {
+            SmtcPushStr(idemBuf, "; CRDT Idempotence\n(set-logic QF_LIA)\n");
+            SmtcPushStr(idemBuf, d1.AsStr());
+            SmtcPushStr(idemBuf, a1.AsStr());
+            SmtcPushStr(idemBuf, "(assert (not (= j_xx x)))\n(check-sat)\n");
+
+            SmtcPushStr(commBuf, "; CRDT Commutativity\n(set-logic QF_LIA)\n");
+            SmtcPushStr(commBuf, d2.AsStr());
+            SmtcPushStr(commBuf, a2.AsStr());
+            SmtcPushStr(commBuf, "(assert (not (= j_xy j_yx)))\n(check-sat)\n");
+
+            SmtcPushStr(assocBuf, "; CRDT Associativity\n(set-logic QF_LIA)\n");
+            SmtcPushStr(assocBuf, d3.AsStr());
+            SmtcPushStr(assocBuf, a3.AsStr());
+            SmtcPushStr(assocBuf, "(assert (not (= lhs rhs)))\n(check-sat)\n");
+            builtAll = true;
+        }
+    } else {
+        // QF_BV backend (wrapping ops, bitwise ops, shifts, bit-slices)
+        using var d1 = Arena.Scratch(4.KB);
+        using var a1 = Arena.Scratch(8.KB);
+        using var t1 = SchkEmitTmp.Init();
+        SmtcPushStr(d1, "(declare-const x (_ BitVec ");
+        SmtcPushU64(d1, SchkU32ToU64(dom.Bits));
+        SmtcPushStr(d1, "))\n");
+        bool ok1 = SchkEmitBvJoinApp(
+            nodes,
+            rootNode,
+            "x",
+            "x",
+            "j_xx",
+            dom.Bits,
+            dom.IsSigned,
+            d1,
+            a1,
+            t1,
+        );
+
+        using var d2 = Arena.Scratch(4.KB);
+        using var a2 = Arena.Scratch(8.KB);
+        using var t2 = SchkEmitTmp.Init();
+        SmtcPushStr(d2, "(declare-const x (_ BitVec ");
+        SmtcPushU64(d2, SchkU32ToU64(dom.Bits));
+        SmtcPushStr(d2, "))\n(declare-const y (_ BitVec ");
+        SmtcPushU64(d2, SchkU32ToU64(dom.Bits));
+        SmtcPushStr(d2, "))\n");
+        bool ok2 = SchkEmitBvJoinApp(nodes, rootNode, "x", "y", "j_xy", dom.Bits, dom.IsSigned, d2, a2, t2) && SchkEmitBvJoinApp(nodes, rootNode, "y", "x", "j_yx", dom.Bits, dom.IsSigned, d2, a2, t2);
+
+        using var d3 = Arena.Scratch(4.KB);
+        using var a3 = Arena.Scratch(8.KB);
+        using var t3 = SchkEmitTmp.Init();
+        SmtcPushStr(d3, "(declare-const x (_ BitVec ");
+        SmtcPushU64(d3, SchkU32ToU64(dom.Bits));
+        SmtcPushStr(d3, "))\n(declare-const y (_ BitVec ");
+        SmtcPushU64(d3, SchkU32ToU64(dom.Bits));
+        SmtcPushStr(d3, "))\n(declare-const z (_ BitVec ");
+        SmtcPushU64(d3, SchkU32ToU64(dom.Bits));
+        SmtcPushStr(d3, "))\n");
+        bool ok3 = SchkEmitBvJoinApp(nodes, rootNode, "x", "y", "xy", dom.Bits, dom.IsSigned, d3, a3, t3) && SchkEmitBvJoinApp(nodes, rootNode, "xy", "z", "lhs", dom.Bits, dom.IsSigned, d3, a3, t3) && SchkEmitBvJoinApp(nodes, rootNode, "y", "z", "yz", dom.Bits, dom.IsSigned, d3, a3, t3) && SchkEmitBvJoinApp(nodes, rootNode, "x", "yz", "rhs", dom.Bits, dom.IsSigned, d3, a3, t3);
+
+        if (ok1 && ok2 && ok3) {
+            SmtcPushStr(idemBuf, "; CRDT Idempotence\n(set-logic QF_BV)\n");
+            SmtcPushStr(idemBuf, d1.AsStr());
+            SmtcPushStr(idemBuf, a1.AsStr());
+            SmtcPushStr(idemBuf, "(assert (not (= j_xx x)))\n(check-sat)\n");
+
+            SmtcPushStr(commBuf, "; CRDT Commutativity\n(set-logic QF_BV)\n");
+            SmtcPushStr(commBuf, d2.AsStr());
+            SmtcPushStr(commBuf, a2.AsStr());
+            SmtcPushStr(commBuf, "(assert (not (= j_xy j_yx)))\n(check-sat)\n");
+
+            SmtcPushStr(assocBuf, "; CRDT Associativity\n(set-logic QF_BV)\n");
+            SmtcPushStr(assocBuf, d3.AsStr());
+            SmtcPushStr(assocBuf, a3.AsStr());
+            SmtcPushStr(assocBuf, "(assert (not (= lhs rhs)))\n(check-sat)\n");
+            builtAll = true;
+        }
+    }
+
+    if (!builtAll) {
+        return SchkEmitFailClosedThreeLaws(
+            declIdx,
+            subjectSym,
+            labelStr,
+            "CRDT lattice could not be lowered into decidable SMT-LIB2",
+            decls,
+            params,
+            members,
+            typeNodes,
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+    }
+
+    using var desc1 = Arena.Scratch(1.KB);
+    SmtcPushStr(desc1, labelStr);
+    SmtcPushStr(desc1, " join-semilattice idempotence (`join(x, x) == x`)");
+    bool p1 = SchkCheckSingleLawSmt(
+        idemBuf,
+        declIdx,
+        subjectSym,
+        "crdt_idempotence",
+        desc1.AsStr(),
+        "CRDT lattice violates idempotence (`join(x, x) != x`)",
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    using var desc2 = Arena.Scratch(1.KB);
+    SmtcPushStr(desc2, labelStr);
+    SmtcPushStr(desc2, " join-semilattice commutativity (`join(x, y) == join(y, x)`)");
+    bool p2 = SchkCheckSingleLawSmt(
+        commBuf,
+        declIdx,
+        subjectSym,
+        "crdt_commutativity",
+        desc2.AsStr(),
+        "CRDT lattice violates commutativity (`join(x, y) != join(y, x)`)",
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    using var desc3 = Arena.Scratch(1.KB);
+    SmtcPushStr(desc3, labelStr);
+    SmtcPushStr(
+        desc3,
+        " join-semilattice associativity (`join(join(x, y), z) == join(x, join(y, z))`)",
+    );
+
+    bool p3 = SchkCheckSingleLawSmt(
+        assocBuf,
+        declIdx,
+        subjectSym,
+        "crdt_associativity",
+        desc3.AsStr(),
+        "CRDT lattice violates associativity (`join(join(x, y), z) != join(x, join(y, z))`)",
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    return p1 && p2 && p3;
+}
+
 }
 
 pub void SchkVerifyCrdtLattices(
