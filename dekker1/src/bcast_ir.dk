@@ -350,3 +350,338 @@ pub bool BcastFlagIsSimd(u8 flags) {
 pub bool BcastFlagProvenNoTrap(u8 flags) {
     return (flags.ProvenTo<u32>() & 128) != 0;
 }
+
+pub str BcastOpName(u8 op) {
+    switch (op) {
+        case 0: {
+            return "HOLE";
+        }
+        case 1: {
+            return "CONST";
+        }
+        case 2: {
+            return "PARAM";
+        }
+        case 3: {
+            return "SYM_REF";
+        }
+        case 4: {
+            return "ADD";
+        }
+        case 5: {
+            return "SUB";
+        }
+        case 6: {
+            return "MUL";
+        }
+        case 7: {
+            return "DIV";
+        }
+        case 8: {
+            return "FMA";
+        }
+        case 9: {
+            return "BIT_LOGIC";
+        }
+        case 10: {
+            return "CMP";
+        }
+        case 11: {
+            return "SELECT";
+        }
+        case 12: {
+            return "OP";
+        }
+        case 13: {
+            return "LOAD_COL";
+        }
+        case 14: {
+            return "STORE_COL";
+        }
+        case 15: {
+            return "PACK";
+        }
+        case 16: {
+            return "FIELD";
+        }
+        case 17: {
+            return "LINK_TRAP_OP";
+        }
+        case 18: {
+            return "LINK_OPT_GET";
+        }
+        case 19: {
+            return "LAMBDA";
+        }
+        case 20: {
+            return "GAMMA";
+        }
+        case 21: {
+            return "THETA";
+        }
+        case 22: {
+            return "OMEGA_SIMD";
+        }
+        case 23: {
+            return "STRATUM";
+        }
+        case 24: {
+            return "PAR_NURSERY";
+        }
+        case 25: {
+            return "MUST";
+        }
+        case 26: {
+            return "RETURN";
+        }
+        case 27: {
+            return "CONTRACT";
+        }
+        case 28: {
+            return "DPS_WRITE";
+        }
+        case 29: {
+            return "APPLY";
+        }
+        case 30: {
+            return "EFF_CALL";
+        }
+        case 31: {
+            return "DYN_DISPATCH";
+        }
+        default: {
+            return "UNKNOWN";
+        }
+    }
+}
+
+pub str BcastStratumName(u8 s) {
+    if (s == 0) {
+        return "S0";
+    }
+    if (s == 1) {
+        return "S1";
+    }
+    if (s == 2) {
+        return "S2";
+    }
+    return "S3";
+}
+
+pub str BcastRegionKindName(u8 k) {
+    if (k == 0) {
+        return "FN_BODY";
+    }
+    if (k == 1) {
+        return "GAMMA_ARM";
+    }
+    if (k == 2) {
+        return "THETA_BODY";
+    }
+    if (k == 3) {
+        return "THETA_STEP";
+    }
+    if (k == 4) {
+        return "OMEGA_BODY";
+    }
+    if (k == 5) {
+        return "STRATUM_SCOPE";
+    }
+    return "PAR_BRANCH";
+}
+
+pub str BcastTypeKindName(u8 k) {
+    switch (k) {
+        case 0: {
+            return "void";
+        }
+        case 1: {
+            return "bool";
+        }
+        case 2: {
+            return "uint";
+        }
+        case 3: {
+            return "sint";
+        }
+        case 4: {
+            return "float";
+        }
+        case 5: {
+            return "ptr";
+        }
+        case 6: {
+            return "struct";
+        }
+        case 7: {
+            return "region";
+        }
+        case 8: {
+            return "id";
+        }
+        case 9: {
+            return "link";
+        }
+        case 10: {
+            return "opt";
+        }
+        case 11: {
+            return "res";
+        }
+        case 12: {
+            return "dyn";
+        }
+        default: {
+            return "unknown";
+        }
+    }
+}
+
+pub BcastNode16 BcastReadNode16(in BcastNodes nodes, u32 nodeIdx) {
+    if (nodes.TryGetAt(nodeIdx, out var n)) {
+        return BcastNode16 {
+            Opcode = n.Opcode,
+            Flags = n.Flags,
+            TypeId = n.TypeId,
+            InA = n.InA,
+            InB = n.InB,
+            InC = n.InC,
+        };
+    }
+    return BcastNode16 { Opcode = 0, Flags = 0, TypeId = 0, InA = 0, InB = 0, InC = 0 };
+}
+
+pub u32 BcastPushNode(BcastNodes nodes, u8 op, u8 flags, u16 typeId, u32 inA, u32 inB, u32 inC) {
+    if (nodes.LiveCount >= 262_144) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Opcode = op;
+        n.Flags = flags;
+        n.TypeId = typeId;
+        n.InA = inA;
+        n.InB = inB;
+        n.InC = inC;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+bool BcirPushByte(Arena dst, u8 b) {
+    if (AddU32(dst.UsedBytes, 1) >= dst.CapacityBytes) {
+        return false;
+    }
+    dst.AppendByte(b);
+    return true;
+}
+
+bool BcirPushStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (n == 0) {
+        return true;
+    }
+    if (n >= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool BcirPushU64(Arena dst, u64 v) {
+    if (SubU32(dst.CapacityBytes, dst.UsedBytes) <= 24) {
+        return false;
+    }
+    dst.AppendU64(v);
+    return true;
+}
+
+bool BcirPushU32(Arena dst, u32 v) {
+    return BcirPushU64(dst, v.ProvenTo<u64>());
+}
+
+bool BcirPushLe16(Arena dst, u16 v) {
+    u32 u = v.ProvenTo<u32>();
+    if (!BcirPushByte(dst, (u & 255).ClampTo<u8>())) {
+        return false;
+    }
+    return BcirPushByte(dst, ((u / 256) & 255).ClampTo<u8>());
+}
+
+bool BcirPushLe32(Arena dst, u32 v) {
+    if (!BcirPushByte(dst, (v & 255).ClampTo<u8>())) {
+        return false;
+    }
+    if (!BcirPushByte(dst, ((v / 256) & 255).ClampTo<u8>())) {
+        return false;
+    }
+    if (!BcirPushByte(dst, ((v / 65_536) & 255).ClampTo<u8>())) {
+        return false;
+    }
+    return BcirPushByte(dst, ((v / 16_777_216) & 255).ClampTo<u8>());
+}
+
+u16 BcirReadLe16(in Arena buf, u32 off) {
+    u32 b0 = buf.ByteAt(off).ProvenTo<u32>();
+    u32 b1 = buf.ByteAt(AddU32(off, 1)).ProvenTo<u32>();
+    return AddU32(b0, b1 * 256).ClampTo<u16>();
+}
+
+u32 BcirReadLe32(in Arena buf, u32 off) {
+    u32 b0 = buf.ByteAt(off).ProvenTo<u32>();
+    u32 b1 = buf.ByteAt(AddU32(off, 1)).ProvenTo<u32>();
+    u32 b2 = buf.ByteAt(AddU32(off, 2)).ProvenTo<u32>();
+    u32 b3 = buf.ByteAt(AddU32(off, 3)).ProvenTo<u32>();
+    u32 lo = AddU32(b0, b1 * 256);
+    u32 hi = AddU32(b2 * 65_536, b3 * 16_777_216);
+    return AddU32(lo, hi);
+}
+
+// ============================================================================
+// Fail-Closed Exact 16-Byte Binary Codec ("BCAST128" + ver:u32 + count:u32 + N*16B)
+// ============================================================================
+pub bool BcastEncodeBinary(in BcastNodes nodes, Arena outBuf) {
+    outBuf.Reset();
+    u32 count = nodes.LiveCount;
+    if (count > 262_144) {
+        return false;
+    }
+    u64 need = 16 + count.ProvenTo<u64>() * 16;
+    if (need >= outBuf.CapacityBytes.ProvenTo<u64>()) {
+        return false;
+    }
+
+    // 8-byte magic "BCAST128"
+    if (!BcirPushStr(outBuf, "BCAST128")) {
+        return false;
+    }
+
+    // version = 1, nodeCount = count (16-byte header total)
+    if (!BcirPushLe32(outBuf, 1) || !BcirPushLe32(outBuf, count)) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count) {
+        var n16 = BcastReadNode16(nodes, i);
+        if (!BcirPushByte(outBuf, n16.Opcode)) {
+            return false;
+        }
+        if (!BcirPushByte(outBuf, n16.Flags)) {
+            return false;
+        }
+        if (!BcirPushLe16(outBuf, n16.TypeId)) {
+            return false;
+        }
+        if (!BcirPushLe32(outBuf, n16.InA)) {
+            return false;
+        }
+        if (!BcirPushLe32(outBuf, n16.InB)) {
+            return false;
+        }
+        if (!BcirPushLe32(outBuf, n16.InC)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
