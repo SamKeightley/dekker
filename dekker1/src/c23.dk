@@ -19377,3 +19377,383 @@ void C23fEmitCallExpr(
                 consts,
                 aliases,
                 reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 1),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+            return;
+        }
+        if (StrEq(fnStr, "PrintF32") && argCount == 2) {
+            C23hPushStr(outBuf, "printf(\"%s: %.2f\\n\", (");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), (double)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 1),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+            return;
+        }
+        if (StrEq(fnStr, "Assert") && argCount == 1) {
+            C23hPushStr(outBuf, "dk_assert((");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), \"assertion\")");
+            return;
+        }
+        if (StrEq(fnStr, "StrLen") && argCount == 1) {
+            C23hPushStr(outBuf, "dk_str_len(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 41);
+            return;
+        }
+        if (StrEq(fnStr, "StrByteAt") && argCount == 2) {
+            C23hPushStr(outBuf, "dk_str_byte_at(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ", (uint32_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 1),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+            return;
+        }
+        if (StrEq(fnStr, "StrEq") && argCount == 2) {
+            C23hPushStr(outBuf, "dk_str_eq(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ", ");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 1),
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 41);
+            return;
+        }
+        if (StrEq(fnStr, "CliArgCount") && argCount == 0) {
+            C23hPushStr(outBuf, "dk_cli_arg_count()");
+            return;
+        }
+        if (StrEq(fnStr, "CliArgAt") && argCount == 1) {
+            C23hPushStr(outBuf, "dk_cli_arg_at((uint32_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "))");
+            return;
+        }
+        if ((StrEq(fnStr, "FsReadFile") || StrEq(fnStr, "FsWriteArena")) && argCount == 2) {
+            if (StrEq(fnStr, "FsReadFile")) {
+                C23hPushStr(outBuf, "dk_fs_read_file(");
+            } else {
+                C23hPushStr(outBuf, "dk_fs_write_arena(");
+            }
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ", ");
+            u32 bufE = GetArgExprAt(args, argFirst, 1);
+            bool sentPtr = false;
+            if (exprs.TryGetAt(bufE, out var ba)) {
+                if (ba.Tag == ExprsTag.Ident) {
+                    u32 bs = C23fFindActiveVar(vars, ba.Sym);
+                    if (bs != u32.MaxValue) {
+                        C23fEmitVarPtr(vars, text, bs, outBuf);
+                        sentPtr = true;
+                    }
+                }
+            }
+            if (!sentPtr) {
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    bufE,
+                    text,
+                    outBuf,
+                );
+            }
+
+            C23hPushByte(outBuf, 41);
+            return;
+        }
+        if (StrEq(fnStr, "FsWriteFile") && argCount == 2) {
+            C23hPushStr(outBuf, "dk_fs_write_file(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 0),
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ", ");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                GetArgExprAt(args, argFirst, 1),
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 41);
+            return;
+        }
+
