@@ -6850,6 +6850,386 @@ DtypTy DtypCheckMethodCall(
     if (recvTy.Kind == 14) {
         if (StrEq(mStr, "TryGet") || StrEq(mStr, "TryGetAt")) {
             u32 curA = argFirst;
+            u32 aIdx = 0;
+            while (curA != u32.MaxValue && aIdx < 8) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                bool boundOut = false;
+                if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                    if (ae.Tag == ExprsTag.OutVar) {
+                        DtypBindLocal(locals, st, ae.Sym, DtypMakeTy(15, 0, 0, recvTy.Name), 0);
+                        boundOut = true;
+                    }
+                }
+                if (!boundOut) {
+                    DtypTy aTy = DtypCheckExpr(
+                        al.ExprSlot,
+                        DtypUnknownTy(),
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        consts,
+                        aliases,
+                        locals,
+                        lvals,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        AddU32(depth, 1),
+                    );
+
+                    if (StrEq(mStr, "TryGet") && aIdx == 0) {
+                        DtypCheckAssignCompat(
+                            DtypMakeTy(10, 0, 0, recvTy.Name),
+                            aTy,
+                            al.ExprSlot,
+                            line,
+                            exprs,
+                            decls,
+                            typeNodes,
+                            aliases,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                        );
+                    }
+                }
+
+                curA = al.NextArg;
+                aIdx = AddU32(aIdx, 1);
+            }
+            return DtypBoolTy();
+        }
+        if (StrEq(mStr, "Get")) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypTy {
+                Kind = 16,
+                Bits = 0,
+                Signed = 0,
+                Name = recvTy.Name,
+                ErrName = 0,
+                TypeSlot = u32.MaxValue,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 15,
+                Flags = 0,
+            };
+        }
+        if (
+            StrEq(mStr, "Spawn")
+            || StrEq(mStr, "SpawnDefault")
+            || StrEq(mStr, "AcquireOwned")
+            || StrEq(mStr, "Intern")
+        ) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypMakeTy(10, 0, 0, recvTy.Name);
+        }
+        if (
+            StrEq(mStr, "TrySpawn")
+            || StrEq(mStr, "TrySpawnDefault")
+            || StrEq(mStr, "TryAcquireOwned")
+            || StrEq(mStr, "TryIntern")
+            || StrEq(mStr, "Find")
+        ) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypTy {
+                Kind = 16,
+                Bits = 0,
+                Signed = 0,
+                Name = recvTy.Name,
+                ErrName = 0,
+                TypeSlot = u32.MaxValue,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 10,
+                Flags = 0,
+            };
+        }
+        if (StrEq(mStr, "Sum")) {
+            if (argFirst != u32.MaxValue) {
+                if (args.TryGetAt(argFirst, out var al)) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var ce)) {
+                        if (ce.Tag == ExprsTag.Ident) {
+                            return DtypCheckFieldAccess(
+                                DtypMakeTy(15, 0, 0, recvTy.Name),
+                                u32.MaxValue,
+                                ce.Sym,
+                                line,
+                                decls,
+                                members,
+                                exprs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                gparams,
+                                udecls,
+                                dims,
+                                text,
+                                st,
+                                diags,
+                            );
+                        }
+                    }
+                }
+            }
+
+            return DtypUnknownTy();
+        }
+        if (StrEq(mStr, "SweepOrphans") || StrEq(mStr, "FlushDeltas")) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypIntTy(0, 32);
+        }
+
+        // Check `implement` method on this region
+        u32 implFn = DtypFindImplMethod(decls, text, recvTy.Name, methodSym);
+        if (implFn != u32.MaxValue) {
+            return DtypCheckDirectFnCall(
+                implFn,
+                argFirst,
+                line,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                depth,
+            );
+        }
+
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        return DtypVoidTy();
+    }
+
+    // Channel / ChunkPool / SliceBuilder methods
+    if (recvTy.Kind == 24) {
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        if (StrEq(mStr, "TryRecv") || StrEq(mStr, "Get")) {
+            TextId elemReg = 0;
+            u32 arg0 = AstTypeArgAt(typeNodes, recvTy.TypeSlot, 0);
+            if (arg0 != u32.MaxValue) {
+                if (typeNodes.TryGetAt(arg0, out var a0)) {
+                    str a0Str = text.Get(a0.Name);
+                    if (StrEq(a0Str, "Id") || StrEq(a0Str, "OwnedId") || StrEq(a0Str, "ProvenId")) {
+                        u32 inner0 = AstTypeArgAt(typeNodes, arg0, 0);
+                        if (inner0 != u32.MaxValue) {
+                            if (typeNodes.TryGetAt(inner0, out var in0)) {
+                                elemReg = DtypStripQualSym(text, in0.Name);
+                            }
+                        }
+                    } else {
+                        elemReg = DtypStripQualSym(text, a0.Name);
+                    }
+                }
+            }
+            return DtypTy {
+                Kind = 16,
+                Bits = 0,
+                Signed = 0,
+                Name = elemReg,
+                ErrName = 0,
+                TypeSlot = u32.MaxValue,
+                UnitDimSlot = u32.MaxValue,
+                InnerKind = 10,
+                Flags = 0,
+            };
+        }
+        if (StrEq(mStr, "AsSliceRange")) {
+            return DtypMakeTy(11, 0, 0, 0);
+        }
+        return DtypUnknownTy();
+    }
+
+    // Default fallback: check any `out var` args cleanly
+    u32 curArg = argFirst;
+    u32 steps = 0;
+    while (curArg != u32.MaxValue && steps < 32) {
+        if (!args.TryGetAt(curArg, out var al)) {
+            break;
+        }
+        bool boundOut = false;
+        if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+            if (ae.Tag == ExprsTag.OutVar) {
+                DtypBindLocal(locals, st, ae.Sym, DtypUnknownTy(), 0);
+                boundOut = true;
+            }
+        }
+        if (!boundOut) {
+            DtypCheckExpr(
+                al.ExprSlot,
+                DtypUnknownTy(),
+                decls,
+                params,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
