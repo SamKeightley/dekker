@@ -6150,6 +6150,386 @@ void BcstEmitStmtLeaf(
             }
             flA = BcastPackFlags(BcastStratumS2, 0, false, false, false, false);
             BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpParNursery,
+                flA,
+                BcstTyIdVoid,
+                bHead,
+                aux1,
+                0,
+                line,
+            );
+        }
+        case StmtsTag.MustElseStmt: {
+            if (s.LoopVar != 0) {
+                BcstScopePush(
+                    scope,
+                    st,
+                    s.LoopVar,
+                    exprNodeA,
+                    BcstNodeTypeId(nodes, exprNodeA),
+                    0,
+                    u32.MaxValue,
+                    0,
+                    0,
+                );
+            }
+
+            if (s.ElseFirst != u32.MaxValue) {
+                rA = BcstAllocRegion(
+                    regions,
+                    st,
+                    text,
+                    diags,
+                    curFn,
+                    curReg,
+                    BcastRegGammaArm,
+                    BcastStratumS1,
+                    0,
+                    line,
+                );
+
+                if (rA != u32.MaxValue) {
+                    BcstEnqueueWork(
+                        workQ,
+                        st,
+                        text,
+                        diags,
+                        rA,
+                        1,
+                        s.ElseFirst,
+                        u32.MaxValue,
+                        0,
+                        curSc,
+                        AddU32(depth, 1),
+                        0,
+                        0,
+                        0,
+                        0,
+                        line,
+                    );
+                }
+            }
+
+            flA = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpMust,
+                flA,
+                BcstTyIdVoid,
+                exprNodeA,
+                rA,
+                line,
+                line,
+            );
+        }
+        case StmtsTag.ReturnStmt: {
+            tyA = BcstNodeTypeId(nodes, exprNodeA);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpReturn,
+                flA,
+                tyA,
+                exprNodeA,
+                0,
+                line,
+                line,
+            );
+        }
+        case StmtsTag.FailStmt: {
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpReturn,
+                flA,
+                BcstTyIdU32,
+                exprNodeA,
+                1,
+                line,
+                line,
+            );
+        }
+        case StmtsTag.BreakStmt: {
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpReturn,
+                flA,
+                BcstTyIdVoid,
+                u32.MaxValue,
+                2,
+                line,
+                line,
+            );
+        }
+        case StmtsTag.ContinueStmt: {
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpReturn,
+                flA,
+                BcstTyIdVoid,
+                u32.MaxValue,
+                3,
+                line,
+                line,
+            );
+        }
+        case StmtsTag.WithStmt: {
+            TextId wRegName = BcstExprInitRegionName(decls, exprs, text, s.InitExpr);
+            rA = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegStratumScope,
+                BcastStratumS1,
+                4,
+                line,
+            );
+
+            if (rA != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rA,
+                    1,
+                    s.BodyFirst,
+                    u32.MaxValue,
+                    exprNodeA,
+                    curSc,
+                    AddU32(depth, 1),
+                    s.LoopVar,
+                    wRegName,
+                    2,
+                    BcstTyIdHandle,
+                    line,
+                );
+            }
+
+            flA = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpStratum,
+                flA,
+                BcstTyIdVoid,
+                rA,
+                1,
+                4,
+                line,
+            );
+        }
+        case StmtsTag.DeferStmt: {
+            rA = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegStratumScope,
+                BcastStratumS1,
+                3,
+                line,
+            );
+
+            if (rA != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rA,
+                    1,
+                    s.BodyFirst,
+                    u32.MaxValue,
+                    0,
+                    curSc,
+                    AddU32(depth, 1),
+                    0,
+                    0,
+                    0,
+                    0,
+                    line,
+                );
+            }
+
+            flA = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpStratum,
+                flA,
+                BcstTyIdVoid,
+                rA,
+                1,
+                3,
+                line,
+            );
+        }
+        case StmtsTag.SnapshotStmt: {
+            rA = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegStratumScope,
+                BcastStratumS1,
+                2,
+                line,
+            );
+
+            if (rA != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rA,
+                    1,
+                    s.BodyFirst,
+                    u32.MaxValue,
+                    0,
+                    curSc,
+                    AddU32(depth, 1),
+                    0,
+                    0,
+                    0,
+                    0,
+                    line,
+                );
+            }
+
+            flA = BcastPackFlags(BcastStratumS1, 0, false, false, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpStratum,
+                flA,
+                BcstTyIdVoid,
+                rA,
+                1,
+                2,
+                line,
+            );
+        }
+        case StmtsTag.HandleStmt: {
+            rA = BcstAllocRegion(
+                regions,
+                st,
+                text,
+                diags,
+                curFn,
+                curReg,
+                BcastRegStratumScope,
+                BcastStratumS3,
+                5,
+                line,
+            );
+
+            if (rA != u32.MaxValue) {
+                BcstEnqueueWork(
+                    workQ,
+                    st,
+                    text,
+                    diags,
+                    rA,
+                    1,
+                    s.BodyFirst,
+                    u32.MaxValue,
+                    0,
+                    curSc,
+                    AddU32(depth, 1),
+                    0,
+                    0,
+                    0,
+                    0,
+                    line,
+                );
+            }
+
+            flA = BcastPackFlags(BcastStratumS3, 0, false, false, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpStratum,
+                flA,
+                BcstTyIdVoid,
+                rA,
+                3,
+                5,
+                line,
+            );
+        }
+        case StmtsTag.CheckStmt: {
+            flA = BcastPackFlags(BcastStratumS0, 0, true, false, false, false);
+            BcstPushNodeChecked(
+                nodes,
+                st,
+                text,
+                diags,
+                BcastOpContract,
+                flA,
+                BcstTyIdBool,
+                2,
+                exprNodeA,
+                line,
+                line,
+            );
+        }
+        default: {
+        }
+    }
+}
+
+// ExprStmt already lowered; ghost/Assign handled elsewhere
+void BcstEmitFnHeaderNodes(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in BcastFns fns,
+    in BcastTypes types,
+    in BcastDynTables dynTables,
+    BcstVarScope scope,
+    BcstState st,
+    Text text,
+    Diagnostics diags,
+    BcastNodes nodes,
+    BcastConsts consts,
+    u32 fnIdx,
+    u32 declSlot,
+    u32 bodyRegId,
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
