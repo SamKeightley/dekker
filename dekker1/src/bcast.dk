@@ -1,4 +1,9 @@
-//! Stage 1 AST/DIR -> 16-Byte BCAST RVSDG Lowerer, B3/C7 Stripper & Dyn Table Builder (Wave 0 Stub).
+//! Stage 1 AST/DIR -> 16-Byte BCAST RVSDG Lowerer, B3/C7 Stripper & Dyn Table Builder (P5.1).
+//!
+//! Lowers parsed Classic `.dk` and Clean C-Brace `.bck` AST + DIR tables into exact
+//! 16-byte `BcastNodes`, contiguous non-overlapping `BcastRegions`, B3/C7 stripped live
+//! `BcastFns` and `BcastCols` (with U1 streaming-write detection), and bounded slab-backed
+//! `Dyn<Proto, @G>` dispatch tables with zero heap allocation and zero recursion.
 
 [ModulePolicy(
     Environment = Std.Env.Sys,
