@@ -1530,6 +1530,386 @@ u32 DtypResolveUnitByIdx(
         return curDim;
     }
     if (curState == 3) {
+        return u32.MaxValue;
+    }
+    if (curState == 1) {
+        if (udecls.TryGetAt(uIdx, out var uCyc)) {
+            uCyc.EvalState = 3;
+        }
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E312",
+            "unit",
+            line,
+            "cyclic physical unit definition involving `",
+            nameSym,
+            "`",
+            "break the circular dependency between `unit` declarations",
+            "define base units without cycles",
+        );
+
+        return u32.MaxValue;
+    }
+    if (hasExpr == 0) {
+        return curDim;
+    }
+    if (udecls.TryGetAt(uIdx, out var uMark)) {
+        uMark.EvalState = 1;
+    }
+    str exprStr = text.Get(exprSym);
+    var res = DtypParseUnitExprAt(
+        exprStr,
+        0,
+        StrLen(exprStr),
+        line,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        AddU32(depth, 1),
+    );
+
+    if (udecls.TryGetAt(uIdx, out var uDone)) {
+        if (res.Valid == 1) {
+            uDone.DimSlot = res.DimSlot;
+            uDone.EvalState = 2;
+        } else {
+            uDone.DimSlot = u32.MaxValue;
+            uDone.EvalState = 3;
+        }
+    }
+    return res.DimSlot;
+}
+
+u32 DtypEvalUnitSym(
+    TextId unitSym,
+    u32 line,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    if (unitSym == 0) {
+        return u32.MaxValue;
+    }
+    str raw = text.Get(unitSym);
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return u32.MaxValue;
+    }
+    var res = DtypParseUnitExprAt(raw, 0, len, line, udecls, dims, text, st, diags, 0);
+    return res.DimSlot;
+}
+
+void DtypResolveAllUnits(
+    in Decls decls,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 nextBase = 0;
+    u32 i = 0;
+    while (i < decls.LiveCount && udecls.LiveCount < 252) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.UnitDecl) {
+                var uid = udecls.Spawn();
+                if (udecls.TryGet(uid, out var u)) {
+                    u.Name = d.Name;
+                    u.DeclSlot = i;
+                    u.HasExpr = d.HasExpr;
+                    u.ExprSym = d.TargetType;
+                    if (d.HasExpr == 0) {
+                        u.BaseIdx = nextBase;
+                        u.DimSlot = DtypDimSpawnSingle(dims, nextBase, 1);
+                        u.EvalState = 2;
+                        nextBase = AddU32(nextBase, 1);
+                    } else {
+                        u.BaseIdx = u32.MaxValue;
+                        u.DimSlot = u32.MaxValue;
+                        u.EvalState = 0;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 j = 0;
+    while (j < udecls.LiveCount) {
+        u32 dSlot = 0;
+        u32 dLine = 1;
+        u32 evalSt = 0;
+        if (udecls.TryGetAt(j, out var uj)) {
+            dSlot = uj.DeclSlot;
+            evalSt = uj.EvalState;
+        }
+        if (evalSt == 0) {
+            if (decls.TryGetAt(dSlot, out var ud)) {
+                dLine = ud.Line;
+            }
+            DtypResolveUnitByIdx(j, dLine, udecls, dims, text, st, diags, 0);
+        }
+        j = AddU32(j, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Type Alias Resolution & Cycle Detection (DK-E301)
+// ---------------------------------------------------------------------------
+u32 DtypFindAliasIdx(in DtypAliases aliases, Text text, TextId nameSym) {
+    TextId baseSym = DtypStripQualSym(text, nameSym);
+    u32 i = 0;
+    while (i < aliases.LiveCount) {
+        if (aliases.TryGetAt(i, out var a)) {
+            if (a.Name == nameSym || a.Name == baseSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+void DtypCheckNestedAliasCycles(
+    in TypeNodes typeNodes,
+    u32 tSlot,
+    DtypAliases aliases,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (tSlot == u32.MaxValue || depth >= 32) {
+        return;
+    }
+    if (!typeNodes.TryGetAt(tSlot, out var tn)) {
+        return;
+    }
+    if (tn.Kind == 0 || tn.Kind == 4) {
+        u32 aIdx = DtypFindAliasIdx(aliases, text, tn.Name);
+        if (aIdx != u32.MaxValue) {
+            DtypResolveAliasByIdx(aIdx, typeNodes, aliases, text, st, diags, AddU32(depth, 1));
+        }
+    }
+    if (tn.InnerSlot != u32.MaxValue) {
+        DtypCheckNestedAliasCycles(
+            typeNodes,
+            tn.InnerSlot,
+            aliases,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (tn.ErrSlot != u32.MaxValue) {
+        DtypCheckNestedAliasCycles(
+            typeNodes,
+            tn.ErrSlot,
+            aliases,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+    }
+
+    u32 argCur = tn.ArgFirst;
+    u32 steps = 0;
+    while (argCur != u32.MaxValue && steps < 32) {
+        if (typeNodes.TryGetAt(argCur, out var argTn)) {
+            DtypCheckNestedAliasCycles(
+                typeNodes,
+                argCur,
+                aliases,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            argCur = argTn.NextType;
+            steps = AddU32(steps, 1);
+        } else {
+            break;
+        }
+    }
+}
+
+void DtypResolveAliasByIdx(
+    u32 aIdx,
+    in TypeNodes typeNodes,
+    DtypAliases aliases,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 32) {
+        return;
+    }
+    u32 evalSt = 0;
+    TextId aName = 0;
+    u32 baseSlot = u32.MaxValue;
+    TextId baseName = 0;
+    u32 dLine = 1;
+    if (aliases.TryGetAt(aIdx, out var a)) {
+        evalSt = a.EvalState;
+        aName = a.Name;
+        baseSlot = a.BaseTypeSlot;
+        baseName = a.BaseName;
+    } else {
+        return;
+    }
+    if (baseSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(baseSlot, out var bLineTn)) {
+            dLine = bLineTn.Line;
+        }
+    }
+    if (evalSt == 2 || evalSt == 3) {
+        return;
+    }
+    if (evalSt == 1) {
+        if (aliases.TryGetAt(aIdx, out var aCyc)) {
+            aCyc.EvalState = 3;
+        }
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E301",
+            "type",
+            dLine,
+            "cyclic `type` alias definition involving `",
+            aName,
+            "`",
+            "break the cycle between `type` alias declarations",
+            "point the type alias to a non-cyclic concrete type",
+        );
+
+        return;
+    }
+    if (aliases.TryGetAt(aIdx, out var aMark)) {
+        aMark.EvalState = 1;
+    }
+    u32 curSlot = baseSlot;
+    u32 hasRef = 0;
+    u32 isOpt = 0;
+    TextId innerBaseName = baseName;
+    if (curSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(curSlot, out var tn)) {
+            if (tn.Kind == 6) {
+                hasRef = 1;
+                curSlot = tn.InnerSlot;
+                if (curSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(curSlot, out var inTn)) {
+                        innerBaseName = inTn.Name;
+                        if (inTn.Kind == 1) {
+                            isOpt = 1;
+                        }
+                    }
+                }
+            } else if (tn.Kind == 1) {
+                isOpt = 1;
+                innerBaseName = tn.Name;
+            }
+        }
+    }
+    u32 parentIdx = DtypFindAliasIdx(aliases, text, innerBaseName);
+    if (parentIdx != u32.MaxValue) {
+        DtypResolveAliasByIdx(parentIdx, typeNodes, aliases, text, st, diags, AddU32(depth, 1));
+        u32 pState = 3;
+        u32 pSlot = u32.MaxValue;
+        TextId pName = innerBaseName;
+        u32 pOpt = 0;
+        if (aliases.TryGetAt(parentIdx, out var pa)) {
+            pState = pa.EvalState;
+            pSlot = pa.BaseTypeSlot;
+            pName = pa.BaseName;
+            pOpt = pa.IsOpt;
+        }
+        if (pState == 3) {
+            if (aliases.TryGetAt(aIdx, out var aFail)) {
+                aFail.EvalState = 3;
+            }
+            return;
+        }
+        curSlot = pSlot;
+        innerBaseName = pName;
+        if (pOpt == 1) {
+            isOpt = 1;
+        }
+    } else if (curSlot != u32.MaxValue) {
+        DtypCheckNestedAliasCycles(typeNodes, curSlot, aliases, text, st, diags, AddU32(depth, 1));
+    }
+
+    if (aliases.TryGetAt(aIdx, out var aDone)) {
+        aDone.BaseTypeSlot = curSlot;
+        aDone.BaseName = innerBaseName;
+        aDone.IsOpt = isOpt;
+        aDone.HasRefinement = hasRef;
+        aDone.EvalState = 2;
+    }
+}
+
+void DtypResolveAllAliases(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    DtypAliases aliases,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount && aliases.LiveCount < 508) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl) {
+                var aid = aliases.Spawn();
+                if (aliases.TryGet(aid, out var a)) {
+                    a.Name = d.Name;
+                    a.DeclSlot = i;
+                    a.EvalState = 0;
+                    a.BaseTypeSlot = d.RetTypeSlot;
+                    a.BaseName = d.TargetType;
+                    a.IsOpt = 0;
+                    a.HasRefinement = 0;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 j = 0;
+    while (j < aliases.LiveCount) {
+        DtypResolveAliasByIdx(j, typeNodes, aliases, text, st, diags, 0);
+        j = AddU32(j, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Type Resolution, Closure Escape & Generic Instantiation Validation
+// ---------------------------------------------------------------------------
+DtypTy DtypResolveBaseScalarOrDecl(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    TextId nameSym,
+    u32 line,
+    u32 depth,
+) {
+    if (nameSym == 0 || depth >= 32) {
+        return DtypUnknownTy();
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
