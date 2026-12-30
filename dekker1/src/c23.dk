@@ -14437,3 +14437,383 @@ void C23fHoistCallExpr(
                         aliases,
                         monoSpecs,
                         callTenv,
+                        expTySlot,
+                        outTy,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 32);
+                    C23hPushStr(outBuf, text.Get(argE.Sym));
+                    C23hEmitLn(outBuf, " = { 0 };");
+                    C23fPushVarFull(
+                        vars,
+                        argE.Sym,
+                        1,
+                        outTy,
+                        expTySlot,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        depth,
+                    );
+                }
+            } else {
+                C23fHoistExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    al.ExprSlot,
+                    expTy,
+                    expTySlot,
+                    depth,
+                    indent,
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+            }
+        }
+
+        curA = al.NextArg;
+    }
+}
+
+void C23fHoistExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    u32 exprSlot,
+    TextId expectedDkTy,
+    u32 expectedTySlot,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return;
+    }
+    if (C23fFindHoisted(hoisted, exprSlot) != u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    switch (e.Tag) {
+        case ExprsTag.SwitchExpr: {
+            C23fHoistSwitchExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                exprSlot,
+                expectedDkTy,
+                expectedTySlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.OptField: {
+            C23fHoistOptFieldExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                exprSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.Query: {
+            C23fHoistQueryExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                exprSlot,
+                expectedDkTy,
+                depth,
+                indent,
+                text,
+                outBuf,
+            );
+        }
+        case ExprsTag.InterpStr: {
+            str raw = text.Get(e.Raw);
+            if (!C23fInterpHasExpr(raw)) {
+                return;
+            }
+            TextId arenaSym = C23fMakeTmpSym(st, text, "dk_ia_");
+            TextId strSym = C23fMakeTmpSym(st, text, "dk_is_");
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "DkScratchArena ");
+            C23hPushStr(outBuf, text.Get(arenaSym));
+            C23hEmitLn(outBuf, ";");
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "dk_assert(dk_arena_init(&");
+            C23hPushStr(outBuf, text.Get(arenaSym));
+            C23hEmitLn(outBuf, ", 4096u), \"interp arena init\");");
+            using var apBuf = Arena.Scratch(128);
+            C23hPushByte(apBuf, 38);
+            C23hPushStr(apBuf, text.Get(arenaSym));
+            C23fEmitInterpIntoArena(
+                decls,
+                params,
+                members,
+                attrs,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                tenv,
+                st,
+                raw,
+                apBuf.AsStr(),
+                false,
+                0,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "const char *");
+            C23hPushStr(outBuf, text.Get(strSym));
+            C23hPushStr(outBuf, " = dk_arena_as_str(&");
+            C23hPushStr(outBuf, text.Get(arenaSym));
+            C23hEmitLn(outBuf, ");");
+            C23fPushHoisted(hoisted, u32.MaxValue, arenaSym, 0, u32.MaxValue, 5, 0);
+            C23fPushHoisted(hoisted, exprSlot, strSym, text.Intern("str"), u32.MaxValue, 0, 0);
+        }
+        case ExprsTag.LambdaExpr: {
+            C23fEmitLambdaTrampoline(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                tenv,
+                st,
+                exprSlot,
+                expectedTySlot,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+                hoisted,
+            );
+        }
+        case ExprsTag.Call: {
+            C23fHoistCallExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                exprSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.TryOp: {
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            var inInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                text,
+            );
+
+            TextId tryTmp = C23fMakeTmpSym(st, text, "dk_try_");
+            C23hEmitIndent(outBuf, indent);
+            C23fEmitReturnCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                inInf.TypeSlot,
+                inInf.DkType,
+                inInf.ErrType,
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 32);
+            C23hPushStr(outBuf, text.Get(tryTmp));
