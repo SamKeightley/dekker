@@ -8736,6 +8736,386 @@ void SchkVerifySingleMigration(
             "migration references unknown region",
             opts,
             text,
+            obs,
+            scratchModel,
+        );
+
+        return;
+    }
+
+    // 1. Verify `requires(...)` non-vacuity via `SsolCheckSatNonVacuous` before assuming them
+    using var migPrems = SchkMigPremises.Init();
+    using var migPremVars = SchkPremVars.Init();
+    u32 reqCount = 0;
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var cChk)) {
+            if (cChk.OwnerKind == 0 && cChk.OwnerSlot == migDeclIdx && cChk.Kind == 0) {
+                reqCount = AddU32(reqCount, 1);
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+    if (reqCount > 0) {
+        using var reqMent = SchkMentioned.Init();
+        using var reqSubs = SchkMigSubChecks.Init();
+        using var candPrems = SchkMigPremises.Init();
+        using var candVars = SchkPremVars.Init();
+        bool allReqLowered = true;
+        ci = 0;
+        while (ci < contracts.LiveCount) {
+            if (contracts.TryGetAt(ci, out var ct)) {
+                if (ct.OwnerKind == 0 && ct.OwnerSlot == migDeclIdx && ct.Kind == 0) {
+                    using var pMent = SchkMentioned.Init();
+                    using var pBuf = Arena.Scratch(4.KB);
+                    if (
+                        ct.ExprSlot != u32.MaxValue
+                        && SchkLowerMigBoolExpr(ct.ExprSlot, oldRegDecl, fromRegSym, decls, members, exprs, attrs, typeNodes, text, pMent, reqSubs, pBuf, 0)
+                    ) {
+                        u32 vStart = candVars.LiveCount;
+                        u32 vCount = 0;
+                        u32 mi = 0;
+                        while (mi < pMent.LiveCount) {
+                            if (pMent.TryGetAt(mi, out var pm)) {
+                                SchkAddMentioned(reqMent, pm.VarName, pm.IsBool, pm.ScalarType, 0);
+                                if (candVars.LiveCount < 8_192) {
+                                    var cvid = candVars.Spawn();
+                                    if (candVars.TryGet(cvid, out var cv)) {
+                                        cv.VarName = pm.VarName;
+                                        vCount = AddU32(vCount, 1);
+                                    }
+                                }
+                            }
+                            mi = AddU32(mi, 1);
+                        }
+                        if (candPrems.LiveCount < 64) {
+                            var cpid = candPrems.Spawn();
+                            if (candPrems.TryGet(cpid, out var cp)) {
+                                cp.SmtText = text.Intern(pBuf.AsStr());
+                                cp.VarStart = vStart;
+                                cp.VarCount = vCount;
+                            }
+                        }
+                    } else {
+                        allReqLowered = false;
+                        break;
+                    }
+                }
+            }
+            ci = AddU32(ci, 1);
+        }
+
+        using var satSmt = Arena.Scratch(8.KB);
+        SmtcPushStr(satSmt, "; Dekker F17 Migration Requires Non-Vacuity Check in `");
+        SchkPushSanitizedComment(satSmt, text.Get(subjectSym));
+        SmtcPushStr(satSmt, "`\n(set-logic QF_LIA)\n");
+        if (allReqLowered) {
+            SchkEmitMigDeclsAndDomains(
+                reqMent,
+                oldRegDecl,
+                decls,
+                members,
+                attrs,
+                typeNodes,
+                text,
+                satSmt,
+            );
+
+            u32 si = 0;
+            while (si < reqSubs.LiveCount) {
+                if (reqSubs.TryGetAt(si, out var rsc)) {
+                    SmtcI128 rLo = SmtcI128 { Neg = rsc.LoNeg, Hi = rsc.LoHi, Lo = rsc.LoLo };
+                    SmtcI128 rHi = SmtcI128 { Neg = rsc.HiNeg, Hi = rsc.HiHi, Lo = rsc.HiLo };
+                    SmtcPushStr(satSmt, "(assert (and (>= ");
+                    SmtcPushStr(satSmt, text.Get(rsc.ExprSmt));
+                    SmtcPushByte(satSmt, 32);
+                    SmtcFmtSmtInt(rLo, satSmt);
+                    SmtcPushStr(satSmt, ") (<= ");
+                    SmtcPushStr(satSmt, text.Get(rsc.ExprSmt));
+                    SmtcPushByte(satSmt, 32);
+                    SmtcFmtSmtInt(rHi, satSmt);
+                    SmtcPushStr(satSmt, ")))\n");
+                }
+                si = AddU32(si, 1);
+            }
+            SchkEmitMigPremises(candPrems, text, satSmt);
+        } else {
+            SmtcPushStr(satSmt, "(assert false) ; fail-closed: unlowerable requires\n");
+        }
+        SmtcPushStr(satSmt, "(check-sat)\n");
+
+        u32 satObIdx = SsolCheckSatNonVacuous(
+            satSmt,
+            subjectSym,
+            "migrate_requires_nonvacuous",
+            "migration `requires` preconditions are satisfiable (non-vacuous)",
+            migDeclIdx,
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        bool reqSatOk = false;
+        if (satObIdx != u32.MaxValue) {
+            if (obs.TryGetAt(satObIdx, out var satOb)) {
+                if (satOb.Status == 0) {
+                    reqSatOk = true;
+                }
+            }
+        }
+        if (reqSatOk && allReqLowered) {
+            u32 pi = 0;
+            while (pi < candPrems.LiveCount) {
+                if (candPrems.TryGetAt(pi, out var cp)) {
+                    u32 vStart = migPremVars.LiveCount;
+                    u32 vCount = 0;
+                    u32 vk = 0;
+                    while (vk < cp.VarCount) {
+                        if (candVars.TryGetAt(AddU32(cp.VarStart, vk), out var cv)) {
+                            if (migPremVars.LiveCount < 8_192) {
+                                var mvid = migPremVars.Spawn();
+                                if (migPremVars.TryGet(mvid, out var mv)) {
+                                    mv.VarName = cv.VarName;
+                                    vCount = AddU32(vCount, 1);
+                                }
+                            }
+                        }
+                        vk = AddU32(vk, 1);
+                    }
+                    if (migPrems.LiveCount < 64) {
+                        var mpid = migPrems.Spawn();
+                        if (migPrems.TryGet(mpid, out var mp)) {
+                            mp.SmtText = cp.SmtText;
+                            mp.VarStart = vStart;
+                            mp.VarCount = vCount;
+                        }
+                    }
+                }
+                pi = AddU32(pi, 1);
+            }
+        }
+    }
+
+    // 2. Verify every `keep` (8), `rename` (32), `transform` (128), `add` (64) clause
+    u32 mCur = memberFirst;
+    u32 mGuard = 0;
+    while (mCur != u32.MaxValue && mGuard < 512) {
+        if (!members.TryGetAt(mCur, out var cl)) {
+            break;
+        }
+        if (cl.MemberFlags == 8 || cl.MemberFlags == 32 || cl.MemberFlags == 128) {
+            TextId srcCol = cl.Name;
+            TextId dstCol = cl.Name;
+            u32 xformExpr = u32.MaxValue;
+            if (cl.MemberFlags == 32 || cl.MemberFlags == 128) {
+                dstCol = cl.ExtraSym;
+            }
+            if (cl.MemberFlags == 128) {
+                xformExpr = cl.ExprSlot;
+            }
+            u32 oldM = SchkFindMemberInReg(decls, members, oldRegDecl, srcCol, 0);
+            u32 newM = SchkFindMemberInReg(decls, members, newRegDecl, dstCol, 0);
+            using var descB = Arena.Scratch(1.KB);
+            SmtcPushStr(descB, "`");
+            SmtcPushStr(descB, text.Get(fromRegSym));
+            SmtcPushByte(descB, 46);
+            SmtcPushStr(descB, text.Get(srcCol));
+            SmtcPushStr(descB, "` -> `");
+            SmtcPushStr(descB, text.Get(toRegSym));
+            SmtcPushByte(descB, 46);
+            SmtcPushStr(descB, text.Get(dstCol));
+            SmtcPushStr(descB, "` is lossless");
+
+            if (oldM == u32.MaxValue || newM == u32.MaxValue) {
+                using var mSmt = Arena.Scratch(2.KB);
+                SmtcPushStr(
+                    mSmt,
+                    "; Dekker F17 Migration Lossless: missing column\n(set-logic QF_BOOL)\n(declare-const col_ok Bool)\n(assert (= col_ok false))\n(assert (not col_ok))\n(check-sat)\n",
+                );
+
+                SsolCheckVc(
+                    mSmt,
+                    decls,
+                    emptyParams,
+                    members,
+                    typeNodes,
+                    migDeclIdx,
+                    subjectSym,
+                    "migrate_lossless",
+                    descB.AsStr(),
+                    xformExpr,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    "migration references missing source or target column",
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                );
+            } else {
+                SchkBitRange oldRng = SchkColEffectiveRange(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    text,
+                    oldM,
+                );
+
+                SchkBitRange newRng = SchkColEffectiveRange(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    text,
+                    newM,
+                );
+
+                if (oldRng.Valid == 1 && newRng.Valid == 1) {
+                    TextId newBaseTy = 0;
+                    if (members.TryGetAt(newM, out var nm)) {
+                        SchkTypeWrap ntw = SchkInspectTypeWrap(
+                            decls,
+                            typeNodes,
+                            text,
+                            nm.TypeName,
+                            nm.TypeSlot,
+                        );
+
+                        newBaseTy = ntw.BaseName;
+                    }
+                    using var usedVars = SchkMentioned.Init();
+                    using var subChecks = SchkMigSubChecks.Init();
+                    TextId valSmt = 0;
+                    bool valOk = false;
+                    if (xformExpr != u32.MaxValue) {
+                        SchkMigLowerRes lr = SchkLowerMigIntExpr(
+                            xformExpr,
+                            oldRegDecl,
+                            fromRegSym,
+                            srcCol,
+                            newBaseTy,
+                            decls,
+                            members,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            text,
+                            usedVars,
+                            subChecks,
+                            0,
+                        );
+
+                        if (lr.Valid == 1) {
+                            valSmt = lr.SmtText;
+                            valOk = true;
+                        }
+                    } else {
+                        SchkAddMentioned(usedVars, srcCol, 0, 0, 0);
+                        using var svb = Arena.Scratch(1.KB);
+                        SchkPushSmtVarName(svb, text.Get(srcCol));
+                        valSmt = text.Intern(svb.AsStr());
+                        valOk = true;
+                    }
+                    SchkCollectMigPremiseVars(migPrems, migPremVars, usedVars);
+                    SchkEmitMigSubChecks(
+                        migDeclIdx,
+                        subjectSym,
+                        oldRegDecl,
+                        subChecks,
+                        usedVars,
+                        migPrems,
+                        decls,
+                        emptyParams,
+                        members,
+                        attrs,
+                        typeNodes,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+
+                    using var smtBuf = Arena.Scratch(8.KB);
+                    SmtcPushStr(smtBuf, "; Dekker F17 Migration Lossless VC\n(set-logic QF_LIA)\n");
+                    SchkEmitMigDeclsAndDomains(
+                        usedVars,
+                        oldRegDecl,
+                        decls,
+                        members,
+                        attrs,
+                        typeNodes,
+                        text,
+                        smtBuf,
+                    );
+
+                    SchkEmitMigPremises(migPrems, text, smtBuf);
+                    if (valOk) {
+                        SmtcPushStr(smtBuf, "(assert (or (< ");
+                        SmtcPushStr(smtBuf, text.Get(valSmt));
+                        SmtcPushByte(smtBuf, 32);
+                        SmtcFmtSmtInt(newRng.Min, smtBuf);
+                        SmtcPushStr(smtBuf, ") (> ");
+                        SmtcPushStr(smtBuf, text.Get(valSmt));
+                        SmtcPushByte(smtBuf, 32);
+                        SmtcFmtSmtInt(newRng.Max, smtBuf);
+                        SmtcPushStr(smtBuf, ")))\n");
+                    } else {
+                        SmtcPushStr(smtBuf, "(assert true) ; fail-closed: unlowerable transform\n");
+                    }
+                    SmtcPushStr(smtBuf, "(check-sat)\n");
+
+                    SsolCheckVc(
+                        smtBuf,
+                        decls,
+                        emptyParams,
+                        members,
+                        typeNodes,
+                        migDeclIdx,
+                        subjectSym,
+                        "migrate_lossless",
+                        descB.AsStr(),
+                        xformExpr,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                        0,
+                        "migration clause may truncate without proving requires guard",
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                } else {
+                    // Non-integer columns: lossless iff same type or f32 -> f64 on identity expr
+                    bool lossless = false;
+                    if (members.TryGetAt(oldM, out var om2)) {
+                        if (members.TryGetAt(newM, out var nm2)) {
+                            SchkTypeWrap otw = SchkInspectTypeWrap(
+                                decls,
+                                typeNodes,
+                                text,
+                                om2.TypeName,
+                                om2.TypeSlot,
+                            );
+
+                            SchkTypeWrap ntw = SchkInspectTypeWrap(
+                                decls,
+                                typeNodes,
+                                text,
+                                nm2.TypeName,
+                                nm2.TypeSlot,
+                            );
+
+                            bool isIdent = xformExpr == u32.MaxValue || SchkIsMigIdentityExpr(xformExpr, exprs, text, fromRegSym, srcCol);
+
+                            bool sameTy = otw.BaseName == ntw.BaseName && otw.IsOpt == ntw.IsOpt && otw.IsRes == ntw.IsRes;
+
+                            bool fWiden = StrEq(text.Get(otw.BaseName), "f32") && StrEq(text.Get(ntw.BaseName), "f64") && otw.IsOpt == 0 && ntw.IsOpt == 0 && otw.IsRes == 0 && ntw.IsRes == 0;
+
     }
 }
 
