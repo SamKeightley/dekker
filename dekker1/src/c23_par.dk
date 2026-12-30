@@ -5759,71 +5759,27 @@ u32 C23pPlanPipeScratchOverlays(
             if (rDecl != u32.MaxValue) {
                 if (decls.TryGetAt(rDecl, out var rd)) {
                     if (rd.IsTmr == 0) {
-                        u32 physIdx = 0;
-                        if (rd.IsVariant == 1) {
-                            physIdx = 1;
-                        }
-                        u32 curM = rd.MemberFirst;
-                        u32 mGuard = 0;
-                        while (curM != u32.MaxValue && mGuard < 256) {
-                            if (!members.TryGetAt(curM, out var m)) {
-                                break;
-                            }
-                            if (m.IsCase == 0 && m.IsInclude == 0) {
-                                bool isPhys = (m.MemberFlags & 3) == 0;
-                                if (
-                                    isPhys
-                                    && C23hHasMemberAttr(attrs, text, curM, "Scratch")
-                                    && !C23hHasMemberAttr(attrs, text, curM, "Tmr")
-                                ) {
-                                    u32 firstW = u32.MaxValue;
-                                    u32 lastW = 0;
-                                    u32 si = 0;
-                                    while (si < pipeSteps.LiveCount) {
-                                        if (pipeSteps.TryGetAt(si, out var ps)) {
-                                            if (C23pFnRefsColSym(
-                                                decls,
-                                                args,
-                                                stmts,
-                                                exprs,
-                                                ps.CalleeDeclSlot,
-                                                m.Name,
-                                            )) {
-                                                if (firstW == u32.MaxValue || ps.WaveIdx < firstW) {
-                                                    firstW = ps.WaveIdx;
-                                                }
-                                                if (ps.WaveIdx > lastW) {
-                                                    lastW = ps.WaveIdx;
-                                                }
-                                            }
-                                        }
-                                        si = AddU32(si, 1);
-                                    }
-                                    if (firstW != u32.MaxValue && scratchCols.LiveCount < 64) {
-                                        var sid = scratchCols.Spawn();
-                                        if (scratchCols.TryGet(sid, out var sc)) {
-                                            sc.ParamName = p.Name;
-                                            sc.RegDeclSlot = rDecl;
-                                            sc.ColName = m.Name;
-                                            sc.PhysColIdx = physIdx;
-                                            sc.FirstWave = firstW;
-                                            sc.LastWave = lastW;
-                                            sc.GroupId = u32.MaxValue;
-                                            sc.MemberIdx = 0;
-                                        }
-                                    }
-                                }
-                                if (isPhys) {
-                                    physIdx = AddU32(physIdx, 1);
-                                }
-                            }
-                            curM = m.NextMember;
-                            mGuard = AddU32(mGuard, 1);
-                        }
+                        C23pCollectScratchFromMembers(
+                            decls,
+                            members,
+                            args,
+                            stmts,
+                            exprs,
+                            attrs,
+                            pipeSteps,
+                            p.Name,
+                            rDecl,
+                            rd.Name,
+                            rd.MemberFirst,
+                            0,
+                            scratchCols,
+                            text,
+                        );
                     }
                 }
             }
         }
+
         curP = p.NextParam;
         pGuard = AddU32(pGuard, 1);
     }
@@ -5922,11 +5878,17 @@ void C23pEmitPipeOverlayPrelude(
                     str pName = text.Get(sc.ParamName);
                     C23hPushStr(outBuf, "    { const DkRegion *dk_or = DK_REG_CPTR(");
                     C23hPushStr(outBuf, pName);
-                    C23hPushStr(outBuf, "); const DkColMapping *dk_oc = &dk_or->cols[");
-                    C23hPushU64(outBuf, sc.PhysColIdx.ProvenTo<u64>());
                     C23hPushStr(
                         outBuf,
-                        "u]; size_t dk_req = dk_oc->bank_committed_bytes ? dk_oc->bank_committed_bytes : (size_t)dk_or->capacity * dk_oc->elem_size; if (dk_req > dk_ov_need_",
+                        "); const DkColMapping *dk_oc = &dk_or->cols[(uint32_t)DK_",
+                    );
+
+                    C23hPushStr(outBuf, text.Get(sc.RegName));
+                    C23hPushStr(outBuf, "_COL_");
+                    C23hPushStr(outBuf, text.Get(sc.ColName));
+                    C23hPushStr(
+                        outBuf,
+                        "]; size_t dk_req = dk_oc->bank_committed_bytes ? dk_oc->bank_committed_bytes : (size_t)dk_or->capacity * dk_oc->elem_size; if (dk_req > dk_ov_need_",
                     );
 
                     C23hPushU64(outBuf, g.ProvenTo<u64>());
@@ -6015,9 +5977,11 @@ void C23pEmitPipeOverlayWaveEdge(
                 if (isPreWave && sc.FirstWave == waveIdx) {
                     C23hPushStr(outBuf, "    dk_assert(dk_region_overlay_bind(DK_REG_PTR(");
                     C23hPushStr(outBuf, text.Get(sc.ParamName));
-                    C23hPushStr(outBuf, "), ");
-                    C23hPushU64(outBuf, sc.PhysColIdx.ProvenTo<u64>());
-                    C23hPushStr(outBuf, "u, dk_ov_buf_");
+                    C23hPushStr(outBuf, "), (uint32_t)DK_");
+                    C23hPushStr(outBuf, text.Get(sc.RegName));
+                    C23hPushStr(outBuf, "_COL_");
+                    C23hPushStr(outBuf, text.Get(sc.ColName));
+                    C23hPushStr(outBuf, ", dk_ov_buf_");
                     C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
                     C23hPushStr(outBuf, ", dk_ov_bytes_");
                     C23hPushU64(outBuf, sc.GroupId.ProvenTo<u64>());
@@ -6643,9 +6607,11 @@ pub void C23pEmitPipelineBody(
                     if (cascades.TryGetAt(ci, out var pair)) {
                         C23hPushStr(outBuf, "    (void)dk_region_cascade_sweep(DK_REG_PTR(");
                         C23hPushStr(outBuf, text.Get(pair.ChildParam));
-                        C23hPushStr(outBuf, "), (uint32_t)");
-                        C23hPushU64(outBuf, pair.FkPhysColIdx.ProvenTo<u64>());
-                        C23hPushStr(outBuf, "u, DK_REG_CPTR(");
+                        C23hPushStr(outBuf, "), (uint32_t)DK_");
+                        C23hPushStr(outBuf, text.Get(pair.ChildRegName));
+                        C23hPushStr(outBuf, "_COL_");
+                        C23hPushStr(outBuf, text.Get(pair.FkColName));
+                        C23hPushStr(outBuf, ", DK_REG_CPTR(");
                         C23hPushStr(outBuf, text.Get(pair.ParentParam));
                         C23hEmitLn(outBuf, "));");
                     }
