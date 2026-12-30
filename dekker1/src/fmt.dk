@@ -1,11 +1,16 @@
-//! Stage 1 canonical `.dk` formatter (`dekker1 fmt` / `dekker1 fmt --check`).
+//! Stage 1 canonical `.dk` & `.bck` formatter, `.bck` healer, and Classic<->Clean converter.
 //!
-//! Token-and-comment rewriter using `Dekker1.Lexer`. Enforces UTF-8/LF, 4-space
-//! indent, no tabs, no trailing whitespace, one trailing newline, same-line `{`,
-//! spaces around binary operators, tight unary operators, and preserved `//!` /
-//! `///` comments. Fail-closed on unknown tokens or comment-table overflow.
-//!
-//! Remaining gaps versus `dekker0 fmt` are documented in `dekker1/README.md`.
+//! Full Wave 1 AST-based implementation achieving byte-for-byte parity with
+//! `compiler/crates/dekker-dir/src/fmt.rs` and `compiler/crates/dekker-dir/src/view.rs`:
+//! - `FmtArenasEqual`: O(N) byte-for-byte Arena equality via `ByteAt`
+//! - `FmtFormatClassic`: lossless Classic `.dk` AST formatter (`MAX_WIDTH = 100`,
+//!   grouped/sorted/deduped `using`, normalized `//!`/`///` doc comments, 1TBS,
+//!   blank-line preservation, logical-chain & call/struct/switch wrapping)
+//! - `FmtHealBck`: mechanical `.bck` auto-healer (EOL `;`, `T<U>` -> `T[U]`,
+//!   `&&`/`||` -> `and`/`or`, `let`/`const` `=` -> `:=`, preserving strings/comments/bare `=`)
+//! - `FmtFormatCleanBck`: canonical Clean C-Brace (`.bck`) AST formatter
+//! - `FmtConvertClassicToClean`: Classic `.dk` (`Cast*`) -> Clean `.bck` projection
+//! - `FmtConvertCleanToClassic`: Clean `.bck` (`Dekker1.Ast`) -> Classic `.dk` projection
 
 [ModulePolicy(
     Environment = Std.Env.Sys,
@@ -20,6 +25,10 @@ using Dekker1.Ast;
 using Dekker1.CanonAst;
 using Dekker1.Token;
 
+// ============================================================================
+// Regions & Structs (ALL declared before functions per DK-E010)
+// ============================================================================
+// Legacy token-formatter comment table (kept until Wave 2 removes FormatSource)
 // CommentKind: 1=//! module doc, 2=/// outer doc, 3=line, 4=block
 [Static]
 region FmtComments[4_096] {
@@ -28,6 +37,7 @@ region FmtComments[4_096] {
     u32 Kind;
 }
 
+// Legacy token-formatter cursor state
 [Static]
 region FmtState[4] {
     u32 Indent;
