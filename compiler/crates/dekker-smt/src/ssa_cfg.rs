@@ -1903,3 +1903,383 @@ impl<'a> Lowerer<'a> {
                                 lhs: src.clone(),
                                 rhs: None,
                                 extra: None,
+                                inline_guard: self.inline_guards.clone(),
+                                source_expr: dekker_front::ast::format_expr_canonical(
+                                    &self.module.arena,
+                                    eid,
+                                ),
+                                expr_id: Some(eid),
+                                stmt_id: None,
+                            }));
+                        }
+                    }
+                    let dst = self.fresh("__conv", to_sort.clone());
+                    self.emit(SsaInst::Assign {
+                        dst: dst.clone(),
+                        val: src,
+                    });
+                    if let Some((lo, hi)) = to_sort.int_bounds() {
+                        self.emit(SsaInst::Assume {
+                            pred: and_expr(
+                                cmp(
+                                    SsaBinOp::Le,
+                                    SsaExpr::IntConst(lo),
+                                    SsaExpr::Var(dst.clone()),
+                                ),
+                                cmp(
+                                    SsaBinOp::Le,
+                                    SsaExpr::Var(dst.clone()),
+                                    SsaExpr::IntConst(hi),
+                                ),
+                            ),
+                            reason: "proven_to".into(),
+                        });
+                    }
+                    Some(SsaExpr::Var(dst))
+                } else if method_name == "ClampTo" {
+                    let dst = self.fresh("__clamp", to_sort.clone());
+                    self.emit(SsaInst::Assign {
+                        dst: dst.clone(),
+                        val: src,
+                    });
+                    if let Some((lo, hi)) = to_sort.int_bounds() {
+                        self.emit(SsaInst::Assume {
+                            pred: and_expr(
+                                cmp(
+                                    SsaBinOp::Le,
+                                    SsaExpr::IntConst(lo),
+                                    SsaExpr::Var(dst.clone()),
+                                ),
+                                cmp(
+                                    SsaBinOp::Le,
+                                    SsaExpr::Var(dst.clone()),
+                                    SsaExpr::IntConst(hi),
+                                ),
+                            ),
+                            reason: "clamp_to".into(),
+                        });
+                    }
+                    Some(SsaExpr::Var(dst))
+                } else {
+                    Some(SsaExpr::Conversion {
+                        src: Box::new(src.clone()),
+                        from_sort: src.sort(),
+                        to_sort,
+                        kind: SsaConvKind::TryToPayload,
+                    })
+                }
+            }
+            Expr::BitIndex { base, bit } => {
+                let base_e = self.lower_expr(base)?;
+                let bit_e = self.lower_expr(bit)?;
+                let base_ty = self
+                    .dir
+                    .expr_types
+                    .get(&base)
+                    .map(|t| t.name.as_str())
+                    .unwrap_or("");
+                if is_span_ty(base_ty) || matches!(base_e.sort(), SsaSort::Span { .. }) {
+                    let len = match &base_e {
+                        SsaExpr::Var(v)
+                            if base_ty == "Arena" || matches!(v.sort, SsaSort::Arena) =>
+                        {
+                            SsaExpr::ArenaUsed(v.clone())
+                        }
+                        SsaExpr::Var(v) => SsaExpr::SpanLen(v.clone()),
+                        _ => SsaExpr::Uninterp {
+                            tag: "span_len".into(),
+                            sort: SsaSort::UnboundedInt,
+                        },
+                    };
+                    if self.ghost_depth == 0 {
+                        self.emit(SsaInst::Check(SsaCheckSite {
+                            kind: SafetyCheckKind::SliceBounds { is_subslice: false },
+                            lhs: bit_e,
+                            rhs: Some(len),
+                            extra: None,
+                            inline_guard: self.inline_guards.clone(),
+                            source_expr: dekker_front::ast::format_expr_canonical(
+                                &self.module.arena,
+                                eid,
+                            ),
+                            expr_id: Some(eid),
+                            stmt_id: None,
+                        }));
+                    }
+                    Some(SsaExpr::Uninterp {
+                        tag: format!("span_index_{}", eid.0),
+                        sort: self
+                            .dir
+                            .expr_types
+                            .get(&eid)
+                            .and_then(|t| sort_of_type(&t.name))
+                            .unwrap_or(SsaSort::Opaque),
+                    })
+                } else if sort_of_type(base_ty).is_some_and(|s| s.is_int())
+                    || base_e.sort().is_int()
+                {
+                    let bits = sort_of_type(base_ty)
+                        .map(|s| int_bits(&s))
+                        .unwrap_or_else(|| int_bits(&base_e.sort()));
+                    if self.ghost_depth == 0 {
+                        self.emit(SsaInst::Check(SsaCheckSite {
+                            kind: SafetyCheckKind::BitBounds {
+                                bits,
+                                is_range: false,
+                            },
+                            lhs: bit_e,
+                            rhs: None,
+                            extra: None,
+                            inline_guard: self.inline_guards.clone(),
+                            source_expr: dekker_front::ast::format_expr_canonical(
+                                &self.module.arena,
+                                eid,
+                            ),
+                            expr_id: Some(eid),
+                            stmt_id: None,
+                        }));
+                    }
+                    Some(SsaExpr::Uninterp {
+                        tag: format!("bit_index_{}", eid.0),
+                        sort: SsaSort::Bool,
+                    })
+                } else {
+                    Some(SsaExpr::Uninterp {
+                        tag: format!("region_index_{}", eid.0),
+                        sort: self
+                            .dir
+                            .expr_types
+                            .get(&eid)
+                            .and_then(|t| sort_of_type(&t.name))
+                            .unwrap_or(SsaSort::Opaque),
+                    })
+                }
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                let base_e = self.lower_expr(base)?;
+                let hi_e = self.lower_expr(hi)?;
+                let lo_e = self.lower_expr(lo)?;
+                let bits = self
+                    .dir
+                    .expr_types
+                    .get(&base)
+                    .and_then(|t| sort_of_type(&t.name))
+                    .map(|s| int_bits(&s))
+                    .unwrap_or_else(|| int_bits(&base_e.sort()));
+                if self.ghost_depth == 0 {
+                    self.emit(SsaInst::Check(SsaCheckSite {
+                        kind: SafetyCheckKind::BitBounds {
+                            bits,
+                            is_range: true,
+                        },
+                        lhs: hi_e,
+                        rhs: Some(lo_e),
+                        extra: None,
+                        inline_guard: self.inline_guards.clone(),
+                        source_expr: dekker_front::ast::format_expr_canonical(
+                            &self.module.arena,
+                            eid,
+                        ),
+                        expr_id: Some(eid),
+                        stmt_id: None,
+                    }));
+                }
+                Some(SsaExpr::Uninterp {
+                    tag: format!("bit_slice_{}", eid.0),
+                    sort: SsaSort::Opaque,
+                })
+            }
+            Expr::Call { callee, args } => self.lower_call(eid, callee, &args),
+            Expr::Try(inner) => {
+                let _ = self.lower_expr(inner)?;
+                Some(SsaExpr::Uninterp {
+                    tag: "try".into(),
+                    sort: self
+                        .dir
+                        .expr_types
+                        .get(&eid)
+                        .and_then(|t| sort_of_type(&t.name))
+                        .unwrap_or(SsaSort::Opaque),
+                })
+            }
+            Expr::IsPattern {
+                scrutinee,
+                kind,
+                binding,
+            } => {
+                let scr = self.lower_expr(scrutinee)?;
+                if let Some(sym) = binding {
+                    let name = self.module.arena.text.resolve(sym).to_string();
+                    let sort = self
+                        .dir
+                        .expr_types
+                        .get(&scrutinee)
+                        .and_then(|t| sort_of_type(&t.name))
+                        .unwrap_or(SsaSort::Opaque);
+                    let dst = self.fresh(&name, sort);
+                    self.emit(SsaInst::Assign { dst, val: scr });
+                }
+                Some(SsaExpr::Uninterp {
+                    tag: format!("is_{kind:?}"),
+                    sort: SsaSort::Bool,
+                })
+            }
+            Expr::NoneLit => Some(SsaExpr::Uninterp {
+                tag: "none".into(),
+                sort: SsaSort::Opaque,
+            }),
+            Expr::OkVal(inner) => {
+                if let Some(inner) = inner {
+                    let _ = self.lower_expr(inner)?;
+                }
+                Some(SsaExpr::Uninterp {
+                    tag: "ok".into(),
+                    sort: self
+                        .dir
+                        .expr_types
+                        .get(&eid)
+                        .and_then(|t| sort_of_type(&t.name))
+                        .unwrap_or(SsaSort::Opaque),
+                })
+            }
+            Expr::ErrVal(inner) => {
+                let _ = self.lower_expr(inner)?;
+                Some(SsaExpr::Uninterp {
+                    tag: "err".into(),
+                    sort: SsaSort::Opaque,
+                })
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, feid) in &fields {
+                    let _ = self.lower_expr(feid)?;
+                }
+                Some(SsaExpr::Uninterp {
+                    tag: format!("struct_lit_{}", eid.0),
+                    sort: SsaSort::Opaque,
+                })
+            }
+            Expr::InterpStr(parts) => {
+                for part in &parts {
+                    if let dekker_front::ast::InterpPart::Expr(peid) = part {
+                        let _ = self.lower_expr(*peid)?;
+                    }
+                }
+                Some(SsaExpr::Uninterp {
+                    tag: format!("interp_{}", eid.0),
+                    sort: SsaSort::Opaque,
+                })
+            }
+            Expr::Switch { scrutinee, arms } => {
+                let scr = self.lower_expr(scrutinee)?;
+                let out_sort = self
+                    .dir
+                    .expr_types
+                    .get(&eid)
+                    .and_then(|t| sort_of_type(&t.name))
+                    .unwrap_or(SsaSort::Opaque);
+                let scr_can_eq = scr.sort().is_int() || matches!(scr.sort(), SsaSort::Bool);
+                let guard_mark = self.inline_guards.len();
+                let mut lowered_arms: Vec<(SsaExpr, bool, SsaExpr)> =
+                    Vec::with_capacity(arms.len());
+
+                for (arm_idx, arm) in arms.iter().enumerate() {
+                    let saved_versions = self.versions.clone();
+                    let (cond, is_default) = match &arm.pattern {
+                        dekker_front::ast::SwitchPattern::Default => {
+                            (SsaExpr::BoolConst(true), true)
+                        }
+                        dekker_front::ast::SwitchPattern::Expr(peid) => {
+                            let pat_v = self.lower_expr(*peid)?;
+                            let pat_can_eq =
+                                pat_v.sort().is_int() || matches!(pat_v.sort(), SsaSort::Bool);
+                            if scr_can_eq && pat_can_eq {
+                                (cmp(SsaBinOp::Eq, scr.clone(), pat_v), false)
+                            } else {
+                                (
+                                    SsaExpr::Uninterp {
+                                        tag: format!("switch_expr_arm_{}_{}", eid.0, arm_idx),
+                                        sort: SsaSort::Bool,
+                                    },
+                                    false,
+                                )
+                            }
+                        }
+                        _ => {
+                            if let Some(sym) = arm.pattern.binding() {
+                                let bname = self.module.arena.text.resolve(sym).to_string();
+                                let bsort = self
+                                    .dir
+                                    .expr_types
+                                    .get(&scrutinee)
+                                    .and_then(|t| sort_of_type(t.name.trim_end_matches('?')))
+                                    .unwrap_or(SsaSort::Opaque);
+                                let dst = self.fresh(&bname, bsort.clone());
+                                self.emit(SsaInst::Assign {
+                                    dst: dst.clone(),
+                                    val: SsaExpr::Uninterp {
+                                        tag: format!("switch_expr_bind_{}_{}", eid.0, arm_idx),
+                                        sort: bsort.clone(),
+                                    },
+                                });
+                                if let Some((lo, hi)) = bsort.int_bounds() {
+                                    self.emit(SsaInst::Assume {
+                                        pred: and_expr(
+                                            cmp(
+                                                SsaBinOp::Le,
+                                                SsaExpr::IntConst(lo),
+                                                SsaExpr::Var(dst.clone()),
+                                            ),
+                                            cmp(
+                                                SsaBinOp::Le,
+                                                SsaExpr::Var(dst),
+                                                SsaExpr::IntConst(hi),
+                                            ),
+                                        ),
+                                        reason: "switch_expr_bind_width".into(),
+                                    });
+                                }
+                            }
+                            (
+                                SsaExpr::Uninterp {
+                                    tag: format!("switch_expr_pat_{}_{}", eid.0, arm_idx),
+                                    sort: SsaSort::Bool,
+                                },
+                                false,
+                            )
+                        }
+                    };
+                    if !is_default {
+                        self.inline_guards.push(cond.clone());
+                    }
+                    let val_res = self.lower_expr(arm.value);
+                    if !is_default {
+                        self.inline_guards.pop();
+                    }
+                    self.versions = saved_versions;
+                    let val = val_res?;
+                    let final_sort = if matches!(out_sort, SsaSort::Opaque) {
+                        val.sort()
+                    } else {
+                        out_sort.clone()
+                    };
+                    lowered_arms.push((cond.clone(), is_default, val));
+                    if is_default {
+                        let _ = final_sort;
+                        break;
+                    }
+                    self.inline_guards.push(not_expr(cond));
+                }
+                self.inline_guards.truncate(guard_mark);
+
+                let resolved_sort = if matches!(out_sort, SsaSort::Opaque) {
+                    lowered_arms
+                        .first()
+                        .map(|(_, _, v)| v.sort())
+                        .unwrap_or(SsaSort::Opaque)
+                } else {
+                    out_sort
+                };
+                let mut last = SsaExpr::Uninterp {
+                    tag: format!("switch_unmatched_{}", eid.0),
+                    sort: resolved_sort.clone(),
+                };
