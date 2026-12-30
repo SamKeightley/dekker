@@ -5563,6 +5563,88 @@ void LirlFinishLoopOrScopeFrame(
         return;
     }
 
+    if (fKind == 8) {
+        u32 mergeBlkM = fBlkC;
+        if (curTerm == 0) {
+            LirlEmitVoidInst(
+                st,
+                stBlks,
+                stInsts,
+                curBlk,
+                LirOpBr,
+                LirTyVoid,
+                mergeBlkM,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+                0,
+                curStrat,
+                LirlBaseInstFlags(st, 0),
+                fAuxC,
+            );
+
+            u32 viM = 0;
+            while (viM < fAuxB) {
+                u32 preVM = u32.MaxValue;
+                u32 preBlkVM = u32.MaxValue;
+                u32 failVM = u32.MaxValue;
+                u8 vTyM = LirTyI32;
+                if (aux.TryGetAt(AddU32(fAuxA, viM), out var psnM)) {
+                    preVM = psnM.SnapVReg;
+                    preBlkVM = psnM.SnapDefBlk;
+                }
+                if (aux.TryGetAt(viM, out var fvvM)) {
+                    failVM = fvvM.VarCurVReg;
+                    vTyM = fvvM.VarTy;
+                }
+                if (failVM == preVM) {
+                    if (aux.TryGetAt(viM, out var vSameM)) {
+                        vSameM.VarCurVReg = preVM;
+                        vSameM.VarDefBlk = preBlkVM;
+                    }
+                } else if (preVM != u32.MaxValue && failVM != u32.MaxValue) {
+                    u32 vPhiM = LirlAllocStPhi(
+                        st,
+                        stBlks,
+                        stInsts,
+                        stPhis,
+                        mergeBlkM,
+                        vTyM,
+                        curStrat,
+                    );
+
+                    if (vPhiM != u32.MaxValue) {
+                        LirlAddStPhiArg(st, stPhis, aux, vPhiM, fBlkA, preVM);
+                        LirlAddStPhiArg(st, stPhis, aux, vPhiM, curBlk, failVM);
+                        u32 dstPvM = u32.MaxValue;
+                        if (stPhis.TryGetAt(vPhiM, out var vpM)) {
+                            dstPvM = vpM.DstLocalVReg;
+                        }
+                        if (aux.TryGetAt(viM, out var vUpdM)) {
+                            vUpdM.VarCurVReg = dstPvM;
+                            vUpdM.VarDefBlk = mergeBlkM;
+                        }
+                    }
+                } else if (aux.TryGetAt(viM, out var vFbM)) {
+                    vFbM.VarCurVReg = preVM;
+                    vFbM.VarDefBlk = preBlkVM;
+                }
+                viM = AddU32(viM, 1);
+            }
+            if (st.TryGetAt(0, out var sVcM)) {
+                sVcM.VarCount = fAuxB;
+            }
+        } else {
+            LirlRestoreVarSnap(st, aux, fAuxA, fAuxB);
+        }
+        if (st.TryGetAt(0, out var sPop8)) {
+            sPop8.CurBlk = mergeBlkM;
+            sPop8.SnapCount = fAuxA;
+            sPop8.FrameTop = SubU32(fTop, 1);
+        }
+        return;
+    }
+
     if (st.TryGetAt(0, out var sPopDef)) {
         sPopDef.FrameTop = SubU32(fTop, 1);
     }
@@ -5669,7 +5751,7 @@ void LirlLowerFnBodyIterative(
     }
 
     u32 stepGuard = 0;
-    while (!LirlIsFailed(st) && stepGuard < 524_288) {
+    while (!LirlIsFailed(st) && stepGuard < 1_048_576) {
         stepGuard = AddU32(stepGuard, 1);
         u32 fTop = 0;
         if (st.TryGetAt(0, out var sTop)) {
@@ -5716,7 +5798,23 @@ void LirlLowerFnBodyIterative(
             if (op == BcastOpHole || op == BcastOpLambda || op == BcastOpContract) {
                 continue;
             }
-            if (op == BcastOpGamma) {
+            if (op == BcastOpMust) {
+                LirlEnterMust(
+                    nodes,
+                    bRegions,
+                    bTypes,
+                    bConsts,
+                    st,
+                    nodeMap,
+                    stBlks,
+                    stInsts,
+                    aux,
+                    frames,
+                    lConsts,
+                    fCurNode,
+                    n16,
+                );
+            } else if (op == BcastOpGamma) {
                 LirlEnterGamma(
                     nodes,
                     bRegions,
@@ -5738,6 +5836,11 @@ void LirlLowerFnBodyIterative(
                     bRegions,
                     bTypes,
                     bConsts,
+                    bArgs,
+                    bDynCalls,
+                    maps,
+                    lCols,
+                    lDynTables,
                     st,
                     nodeMap,
                     stBlks,
@@ -5856,6 +5959,16 @@ void LirlLowerFnBodyIterative(
                 fIdx,
                 fTop,
             );
+        }
+    }
+
+    if (!LirlIsFailed(st)) {
+        u32 remFrames = 0;
+        if (st.TryGetAt(0, out var sRem)) {
+            remFrames = sRem.FrameTop;
+        }
+        if (remFrames > 0) {
+            LirlMarkFail(st, 5, 0);
         }
     }
 }
@@ -6279,7 +6392,6 @@ u32 LirlFlattenDemotePhisAndAllocVRegs(
     in LirlAux aux,
     in LirPreds lPreds,
     LirVRegs lVRegs,
-    LirConsts lConsts,
 ) {
     u32 reachCnt = 0;
     u32 curLirFn = 0;
@@ -6337,50 +6449,34 @@ u32 LirlFlattenDemotePhisAndAllocVRegs(
                 if (solePredGb != u32.MaxValue) {
                     inLv = LirlFindPhiArgForPred(stBlks, stPhis, aux, phiCur, solePredGb);
                 }
-                u32 cpyInst = u32.MaxValue;
-                if (inLv != u32.MaxValue) {
-                    cpyInst = LirlAllocStInstRaw(
-                        st,
-                        stInsts,
-                        LirOpCopy,
-                        pTy,
-                        dstLv,
-                        inLv,
-                        u32.MaxValue,
-                        u32.MaxValue,
-                        0,
-                        0,
-                        pStrat,
-                        0,
-                        0,
-                    );
-                } else {
-                    u32 cIdx = LirlPushLirConst(st, lConsts, 0, 0, 0, pTy);
-                    if (cIdx != u32.MaxValue) {
-                        cpyInst = LirlAllocStInstRaw(
-                            st,
-                            stInsts,
-                            LirOpConstInt,
-                            pTy,
-                            dstLv,
-                            cIdx,
-                            u32.MaxValue,
-                            u32.MaxValue,
-                            0,
-                            0,
-                            pStrat,
-                            0,
-                            0,
-                        );
-                    }
+                if (inLv == u32.MaxValue) {
+                    LirlMarkFail(st, 9, 0);
+                    return u32.MaxValue;
+                }
+                u32 cpyInst = LirlAllocStInstRaw(
+                    st,
+                    stInsts,
+                    LirOpCopy,
+                    pTy,
+                    dstLv,
+                    inLv,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    pStrat,
+                    0,
+                    0,
+                );
+
+                if (cpyInst == u32.MaxValue) {
+                    return u32.MaxValue;
                 }
 
-                if (cpyInst != u32.MaxValue) {
-                    LirlPrependInstToBlk(stBlks, stInsts, lb, cpyInst);
-                    if (stInsts.TryGetAt(dstLv, out var dvr)) {
-                        dvr.VRegDefKind = LirDefInst;
-                        dvr.VRegDefBlk = lb;
-                    }
+                LirlPrependInstToBlk(stBlks, stInsts, lb, cpyInst);
+                if (stInsts.TryGetAt(dstLv, out var dvr)) {
+                    dvr.VRegDefKind = LirDefInst;
+                    dvr.VRegDefBlk = lb;
                 }
                 phiCur = nxtPhi;
                 guard = AddU32(guard, 1);
@@ -6767,6 +6863,10 @@ void LirlFlattenEmitAndFinishFn(
         curLirFn = s0.CurLirFn;
         frameBytes = s0.FrameBytes;
     }
+    u8 maxFnStrat = 0;
+    if (lFns.TryGetAt(curLirFn, out var lfInit)) {
+        maxFnStrat = lfInit.Stratum;
+    }
 
     u32 ri = 0;
     while (ri < reachCnt) {
@@ -6793,6 +6893,10 @@ void LirlFlattenEmitAndFinishFn(
             loopDepth = blk.LoopDepth;
             bStrat = blk.Stratum;
         }
+        u8 maxBlkStrat = bStrat;
+        if (maxBlkStrat > maxFnStrat) {
+            maxFnStrat = maxBlkStrat;
+        }
 
         u32 phiFirst = lPhis.LiveCount;
         u32 phiCount = 0;
@@ -6810,6 +6914,12 @@ void LirlFlattenEmitAndFinishFn(
                     nxtP = ph.NextPhi;
                 } else {
                     break;
+                }
+                if (pStrat > maxBlkStrat) {
+                    maxBlkStrat = pStrat;
+                }
+                if (pStrat > maxFnStrat) {
+                    maxFnStrat = pStrat;
                 }
                 if (lPhis.LiveCount >= 131_072 || AddU32(lPhiArgs.LiveCount, predCount) > 262_144) {
                     LirlMarkFail(st, 8, 0);
@@ -6972,6 +7082,12 @@ void LirlFlattenEmitAndFinishFn(
                     oi = AddU32(oi, 1);
                 }
             }
+            if (iStrat > maxBlkStrat) {
+                maxBlkStrat = iStrat;
+            }
+            if (iStrat > maxFnStrat) {
+                maxFnStrat = iStrat;
+            }
             var liid = lInsts.Spawn();
             u32 instGlobalId = liid.Slot;
             if (lInsts.TryGet(liid, out var lins)) {
@@ -7014,7 +7130,7 @@ void LirlFlattenEmitAndFinishFn(
             lBlk.SuccFirst = succFirst;
             lBlk.SuccCount = succCount.ProvenTo<u32>();
             lBlk.LoopDepth = loopDepth;
-            lBlk.Stratum = bStrat;
+            lBlk.Stratum = maxBlkStrat;
             lBlk.IdomBlock = u32.MaxValue;
             lBlk.Sealed = 1;
         }
@@ -7030,6 +7146,9 @@ void LirlFlattenEmitAndFinishFn(
         lfOut.VRegFirst = fnVRegFirst;
         lfOut.VRegCount = fnVRegCount;
         lfOut.FrameBytes = frameBytes;
+        if (maxFnStrat > lfOut.Stratum) {
+            lfOut.Stratum = maxFnStrat;
+        }
     }
 }
 
@@ -7114,7 +7233,7 @@ pub LirSummary LirLowerFromBcast(
 
     // Pass 2: C7 reachable function stripping & bFn -> lFn pre-allocation
     if (!LirlIsFailed(st)) {
-        LirlPassFns(decls, bFns, bTypes, st, maps, lFns);
+        LirlPassFns(decls, bFns, bTypes, st, maps, nodeMap, lFns);
     }
 
     // Pass 3: Closed bounded Dyn<Proto, @G> tables & TargetLirFn remapping
@@ -7214,7 +7333,6 @@ pub LirSummary LirLowerFromBcast(
                     aux,
                     lPreds,
                     lVRegs,
-                    lConsts,
                 );
             }
 
