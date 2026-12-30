@@ -4482,3 +4482,376 @@ fn collect_stmt_idents(
         }
     }
 }
+
+fn collect_expr_idents(
+    eid: ExprId,
+    arena: &dekker_front::ast::AstArena,
+    out: &mut BTreeSet<String>,
+) {
+    match arena.expr(eid) {
+        Expr::Ident(sym) | Expr::OutVar(sym) | Expr::GenericInst { name: sym, .. } => {
+            out.insert(arena.text.resolve(*sym).to_string());
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::Grouped(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base) => collect_expr_idents(*base, arena, out),
+        Expr::NumericConversion { receiver, .. } => collect_expr_idents(*receiver, arena, out),
+        Expr::BitIndex { base, bit } => {
+            collect_expr_idents(*base, arena, out);
+            collect_expr_idents(*bit, arena, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_expr_idents(*base, arena, out);
+            collect_expr_idents(*hi, arena, out);
+            collect_expr_idents(*lo, arena, out);
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_expr_idents(*lhs, arena, out);
+            collect_expr_idents(*rhs, arena, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_expr_idents(*callee, arena, out);
+            for &a in args {
+                collect_expr_idents(a, arena, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, e) in fields {
+                collect_expr_idents(*e, arena, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_expr_idents(*scrutinee, arena, out);
+            for arm in arms {
+                collect_expr_idents(arm.value, arena, out);
+            }
+        }
+        Expr::IsPattern { scrutinee, .. } => collect_expr_idents(*scrutinee, arena, out),
+        Expr::Query { source, .. } => collect_expr_idents(*source, arena, out),
+        Expr::Lambda { body, .. } => match body {
+            dekker_front::ast::LambdaBody::Expr(e) => collect_expr_idents(*e, arena, out),
+            dekker_front::ast::LambdaBody::Block(stmts) => {
+                collect_stmt_idents(stmts, arena, out);
+            }
+        },
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    collect_expr_idents(*e, arena, out);
+                }
+            }
+        }
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::OkVal(None) => {}
+    }
+}
+
+fn encode_idx_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "anon".to_string();
+    }
+    let mut out = String::with_capacity(trimmed.len() + 4);
+    for ch in trimmed.chars() {
+        match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => out.push(ch),
+            '+' => out.push_str("_add_"),
+            '-' => out.push_str("_sub_"),
+            '*' => out.push_str("_mul_"),
+            '/' => out.push_str("_div_"),
+            '%' => out.push_str("_rem_"),
+            '.' => out.push_str("_dot_"),
+            '[' | '(' => out.push_str("_lp_"),
+            ']' | ')' => out.push_str("_rp_"),
+            ' ' => {}
+            other => {
+                out.push('_');
+                let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{:x}", other as u32));
+                out.push('_');
+            }
+        }
+    }
+    if out.is_empty() {
+        "anon".to_string()
+    } else {
+        out
+    }
+}
+
+fn field_path_parts(eid: ExprId, arena: &dekker_front::ast::AstArena) -> Option<Vec<String>> {
+    match arena.expr(eid) {
+        Expr::Ident(sym) => Some(vec![arena.text.resolve(*sym).to_string()]),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            field_path_parts(*inner, arena)
+        }
+        Expr::BitIndex { base, bit } => {
+            let mut parts = field_path_parts(*base, arena)?;
+            let raw = dekker_front::ast::format_expr_canonical(arena, *bit);
+            parts.push(encode_idx_key(&raw));
+            Some(parts)
+        }
+        Expr::Field { base, field } => {
+            let mut parts = field_path_parts(*base, arena)?;
+            parts.push(arena.text.resolve(*field).to_string());
+            Some(parts)
+        }
+        _ => None,
+    }
+}
+
+fn field_ssa_key(eid: ExprId, arena: &dekker_front::ast::AstArena) -> Option<String> {
+    let parts = field_path_parts(eid, arena)?;
+    if parts.len() < 2 {
+        return None;
+    }
+    Some(format!("col_{}", parts.join("_")))
+}
+
+fn field_root_name(eid: ExprId, arena: &dekker_front::ast::AstArena) -> Option<String> {
+    match arena.expr(eid) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) => {
+            field_root_name(*inner, arena)
+        }
+        Expr::Field { base, .. } | Expr::BitIndex { base, .. } => field_root_name(*base, arena),
+        _ => None,
+    }
+}
+
+fn ident_name(eid: ExprId, arena: &dekker_front::ast::AstArena) -> Option<String> {
+    match arena.expr(eid) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        Expr::Grouped(inner) => ident_name(*inner, arena),
+        _ => None,
+    }
+}
+
+fn extract_try_get_cursor(
+    expr_id: ExprId,
+    arena: &dekker_front::ast::AstArena,
+) -> Option<(String, String, bool)> {
+    let (inner, negated) = match arena.expr(expr_id) {
+        Expr::Unary {
+            op: dekker_front::ast::UnaryOp::Not,
+            rhs,
+        } => (*rhs, true),
+        Expr::Grouped(inner) => {
+            return extract_try_get_cursor(*inner, arena);
+        }
+        _ => (expr_id, false),
+    };
+    if let Expr::Call { callee, args } = arena.expr(inner) {
+        if let Expr::Field { base, field } = arena.expr(*callee) {
+            if matches!(arena.text.resolve(*field), "TryGet" | "TryGetAt") && args.len() == 2 {
+                if let Expr::OutVar(out_sym) = arena.expr(args[1]) {
+                    let region = ident_name(*base, arena)?;
+                    let var_name = arena.text.resolve(*out_sym).to_string();
+                    return Some((var_name, region, negated));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn int_bits(sort: &SsaSort) -> u32 {
+    match sort {
+        SsaSort::Int { bits, .. } => *bits,
+        _ => 64,
+    }
+}
+
+fn map_bin_op(op: dekker_front::ast::BinaryOp) -> Option<SsaBinOp> {
+    Some(match op {
+        dekker_front::ast::BinaryOp::Add => SsaBinOp::Add,
+        dekker_front::ast::BinaryOp::Sub => SsaBinOp::Sub,
+        dekker_front::ast::BinaryOp::Mul => SsaBinOp::Mul,
+        dekker_front::ast::BinaryOp::Div => SsaBinOp::Div,
+        dekker_front::ast::BinaryOp::Rem => SsaBinOp::Rem,
+        dekker_front::ast::BinaryOp::AddWrap => SsaBinOp::AddWrap,
+        dekker_front::ast::BinaryOp::SubWrap => SsaBinOp::SubWrap,
+        dekker_front::ast::BinaryOp::MulWrap => SsaBinOp::MulWrap,
+        dekker_front::ast::BinaryOp::AddSat => SsaBinOp::AddSat,
+        dekker_front::ast::BinaryOp::SubSat => SsaBinOp::SubSat,
+        dekker_front::ast::BinaryOp::MulSat => SsaBinOp::MulSat,
+        dekker_front::ast::BinaryOp::BitAnd => SsaBinOp::BitAnd,
+        dekker_front::ast::BinaryOp::BitOr => SsaBinOp::BitOr,
+        dekker_front::ast::BinaryOp::BitXor => SsaBinOp::BitXor,
+        dekker_front::ast::BinaryOp::Shl => SsaBinOp::Shl,
+        dekker_front::ast::BinaryOp::Shr => SsaBinOp::Shr,
+        dekker_front::ast::BinaryOp::Eq => SsaBinOp::Eq,
+        dekker_front::ast::BinaryOp::Ne => SsaBinOp::Ne,
+        dekker_front::ast::BinaryOp::Lt => SsaBinOp::Lt,
+        dekker_front::ast::BinaryOp::Le => SsaBinOp::Le,
+        dekker_front::ast::BinaryOp::Gt => SsaBinOp::Gt,
+        dekker_front::ast::BinaryOp::Ge => SsaBinOp::Ge,
+        dekker_front::ast::BinaryOp::And => SsaBinOp::And,
+        dekker_front::ast::BinaryOp::Or => SsaBinOp::Or,
+        dekker_front::ast::BinaryOp::Implies => SsaBinOp::Implies,
+        dekker_front::ast::BinaryOp::Coalesce => return None,
+    })
+}
+
+fn arith_check(
+    sort: &SsaSort,
+    op: SsaBinOp,
+    lhs: &SsaExpr,
+    rhs: &SsaExpr,
+) -> Option<SafetyCheckKind> {
+    let SsaSort::Int { signed, bits } = sort else {
+        return None;
+    };
+    if !*signed
+        && op == SsaBinOp::Sub
+        && rhs.sort() == *sort
+        && sort
+            .int_bounds()
+            .is_some_and(|(_, hi)| matches!(lhs, SsaExpr::IntConst(c) if *c == hi))
+    {
+        return None;
+    }
+    match (signed, op) {
+        (false, SsaBinOp::Add) => Some(SafetyCheckKind::UnsignedOverflow {
+            op: UnsignedArithOp::Add,
+            bits: *bits,
+        }),
+        (false, SsaBinOp::Sub) => Some(SafetyCheckKind::UnsignedUnderflow { bits: *bits }),
+        (false, SsaBinOp::Mul) => Some(SafetyCheckKind::UnsignedOverflow {
+            op: UnsignedArithOp::Mul,
+            bits: *bits,
+        }),
+        (true, SsaBinOp::Add) => Some(SafetyCheckKind::SignedOverflow {
+            op: SignedArithOp::Add,
+            bits: *bits,
+        }),
+        (true, SsaBinOp::Sub) => Some(SafetyCheckKind::SignedOverflow {
+            op: SignedArithOp::Sub,
+            bits: *bits,
+        }),
+        (true, SsaBinOp::Mul) => Some(SafetyCheckKind::SignedOverflow {
+            op: SignedArithOp::Mul,
+            bits: *bits,
+        }),
+        (true, SsaBinOp::Div) => Some(SafetyCheckKind::SignedOverflow {
+            op: SignedArithOp::DivMinNegOne,
+            bits: *bits,
+        }),
+        (true, SsaBinOp::Rem) => Some(SafetyCheckKind::SignedOverflow {
+            op: SignedArithOp::RemMinNegOne,
+            bits: *bits,
+        }),
+        _ => None,
+    }
+}
+
+fn cmp(op: SsaBinOp, lhs: SsaExpr, rhs: SsaExpr) -> SsaExpr {
+    SsaExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        sort: SsaSort::Bool,
+    }
+}
+
+fn bin(op: SsaBinOp, lhs: SsaExpr, rhs: SsaExpr, sort: SsaSort) -> SsaExpr {
+    SsaExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        sort,
+    }
+}
+
+fn and_expr(a: SsaExpr, b: SsaExpr) -> SsaExpr {
+    bin(SsaBinOp::And, a, b, SsaSort::Bool)
+}
+
+fn not_expr(e: SsaExpr) -> SsaExpr {
+    if let SsaExpr::Unary {
+        op: SsaUnOp::Not,
+        rhs,
+        ..
+    } = e
+    {
+        return *rhs;
+    }
+    SsaExpr::Unary {
+        op: SsaUnOp::Not,
+        rhs: Box::new(e),
+        sort: SsaSort::Bool,
+    }
+}
+
+fn collect_modified(
+    stmts: &[StmtId],
+    arena: &dekker_front::ast::AstArena,
+    out: &mut BTreeSet<String>,
+) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { name, .. } => {
+                out.insert(arena.text.resolve(*name).to_string());
+            }
+            Stmt::Assign { target, .. } => {
+                if let Some(n) = ident_name(*target, arena) {
+                    out.insert(n);
+                } else if let Some(key) = field_ssa_key(*target, arena) {
+                    out.insert(key);
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_modified(then_body, arena, out);
+                collect_modified(else_body, arena, out);
+            }
+            Stmt::While { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::GhostBlock(body)
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Foreach { body, .. } => collect_modified(body, arena, out),
+            Stmt::ForRange { var, body, .. } => {
+                out.insert(arena.text.resolve(*var).to_string());
+                collect_modified(body, arena, out);
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                collect_modified(body, arena, out);
+                collect_modified(else_body, arena, out);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    collect_modified(&arm.body, arena, out);
+                }
+            }
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                if let Some(i) = init {
+                    collect_modified(&[*i], arena, out);
+                }
+                if let Some(s) = step {
+                    collect_modified(&[*s], arena, out);
+                }
+                collect_modified(body, arena, out);
+            }
+            _ => {}
+        }
+    }
+    collect_ref_out_targets_stmts(stmts, arena, out);
+}
