@@ -26977,3 +26977,383 @@ void C23fEmitStmt(
                 exprs,
                 attrs,
                 typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                stmtSlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case StmtsTag.WhileStmt: {
+            u32 loopD = AddU32(depth, 1);
+            C23fPushLoopDepth(loops, loopD);
+            if (C23fExprNeedsHoist(args, exprs, s.CondExpr, 0)) {
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "while (true) {");
+                u32 bInd = AddU32(indent, 1);
+                u32 hMark = hoisted.LiveCount;
+                C23fHoistExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.CondExpr,
+                    0,
+                    u32.MaxValue,
+                    loopD,
+                    bInd,
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+
+                C23hEmitIndent(outBuf, bInd);
+                C23hPushStr(outBuf, "if (!(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.CondExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ")) {");
+                C23fEmitEphemArenaCleanup(hoisted, hMark, AddU32(bInd, 1), text, outBuf);
+                C23hEmitIndent(outBuf, AddU32(bInd, 1));
+                C23hEmitLn(outBuf, "break;");
+                C23hEmitIndent(outBuf, bInd);
+                C23hEmitLn(outBuf, "}");
+                C23fEmitEphemArenaCleanup(hoisted, hMark, bInd, text, outBuf);
+                C23fEmitBlockWithCleanup(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.BodyFirst,
+                    loopD,
+                    bInd,
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            } else {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "while (");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.CondExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, ") {");
+                C23fEmitBlockWithCleanup(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.BodyFirst,
+                    loopD,
+                    AddU32(indent, 1),
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            }
+            C23fPopLoopDepth(loops);
+        }
+        case StmtsTag.ForStmt: {
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "{");
+            u32 inInd = AddU32(indent, 1);
+            u32 initD = AddU32(depth, 1);
+            if (s.InitStmt != u32.MaxValue) {
+                C23fEmitStmt(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.InitStmt,
+                    initD,
+                    inInd,
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+            }
+
+            u32 loopD2 = AddU32(initD, 1);
+            C23fPushLoopDepth(loops, loopD2);
+            C23hEmitIndent(outBuf, inInd);
+            C23hPushStr(outBuf, "for (; ");
+            if (s.CondExpr != u32.MaxValue) {
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.CondExpr,
+                    text,
+                    outBuf,
+                );
+            } else {
+                C23hPushStr(outBuf, "true");
+            }
+            C23hEmitLn(outBuf, "; ) {");
+            C23fEmitBlockWithCleanup(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                s.BodyFirst,
+                loopD2,
+                AddU32(inInd, 1),
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            if (s.StepStmt != u32.MaxValue) {
+                C23fEmitStmt(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    s.StepStmt,
+                    loopD2,
+                    AddU32(inInd, 1),
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+            }
+
+            C23hEmitIndent(outBuf, inInd);
+            C23hEmitLn(outBuf, "}");
+            C23fPopLoopDepth(loops);
+            C23fEmitCleanupAll(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                initD,
+                inInd,
+                false,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            C23fDeactivateVarsFrom(vars, initD);
+            C23fDeactivateDefersFrom(defers, initD);
+            C23fDeactivateSnapshotsFrom(snaps, initD);
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "}");
+        }
+        case StmtsTag.ParallelStmt: {
+            C23hEmitIndent(outBuf, indent);
+            C23hEmitLn(outBuf, "{");
+            C23fEmitBlockWithCleanup(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
