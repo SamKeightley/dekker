@@ -5883,6 +5883,240 @@ void C23pEmitPipeOverlayEpilogue(
         C23hPushU64(outBuf, g.ProvenTo<u64>());
         C23hPushStr(outBuf, ", dk_ov_bytes_");
         C23hPushU64(outBuf, g.ProvenTo<u64>());
+        C23hEmitLn(outBuf, ");");
+        g = AddU32(g, 1);
+    }
+    C23hEmitLn(outBuf, "#endif");
+}
+
+void C23pEmitPipeCalleeName(
+    in Decls decls,
+    u32 calleeDeclSlot,
+    TextId monoRegName,
+    in Text text,
+    Arena outBuf,
+) {
+    C23hPushStr(outBuf, "dk_");
+    if (calleeDeclSlot != u32.MaxValue) {
+        if (decls.TryGetAt(calleeDeclSlot, out var cd)) {
+            C23hPushStr(outBuf, text.Get(cd.Name));
+        }
+    }
+    if (monoRegName != 0) {
+        C23hPushStr(outBuf, "_");
+        C23hPushStr(outBuf, text.Get(monoRegName));
+    }
+}
+
+void C23pEmitPipeStepSeqCall(
+    in Decls decls,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    u32 stmtSlot,
+    u32 calleeDeclSlot,
+    TextId monoRegName,
+    u32 indent,
+    in Text text,
+    Arena outBuf,
+) {
+    if (!stmts.TryGetAt(stmtSlot, out var s)) {
+        return;
+    }
+    using var noCursors = C23pCursors.Init();
+    C23hEmitIndent(outBuf, indent);
+    if (s.Tag == StmtsTag.ExprStmt && s.ExprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(s.ExprSlot, out var e)) {
+            if (e.Tag == ExprsTag.Call && calleeDeclSlot != u32.MaxValue) {
+                C23pEmitPipeCalleeName(decls, calleeDeclSlot, monoRegName, text, outBuf);
+                C23hPushStr(outBuf, "(");
+                u32 curA = e.ArgFirst;
+                u32 aIdx = 0;
+                u32 aGuard = 0;
+                while (curA != u32.MaxValue && aGuard < 64) {
+                    if (!args.TryGetAt(curA, out var al)) {
+                        break;
+                    }
+                    if (aIdx > 0) {
+                        C23hPushStr(outBuf, ", ");
+                    }
+                    C23pEmitExpr(
+                        decls,
+                        args,
+                        exprs,
+                        typeNodes,
+                        noCursors,
+                        al.ExprSlot,
+                        text,
+                        outBuf,
+                        0,
+                    );
+
+                    aIdx = AddU32(aIdx, 1);
+                    curA = al.NextArg;
+                    aGuard = AddU32(aGuard, 1);
+                }
+                C23hEmitLn(outBuf, ");");
+                return;
+            }
+        }
+        C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, s.ExprSlot, text, outBuf, 0);
+        C23hEmitLn(outBuf, ";");
+        return;
+    }
+    C23hEmitLn(outBuf, "/* unsupported pipeline statement */");
+}
+
+str C23pTrampArgStructName(u32 trampKind) {
+    if (trampKind == 1) {
+        return "DkPipeArg_R";
+    }
+    if (trampKind == 2) {
+        return "DkPipeArg_CR";
+    }
+    if (trampKind == 3) {
+        return "DkPipeArg_RF32";
+    }
+    if (trampKind == 4) {
+        return "DkPipeArg_RF64";
+    }
+    if (trampKind == 5) {
+        return "DkPipeArg_RU32";
+    }
+    if (trampKind == 6) {
+        return "DkPipeArg_RU64";
+    }
+    if (trampKind == 7) {
+        return "DkPipeArg_RI32";
+    }
+    if (trampKind == 8) {
+        return "DkPipeArg_RI64";
+    }
+    if (trampKind == 9) {
+        return "DkPipeArg_RR";
+    }
+    if (trampKind == 10) {
+        return "DkPipeArg_RCR";
+    }
+    if (trampKind == 11) {
+        return "DkPipeArg_CRR";
+    }
+    return "DkPipeArg_Void";
+}
+
+str C23pTrampFnName(u32 trampKind) {
+    if (trampKind == 1) {
+        return "dk_pipe_tramp_R";
+    }
+    if (trampKind == 2) {
+        return "dk_pipe_tramp_CR";
+    }
+    if (trampKind == 3) {
+        return "dk_pipe_tramp_RF32";
+    }
+    if (trampKind == 4) {
+        return "dk_pipe_tramp_RF64";
+    }
+    if (trampKind == 5) {
+        return "dk_pipe_tramp_RU32";
+    }
+    if (trampKind == 6) {
+        return "dk_pipe_tramp_RU64";
+    }
+    if (trampKind == 7) {
+        return "dk_pipe_tramp_RI32";
+    }
+    if (trampKind == 8) {
+        return "dk_pipe_tramp_RI64";
+    }
+    if (trampKind == 9) {
+        return "dk_pipe_tramp_RR";
+    }
+    if (trampKind == 10) {
+        return "dk_pipe_tramp_RCR";
+    }
+    if (trampKind == 11) {
+        return "dk_pipe_tramp_CRR";
+    }
+    return "dk_pipe_tramp_Void";
+}
+
+void C23pEmitPipeStepTrampInit(
+    in Decls decls,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    u32 stmtSlot,
+    u32 calleeDeclSlot,
+    TextId monoRegName,
+    u32 trampKind,
+    u32 waveIdx,
+    u32 jobIdx,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 argFirst = u32.MaxValue;
+    if (stmts.TryGetAt(stmtSlot, out var s)) {
+        if (s.Tag == StmtsTag.ExprStmt && s.ExprSlot != u32.MaxValue) {
+            if (exprs.TryGetAt(s.ExprSlot, out var e)) {
+                if (e.Tag == ExprsTag.Call) {
+                    argFirst = e.ArgFirst;
+                }
+            }
+        }
+    }
+    using var noCursors = C23pCursors.Init();
+    C23hPushStr(outBuf, "        ");
+    C23hPushStr(outBuf, C23pTrampArgStructName(trampKind));
+    C23hPushStr(outBuf, " dk_pa_");
+    C23hPushU64(outBuf, waveIdx.ProvenTo<u64>());
+    C23hPushStr(outBuf, "_");
+    C23hPushU64(outBuf, jobIdx.ProvenTo<u64>());
+    C23hPushStr(outBuf, " = { ");
+    C23pEmitPipeCalleeName(decls, calleeDeclSlot, monoRegName, text, outBuf);
+    if (trampKind != 12) {
+        u32 a0 = C23pGetArgExprAt(args, argFirst, 0);
+        C23hPushStr(outBuf, ", ");
+        if (trampKind == 2 || trampKind == 11) {
+            C23hPushStr(outBuf, "DK_REG_CPTR(");
+        } else {
+            C23hPushStr(outBuf, "DK_REG_PTR(");
+        }
+        C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, a0, text, outBuf, 0);
+        C23hPushStr(outBuf, ")");
+    }
+    if (trampKind >= 3 && trampKind <= 11) {
+        u32 a1 = C23pGetArgExprAt(args, argFirst, 1);
+        C23hPushStr(outBuf, ", ");
+        if (trampKind == 9 || trampKind == 11) {
+            C23hPushStr(outBuf, "DK_REG_PTR(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, a1, text, outBuf, 0);
+            C23hPushStr(outBuf, ")");
+        } else if (trampKind == 10) {
+            C23hPushStr(outBuf, "DK_REG_CPTR(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, a1, text, outBuf, 0);
+            C23hPushStr(outBuf, ")");
+        } else {
+            if (trampKind == 3) {
+                C23hPushStr(outBuf, "(float)(");
+            } else if (trampKind == 4) {
+                C23hPushStr(outBuf, "(double)(");
+            } else if (trampKind == 5) {
+                C23hPushStr(outBuf, "(uint32_t)(");
+            } else if (trampKind == 6) {
+                C23hPushStr(outBuf, "(uint64_t)(");
+            } else if (trampKind == 7) {
+                C23hPushStr(outBuf, "(int32_t)(");
+            } else {
+                C23hPushStr(outBuf, "(int64_t)(");
+            }
+            C23pEmitExpr(decls, args, exprs, typeNodes, noCursors, a1, text, outBuf, 0);
+            C23hPushStr(outBuf, ")");
+        }
+    }
+    C23hEmitLn(outBuf, " };");
 }
 
 pub void C23pEmitPipelineBody(
@@ -5901,8 +6135,7 @@ pub void C23pEmitPipelineBody(
     in Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ fnEffects.LiveCount ^ waves.LiveCount ^ opts.LiveCount ^ pipeDeclSlot ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
+    if (pipeDeclSlot == u32.MaxValue) {
         return;
     }
 }
