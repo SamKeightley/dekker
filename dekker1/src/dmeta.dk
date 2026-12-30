@@ -855,12 +855,15 @@ bool DmtaStrSetContains(in DmtaStrSet set, in Text text, str val) {
     return false;
 }
 
-void DmtaStrSetAddSorted(DmtaStrSet set, Text text, str rawVal) {
-    if (StrLen(rawVal) == 0 || set.LiveCount >= 512) {
-        return;
+bool DmtaStrSetAddSorted(DmtaStrSet set, Text text, str rawVal) {
+    if (StrLen(rawVal) == 0) {
+        return true;
     }
     if (DmtaStrSetContains(set, text, rawVal)) {
-        return;
+        return true;
+    }
+    if (set.LiveCount >= 512) {
+        return false;
     }
     TextId sym = text.Intern(rawVal);
     var id = set.Spawn();
@@ -886,9 +889,10 @@ void DmtaStrSetAddSorted(DmtaStrSet set, Text text, str rawVal) {
     if (set.TryGetAt(pos, out var ins)) {
         ins.Val = sym;
     }
+    return true;
 }
 
-void DmtaStrSetAddStrippedCap(DmtaStrSet set, Text text, str raw) {
+bool DmtaStrSetAddStrippedCap(DmtaStrSet set, Text text, str raw) {
     u32 len = StrLen(raw);
     u32 start = 0;
     while (start < len && DmtaIsSpace(StrByteAt(raw, start))) {
@@ -899,12 +903,14 @@ void DmtaStrSetAddStrippedCap(DmtaStrSet set, Text text, str raw) {
         end = SubU32(end, 1);
     }
     if (end <= start) {
-        return;
+        return true;
     }
     using var clean = Arena.Scratch(4.KB);
     u32 i = start;
     while (i < end) {
-        DmtaPushByte(clean, StrByteAt(raw, i));
+        if (!DmtaPushByte(clean, StrByteAt(raw, i))) {
+            return false;
+        }
         i = AddU32(i, 1);
     }
     str s = clean.AsStr();
@@ -913,16 +919,17 @@ void DmtaStrSetAddStrippedCap(DmtaStrSet set, Text text, str raw) {
         u32 k = 11;
         u32 sLen = StrLen(s);
         while (k < sLen) {
-            DmtaPushByte(stripped, StrByteAt(s, k));
+            if (!DmtaPushByte(stripped, StrByteAt(s, k))) {
+                return false;
+            }
             k = AddU32(k, 1);
         }
-        DmtaStrSetAddSorted(set, text, stripped.AsStr());
-    } else {
-        DmtaStrSetAddSorted(set, text, s);
+        return DmtaStrSetAddSorted(set, text, stripped.AsStr());
     }
+    return DmtaStrSetAddSorted(set, text, s);
 }
 
-void DmtaStrSetAddCsvCaps(DmtaStrSet set, Text text, str csv) {
+bool DmtaStrSetAddCsvCaps(DmtaStrSet set, Text text, str csv) {
     u32 len = StrLen(csv);
     u32 start = 0;
     u32 i = 0;
@@ -939,41 +946,56 @@ void DmtaStrSetAddCsvCaps(DmtaStrSet set, Text text, str csv) {
             tok.Reset();
             u32 k = start;
             while (k < i) {
-                DmtaPushByte(tok, StrByteAt(csv, k));
+                if (!DmtaPushByte(tok, StrByteAt(csv, k))) {
+                    return false;
+                }
                 k = AddU32(k, 1);
             }
-            DmtaStrSetAddStrippedCap(set, text, tok.AsStr());
+            if (!DmtaStrSetAddStrippedCap(set, text, tok.AsStr())) {
+                return false;
+            }
             start = AddU32(i, 1);
         }
         i = AddU32(i, 1);
     }
+    return true;
 }
 
-void DmtaStrSetToCsv(in DmtaStrSet set, in Text text, Arena outBuf) {
+bool DmtaStrSetToCsv(in DmtaStrSet set, in Text text, Arena outBuf) {
     outBuf.Reset();
     u32 i = 0;
     while (i < set.LiveCount) {
         if (i > 0) {
-            DmtaPushStrRaw(outBuf, ",");
+            if (!DmtaPushStrRaw(outBuf, ",")) {
+                return false;
+            }
         }
         if (set.TryGetAt(i, out var e)) {
-            DmtaPushStrRaw(outBuf, text.Get(e.Val));
+            if (!DmtaPushStrRaw(outBuf, text.Get(e.Val))) {
+                return false;
+            }
         }
         i = AddU32(i, 1);
     }
+    return true;
 }
 
-void DmtaStrSetToCommaSpaced(in DmtaStrSet set, in Text text, Arena outBuf) {
+bool DmtaStrSetToCommaSpaced(in DmtaStrSet set, in Text text, Arena outBuf) {
     u32 i = 0;
     while (i < set.LiveCount) {
         if (i > 0) {
-            DmtaPushStrRaw(outBuf, ", ");
+            if (!DmtaPushStrRaw(outBuf, ", ")) {
+                return false;
+            }
         }
         if (set.TryGetAt(i, out var e)) {
-            DmtaPushStrRaw(outBuf, text.Get(e.Val));
+            if (!DmtaPushStrRaw(outBuf, text.Get(e.Val))) {
+                return false;
+            }
         }
         i = AddU32(i, 1);
     }
+    return true;
 }
 
 u32 DmtaEffCmp(in Text text, TextId r1, TextId c1, u32 a1, TextId r2, TextId c2, u32 a2) {
@@ -1222,6 +1244,81 @@ u64 DmtaReadU64(in Arena buf, DmtaCursor cur) {
     return lo.ProvenTo<u64>() | (hi.ProvenTo<u64>() << 32);
 }
 
+bool DmtaHasControlBytes(in Arena s) {
+    u32 i = 0;
+    while (i < s.UsedBytes) {
+        u8 b = s.ByteAt(i);
+        if (b < 32 || b == 127) {
+            return true;
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void DmtaEmitByteChecked(Arena dst, DmtaCursor cur, u8 b) {
+    if (DmtaCurErr(cur) != 0) {
+        return;
+    }
+    if (!DmtaPushByte(dst, b)) {
+        DmtaCurFail(cur, 8);
+    }
+}
+
+void DmtaEmitStrChecked(Arena dst, DmtaCursor cur, str s) {
+    if (DmtaCurErr(cur) != 0) {
+        return;
+    }
+    if (!DmtaPushStrRaw(dst, s)) {
+        DmtaCurFail(cur, 8);
+    }
+}
+
+void DmtaEmitU64Checked(Arena dst, DmtaCursor cur, u64 v) {
+    if (DmtaCurErr(cur) != 0) {
+        return;
+    }
+    if (!DmtaPushU64Dec(dst, v)) {
+        DmtaCurFail(cur, 8);
+    }
+}
+
+void DmtaEmitI64Checked(Arena dst, DmtaCursor cur, u64 rawBits) {
+    if (DmtaCurErr(cur) != 0) {
+        return;
+    }
+    if (!DmtaPushI64Dec(dst, rawBits)) {
+        DmtaCurFail(cur, 8);
+    }
+}
+
+void DmtaEmitI128Checked(Arena dst, DmtaCursor cur, u64 lo, u64 hi) {
+    if (DmtaCurErr(cur) != 0) {
+        return;
+    }
+    if (!DmtaPushI128Dec(dst, lo, hi)) {
+        DmtaCurFail(cur, 8);
+    }
+}
+
+void DmtaEmitRangeChecked(Arena dst, DmtaCursor cur, in Arena src, u32 startOff, u32 len) {
+    if (DmtaCurErr(cur) != 0) {
+        return;
+    }
+    if (!DmtaPushArenaRange(dst, src, startOff, len)) {
+        DmtaCurFail(cur, 8);
+    }
+}
+
+void DmtaEmitCommaSpacedChecked(Arena dst, DmtaCursor cur, in DmtaStrSet set, in Text text) {
+    if (DmtaCurErr(cur) != 0) {
+        return;
+    }
+    if (!DmtaStrSetToCommaSpaced(set, text, dst)) {
+        DmtaCurFail(cur, 8);
+    }
+}
+
 void DmtaReadBytes32(in Arena buf, DmtaCursor cur, Arena dst32) {
     dst32.Reset();
     if (DmtaCurErr(cur) != 0) {
@@ -1232,9 +1329,16 @@ void DmtaReadBytes32(in Arena buf, DmtaCursor cur, Arena dst32) {
             c.ErrCode = 1;
             return;
         }
+        if (dst32.CapacityBytes < 32) {
+            c.ErrCode = 8;
+            return;
+        }
         u32 i = 0;
         while (i < 32) {
-            DmtaPushByte(dst32, buf.ByteAt(AddU32(c.Pos, i)));
+            if (!DmtaPushByte(dst32, buf.ByteAt(AddU32(c.Pos, i)))) {
+                c.ErrCode = 8;
+                return;
+            }
             i = AddU32(i, 1);
         }
         c.Pos = AddU32(c.Pos, 32);
@@ -1256,16 +1360,26 @@ void DmtaReadStrToArena(in Arena buf, DmtaCursor cur, Arena dst) {
             c.ErrCode = 7;
             return;
         }
-        u32 copyLen = len;
-        if (copyLen > dst.CapacityBytes) {
-            copyLen = dst.CapacityBytes;
+        if (len > dst.CapacityBytes) {
+            c.ErrCode = 8;
+            return;
         }
         u32 i = 0;
-        while (i < copyLen) {
-            DmtaPushByte(dst, buf.ByteAt(AddU32(c.Pos, i)));
+        while (i < len) {
+            if (!DmtaPushByte(dst, buf.ByteAt(AddU32(c.Pos, i)))) {
+                c.ErrCode = 8;
+                return;
+            }
             i = AddU32(i, 1);
         }
         c.Pos = AddU32(c.Pos, len);
+    }
+}
+
+void DmtaReadCleanStrToArena(in Arena buf, DmtaCursor cur, Arena dst) {
+    DmtaReadStrToArena(buf, cur, dst);
+    if (DmtaCurErr(cur) == 0 && DmtaHasControlBytes(dst)) {
+        DmtaCurFail(cur, 6);
     }
 }
 
@@ -1286,6 +1400,15 @@ bool DmtaReadOptStrToArena(in Arena buf, DmtaCursor cur, Arena dst) {
     return false;
 }
 
+bool DmtaReadCleanOptStrToArena(in Arena buf, DmtaCursor cur, Arena dst) {
+    bool present = DmtaReadOptStrToArena(buf, cur, dst);
+    if (present && DmtaCurErr(cur) == 0 && DmtaHasControlBytes(dst)) {
+        DmtaCurFail(cur, 6);
+        return false;
+    }
+    return present;
+}
+
 bool DmtaReadOptU32(in Arena buf, DmtaCursor cur, Arena outDec) {
     outDec.Reset();
     u8 tag = DmtaReadU8(buf, cur);
@@ -1298,7 +1421,10 @@ bool DmtaReadOptU32(in Arena buf, DmtaCursor cur, Arena outDec) {
     if (tag == 1) {
         u32 v = DmtaReadU32(buf, cur);
         if (DmtaCurErr(cur) == 0) {
-            DmtaPushU64Dec(outDec, v.ProvenTo<u64>());
+            if (!DmtaPushU64Dec(outDec, v.ProvenTo<u64>())) {
+                DmtaCurFail(cur, 8);
+                return false;
+            }
             return true;
         }
         return false;
@@ -1319,7 +1445,10 @@ bool DmtaReadOptU64(in Arena buf, DmtaCursor cur, Arena outDec) {
     if (tag == 1) {
         u64 v = DmtaReadU64(buf, cur);
         if (DmtaCurErr(cur) == 0) {
-            DmtaPushU64Dec(outDec, v);
+            if (!DmtaPushU64Dec(outDec, v)) {
+                DmtaCurFail(cur, 8);
+                return false;
+            }
             return true;
         }
         return false;
@@ -1350,10 +1479,10 @@ void DmtaReadTypeRefFmt(in Arena buf, DmtaCursor cur, u32 depth, Arena outFmt) {
     using var nameBuf = Arena.Scratch(4.KB);
     using var unitBuf = Arena.Scratch(4.KB);
     using var refBuf = Arena.Scratch(4.KB);
-    DmtaReadStrToArena(buf, cur, nameBuf);
-    bool hasUnit = DmtaReadOptStrToArena(buf, cur, unitBuf);
+    DmtaReadCleanStrToArena(buf, cur, nameBuf);
+    bool hasUnit = DmtaReadCleanOptStrToArena(buf, cur, unitBuf);
     u32 isOpt = DmtaReadBool(buf, cur);
-    bool hasRef = DmtaReadOptStrToArena(buf, cur, refBuf);
+    bool hasRef = DmtaReadCleanOptStrToArena(buf, cur, refBuf);
     u8 hasErrTag = DmtaReadU8(buf, cur);
     if (DmtaCurErr(cur) != 0) {
         return;
@@ -1364,25 +1493,25 @@ void DmtaReadTypeRefFmt(in Arena buf, DmtaCursor cur, u32 depth, Arena outFmt) {
     }
 
     if (StrEq(nameBuf.AsStr(), "fn") && hasUnit) {
-        DmtaPushStrRaw(outFmt, "fn");
-        DmtaPushStrRaw(outFmt, unitBuf.AsStr());
+        DmtaEmitStrChecked(outFmt, cur, "fn");
+        DmtaEmitStrChecked(outFmt, cur, unitBuf.AsStr());
     } else {
-        DmtaPushStrRaw(outFmt, nameBuf.AsStr());
+        DmtaEmitStrChecked(outFmt, cur, nameBuf.AsStr());
         if (hasUnit) {
-            DmtaPushByte(outFmt, 60);
-            DmtaPushStrRaw(outFmt, unitBuf.AsStr());
-            DmtaPushByte(outFmt, 62);
+            DmtaEmitByteChecked(outFmt, cur, 60);
+            DmtaEmitStrChecked(outFmt, cur, unitBuf.AsStr());
+            DmtaEmitByteChecked(outFmt, cur, 62);
         }
     }
     if (isOpt == 1) {
-        DmtaPushByte(outFmt, 63);
+        DmtaEmitByteChecked(outFmt, cur, 63);
     }
     if (hasRef) {
-        DmtaPushStrRaw(outFmt, " where ");
-        DmtaPushStrRaw(outFmt, refBuf.AsStr());
+        DmtaEmitStrChecked(outFmt, cur, " where ");
+        DmtaEmitStrChecked(outFmt, cur, refBuf.AsStr());
     }
     if (hasErrTag == 1) {
-        DmtaPushStrRaw(outFmt, " ! ");
+        DmtaEmitStrChecked(outFmt, cur, " ! ");
         DmtaReadTypeRefFmt(buf, cur, AddU32(depth, 1), outFmt);
     }
 }
@@ -1472,21 +1601,24 @@ void DmtaDecodeSec2(
     u32 unitCount = DmtaReadU32(buf, cur);
     u32 i = 0;
     while (i < unitCount && DmtaCurErr(cur) == 0) {
-        DmtaReadStrToArena(buf, cur, tmpA);
+        DmtaReadCleanStrToArena(buf, cur, tmpA);
         u32 isPub = DmtaReadBool(buf, cur);
-        bool hasExpr = DmtaReadOptStrToArena(buf, cur, tmpB);
+        bool hasExpr = DmtaReadCleanOptStrToArena(buf, cur, tmpB);
         if (DmtaCurErr(cur) != 0) {
             return;
         }
         if (isPub <= 1) {
-            DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, "\nunit ");
-            DmtaPushStrRaw(bodyOut, tmpA.AsStr());
-            if (hasExpr) {
-                DmtaPushStrRaw(bodyOut, " = ");
-                DmtaPushStrRaw(bodyOut, tmpB.AsStr());
+            if (!DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr())) {
+                DmtaCurFail(cur, 8);
+                return;
             }
-            DmtaPushByte(bodyOut, 10);
+            DmtaEmitStrChecked(bodyOut, cur, "\nunit ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpA.AsStr());
+            if (hasExpr) {
+                DmtaEmitStrChecked(bodyOut, cur, " = ");
+                DmtaEmitStrChecked(bodyOut, cur, tmpB.AsStr());
+            }
+            DmtaEmitByteChecked(bodyOut, cur, 10);
         }
         i = AddU32(i, 1);
     }
@@ -1495,26 +1627,29 @@ void DmtaDecodeSec2(
     u32 aliasCount = DmtaReadU32(buf, cur);
     i = 0;
     while (i < aliasCount && DmtaCurErr(cur) == 0) {
-        DmtaReadStrToArena(buf, cur, tmpA);
+        DmtaReadCleanStrToArena(buf, cur, tmpA);
         u32 isPub = DmtaReadBool(buf, cur);
         tmpTy.Reset();
         DmtaReadTypeRefFmt(buf, cur, 0, tmpTy);
         u32 predCount = DmtaReadU32(buf, cur);
         u32 pIdx = 0;
         while (pIdx < predCount && DmtaCurErr(cur) == 0) {
-            DmtaReadStrToArena(buf, cur, tmpB);
+            DmtaReadCleanStrToArena(buf, cur, tmpB);
             pIdx = AddU32(pIdx, 1);
         }
         if (DmtaCurErr(cur) != 0) {
             return;
         }
         if (isPub <= 1) {
-            DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, "\ntype ");
-            DmtaPushStrRaw(bodyOut, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, " = ");
-            DmtaPushStrRaw(bodyOut, tmpTy.AsStr());
-            DmtaPushByte(bodyOut, 10);
+            if (!DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr())) {
+                DmtaCurFail(cur, 8);
+                return;
+            }
+            DmtaEmitStrChecked(bodyOut, cur, "\ntype ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpA.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, " = ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpTy.AsStr());
+            DmtaEmitByteChecked(bodyOut, cur, 10);
         }
         i = AddU32(i, 1);
     }
@@ -1523,7 +1658,7 @@ void DmtaDecodeSec2(
     u32 constCount = DmtaReadU32(buf, cur);
     i = 0;
     while (i < constCount && DmtaCurErr(cur) == 0) {
-        DmtaReadStrToArena(buf, cur, tmpA);
+        DmtaReadCleanStrToArena(buf, cur, tmpA);
         u32 isPub = DmtaReadBool(buf, cur);
         tmpTy.Reset();
         DmtaReadTypeRefFmt(buf, cur, 0, tmpTy);
@@ -1533,17 +1668,17 @@ void DmtaDecodeSec2(
             u64 lo = DmtaReadU64(buf, cur);
             u64 hi = DmtaReadU64(buf, cur);
             if (DmtaCurErr(cur) == 0) {
-                DmtaPushI128Dec(tmpB, lo, hi);
+                DmtaEmitI128Checked(tmpB, cur, lo, hi);
             }
         } else if (valKind == 1) {
             u32 bv = DmtaReadBool(buf, cur);
             if (bv == 1) {
-                DmtaPushStrRaw(tmpB, "true");
+                DmtaEmitStrChecked(tmpB, cur, "true");
             } else {
-                DmtaPushStrRaw(tmpB, "false");
+                DmtaEmitStrChecked(tmpB, cur, "false");
             }
         } else if (valKind == 2) {
-            DmtaReadStrToArena(buf, cur, tmpB);
+            DmtaReadCleanStrToArena(buf, cur, tmpB);
         } else {
             DmtaCurFail(cur, 8);
             return;
@@ -1552,14 +1687,17 @@ void DmtaDecodeSec2(
             return;
         }
         if (isPub <= 1) {
-            DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, "\nconst ");
-            DmtaPushStrRaw(bodyOut, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, " : ");
-            DmtaPushStrRaw(bodyOut, tmpTy.AsStr());
-            DmtaPushStrRaw(bodyOut, " = ");
-            DmtaPushStrRaw(bodyOut, tmpB.AsStr());
-            DmtaPushByte(bodyOut, 10);
+            if (!DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr())) {
+                DmtaCurFail(cur, 8);
+                return;
+            }
+            DmtaEmitStrChecked(bodyOut, cur, "\nconst ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpA.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, " : ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpTy.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, " = ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpB.AsStr());
+            DmtaEmitByteChecked(bodyOut, cur, 10);
         }
         i = AddU32(i, 1);
     }
@@ -1568,22 +1706,25 @@ void DmtaDecodeSec2(
     u32 enumCount = DmtaReadU32(buf, cur);
     i = 0;
     while (i < enumCount && DmtaCurErr(cur) == 0) {
-        DmtaReadStrToArena(buf, cur, tmpA);
+        DmtaReadCleanStrToArena(buf, cur, tmpA);
         u32 isPub = DmtaReadBool(buf, cur);
-        DmtaReadOptStrToArena(buf, cur, tmpB);
+        DmtaReadCleanOptStrToArena(buf, cur, tmpB);
         u32 varCount = DmtaReadU32(buf, cur);
         if (DmtaCurErr(cur) != 0) {
             return;
         }
         if (isPub <= 1) {
-            DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, "\nenum ");
-            DmtaPushStrRaw(bodyOut, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, " {\n");
+            if (!DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr())) {
+                DmtaCurFail(cur, 8);
+                return;
+            }
+            DmtaEmitStrChecked(bodyOut, cur, "\nenum ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpA.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, " {\n");
         }
         u32 vIdx = 0;
         while (vIdx < varCount && DmtaCurErr(cur) == 0) {
-            DmtaReadStrToArena(buf, cur, tmpB);
+            DmtaReadCleanStrToArena(buf, cur, tmpB);
             u8 hasVal = DmtaReadU8(buf, cur);
             if (DmtaCurErr(cur) != 0) {
                 return;
@@ -1592,20 +1733,20 @@ void DmtaDecodeSec2(
                 DmtaCurFail(cur, 8);
                 return;
             }
-            DmtaPushStrRaw(bodyOut, "    ");
-            DmtaPushStrRaw(bodyOut, tmpB.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, "    ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpB.AsStr());
             if (hasVal == 1) {
                 u64 rawI64 = DmtaReadU64(buf, cur);
                 if (DmtaCurErr(cur) != 0) {
                     return;
                 }
-                DmtaPushStrRaw(bodyOut, " = ");
-                DmtaPushI64Dec(bodyOut, rawI64);
+                DmtaEmitStrChecked(bodyOut, cur, " = ");
+                DmtaEmitI64Checked(bodyOut, cur, rawI64);
             }
-            DmtaPushByte(bodyOut, 10);
+            DmtaEmitByteChecked(bodyOut, cur, 10);
             vIdx = AddU32(vIdx, 1);
         }
-        DmtaPushStrRaw(bodyOut, "}\n");
+        DmtaEmitStrChecked(bodyOut, cur, "}\n");
         i = AddU32(i, 1);
     }
 
@@ -1613,7 +1754,7 @@ void DmtaDecodeSec2(
     u32 structCount = DmtaReadU32(buf, cur);
     i = 0;
     while (i < structCount && DmtaCurErr(cur) == 0) {
-        DmtaReadStrToArena(buf, cur, tmpA);
+        DmtaReadCleanStrToArena(buf, cur, tmpA);
         u32 isPub = DmtaReadBool(buf, cur);
         u32 isWire = DmtaReadBool(buf, cur);
         u32 fieldCount = DmtaReadU32(buf, cur);
@@ -1621,28 +1762,31 @@ void DmtaDecodeSec2(
             return;
         }
         if (isPub <= 1) {
-            DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr());
-            if (isWire == 1) {
-                DmtaPushStrRaw(bodyOut, "\nwire struct ");
-            } else {
-                DmtaPushStrRaw(bodyOut, "\nstruct ");
+            if (!DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr())) {
+                DmtaCurFail(cur, 8);
+                return;
             }
-            DmtaPushStrRaw(bodyOut, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, " {\n");
+            if (isWire == 1) {
+                DmtaEmitStrChecked(bodyOut, cur, "\nwire struct ");
+            } else {
+                DmtaEmitStrChecked(bodyOut, cur, "\nstruct ");
+            }
+            DmtaEmitStrChecked(bodyOut, cur, tmpA.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, " {\n");
         }
         u32 fIdx = 0;
         while (fIdx < fieldCount && DmtaCurErr(cur) == 0) {
-            DmtaReadStrToArena(buf, cur, tmpB);
+            DmtaReadCleanStrToArena(buf, cur, tmpB);
             tmpTy.Reset();
             DmtaReadTypeRefFmt(buf, cur, 0, tmpTy);
             if (DmtaCurErr(cur) != 0) {
                 return;
             }
-            DmtaPushStrRaw(bodyOut, "    ");
-            DmtaPushStrRaw(bodyOut, tmpB.AsStr());
-            DmtaPushStrRaw(bodyOut, " : ");
-            DmtaPushStrRaw(bodyOut, tmpTy.AsStr());
-            DmtaPushByte(bodyOut, 10);
+            DmtaEmitStrChecked(bodyOut, cur, "    ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpB.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, " : ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpTy.AsStr());
+            DmtaEmitByteChecked(bodyOut, cur, 10);
             fIdx = AddU32(fIdx, 1);
         }
         u8 hasWl = DmtaReadU8(buf, cur);
@@ -1660,7 +1804,7 @@ void DmtaDecodeSec2(
             u32 wfCount = DmtaReadU32(buf, cur);
             u32 wIdx = 0;
             while (wIdx < wfCount && DmtaCurErr(cur) == 0) {
-                DmtaReadStrToArena(buf, cur, tmpB);
+                DmtaReadCleanStrToArena(buf, cur, tmpB);
                 DmtaReadU32(buf, cur);
                 DmtaReadU32(buf, cur);
                 wIdx = AddU32(wIdx, 1);
@@ -1669,7 +1813,7 @@ void DmtaDecodeSec2(
             DmtaCurFail(cur, 8);
             return;
         }
-        DmtaPushStrRaw(bodyOut, "}\n");
+        DmtaEmitStrChecked(bodyOut, cur, "}\n");
         i = AddU32(i, 1);
     }
 
@@ -1677,35 +1821,38 @@ void DmtaDecodeSec2(
     u32 ifaceCount = DmtaReadU32(buf, cur);
     i = 0;
     while (i < ifaceCount && DmtaCurErr(cur) == 0) {
-        DmtaReadStrToArena(buf, cur, tmpA);
+        DmtaReadCleanStrToArena(buf, cur, tmpA);
         u32 isPub = DmtaReadBool(buf, cur);
         u32 methCount = DmtaReadU32(buf, cur);
         if (DmtaCurErr(cur) != 0) {
             return;
         }
         if (isPub <= 1) {
-            DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, "\ninterface ");
-            DmtaPushStrRaw(bodyOut, tmpA.AsStr());
-            DmtaPushStrRaw(bodyOut, " {\n");
+            if (!DmtaStrSetAddSorted(autoExports, text, tmpA.AsStr())) {
+                DmtaCurFail(cur, 8);
+                return;
+            }
+            DmtaEmitStrChecked(bodyOut, cur, "\ninterface ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpA.AsStr());
+            DmtaEmitStrChecked(bodyOut, cur, " {\n");
         }
         u32 mIdx = 0;
         while (mIdx < methCount && DmtaCurErr(cur) == 0) {
-            DmtaReadStrToArena(buf, cur, tmpB);
+            DmtaReadCleanStrToArena(buf, cur, tmpB);
             tmpTy.Reset();
             DmtaReadTypeRefFmt(buf, cur, 0, tmpTy);
             u32 pCount = DmtaReadU32(buf, cur);
             if (DmtaCurErr(cur) != 0) {
                 return;
             }
-            DmtaPushStrRaw(bodyOut, "    fn ");
-            DmtaPushStrRaw(bodyOut, tmpB.AsStr());
-            DmtaPushByte(bodyOut, 40);
+            DmtaEmitStrChecked(bodyOut, cur, "    fn ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpB.AsStr());
+            DmtaEmitByteChecked(bodyOut, cur, 40);
             u32 pIdx = 0;
             while (pIdx < pCount && DmtaCurErr(cur) == 0) {
                 using var pName = Arena.Scratch(4.KB);
                 using var pTy = Arena.Scratch(4.KB);
-                DmtaReadStrToArena(buf, cur, pName);
+                DmtaReadCleanStrToArena(buf, cur, pName);
                 u8 pMode = DmtaReadU8(buf, cur);
                 if (pMode > 4) {
                     DmtaCurFail(cur, 8);
@@ -1716,17 +1863,17 @@ void DmtaDecodeSec2(
                     return;
                 }
                 if (pIdx > 0) {
-                    DmtaPushStrRaw(bodyOut, ", ");
+                    DmtaEmitStrChecked(bodyOut, cur, ", ");
                 }
-                DmtaPushStrRaw(bodyOut, DmtaParamModePrefix(pMode));
-                DmtaPushStrRaw(bodyOut, pName.AsStr());
-                DmtaPushStrRaw(bodyOut, " : ");
-                DmtaPushStrRaw(bodyOut, pTy.AsStr());
+                DmtaEmitStrChecked(bodyOut, cur, DmtaParamModePrefix(pMode));
+                DmtaEmitStrChecked(bodyOut, cur, pName.AsStr());
+                DmtaEmitStrChecked(bodyOut, cur, " : ");
+                DmtaEmitStrChecked(bodyOut, cur, pTy.AsStr());
                 pIdx = AddU32(pIdx, 1);
             }
-            DmtaPushStrRaw(bodyOut, ") -> ");
-            DmtaPushStrRaw(bodyOut, tmpTy.AsStr());
-            DmtaPushByte(bodyOut, 10);
+            DmtaEmitStrChecked(bodyOut, cur, ") -> ");
+            DmtaEmitStrChecked(bodyOut, cur, tmpTy.AsStr());
+            DmtaEmitByteChecked(bodyOut, cur, 10);
 
             u32 eCount = DmtaReadU32(buf, cur);
             u32 eIdx = 0;
@@ -1739,7 +1886,7 @@ void DmtaDecodeSec2(
                 u32 tCount = DmtaReadU32(buf, cur);
                 u32 tIdx = 0;
                 while (tIdx < tCount && DmtaCurErr(cur) == 0) {
-                    DmtaReadStrToArena(buf, cur, tmpB);
+                    DmtaReadCleanStrToArena(buf, cur, tmpB);
                     tIdx = AddU32(tIdx, 1);
                 }
                 eIdx = AddU32(eIdx, 1);
