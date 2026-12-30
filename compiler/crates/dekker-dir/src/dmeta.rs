@@ -2604,3 +2604,309 @@ pub fn emit_bcki_from_dmeta(artifact: &DmetaArtifact) -> String {
     out
 }
 
+/// Renders a human or JSON inspection report for a decoded `.dmeta` artifact.
+pub fn render_dmeta_inspect(artifact: &DmetaArtifact, json: bool) -> String {
+    let m = &artifact.stub_module;
+    let ast_hex = sha256_to_hex(&artifact.ast_sha256);
+    let iface_hex = sha256_to_hex(&artifact.interface_sha256);
+    let own_root_hex = sha256_to_hex(&artifact.own_obligations_merkle_root);
+    let merkle_hex = sha256_to_hex(&artifact.proof_merkle_root);
+
+    let det = (artifact.flags & DMETA_FLAG_DETERMINISTIC) != 0;
+    let ct = (artifact.flags & DMETA_FLAG_CONSTANT_TIME) != 0;
+    let ndg = (artifact.flags & DMETA_FLAG_NO_DYNAMIC_GROWTH) != 0;
+    let syntax_clean = (artifact.flags & DMETA_FLAG_SYNTAX_CLEAN) != 0;
+    let proof_verified = (artifact.flags & DMETA_FLAG_PROOF_VERIFIED) != 0;
+    let env_name = extract_policy_value(m, "Environment").unwrap_or("Std.Env.Sys");
+    let max_stack = extract_policy_value(m, "MaxStackBytes").and_then(|s| s.parse::<u32>().ok());
+    let max_mem = extract_policy_value(m, "MaxMemoryBytes").and_then(|s| s.parse::<u64>().ok());
+    let max_solver = extract_policy_value(m, "MaxSolverMs").and_then(|s| s.parse::<u32>().ok());
+    let forbid_caps = extract_forbid_caps(m);
+    let exports = collect_artifact_export_names(artifact);
+
+    if json {
+        let mut out = String::new();
+        out.push_str("{\n");
+        out.push_str("  \"format\": \"DKMETA01\",\n");
+        let _ = writeln!(
+            out,
+            "  \"package\": \"{}\",",
+            json_escape(&artifact.package_name)
+        );
+        let _ = writeln!(
+            out,
+            "  \"version\": \"{}\",",
+            json_escape(&artifact.version)
+        );
+        let _ = writeln!(
+            out,
+            "  \"namespace\": \"{}\",",
+            json_escape(&artifact.namespace)
+        );
+        let _ = writeln!(out, "  \"flags\": {},", artifact.flags);
+        out.push_str("  \"hashes\": {\n");
+        let _ = writeln!(out, "    \"ast_sha256\": \"{ast_hex}\",");
+        let _ = writeln!(out, "    \"interface_sha256\": \"{iface_hex}\",");
+        let _ = writeln!(
+            out,
+            "    \"own_obligations_merkle_root\": \"{own_root_hex}\","
+        );
+        let _ = writeln!(out, "    \"proof_merkle_root\": \"{merkle_hex}\"");
+        out.push_str("  },\n");
+        out.push_str("  \"policy\": {\n");
+        let _ = writeln!(out, "    \"environment\": \"{}\",", json_escape(env_name));
+        let _ = writeln!(out, "    \"deterministic\": {det},");
+        let _ = writeln!(out, "    \"constant_time\": {ct},");
+        let _ = writeln!(out, "    \"no_dynamic_growth\": {ndg},");
+        let _ = writeln!(out, "    \"syntax_clean\": {syntax_clean},");
+        match m.profile {
+            Some(p) => {
+                let _ = writeln!(out, "    \"profile\": \"{}\",", profile_name(p));
+            }
+            None => out.push_str("    \"profile\": null,\n"),
+        }
+        let _ = writeln!(out, "    \"proof_verified\": {proof_verified},");
+        match max_stack {
+            Some(v) => {
+                let _ = writeln!(out, "    \"max_stack_bytes\": {v},");
+            }
+            None => out.push_str("    \"max_stack_bytes\": null,\n"),
+        }
+        match max_mem {
+            Some(v) => {
+                let _ = writeln!(out, "    \"max_memory_bytes\": {v},");
+            }
+            None => out.push_str("    \"max_memory_bytes\": null,\n"),
+        }
+        match max_solver {
+            Some(v) => {
+                let _ = writeln!(out, "    \"max_solver_ms\": {v},");
+            }
+            None => out.push_str("    \"max_solver_ms\": null,\n"),
+        }
+        let _ = writeln!(
+            out,
+            "    \"forbid_capabilities\": [{}]",
+            format_json_str_list(&forbid_caps)
+        );
+        out.push_str("  },\n");
+        let _ = writeln!(
+            out,
+            "  \"capabilities_used\": [{}],",
+            format_json_str_list(&artifact.capabilities_used)
+        );
+        let _ = writeln!(out, "  \"exports\": [{}],", format_json_str_list(&exports));
+
+        out.push_str("  \"regions\": [");
+        if !m.regions.is_empty() {
+            out.push('\n');
+        }
+        for (idx, reg) in m.regions.iter().enumerate() {
+            let is_res = reg.attrs.iter().any(|a| a.name == "Resizable");
+            let is_mono = reg.attrs.iter().any(|a| a.name == "Monotonic");
+            let is_frame = reg.attrs.iter().any(|a| a.name == "Frame");
+            let cols: Vec<String> = reg
+                .members
+                .iter()
+                .filter_map(|mem| {
+                    if let RegionMember::Column(c) = mem {
+                        Some(format!(
+                            "{{ \"name\": \"{}\", \"type\": \"{}\", \"is_ghost\": {} }}",
+                            json_escape(&c.name),
+                            json_escape(&c.ty.format_dekker()),
+                            c.is_ghost
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let comma = if idx + 1 < m.regions.len() { "," } else { "" };
+            let _ = writeln!(
+                out,
+                "    {{ \"name\": \"{}\", \"capacity\": {}, \"is_resizable\": {is_res}, \"is_monotonic\": {is_mono}, \"is_frame\": {is_frame}, \"columns\": [{}] }}{comma}",
+                json_escape(&reg.name),
+                reg.capacity,
+                cols.join(", ")
+            );
+        }
+        if !m.regions.is_empty() {
+            out.push_str("  ],\n");
+        } else {
+            out.push_str("],\n");
+        }
+
+        out.push_str("  \"functions\": [");
+        if !m.functions.is_empty() {
+            out.push('\n');
+        }
+        for (idx, f) in m.functions.iter().enumerate() {
+            let fcaps = collect_stub_fn_caps(f);
+            let feffs = format_fn_effect_entries(f);
+            let fcontracts: Vec<String> = f
+                .contracts
+                .iter()
+                .map(|c| format!("{}({})", c.kind.as_str(), c.expr_text))
+                .collect();
+            let comma = if idx + 1 < m.functions.len() { "," } else { "" };
+            let _ = writeln!(
+                out,
+                "    {{ \"name\": \"{}\", \"is_pub\": {}, \"is_ghost\": {}, \"return_type\": \"{}\", \"capabilities\": [{}], \"effects\": [{}], \"contracts\": [{}] }}{comma}",
+                json_escape(&f.name),
+                f.is_pub,
+                f.is_ghost,
+                json_escape(&f.ret_ty.format_dekker()),
+                format_json_str_list(&fcaps),
+                format_json_str_list(&feffs),
+                format_json_str_list(&fcontracts)
+            );
+        }
+        if !m.functions.is_empty() {
+            out.push_str("  ],\n");
+        } else {
+            out.push_str("],\n");
+        }
+
+        out.push_str("  \"proof_chain\": {\n");
+        let _ = writeln!(
+            out,
+            "    \"obligation_count\": {},",
+            artifact.obligation_count
+        );
+        let _ = writeln!(
+            out,
+            "    \"own_obligations_merkle_root\": \"{own_root_hex}\","
+        );
+        let _ = writeln!(out, "    \"proof_merkle_root\": \"{merkle_hex}\",");
+        let _ = writeln!(out, "    \"proof_verified\": {proof_verified},");
+        out.push_str("    \"dependencies\": [");
+        if !artifact.dep_links.is_empty() {
+            out.push('\n');
+        }
+        for (idx, dep) in artifact.dep_links.iter().enumerate() {
+            let comma = if idx + 1 < artifact.dep_links.len() {
+                ","
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "      {{ \"package\": \"{}\", \"version\": \"{}\", \"dmeta_sha256\": \"{}\", \"proof_merkle_root\": \"{}\", \"capabilities\": [{}] }}{comma}",
+                json_escape(&dep.package),
+                json_escape(&dep.version),
+                json_escape(&dep.dmeta_sha256),
+                json_escape(&dep.proof_merkle_root),
+                format_json_str_list(&dep.capabilities)
+            );
+        }
+        if !artifact.dep_links.is_empty() {
+            out.push_str("    ]\n");
+        } else {
+            out.push_str("]\n");
+        }
+        out.push_str("  }\n");
+        out.push_str("}\n");
+        return out;
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "=== Dekker `.dmeta` Artifact (`DKMETA01`) — {} v{} ===",
+        artifact.package_name, artifact.version
+    );
+    let _ = writeln!(out, "Namespace       : {}", artifact.namespace);
+    let _ = writeln!(
+        out,
+        "Flags           : 0x{:08x} (proof_verified={})",
+        artifact.flags, proof_verified
+    );
+    let _ = writeln!(out, "AST SHA-256     : {ast_hex}");
+    let _ = writeln!(out, "Interface SHA256: {iface_hex}");
+    let _ = writeln!(out, "Own Merkle Root : {own_root_hex}");
+    let _ = writeln!(out, "Proof Merkle    : {merkle_hex}");
+    let _ = writeln!(
+        out,
+        "Policy          : env={env_name}, deterministic={det}, constant_time={ct}, no_dynamic_growth={ndg}, max_stack={max_stack:?}, max_memory={max_mem:?}, max_solver_ms={max_solver:?}"
+    );
+    let _ = writeln!(
+        out,
+        "Capabilities    : [{}]",
+        artifact.capabilities_used.join(", ")
+    );
+    if !forbid_caps.is_empty() {
+        let _ = writeln!(out, "Forbid Caps     : [{}]", forbid_caps.join(", "));
+    }
+    let _ = writeln!(out, "Exports         : [{}]", exports.join(", "));
+    let _ = writeln!(out, "Regions ({}):", m.regions.len());
+    for reg in &m.regions {
+        let cols: Vec<String> = reg
+            .members
+            .iter()
+            .filter_map(|mem| {
+                if let RegionMember::Column(c) = mem {
+                    let g = if c.is_ghost { "ghost " } else { "" };
+                    Some(format!("{g}{}:{}", c.name, c.ty.format_dekker()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "  - {}[{}] ({})",
+            reg.name,
+            reg.capacity,
+            cols.join(", ")
+        );
+    }
+    let _ = writeln!(out, "Functions ({}):", m.functions.len());
+    for f in &m.functions {
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| format!("{}{} {}", p.mode.as_prefix(), p.ty.format_dekker(), p.name))
+            .collect();
+        let fcaps = collect_stub_fn_caps(f);
+        let feffs = format_fn_effect_entries(f);
+        let _ = writeln!(
+            out,
+            "  - {}{} {}({}) caps=[{}] effects=[{}]",
+            if f.is_ghost { "ghost " } else { "" },
+            f.ret_ty.format_dekker(),
+            f.name,
+            params.join(", "),
+            fcaps.join(", "),
+            feffs.join(", ")
+        );
+    }
+    let _ = writeln!(
+        out,
+        "Proof Chain     : obligations={}, deps={}",
+        artifact.obligation_count,
+        artifact.dep_links.len()
+    );
+    for dep in &artifact.dep_links {
+        let _ = writeln!(
+            out,
+            "  - {} v{} dmeta={} root={} caps=[{}]",
+            dep.package,
+            dep.version,
+            dep.dmeta_sha256,
+            dep.proof_merkle_root,
+            dep.capabilities.join(", ")
+        );
+    }
+    out
+}
+
+fn format_json_str_list(items: &[String]) -> String {
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "\"{}\"", json_escape(item));
+    }
+    out
+}
