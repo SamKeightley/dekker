@@ -371,3 +371,15 @@ struct Lowerer<'a> {
     expected_sort: Option<SsaSort>,
 }
 
+#[derive(Clone)]
+struct LoopCtx {
+    #[allow(dead_code)]
+    header: BlockId,
+    latch: BlockId,
+    after: BlockId,
+    #[allow(dead_code)]
+    step: Option<StmtId>,
+    defer_scope_depth: usize,
+    exits: Vec<(BlockId, BTreeMap<String, SsaVar>)>,
+    latch_incoming: Vec<(BlockId, BTreeMap<String, SsaVar>)>,
+}
