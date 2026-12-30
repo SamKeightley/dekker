@@ -12663,6 +12663,42 @@ C23bVal C23bEmitCallExpr(
     if (ce.Tag == ExprsTag.Ident) {
         str cname = text.Get(ce.Sym);
 
+        // DynPack[Proto @G](pool, link) / DynPack(pool, link) / Dyn[Proto @G].Pack(pool, link)
+        if (StrEq(cname, "DynPack")) {
+            return C23bEmitDynPackExpr(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                ce.TypeSlot,
+                argFirst,
+                expectedTy,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+        }
+
         // Generic container constructors: columnar_new[T, N](), spsc_ring[T, N](), pool_new[T, N]()
         if (ce.TypeSlot != u32.MaxValue) {
             u32 a0 = ce.TypeSlot;
@@ -20283,14 +20319,12 @@ void C23bEmitFnBody(
 
     C23hEmitLn(outBuf, " {");
 
-    // Register parameters as root-scope locals + zeroize secret by-value params on exit
-    u32 pCur = fd.ParamFirst;
-    u32 pGuard = 0;
-    while (pCur != u32.MaxValue && pGuard < 64) {
-        if (!params.TryGetAt(pCur, out var prm)) {
-            break;
-        }
-        u32 pTy = C23bResolveTypeNode(
+    // Register implicit `self` for `implement Proto for Target` methods lacking an explicit receiver param
+    if (
+        fd.ImplTarget != 0
+        && C23bImplMethodNeedsImplicitSelf(decls, params, typeNodes, text, sp.DeclSlot)
+    ) {
+        u32 impSelfTy = C23bResolveNamedAtom(
             decls,
             typeNodes,
             schemas,
@@ -20299,9 +20333,55 @@ void C23bEmitFnBody(
             capSub,
             types,
             text,
-            prm.TypeSlot,
-            prm.TypeName,
+            text.Get(fd.ImplTarget),
+            0,
         );
+
+        TextId selfSym = text.Intern("self");
+        C23bPushLocal(locals, selfSym, selfSym, impSelfTy, 1, 0, 0, 0);
+        C23hEmitLn(outBuf, "    (void)self;");
+    }
+
+    // Register parameters as root-scope locals + zeroize secret by-value params on exit
+    u32 pCur = fd.ParamFirst;
+    u32 pGuard = 0;
+    while (pCur != u32.MaxValue && pGuard < 64) {
+        if (!params.TryGetAt(pCur, out var prm)) {
+            break;
+        }
+        u32 pTy = 0;
+        if (
+            fd.ImplTarget != 0
+            && StrEq(text.Get(prm.Name), "self")
+            && prm.TypeSlot == u32.MaxValue
+            && StrLen(text.Get(prm.TypeName)) == 0
+        ) {
+            pTy = C23bResolveNamedAtom(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                text.Get(fd.ImplTarget),
+                0,
+            );
+        } else {
+            pTy = C23bResolveTypeNode(
+                decls,
+                typeNodes,
+                schemas,
+                variants,
+                consts,
+                capSub,
+                types,
+                text,
+                prm.TypeSlot,
+                prm.TypeName,
+            );
+        }
 
         bool byPtr = C23bParamIsByPtr(params, typeNodes, types, pCur, pTy);
         bool isMut = C23bParamIsMut(params, typeNodes, pCur);
@@ -21076,6 +21156,7 @@ pub void C23bEmitModule(
 
     C23bInitCtx(ctx, opts, text);
     C23bInitTypes(types);
+    C23bBuildAndLoadDynTables(decls, params, members, attrs, typeNodes, text, ctx);
 
     // 1. Index schemas (+pick), variants, consts, secret closure & function specs
     C23bRegisterSchemaAndVariantHeaders(decls, typeNodes, schemas, variants, text);
@@ -21333,6 +21414,7 @@ pub void C23bEmitModule(
     }
     C23hEmitLn(outBuf, " */");
     C23bEmitRuntimePreamble(ctx, outBuf);
+    C23bEmitDynPreamble(ctx, outBuf);
 
     // 4. Emit states, enums, forward typedefs, composites, type aliases & module consts
     C23bEmitStateAndEnumDecls(decls, members, schemas, variants, text, outBuf);
@@ -21545,6 +21627,7 @@ pub void C23bEmitHeader(
         c.LibraryMode = 1;
     }
     C23bInitTypes(types);
+    C23bBuildAndLoadDynTables(decls, params, members, attrs, typeNodes, text, ctx);
 
     C23bRegisterSchemaAndVariantHeaders(decls, typeNodes, schemas, variants, text);
     C23bIndexConsts(
@@ -21651,6 +21734,7 @@ pub void C23bEmitHeader(
     C23hEmitLn(outBuf, "#include <stddef.h>");
     C23hEmitLn(outBuf, "");
     C23bEmitRuntimePreamble(ctx, outBuf);
+    C23bEmitDynPreamble(ctx, outBuf);
     C23hEmitLn(outBuf, "#ifdef __cplusplus");
     C23hEmitLn(outBuf, "extern \"C\" {");
     C23hEmitLn(outBuf, "#endif");
