@@ -15197,3 +15197,383 @@ void C23fHoistExpr(
                 aliases,
                 reachCols,
                 monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.NumericConversion: {
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                e.ConversionSource,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.MoveExpr: {
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                expectedDkTy,
+                expectedTySlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.OkVal: {
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                expectedDkTy,
+                expectedTySlot,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.ErrVal: {
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.IsPat: {
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                e.ScrutineeExpr,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+        }
+        case ExprsTag.StructLit: {
+            u32 curF = e.FieldFirst;
+            while (curF != u32.MaxValue) {
+                if (args.TryGetAt(curF, out var fl)) {
+                    C23fHoistExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        defers,
+                        loops,
+                        snaps,
+                        hoisted,
+                        tenv,
+                        st,
+                        fl.ExprSlot,
+                        0,
+                        u32.MaxValue,
+                        depth,
+                        indent,
+                        text,
+                        trampBuf,
+                        outBuf,
+                    );
+
+                    curF = fl.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 curF2 = e.FieldFirst;
+            while (curF2 != u32.MaxValue) {
+                if (args.TryGetAt(curF2, out var fl2)) {
+                    C23fHoistExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        defers,
+                        loops,
+                        snaps,
+                        hoisted,
+                        tenv,
+                        st,
+                        fl2.ExprSlot,
+                        0,
+                        u32.MaxValue,
+                        depth,
+                        indent,
+                        text,
+                        trampBuf,
+                        outBuf,
+                    );
+
+                    curF2 = fl2.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+// ============================================================================
+// Section F: Full Expression Emitter (R036, Wrap/Sat, Regions, Spans, Wire)
+// ============================================================================
+void C23fEmitVarPtr(in C23fVars vars, in Text text, u32 varSlot, Arena outBuf) {
+    if (vars.TryGetAt(varSlot, out var v)) {
+        if (
+            v.Kind == 2
+            || v.Kind == 4
+            || v.Kind == 6
+            || v.Kind == 10
+            || v.Kind == 13
+            || v.Kind == 15
+            || v.Kind == 20
+        ) {
+            C23hPushByte(outBuf, 38);
+            C23hPushStr(outBuf, text.Get(v.Name));
+            return;
+        }
+        if (v.Kind == 9 && v.SlotVar != 0) {
+            C23hPushStr(outBuf, text.Get(v.SlotVar));
+            return;
+        }
+        C23hPushStr(outBuf, text.Get(v.Name));
+    }
+}
+
+void C23fEmitCursorRegPtr(in C23fVars vars, in Text text, u32 cursorSlot, Arena outBuf) {
+    if (vars.TryGetAt(cursorSlot, out var v)) {
+        if (v.RegionIsPtr == 0) {
+            C23hPushByte(outBuf, 38);
+        }
+        C23hPushStr(outBuf, text.Get(v.RegionVar));
+    }
+}
+
+void C23fEmitResultValExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 exprSlot,
+    TextId okTy,
+    TextId errTy,
+    Text text,
+    Arena outBuf,
+) {
+    C23hPushByte(outBuf, 40);
+    C23fEmitReturnCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        u32.MaxValue,
+        okTy,
+        errTy,
+        text,
+        outBuf,
+    );
+
+    if (exprs.TryGetAt(exprSlot, out var e)) {
+        if (e.Tag == ExprsTag.OkVal) {
+            if (e.InnerExpr == u32.MaxValue || StrEq(text.Get(okTy), "void")) {
+                C23hPushStr(outBuf, "){ .is_ok = true }");
+            } else {
+                C23hPushStr(outBuf, "){ .is_ok = true, .ok = (");
+                C23fEmitExprAs(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.InnerExpr,
+                    okTy,
+                    u32.MaxValue,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ") }");
+            }
