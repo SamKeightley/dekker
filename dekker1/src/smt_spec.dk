@@ -2278,6 +2278,386 @@ pub SmtcBudgetRes SspcVerifyBudgets(
         } else {
             SmtcPushStr(descBuf, "call chain: ");
             SmtcPushU64(descBuf, peakStack);
+            SmtcPushStr(descBuf, " bytes (MaxStackBytes = ");
+            SmtcPushU64(descBuf, opts.MaxStackBytes.ClampTo<u64>());
+            SmtcPushStr(descBuf, "): ");
+            u32 curChain = peakFnIdx;
+            while (curChain != u32.MaxValue && chainCount < 64) {
+                if (!nodes.TryGetAt(curChain, out var cn)) {
+                    break;
+                }
+                if (chainCount > 0) {
+                    SmtcPushStr(descBuf, " -> ");
+                }
+                SmtcPushStr(descBuf, text.Get(SspcFnSubject(decls, cn.DeclSlot, text)));
+                SmtcPushStr(smtBuf, "(declare-const frame_");
+                SmtcPushU64(smtBuf, chainCount.ClampTo<u64>());
+                SmtcPushStr(smtBuf, " Int)\n(assert (= frame_");
+                SmtcPushU64(smtBuf, chainCount.ClampTo<u64>());
+                SmtcPushByte(smtBuf, 32);
+                SmtcPushU64(smtBuf, cn.FrameBytes);
+                SmtcPushStr(smtBuf, "))\n");
+                chainCount = AddU32(chainCount, 1);
+                curChain = cn.BestNextFn;
+            }
+
+            // Build binary-nested (+ ...) sum for universal QF_LIA compatibility
+            SmtcPushStr(smtBuf, "(assert (> ");
+            if (chainCount <= 1) {
+                SmtcPushStr(smtBuf, "frame_0");
+            } else {
+                u32 openK = 0;
+                while (openK < SubU32(chainCount, 1)) {
+                    SmtcPushStr(smtBuf, "(+ ");
+                    openK = AddU32(openK, 1);
+                }
+                SmtcPushStr(smtBuf, "frame_0");
+                u32 termK = 1;
+                while (termK < chainCount) {
+                    SmtcPushStr(smtBuf, " frame_");
+                    SmtcPushU64(smtBuf, termK.ClampTo<u64>());
+                    SmtcPushByte(smtBuf, 41);
+                    termK = AddU32(termK, 1);
+                }
+            }
+            SmtcPushStr(smtBuf, " max_stack))\n(check-sat)\n");
+        }
+
+        SmtcPushStr(cexBuf, "stack budget exceeded: ");
+        SmtcPushU64(cexBuf, peakStack);
+        SmtcPushStr(cexBuf, " bytes > MaxStackBytes = ");
+        SmtcPushU64(cexBuf, opts.MaxStackBytes.ClampTo<u64>());
+
+        TextId stSubj = peakFnName;
+        if (stSubj == 0) {
+            stSubj = nsSym;
+        }
+        if (stSubj == 0) {
+            stSubj = text.Intern("module");
+        }
+        u32 stObIdx = SsolCheckVc(
+            smtBuf,
+            decls,
+            params,
+            members,
+            typeNodes,
+            peakDeclIdx,
+            stSubj,
+            "stack_budget",
+            descBuf.AsStr(),
+            u32.MaxValue,
+            u32.MaxValue,
+            u32.MaxValue,
+            0,
+            0,
+            cexBuf.AsStr(),
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+
+        if (stObIdx != u32.MaxValue) {
+            if (obs.TryGetAt(stObIdx, out var stOb)) {
+                if (stOb.Status != 0) {
+                    stackOk = 0;
+                    failReason = text.Intern(cexBuf.AsStr());
+                }
+            }
+        }
+    }
+
+    // 6. Emit fail-closed WCMC `memory_budget` obligation if MaxMemoryBytes is set
+    if (opts.HasMaxMemory == 1) {
+        TextId memSubj = nsSym;
+        if (memSubj == 0) {
+            memSubj = text.Intern("module");
+        }
+        if (hasRecursion == 1 || hasResizable || hasDynamicScratch) {
+            using var failSmt = Arena.Scratch(1.KB);
+            using var reasonBuf = Arena.Scratch(1.KB);
+            SmtcPushStr(
+                failSmt,
+                "; Dekker VC: Static WCMC memory budget fail-closed check (`MaxMemoryBytes`)\n(set-logic QF_LIA)\n(declare-const unbounded_memory Bool)\n(assert unbounded_memory)\n(check-sat)\n",
+            );
+
+            SmtcPushStr(reasonBuf, "WCMC memory budget failed closed (MaxMemoryBytes = ");
+            SmtcPushU64(reasonBuf, opts.MaxMemoryBytes);
+            SmtcPushStr(reasonBuf, "): ");
+            bool needAnd = false;
+            if (hasRecursion == 1) {
+                SmtcPushStr(reasonBuf, "recursive call cycle prevents finite stack bound");
+                needAnd = true;
+            }
+            if (hasResizable) {
+                if (needAnd) {
+                    SmtcPushStr(reasonBuf, "; ");
+                }
+                SmtcPushStr(reasonBuf, "unbounded [Resizable] region prevents finite memory bound");
+                needAnd = true;
+            }
+            if (hasDynamicScratch) {
+                if (needAnd) {
+                    SmtcPushStr(reasonBuf, "; ");
+                }
+                SmtcPushStr(
+                    reasonBuf,
+                    "dynamic Arena.Scratch allocation prevents finite memory bound",
+                );
+            }
+
+            SspcAddDirectObligation(
+                failSmt,
+                memSubj,
+                "memory_budget",
+                reasonBuf.AsStr(),
+                2,
+                reasonBuf.AsStr(),
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                text,
+                obs,
+            );
+
+            memOk = 0;
+            failReason = text.Intern(reasonBuf.AsStr());
+        } else {
+            using var memSmt = Arena.Scratch(2.KB);
+            using var memDesc = Arena.Scratch(1.KB);
+            using var memCex = Arena.Scratch(1.KB);
+            SmtcPushStr(
+                memSmt,
+                "; Dekker VC: Static WCMC memory budget proof (`MaxMemoryBytes`)\n(set-logic QF_LIA)\n",
+            );
+
+            SmtcPushStr(memSmt, "(declare-const peak_stack Int)\n");
+            SmtcPushStr(memSmt, "(declare-const region_bytes Int)\n");
+            SmtcPushStr(memSmt, "(declare-const scratch_bytes Int)\n");
+            SmtcPushStr(memSmt, "(declare-const max_mem Int)\n");
+            SmtcPushStr(memSmt, "(assert (= peak_stack ");
+            SmtcPushU64(memSmt, peakStack);
+            SmtcPushStr(memSmt, "))\n(assert (= region_bytes ");
+            SmtcPushU64(memSmt, regionBytes);
+            SmtcPushStr(memSmt, "))\n(assert (= scratch_bytes ");
+            SmtcPushU64(memSmt, peakScratch);
+            SmtcPushStr(memSmt, "))\n(assert (= max_mem ");
+            SmtcPushU64(memSmt, opts.MaxMemoryBytes);
+            SmtcPushStr(
+                memSmt,
+                "))\n(assert (> (+ (+ peak_stack region_bytes) scratch_bytes) max_mem))\n(check-sat)\n",
+            );
+
+            SmtcPushStr(memDesc, "WCMC static memory: ");
+            SmtcPushU64(memDesc, totalMemBytes);
+            SmtcPushStr(memDesc, " bytes (MaxMemoryBytes = ");
+            SmtcPushU64(memDesc, opts.MaxMemoryBytes);
+            SmtcPushStr(memDesc, ") [stack=");
+            SmtcPushU64(memDesc, peakStack);
+            SmtcPushStr(memDesc, ", regions=");
+            SmtcPushU64(memDesc, regionBytes);
+            SmtcPushStr(memDesc, ", scratch=");
+            SmtcPushU64(memDesc, peakScratch);
+            SmtcPushByte(memDesc, 93);
+
+            SmtcPushStr(memCex, "WCMC memory exceeded: total=");
+            SmtcPushU64(memCex, totalMemBytes);
+            SmtcPushStr(memCex, " > MaxMemoryBytes=");
+            SmtcPushU64(memCex, opts.MaxMemoryBytes);
+
+            u32 mObIdx = SsolCheckVc(
+                memSmt,
+                decls,
+                params,
+                members,
+                typeNodes,
+                u32.MaxValue,
+                memSubj,
+                "memory_budget",
+                memDesc.AsStr(),
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                0,
+                0,
+                memCex.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+
+            if (mObIdx != u32.MaxValue) {
+                if (obs.TryGetAt(mObIdx, out var mOb)) {
+                    if (mOb.Status != 0) {
+                        memOk = 0;
+                        failReason = text.Intern(memCex.AsStr());
+                    }
+                }
+            }
+        }
+    }
+
+    return SmtcBudgetRes {
+        PeakStackBytes = peakStack,
+        MaxStackLimit = opts.MaxStackBytes,
+        HasMaxStack = opts.HasMaxStack,
+        MaxMemLimit = opts.MaxMemoryBytes,
+        HasMaxMem = opts.HasMaxMemory,
+        HasRecursion = hasRecursion,
+        RegionBytes = regionBytes,
+        ScratchBytes = peakScratch,
+        TotalMemBytes = totalMemBytes,
+        StackOk = stackOk,
+        MemOk = memOk,
+        PeakFnName = peakFnName,
+        FailReason = failReason,
+    };
+}
+
+// ============================================================================
+// Section 3: Exact Software Dyadic Interval Arithmetic & F20 `[MaxUlp(N)]`
+// ============================================================================
+SspcDyadic SspcDyInvalid() {
+    return SspcDyadic { Valid = 0, Neg = 0, Sig = 0, Exp = 0 };
+}
+
+SspcDyadic SspcDyZero() {
+    return SspcDyadic { Valid = 1, Neg = 0, Sig = 0, Exp = 0 };
+}
+
+SspcDyadic SspcDyPow2(i32 power) {
+    if (power > 1_023) {
+        return SspcDyInvalid();
+    }
+    if (power < -2_000) {
+        return SspcDyZero();
+    }
+    u64 bit52 = 4_503_599_627_370_496;
+    return SspcDyadic { Valid = 1, Neg = 0, Sig = bit52, Exp = power - 52 };
+}
+
+SspcDyadic SspcDyNeg(SspcDyadic a) {
+    if (a.Valid == 0) {
+        return SspcDyInvalid();
+    }
+    if (a.Sig == 0) {
+        return SspcDyZero();
+    }
+    u32 nNeg = 1;
+    if (a.Neg != 0) {
+        nNeg = 0;
+    }
+    return SspcDyadic { Valid = 1, Neg = nNeg, Sig = a.Sig, Exp = a.Exp };
+}
+
+SspcDyadic SspcDyAbs(SspcDyadic a) {
+    if (a.Valid == 0) {
+        return SspcDyInvalid();
+    }
+    return SspcDyadic { Valid = 1, Neg = 0, Sig = a.Sig, Exp = a.Exp };
+}
+
+SspcDyadic SspcDyNorm128(u32 neg, u64 hiIn, u64 loIn, u32 stickyIn, i32 expIn, u32 roundUp) {
+    u64 bit52 = 4_503_599_627_370_496;
+    u64 bit53 = 9_007_199_254_740_992;
+    bool roundAway = (neg == 0 && roundUp == 1) || (neg != 0 && roundUp == 0);
+    if (hiIn == 0 && loIn == 0) {
+        if (stickyIn == 0) {
+            return SspcDyZero();
+        }
+        if (roundAway) {
+            return SspcDyadic { Valid = 1, Neg = neg, Sig = bit52, Exp = -2_000 };
+        }
+        return SspcDyZero();
+    }
+    u64 hi = hiIn;
+    u64 lo = loIn;
+    u32 sticky = stickyIn;
+    i32 exp = expIn;
+    u32 guard = 0;
+    while (hi > 0 && guard < 128) {
+        if (hi >= 65_536) {
+            if ((lo & 65_535) != 0) {
+                sticky = 1;
+            }
+            lo = (lo >> 16) | ((hi & 65_535) << 48);
+            hi = hi >> 16;
+            if (exp < 4_000) {
+                exp = exp + 16;
+            }
+        } else {
+            if ((lo & 1) != 0) {
+                sticky = 1;
+            }
+            lo = (lo >> 1) | ((hi & 1) << 63);
+            hi = hi >> 1;
+            if (exp < 4_000) {
+                exp = exp + 1;
+            }
+        }
+        guard = AddU32(guard, 1);
+    }
+    guard = 0;
+    while (lo >= bit53 && guard < 32) {
+        if ((lo & 1) != 0) {
+            sticky = 1;
+        }
+        lo = lo >> 1;
+        if (exp < 4_000) {
+            exp = exp + 1;
+        }
+        guard = AddU32(guard, 1);
+    }
+    guard = 0;
+    while (lo > 0 && lo < bit52 && guard < 64) {
+        lo = lo << 1;
+        if (exp > -4_000) {
+            exp = exp - 1;
+        }
+        guard = AddU32(guard, 1);
+    }
+    if (sticky != 0 && roundAway) {
+        lo = lo + 1;
+        if (lo >= bit53) {
+            lo = lo >> 1;
+            if (exp < 4_000) {
+                exp = exp + 1;
+            }
+        }
+    }
+    if (exp > 971) {
+        return SspcDyInvalid();
+    }
+    if (exp < -2_000) {
+        if (roundAway) {
+            return SspcDyadic { Valid = 1, Neg = neg, Sig = bit52, Exp = -2_000 };
+        }
+        return SspcDyZero();
+    }
+    return SspcDyadic { Valid = 1, Neg = neg, Sig = lo, Exp = exp };
+}
+
+SspcDyadic SspcDyFromU64(u64 v, u32 roundUp) {
+    return SspcDyNorm128(0, 0, v, 0, 0, roundUp);
+}
+
+i32 SspcDyMagCmp(SspcDyadic a, SspcDyadic b) {
+    if (a.Sig == 0 && b.Sig == 0) {
+        return 0;
+    }
+    if (a.Sig == 0) {
+        return -1;
+    }
+    if (b.Sig == 0) {
+        return 1;
+    }
+    if (a.Exp < b.Exp) {
+        return -1;
+    }
+    if (a.Exp > b.Exp) {
+        return 1;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
