@@ -144,7 +144,7 @@ pub region Attrs[16_384] {
 //       8=Topology, 9=Slice, 10=Columnar, 11=Span, 12=ROSpan, 13=OwnedReg, 14=Channel
 // Flags: 1=iso, 2=mut, 4=secret, 8=opt, 16=inout, 32=const_param
 [Static]
-pub region TypeNodes[32_768] {
+pub region TypeNodes[65_536] {
     u32 Kind;
     TextId Name;
     TextId UnitOrBrand;
@@ -578,7 +578,7 @@ pub u32 AstAddTypeNode(
     u32 flags,
     u32 line,
 ) {
-    if (typeNodes.LiveCount >= 32_768) {
+    if (typeNodes.LiveCount >= 65_536) {
         return u32.MaxValue;
     }
     var id = typeNodes.Spawn();
