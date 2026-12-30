@@ -2377,6 +2377,386 @@ void PrintCliUsage() {
     PrintStr("  dekker1 doc <file.dk|file.bck|dekker.toml|pkg_dir> [--format=html|md] [-o <out_dir_or_file>]");
 }
 
+// Frame-isolated Stage 1 LIR lowering, verification, and text/JSON output (P5.1)
+[Capability(Fs)]
+i32 AppRunLirStage(
+    str labelPath,
+    str outPath,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in BcastNodes nodes,
+    in BcastFns bFns,
+    in BcastRegions bRegions,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    in BcastArgs bArgs,
+    in BcastCols bCols,
+    in BcastDynTables bDynTables,
+    in BcastDynImpls bDynImpls,
+    in BcastDynCalls bDynCalls,
+    BcastSummary bSum,
+    u32 emitKind,
+    u32 inspectFlags,
+    Text text,
+    Diagnostics diags,
+) {
+    using var lFns = LirFns.Init();
+    using var lBlocks = LirBlocks.Init();
+    using var lInsts = LirInsts.Init();
+    using var lOps = LirOps.Init();
+    using var lPhis = LirPhis.Init();
+    using var lPhiArgs = LirPhiArgs.Init();
+    using var lVRegs = LirVRegs.Init();
+    using var lCols = LirCols.Init();
+    using var lDynTables = LirDynTables.Init();
+    using var lDynImpls = LirDynImpls.Init();
+    using var lPreds = LirPreds.Init();
+    using var lSuccs = LirSuccs.Init();
+    using var lConsts = LirConsts.Init();
+
+    var lSum = LirLowerFromBcast(
+        decls,
+        params,
+        members,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+        text,
+        diags,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lCols,
+        lDynTables,
+        lDynImpls,
+        lPreds,
+        lSuccs,
+        lConsts,
+    );
+
+    if (!lSum.Ok || lSum.ErrorCount > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] LIR lowering failed (fail-closed)");
+        return 1;
+    }
+
+    var lVer = LirVerifyModule(
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lCols,
+        lDynTables,
+        lDynImpls,
+        lPreds,
+        lSuccs,
+        lConsts,
+        text,
+        diags,
+    );
+
+    if (!lVer.Ok || lVer.ErrorCount > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] LIR verification failed (fail-closed)");
+        PrintU64("FirstErrKind", lVer.FirstErrKind);
+        return 1;
+    }
+
+    if (emitKind == 3) {
+        using var lirOut = Arena.Scratch(16.MB);
+        if (!LirFormatText(
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lCols,
+            lDynTables,
+            lDynImpls,
+            lPreds,
+            lSuccs,
+            lConsts,
+            text,
+            lirOut,
+        )) {
+            PrintStr("[ERROR] LIR text formatting exceeded 16 MB buffer");
+            return 1;
+        }
+        if (AppBufTruncated(lirOut)) {
+            PrintStr("[ERROR] LIR text output buffer capacity exceeded (fail-closed)");
+            return 1;
+        }
+        if (!WriteOutputFile(outPath, lirOut.AsStr())) {
+            PrintStr("[ERROR] Failed to write LIR output file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native Flat SoA SSA LIR ===");
+        PrintStr(labelPath);
+        PrintStr(outPath);
+        PrintU64("LIR functions", lSum.FnCount);
+        PrintU64("LIR blocks", lSum.BlockCount);
+        PrintU64("LIR instructions", lSum.InstCount);
+        PrintU64("LIR phis", lSum.PhiCount);
+        PrintU64("LIR verified", 1);
+        PrintStr("[PASS] dekker1 lowered & verified SSA LIR with zero malloc!");
+        return 0;
+    }
+
+    bool wantJson = (inspectFlags & 8) != 0;
+    if (wantJson) {
+        using var jsonOut = Arena.Scratch(256.KB);
+        jsonOut.AppendStr("{\"bcast\":");
+        if (!BcastFormatSummaryJson(bSum, bDynTables, bDynImpls, text, jsonOut)) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        jsonOut.AppendStr(",\"lir\":");
+        if (!LirFormatSummaryJson(lSum, lVer, jsonOut)) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        jsonOut.AppendStr("}");
+        if (AppBufTruncated(jsonOut)) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        PrintStr(jsonOut.AsStr());
+        return 0;
+    }
+
+    PrintStr("=== dekker1 v0.4.0 Native BCAST / LIR / Dyn Inspector ===");
+    PrintStr(labelPath);
+    if ((inspectFlags & 1) != 0) {
+        PrintU64("BCAST node size bytes", 16);
+        PrintU64("BCAST nodes", bSum.NodeCount);
+        PrintU64("BCAST live fns", bSum.LiveFnCount);
+        PrintU64("BCAST stripped fns", bSum.StrippedFnCount);
+        PrintU64("BCAST live cols", bSum.LiveColCount);
+        PrintU64("BCAST stripped cols", bSum.StrippedColCount);
+        PrintU64("BCAST regions", bSum.RegionCount);
+        PrintU64("BCAST S0 nodes", bSum.StratumS0Count);
+        PrintU64("BCAST S1 nodes", bSum.StratumS1Count);
+        PrintU64("BCAST S2 nodes", bSum.StratumS2Count);
+        PrintU64("BCAST S3 nodes", bSum.StratumS3Count);
+        PrintU64("BCAST DPS nodes", bSum.DpsCount);
+        PrintU64("BCAST OMEGA_SIMD nodes", bSum.OmegaSimdCount);
+    }
+    if ((inspectFlags & 2) != 0) {
+        PrintU64("LIR functions", lSum.FnCount);
+        PrintU64("LIR blocks", lSum.BlockCount);
+        PrintU64("LIR instructions", lSum.InstCount);
+        PrintU64("LIR phis", lSum.PhiCount);
+        PrintU64("LIR vregs", lSum.VRegCount);
+        PrintU64("LIR elided traps", lSum.ElidedTrapCount);
+        PrintU64("LIR stream_nt stores", lSum.StreamStoreCount);
+        PrintU64("LIR verify ok", 1);
+    }
+    if ((inspectFlags & 4) != 0) {
+        PrintU64("Dyn tables", bSum.DynTableCount);
+        PrintU64("Dyn calls", bSum.DynCallCount);
+    }
+    PrintStr("[PASS] dekker1 inspect verified cleanly!");
+    return 0;
+}
+
+// Frame-isolated Stage 1 BCAST RVSDG + LIR emit/inspect orchestrator (P5.1)
+// emitKind: 1=bcast text, 2=bcast-bin (16B/node), 3=lir text, 4=inspect
+[Capability(Fs)]
+i32 AppRunBcastLirEmit(
+    str labelPath,
+    str outPath,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in DeffReachable reachable,
+    in MfstPackage pkg,
+    u32 syntaxKind,
+    u32 libraryMode,
+    u32 proveElide,
+    u32 emitKind,
+    u32 inspectFlags,
+    TextId nsSym,
+    Text text,
+    Diagnostics diags,
+) {
+    using var bOpts = C23hOpts.Init();
+    u32 hasMain = AppHasMainFn(decls, attrs, text, syntaxKind);
+    C23hInitOpts(bOpts, libraryMode, 0, 0, proveElide, syntaxKind, hasMain);
+
+    using var reachCols = C23hReachCols.Init();
+    C23lComputeReachableCols(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        reachable,
+        bOpts,
+        reachCols,
+        text,
+    );
+
+    using var provenElide = C23hProvenElide.Init();
+    if (proveElide != 0) {
+        AppPopulateProvenElideFromSmt(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            pkg,
+            1,
+            1,
+            text,
+            nsSym,
+            provenElide,
+        );
+    }
+
+    using var nodes = BcastNodes.Init();
+    using var bFns = BcastFns.Init();
+    using var bRegions = BcastRegions.Init();
+    using var bTypes = BcastTypes.Init();
+    using var bConsts = BcastConsts.Init();
+    using var bArgs = BcastArgs.Init();
+    using var bCols = BcastCols.Init();
+    using var bDynTables = BcastDynTables.Init();
+    using var bDynImpls = BcastDynImpls.Init();
+    using var bDynCalls = BcastDynCalls.Init();
+
+    var bSum = BcastLowerModule(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        waves,
+        reachable,
+        reachCols,
+        provenElide,
+        bOpts,
+        text,
+        diags,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+    );
+
+    if (!bSum.Ok || bSum.ErrorCount > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] BCAST RVSDG lowering failed (fail-closed)");
+        return 1;
+    }
+
+    u32 verErrs = BcastVerify(
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+        text,
+        diags,
+    );
+
+    if (verErrs > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] BCAST RVSDG verification failed (fail-closed)");
+        return 1;
+    }
+
+    if (emitKind == 1) {
+        using var bcastTxt = Arena.Scratch(16.MB);
+        if (!BcastFormatText(
+            nodes,
+            bFns,
+            bRegions,
+            bTypes,
+            bConsts,
+            bArgs,
+            bCols,
+            bDynTables,
+            bDynImpls,
+            text,
+            bcastTxt,
+        )) {
+            PrintStr("[ERROR] BCAST text output exceeded 16 MB buffer");
+            return 1;
+        }
+        if (AppBufTruncated(bcastTxt)) {
+            PrintStr("[ERROR] BCAST text output buffer capacity exceeded (fail-closed)");
+            return 1;
+        }
+        if (!WriteOutputFile(outPath, bcastTxt.AsStr())) {
+            PrintStr("[ERROR] Failed to write BCAST text output file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native 16-Byte BCAST RVSDG ===");
+        PrintStr(labelPath);
+}
+
 i32 RunCliModeEx(
     str cmd,
     str filePath,
