@@ -14071,6 +14071,386 @@ SsolBvVec SsolBvElabTerm(
                         trail,
                         units,
                         buf,
+                        bits,
+                        acc,
+                        rhs,
+                        2,
+                    );
+                } else if (StrEq(op, "bvadd")) {
+                    acc = SsolBvOpAddSub(
+                        st,
+                        vars,
+                        heap,
+                        wh,
+                        wn,
+                        clauses,
+                        lits,
+                        trail,
+                        units,
+                        buf,
+                        bits,
+                        acc,
+                        rhs,
+                        false,
+                    );
+                } else {
+                    acc = SsolBvOpMul(
+                        st,
+                        vars,
+                        heap,
+                        wh,
+                        wn,
+                        clauses,
+                        lits,
+                        trail,
+                        units,
+                        buf,
+                        bits,
+                        acc,
+                        rhs,
+                    );
+                }
+
+                i = AddU32(i, 1);
+            }
+            return acc;
+        }
+    }
+
+    if (listLen == 3) {
+        SsolBvVec a = SsolBvElabTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        SsolBvVec b = SsolBvElabTerm(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            bvVars,
+            bvBools,
+            bits,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            scopeBase,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 2),
+            AddU32(recDepth, 1),
+        );
+
+        if (a.Valid == 0 || b.Valid == 0 || a.Width != b.Width) {
+            return SsolBvInvalid();
+        }
+        if (StrEq(op, "bvsub")) {
+            return SsolBvOpAddSub(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                true,
+            );
+        }
+
+        if (StrEq(op, "bvnand")) {
+            return SsolBvOpNot(
+                bits,
+                SsolBvOpBitwise(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    a,
+                    b,
+                    0,
+                ),
+            );
+        }
+
+        if (StrEq(op, "bvnor")) {
+            return SsolBvOpNot(
+                bits,
+                SsolBvOpBitwise(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    a,
+                    b,
+                    1,
+                ),
+            );
+        }
+
+        if (StrEq(op, "bvxnor")) {
+            return SsolBvOpNot(
+                bits,
+                SsolBvOpBitwise(
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    bits,
+                    a,
+                    b,
+                    2,
+                ),
+            );
+        }
+
+        if (StrEq(op, "bvcomp")) {
+            u32 eqL = SsolBvOpEq(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+            );
+
+            if (eqL == 4_294_967_293) {
+                return SsolBvInvalid();
+            }
+            return SsolBvAllocRepeatLit(bits, 1, eqL);
+        }
+        if (StrEq(op, "bvshl")) {
+            return SsolBvOpShift(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                0,
+            );
+        }
+
+        if (StrEq(op, "bvlshr")) {
+            return SsolBvOpShift(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                1,
+            );
+        }
+
+        if (StrEq(op, "bvashr")) {
+            return SsolBvOpShift(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                2,
+            );
+        }
+
+        if (StrEq(op, "bvudiv")) {
+            return SsolBvOpUdivUrem(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                false,
+            );
+        }
+
+        if (StrEq(op, "bvurem")) {
+            return SsolBvOpUdivUrem(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                true,
+            );
+        }
+
+        if (StrEq(op, "bvsdiv")) {
+            return SsolBvOpSdivSrem(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                0,
+            );
+        }
+
+        if (StrEq(op, "bvsrem")) {
+            return SsolBvOpSdivSrem(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                1,
+            );
+        }
+
+        if (StrEq(op, "bvsmod")) {
+            return SsolBvOpSdivSrem(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                bits,
+                a,
+                b,
+                2,
+            );
+        }
+    }
+
+    return SsolBvInvalid();
+}
+
+u32 SsolBvElabEqPair(
+    in SsolSexps sexps,
+    in SsolDecls decls,
+    in SsolFunParams funParams,
+    u32 declStart,
+    in Text text,
+    in SsolBvVars bvVars,
+    in SsolBvBools bvBools,
+    SsolBvBits bits,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
