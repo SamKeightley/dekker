@@ -14,7 +14,385 @@ using Dekker1.SmtCore;
 using Dekker1.SmtSolver;
 using Dekker1.Token;
 
-// Wave 0 locked stub for W2 (`dekker1/src/smt_ssa.dk`, prefix `Sssa*`)
+// ============================================================================
+// Structs & Private [Static] Regions (ALL declared before functions, `Sssa*`)
+// ============================================================================
+struct SssaInterval {
+    u32 HasLo;
+    SmtcI128 Lo;
+    u32 HasHi;
+    SmtcI128 Hi;
+}
+
+// Kind: 0=other, 1=int, 2=bool, 3=float, 4=region, 5=struct, 6=arena, 7=untyped_int
+struct SssaTypeInfo {
+    u32 Kind;
+    TextId TypeSym;
+    u32 TypeSlot;
+    u32 Bits;
+    u32 IsSigned;
+    SmtcI128 Min;
+    SmtcI128 Max;
+}
+
+struct SssaMagicRes {
+    u32 Valid;
+    u64 Magic;
+    u32 PostShift;
+}
+
+struct SssaCharParse {
+    u32 Valid;
+    u8 Val;
+}
+
+// Function-local verification cursor & control-flow state
+[Static]
+region SssaState[16] {
+    u32 FnDeclSlot;
+    TextId SubjectSym;
+    TextId ImplTargetSym;
+    TextId RetTypeSym;
+    u32 RetTypeSlot;
+    u32 IsResultFn;
+    u32 VarCount;
+    u32 FactCount;
+    u32 SnapTop;
+    u32 DeltaCount;
+    u32 PureCount;
+    u32 SubstCount;
+    u32 ModCount;
+    u32 LoopCtcCount;
+    u32 GhostDepth;
+    u32 InContract;
+    u32 InlineDepth;
+    u32 Terminated;
+    u32 BreakHit;
+    u32 ContHit;
+    u32 CurStmtSlot;
+    u32 NextFreshId;
+    u32 ConservChecked;
+    u32 ConservFailed;
+    u32 HasEnsures;
+    u32 EnsuresChecked;
+    u32 SkipDefSsaId;
+    u32 NeedCheckOkConserv;
+    TextId ConservColSym;
+    u32 ConservIsOkGuard;
+    u32 ConservContractSlot;
+}
+
+// Symbolic SSA expression DAG (function-local, freed on function exit)
+// Kind: 0=IntConst, 1=BoolConst, 2=Var(Lhs=ssaId), 3=Unary, 4=Binary, 5=Ite,
+//       6=FloatScaled(10^6), 7=Unknown
+// Unary Op: 1=Not, 2=Neg
+// Binary Op: 1=Add, 2=Sub, 3=Mul, 4=Div, 5=Rem, 6=Eq, 7=Ne, 8=Lt, 9=Le, 10=Gt, 11=Ge,
+//            12=And, 13=Or, 14=Implies, 15=BitAnd, 16=BitOr, 17=BitXor, 18=Shl, 19=Shr
+// SortKind: 0=Unknown, 1=Int, 2=Bool, 3=UnboundedInt, 4=FloatScaled
+[Static]
+region SssaTerms[16_384] {
+    u32 Kind;
+    u32 Op;
+    u32 Lhs;
+    u32 Rhs;
+    u32 Cond;
+    u32 ConstNeg;
+    u64 ConstHi;
+    u64 ConstLo;
+    u32 SortKind;
+    u32 Bits;
+    u32 IsSigned;
+}
+
+// Unique versioned SSA variables (`<BaseName>__v<Version>`)
+// DefKind: 0=none/unconstrained, 1=term(DefTerm), 2=div_const(DefTerm=lhs, DefAux=rhsConst),
+//          3=rem_const(DefTerm=lhs, DefAux=rhsConst)
+[Static]
+region SssaSsaDecls[4_096] {
+    TextId BaseName;
+    u32 Version;
+    u32 IsBool;
+    u32 HasBounds;
+    u32 Bits;
+    u32 IsSigned;
+    u32 HasRange;
+    u32 LoNeg;
+    u64 LoHi;
+    u64 LoLo;
+    u32 HiNeg;
+    u64 HiHi;
+    u64 HiLo;
+    u32 DefKind;
+    u32 DefTerm;
+    u64 DefAux;
+    u32 Marked;
+}
+
+// Lexical variable & field/column SSA environment stack
+[Static]
+region SssaVars[2_048] {
+    TextId BaseSym;
+    TextId FieldSym;
+    TextId TypeSym;
+    u32 TypeSlot;
+    u32 IsRegion;
+    TextId CursorRegionSym;
+    TextId CursorRegionType;
+    u32 IsGhost;
+    u32 IsConst;
+    u32 InitFromPlainLit;
+    u32 GuardNarrowed;
+    u32 CurSsaId;
+    u32 EntrySsaId;
+    u32 NextVer;
+}
+
+// Active path assumptions stack
+[Static]
+region SssaFacts[2_048] {
+    u32 TermIdx;
+    u32 IsGuard;
+}
+
+// Variable & conservation delta snapshots for branch/switch/loop restoration & phi joins
+// Kind: 0=var snapshot, 1=delta snapshot
+[Static]
+region SssaSnaps[8_192] {
+    u32 Kind;
+    u32 SlotIdx;
+    u32 SsaId;
+    u32 TermIdx;
+    u32 AuxFlag;
+}
+
+// Per-column net conservation delta (`Sum(Col) - old(Sum(Col))`)
+[Static]
+region SssaSumDelta[128] {
+    TextId ColSym;
+    u32 DeltaTerm;
+    u32 Tainted;
+}
+
+// Pure builtin call memoization (`StrByteAt`, `StrLen`, `arena.ByteAt`)
+[Static]
+region SssaPureCalls[256] {
+    TextId FnSym;
+    u32 BaseTerm;
+    u32 Arg0Term;
+    u32 Arg1Term;
+    u32 SsaId;
+    TextId BaseSym;
+}
+
+// Contract / inline helper parameter substitution stack
+[Static]
+region SssaSubst[64] {
+    TextId ParamSym;
+    u32 TermIdx;
+    TextId ArgBaseSym;
+    u32 IsOld;
+}
+
+// Scratch list of modified `SssaVars` indices for loop havoc
+[Static]
+region SssaModVars[512] {
+    u32 VarIdx;
+}
+
+// Scratch list of contracts attached to a single loop statement
+[Static]
+region SssaLoopContracts[64] {
+    u32 Kind;
+    u32 ExprSlot;
+    TextId RawText;
+    u32 PreTerm;
+}
+
+// Iterative BFS work queue for minimal dependency slicing in SMT-LIB2 emission
+[Static]
+region SssaWorkQueue[4_096] {
+    u32 SsaId;
+}
+
+// Fail-closed trap record table for `SssaHarvestSuperopt`
+[Static]
+region SssaFailTraps[4_096] {
+    u32 ExprSlot;
+    u32 StmtSlot;
+    u32 TrapMask;
+}
+
+// ============================================================================
+// Section 1: State Accessors, Extended 128-Bit Math & Literal Parsers
+// ============================================================================
+u32 SssaGetVarCount(in SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.VarCount;
+    }
+    return 0;
+}
+
+void SssaSetVarCount(SssaState st, u32 n) {
+    if (st.TryGetAt(0, out var s)) {
+        s.VarCount = n;
+    }
+}
+
+u32 SssaGetFactCount(in SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.FactCount;
+    }
+    return 0;
+}
+
+void SssaSetFactCount(SssaState st, u32 n) {
+    if (st.TryGetAt(0, out var s)) {
+        s.FactCount = n;
+    }
+}
+
+u32 SssaGetSnapTop(in SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.SnapTop;
+    }
+    return 0;
+}
+
+void SssaSetSnapTop(SssaState st, u32 n) {
+    if (st.TryGetAt(0, out var s)) {
+        s.SnapTop = n;
+    }
+}
+
+u32 SssaGetDeltaCount(in SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.DeltaCount;
+    }
+    return 0;
+}
+
+void SssaSetDeltaCount(SssaState st, u32 n) {
+    if (st.TryGetAt(0, out var s)) {
+        s.DeltaCount = n;
+    }
+}
+
+u32 SssaGetGhostDepth(in SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.GhostDepth;
+    }
+    return 0;
+}
+
+void SssaIncGhostDepth(SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.GhostDepth = AddU32(s.GhostDepth, 1);
+    }
+}
+
+void SssaDecGhostDepth(SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.GhostDepth = SubU32(s.GhostDepth, 1);
+    }
+}
+
+u32 SssaGetTerminated(in SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.Terminated;
+    }
+    return 0;
+}
+
+void SssaSetTerminated(SssaState st, u32 v) {
+    if (st.TryGetAt(0, out var s)) {
+        s.Terminated = v;
+    }
+}
+
+u32 SssaNextFresh(SssaState st) {
+    if (st.TryGetAt(0, out var s)) {
+        u32 cur = s.NextFreshId;
+        s.NextFreshId = AddU32(cur, 1);
+        return cur;
+    }
+    return 0;
+}
+
+bool SssaI128IsZero(SmtcI128 a) {
+    return a.Hi == 0 && a.Lo == 0;
+}
+
+bool SssaI128IsNegOne(SmtcI128 a) {
+    return a.Neg != 0 && a.Hi == 0 && a.Lo == 1;
+}
+
+bool SssaI128IsOne(SmtcI128 a) {
+    return a.Neg == 0 && a.Hi == 0 && a.Lo == 1;
+}
+
+SmtcI128 SssaI128Min(SmtcI128 a, SmtcI128 b) {
+    if (SmtcI128Cmp(a, b) <= 0) {
+        return a;
+    }
+    return b;
+}
+
+SmtcI128 SssaI128Max(SmtcI128 a, SmtcI128 b) {
+    if (SmtcI128Cmp(a, b) >= 0) {
+        return a;
+    }
+    return b;
+}
+
+SmtcI128 SssaI128Make(u32 neg, u64 hi, u64 lo) {
+    if (hi == 0 && lo == 0) {
+        return SmtcI128Zero();
+    }
+    return SmtcI128 { Neg = neg, Hi = hi, Lo = lo };
+}
+
+// Exact overflow-safe 128-bit multiplication (saturates to invalid if > 128 bits)
+SmtcI128Parse SssaI128MulExact(SmtcI128 a, SmtcI128 b) {
+    if (SssaI128IsZero(a) || SssaI128IsZero(b)) {
+        return SmtcI128Parse { Valid = 1, Val = SmtcI128Zero() };
+    }
+    if (a.Hi != 0 && b.Hi != 0) {
+        return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u32 resNeg = 0;
+    if (a.Neg != b.Neg) {
+        resNeg = 1;
+    }
+
+    // Multiply 64-bit limbs via 32-bit halves
+    u64 a0 = a.Lo & 4_294_967_295;
+    u64 a1 = a.Lo >> 32;
+    u64 b0 = b.Lo & 4_294_967_295;
+    u64 b1 = b.Lo >> 32;
+
+    u64 p00 = a0 * b0;
+    u64 p01 = a0 * b1;
+    u64 p10 = a1 * b0;
+    u64 p11 = a1 * b1;
+
+    u64 mid = (p00 >> 32) + (p01 & 4_294_967_295) + (p10 & 4_294_967_295);
+    u64 lo = (p00 & 4_294_967_295) | ((mid & 4_294_967_295) << 32);
+    u64 hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+
+    if (a.Hi != 0) {
+        if (b.Lo > 0 && a.Hi > u64.MaxValue / b.Lo) {
+            return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+        }
+        u64 extra = a.Hi * b.Lo;
+        if (hi > u64.MaxValue - extra) {
+            return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+        }
+        hi = hi + extra;
+    } else if (b.Hi != 0) {
+        if (a.Lo > 0 && b.Hi > u64.MaxValue / a.Lo) {
+            return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+        }
+        u64 extra = b.Hi * a.Lo;
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
