@@ -1209,3 +1209,50 @@ pub LexStats LexBckSource(str src, Text text, Tokens tokens, Diagnostics diags) 
             )) {
                 break;
             }
+
+            continue;
+        }
+
+        // Unexpected character
+        pos = AddU32(pos, 1);
+        if (ch >= 128) {
+            pos = BckLexSkipUtf8Cont(src, srcLen, pos);
+        }
+        col = AddU32(col, 1);
+        BckLexEmitDiag(
+            ls,
+            diags,
+            text,
+            "DK-E100",
+            "E_PARSE",
+            "lex",
+            startLine,
+            startCol,
+            start,
+            pos,
+            "unexpected character in `.bck` source",
+            "remove or replace the unexpected character with valid Clean C-Brace (`.bck`) syntax",
+            "remove unexpected character",
+        );
+    }
+
+    // Ensure non-empty token streams end with a synthetic Newline before Eof
+    bool needSynthNl = false;
+    if (ls.TryGetAt(0, out var stEnd)) {
+        if (stEnd.Overflowed == 0 && stEnd.TokCount > 0 && stEnd.LastWasNewline == 0) {
+            needSynthNl = true;
+        }
+    }
+    if (needSynthNl) {
+        if (BckLexEmitRawToken(tokens, TokenKind.Newline, nlSym, pos, 0, line, col)) {
+            if (ls.TryGetAt(0, out var stEnd2)) {
+                stEnd2.TokCount = AddU32(stEnd2.TokCount, 1);
+            }
+        } else {
+            BckLexReportOverflow(ls, diags, text, pos, 0, line, col);
+        }
+    }
+    var eofSym = text.Intern("");
+    BckLexEmitRawToken(tokens, TokenKind.Eof, eofSym, pos, 0, line, col);
+    return BckLexFinishStats(ls);
+}
