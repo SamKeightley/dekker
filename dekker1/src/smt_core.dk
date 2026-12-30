@@ -54,6 +54,7 @@ pub struct SmtcOptions {
     u32 HasMaxStack;
     u64 MaxMemoryBytes;
     u32 HasMaxMemory;
+    u32 ModuleCount;
 }
 
 // Solver result: Answer 0=Unsat, 1=Sat, 2=Unknown, 3=FuelExhausted
@@ -158,12 +159,19 @@ region SmtcDepSortIdx[64] {
 
 [Static]
 region SmtcCapSet[128] {
-    TextId CapName;
+    u32 Start;
+    u32 Len;
 }
 
 // ============================================================================
 // Capacity-Guarded Arena & String Utilities
 // ============================================================================
+void SmtcSaturateArena(Arena buf) {
+    while (buf.UsedBytes < buf.CapacityBytes) {
+        buf.AppendByte(32);
+    }
+}
+
 pub bool SmtcPushByte(Arena buf, u8 b) {
     if (buf.UsedBytes >= buf.CapacityBytes) {
         return false;
@@ -178,6 +186,7 @@ pub bool SmtcPushStr(Arena buf, str s) {
         return true;
     }
     if (len > SubU32(buf.CapacityBytes, buf.UsedBytes)) {
+        SmtcSaturateArena(buf);
         return false;
     }
     buf.AppendStr(s);
@@ -186,6 +195,7 @@ pub bool SmtcPushStr(Arena buf, str s) {
 
 pub bool SmtcPushU64(Arena buf, u64 v) {
     if (SubU32(buf.CapacityBytes, buf.UsedBytes) < 24) {
+        SmtcSaturateArena(buf);
         return false;
     }
     buf.AppendU64(v);
@@ -255,6 +265,10 @@ bool SmtcIsAsciiAlphaNum(u8 b) {
         return true;
     }
     return b == 95;
+}
+
+bool SmtcIsSpaceByte(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
 }
 
 pub bool SmtcPushSanitizedIdent(Arena buf, str s) {
@@ -444,18 +458,23 @@ SmtcI128 SmtcMagAdd(u32 neg, u64 aHi, u64 aLo, u64 bHi, u64 bLo) {
     } else {
         lo = aLo + bLo;
     }
+    bool overflow = false;
     u64 hi = aHi;
     if (hi <= u64.MaxValue - bHi) {
         hi = hi + bHi;
     } else {
-        hi = u64.MaxValue;
+        overflow = true;
     }
-    if (carry != 0) {
+    if (carry != 0 && !overflow) {
         if (hi < u64.MaxValue) {
             hi = hi + 1;
         } else {
-            hi = u64.MaxValue;
+            overflow = true;
         }
+    }
+    if (overflow) {
+        hi = u64.MaxValue;
+        lo = u64.MaxValue;
     }
     return SmtcNormI128(neg, hi, lo);
 }
@@ -510,6 +529,26 @@ SmtcI128 SmtcMagMul10Add(u64 hi, u64 lo, u64 digit) {
     return SmtcMagAdd(0, x10.Hi, x10.Lo, 0, digit);
 }
 
+bool SmtcMagMul10AddOverflows(u64 hi, u64 lo, u64 digit) {
+    // Exact 128-bit max: (2^128 - 1) / 10 = (0x1999_9999_9999_9999, 0x9999_9999_9999_9999), rem = 5
+    u64 maxQHi = 1_844_674_407_370_955_161;
+    u64 maxQLo = 9_223_372_036_854_775_807;
+    maxQLo = maxQLo + 1_844_674_407_370_955_162;
+    if (hi > maxQHi) {
+        return true;
+    }
+    if (hi < maxQHi) {
+        return false;
+    }
+    if (lo > maxQLo) {
+        return true;
+    }
+    if (lo < maxQLo) {
+        return false;
+    }
+    return digit > 5;
+}
+
 pub SmtcI128Parse SmtcParseI128Dec(str s) {
     u32 len = StrLen(s);
     u32 pos = 0;
@@ -536,10 +575,16 @@ pub SmtcI128Parse SmtcParseI128Dec(str s) {
         }
         sawDigit = true;
         u64 d = (ch - 48).ProvenTo<u64>();
+        if (SmtcMagMul10AddOverflows(acc.Hi, acc.Lo, d)) {
+            return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
+        }
         acc = SmtcMagMul10Add(acc.Hi, acc.Lo, d);
         pos = AddU32(pos, 1);
     }
-    if (!sawDigit) {
+    while (pos < len && SmtcIsSpaceByte(StrByteAt(s, pos))) {
+        pos = AddU32(pos, 1);
+    }
+    if (!sawDigit || pos < len) {
         return SmtcI128Parse { Valid = 0, Val = SmtcI128Zero() };
     }
     return SmtcI128Parse { Valid = 1, Val = SmtcNormI128(neg, acc.Hi, acc.Lo) };
@@ -705,11 +750,8 @@ pub SmtcOptions SmtcDefaultOptions(u32 mode, u32 syntaxKind) {
         HasMaxStack = 0,
         MaxMemoryBytes = 0,
         HasMaxMemory = 0,
+        ModuleCount = 1,
     };
-}
-
-bool SmtcIsSpaceByte(u8 b) {
-    return b == 32 || b == 9 || b == 10 || b == 13;
 }
 
 bool SmtcExtractKeyValue(str raw, str key, Arena outVal) {
@@ -837,10 +879,17 @@ pub SmtcOptions SmtcExtractModulePolicy(
     SmtcOptions baseOpts,
 ) {
     SmtcOptions res = baseOpts;
+    u32 reqMods = baseOpts.ModuleCount;
+    if (reqMods == 0) {
+        reqMods = 1;
+    }
     u32 sawPol = 0;
     bool allDet = true;
     bool allNoDyn = true;
     bool allCt = true;
+    bool anyDetFalse = false;
+    bool anyNoDynFalse = false;
+    bool anyCtFalse = false;
     using var valBuf = Arena.Scratch(1.KB);
 
     u32 i = 0;
@@ -852,6 +901,7 @@ pub SmtcOptions SmtcExtractModulePolicy(
                 if (SmtcExtractKeyValue(raw, "Deterministic", valBuf)) {
                     if (!StrEq(valBuf.AsStr(), "true")) {
                         allDet = false;
+                        anyDetFalse = true;
                     }
                 } else {
                     allDet = false;
@@ -859,6 +909,7 @@ pub SmtcOptions SmtcExtractModulePolicy(
                 if (SmtcExtractKeyValue(raw, "NoDynamicGrowth", valBuf)) {
                     if (!StrEq(valBuf.AsStr(), "true")) {
                         allNoDyn = false;
+                        anyNoDynFalse = true;
                     }
                 } else {
                     allNoDyn = false;
@@ -866,6 +917,7 @@ pub SmtcOptions SmtcExtractModulePolicy(
                 if (SmtcExtractKeyValue(raw, "ConstantTime", valBuf)) {
                     if (!StrEq(valBuf.AsStr(), "true")) {
                         allCt = false;
+                        anyCtFalse = true;
                     }
                 } else {
                     allCt = false;
@@ -896,7 +948,7 @@ pub SmtcOptions SmtcExtractModulePolicy(
         i = AddU32(i, 1);
     }
 
-    if (sawPol > 0) {
+    if (sawPol >= reqMods) {
         if (allDet) {
             res.PolicyDet = 1;
         }
@@ -911,13 +963,13 @@ pub SmtcOptions SmtcExtractModulePolicy(
     // Merge dekker.toml [policy] ceilings when present (tightening min for budgets/solver)
     if (pkg.LiveCount > 0) {
         if (pkg.TryGetAt(0, out var p)) {
-            if (p.Deterministic == 1 && sawPol == 0) {
+            if (p.Deterministic == 1 && !anyDetFalse) {
                 res.PolicyDet = 1;
             }
-            if (p.NoDynamicGrowth == 1 && sawPol == 0) {
+            if (p.NoDynamicGrowth == 1 && !anyNoDynFalse) {
                 res.PolicyNoDyn = 1;
             }
-            if (p.ConstantTime == 1 && sawPol == 0) {
+            if (p.ConstantTime == 1 && !anyCtFalse) {
                 res.PolicyCt = 1;
             }
             if (p.MaxStackBytes > 0) {
@@ -1154,7 +1206,35 @@ pub u32 SmtcAddObligation(
     u32 devTrappable,
     u32 trapBit,
 ) {
-    if (obs.LiveCount >= 32_768) {
+    // Reserve slot 32_767 as a fail-closed overflow sentinel so slab exhaustion
+    // always forces FAILED and can never silently drop obligations to VERIFIED.
+    if (obs.LiveCount >= 32_767) {
+        if (obs.LiveCount == 32_767) {
+            var sentId = obs.Spawn();
+            if (obs.TryGet(sentId, out var sent)) {
+                sent.Subject = subject;
+                sent.Kind = kind;
+                sent.Desc = desc;
+                sent.Status = 2;
+                sent.Solver = solver;
+                sent.Smt2HashHex = smt2HashHex;
+                sent.CexText = cexText;
+                sent.ExprSlot = u32.MaxValue;
+                sent.StmtSlot = u32.MaxValue;
+                sent.DeclSlot = u32.MaxValue;
+                sent.AuxSlot = u32.MaxValue;
+                sent.DevTrappable = 0;
+                sent.TrapBit = 0;
+            }
+        } else if (obs.TryGetAt(32_767, out var sentEx)) {
+            sentEx.Status = 2;
+            sentEx.ExprSlot = u32.MaxValue;
+            sentEx.StmtSlot = u32.MaxValue;
+            sentEx.DeclSlot = u32.MaxValue;
+            sentEx.AuxSlot = u32.MaxValue;
+            sentEx.DevTrappable = 0;
+            sentEx.TrapBit = 0;
+        }
         return u32.MaxValue;
     }
     var obId = obs.Spawn();
