@@ -1523,3 +1523,354 @@ pub(crate) fn verify_bck_equivalence_blocks(
     }
 }
 
+/// Verifies a `.dk` `claim` `verify equivalence(RefFn, OptFn);` clause (and shared `.bck` target).
+pub(crate) fn verify_equivalence_claim(
+    description: &str,
+    args: &str,
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let parts: Vec<&str> = args
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() != 2 {
+        push_equiv_failure(
+            obligations,
+            args.trim().to_string(),
+            description,
+            format!(
+                "`verify equivalence(RefFn, OptFn)` requires exactly 2 function names, got `{}`",
+                args.trim()
+            ),
+        );
+        return;
+    }
+    let ref_name = parts[0];
+    let opt_name = parts[1];
+    let subject = format!("{ref_name}=={opt_name}");
+
+    let Some(ref_fn) = module.functions.iter().find(|f| f.name == ref_name) else {
+        push_equiv_failure(
+            obligations,
+            subject,
+            description,
+            format!("reference function `{ref_name}` not found in module"),
+        );
+        return;
+    };
+    let Some(opt_fn) = module.functions.iter().find(|f| f.name == opt_name) else {
+        push_equiv_failure(
+            obligations,
+            subject,
+            description,
+            format!("optimized function `{opt_name}` not found in module"),
+        );
+        return;
+    };
+
+    if matches!(ref_fn.body, FnBody::Todo) || matches!(opt_fn.body, FnBody::Todo) {
+        let smt2 = format!(
+            "; Dekker Equivalence Claim: {}\n; verify equivalence({}, {})\n; unimplemented `todo;` body\n(set-logic QF_BV)\n",
+            sanitize_smt_comment(description),
+            sanitize_smt_comment(ref_name),
+            sanitize_smt_comment(opt_name)
+        );
+        push_obligation(
+            obligations,
+            subject,
+            "equivalence_claim".to_string(),
+            description.to_string(),
+            smt2,
+            ProofStatus::Unimplemented,
+            "dekker_smt_builtin".to_string(),
+            None,
+        );
+        return;
+    }
+
+    // 1. Validate signature, capability purity, recursion freedom, and region effect compatibility.
+    if let Err(reason) = validate_equiv_signatures_and_effects(ref_fn, opt_fn, module, dir) {
+        push_equiv_failure(obligations, subject, description, reason);
+        return;
+    }
+
+    // 2. Symbolically encode both functions over shared bit-precise QF_BV inputs.
+    match build_equivalence_smt2(description, ref_fn, opt_fn, module, dir) {
+        Ok(built) => {
+            let solved = solve_smt2_query(&built.smt2, solver);
+            match solved.answer {
+                SmtAnswer::Unsat => {
+                    push_obligation(
+                        obligations,
+                        subject,
+                        "equivalence_claim".to_string(),
+                        description.to_string(),
+                        built.smt2,
+                        ProofStatus::Proven,
+                        solved.solver_name,
+                        None,
+                    );
+                }
+                SmtAnswer::Sat => {
+                    let cex = format_equiv_counterexample(
+                        ref_name,
+                        opt_name,
+                        &built,
+                        solved.model.as_ref(),
+                        solved.detail.as_deref(),
+                    );
+                    push_obligation(
+                        obligations,
+                        subject,
+                        "equivalence_claim".to_string(),
+                        description.to_string(),
+                        built.smt2,
+                        ProofStatus::Failed,
+                        solved.solver_name,
+                        Some(cex),
+                    );
+                }
+                SmtAnswer::Unknown => {
+                    let msg = solved.detail.unwrap_or_else(|| {
+                        format!(
+                            "SMT solver returned unknown for equivalence `{ref_name}` vs `{opt_name}`"
+                        )
+                    });
+                    push_obligation(
+                        obligations,
+                        subject,
+                        "equivalence_claim".to_string(),
+                        description.to_string(),
+                        built.smt2,
+                        ProofStatus::Failed,
+                        solved.solver_name,
+                        Some(msg),
+                    );
+                }
+            }
+        }
+        Err(EquivEncodeErr::Todo(msg)) => {
+            let smt2 = format!(
+                "; Dekker Equivalence Claim: {}\n; {}\n(set-logic QF_BV)\n",
+                sanitize_smt_comment(description),
+                sanitize_smt_comment(&msg)
+            );
+            push_obligation(
+                obligations,
+                subject,
+                "equivalence_claim".to_string(),
+                description.to_string(),
+                smt2,
+                ProofStatus::Unimplemented,
+                "dekker_smt_builtin".to_string(),
+                None,
+            );
+        }
+        Err(EquivEncodeErr::Unsupported(msg)) => {
+            let smt2 = format!(
+                "; Dekker Equivalence Claim: {}\n; unsupported construct: {}\n(set-logic QF_BV)\n",
+                sanitize_smt_comment(description),
+                sanitize_smt_comment(&msg)
+            );
+            push_obligation(
+                obligations,
+                subject,
+                "equivalence_claim".to_string(),
+                description.to_string(),
+                smt2,
+                ProofStatus::Unimplemented,
+                "dekker_smt_builtin".to_string(),
+                Some(msg),
+            );
+        }
+        Err(EquivEncodeErr::Failed(msg)) => {
+            push_equiv_failure(obligations, subject, description, msg);
+        }
+    }
+}
+
+fn push_equiv_failure(
+    obligations: &mut Vec<ProofObligation>,
+    subject: String,
+    description: &str,
+    reason: String,
+) {
+    let smt2 = format!(
+        "; Dekker Equivalence Claim: {}\n; failed precheck: {}\n(set-logic QF_BV)\n(declare-const equiv_ok Bool)\n(assert (= equiv_ok false))\n(assert (not equiv_ok))\n(check-sat)\n",
+        sanitize_smt_comment(description),
+        sanitize_smt_comment(&reason)
+    );
+    push_obligation(
+        obligations,
+        subject,
+        "equivalence_claim".to_string(),
+        description.to_string(),
+        smt2,
+        ProofStatus::Failed,
+        "dekker_smt_builtin".to_string(),
+        Some(reason),
+    );
+}
+
+fn normalize_type_name_for_equiv(name: &str) -> &str {
+    match name {
+        "byte" => "u8",
+        "void" => "unit",
+        other => other,
+    }
+}
+
+fn types_match_for_equiv(a: &TypeRef, b: &TypeRef, dir: &DirModule) -> bool {
+    let ua = unwrap_alias_type_ref(a, &dir.type_aliases);
+    let ub = unwrap_alias_type_ref(b, &dir.type_aliases);
+    normalize_type_name_for_equiv(&ua.name) == normalize_type_name_for_equiv(&ub.name)
+        && ua.unit == ub.unit
+        && ua.optional == ub.optional
+        && match (&ua.error_ty, &ub.error_ty) {
+            (None, None) => true,
+            (Some(ea), Some(eb)) => types_match_for_equiv(ea, eb, dir),
+            _ => false,
+        }
+}
+
+fn fn_has_ambient_caps(func: &FnDecl, module: &Module, dir: &DirModule) -> bool {
+    if let Some(&idx) = dir.fn_index.get(&func.name) {
+        if !dir.functions[idx].capabilities.is_empty() {
+            return true;
+        }
+    }
+    if let Some(meta) = module.arena.bck_fn_meta.get(&func.name) {
+        if !meta.using_caps.is_empty() {
+            return true;
+        }
+    }
+    func.attrs.iter().any(|a| {
+        matches!(
+            a.name.as_str(),
+            "Capability" | "Uses" | "Cap" | "RequiresCap"
+        )
+    })
+}
+
+fn fn_has_recursion(root: &str, module: &Module) -> bool {
+    let mut visiting = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    check_fn_cycle(root, module, &mut visiting, &mut visited)
+}
+
+fn check_fn_cycle(
+    fname: &str,
+    module: &Module,
+    visiting: &mut BTreeSet<String>,
+    visited: &mut BTreeSet<String>,
+) -> bool {
+    if !visiting.insert(fname.to_string()) {
+        return true;
+    }
+    if visited.contains(fname) {
+        visiting.remove(fname);
+        return false;
+    }
+    if let Some(f) = module.functions.iter().find(|f| f.name == fname) {
+        if let FnBody::Block(stmts) = &f.body {
+            let mut callees = BTreeSet::new();
+            collect_direct_callees_stmts(stmts, &module.arena, &mut callees);
+            for c in callees {
+                if module.functions.iter().any(|mf| mf.name == c)
+                    && check_fn_cycle(&c, module, visiting, visited)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    visiting.remove(fname);
+    visited.insert(fname.to_string());
+    false
+}
+
+fn collect_direct_callees_stmts(stmts: &[StmtId], arena: &AstArena, out: &mut BTreeSet<String>) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => collect_direct_callees_expr(*init, arena, out),
+            Stmt::Assign { target, value, .. } => {
+                collect_direct_callees_expr(*target, arena, out);
+                collect_direct_callees_expr(*value, arena, out);
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_direct_callees_expr(*e, arena, out)
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_direct_callees_expr(*cond, arena, out);
+                collect_direct_callees_stmts(then_body, arena, out);
+                collect_direct_callees_stmts(else_body, arena, out);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_direct_callees_expr(*init, arena, out);
+                collect_direct_callees_stmts(body, arena, out);
+                collect_direct_callees_stmts(else_body, arena, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_direct_callees_expr(*scrutinee, arena, out);
+                for arm in arms {
+                    if let SwitchPattern::Expr(pe) = arm.pattern {
+                        collect_direct_callees_expr(pe, arena, out);
+                    }
+                    collect_direct_callees_stmts(&arm.body, arena, out);
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_direct_callees_expr(*cond, arena, out);
+                collect_direct_callees_stmts(body, arena, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_direct_callees_stmts(&[*i], arena, out);
+                }
+                if let Some(c) = cond {
+                    collect_direct_callees_expr(*c, arena, out);
+                }
+                if let Some(s) = step {
+                    collect_direct_callees_stmts(&[*s], arena, out);
+                }
+                collect_direct_callees_stmts(body, arena, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_direct_callees_expr(*start, arena, out);
+                collect_direct_callees_expr(*end, arena, out);
+                collect_direct_callees_stmts(body, arena, out);
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
+                collect_direct_callees_stmts(body, arena, out)
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                collect_direct_callees_expr(*region_expr, arena, out);
+                collect_direct_callees_stmts(body, arena, out);
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
