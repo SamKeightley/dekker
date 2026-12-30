@@ -1186,6 +1186,386 @@ void DeffApplyPipelineCallee(
     in Stmts stmts,
     in Exprs exprs,
     in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges edges,
+    in DeffBindScope scope,
+    DeffState st,
+    in Text text,
+    u32 callerFnIdx,
+    u32 pipeDeclSlot,
+    u32 walkMode,
+) {
+    if (!decls.TryGetAt(pipeDeclSlot, out var pd)) {
+        return;
+    }
+    if (pd.Tag != DeclsTag.PipelineDecl) {
+        return;
+    }
+    u32 curS = pd.BodyFirst;
+    u32 guard = 0;
+    while (curS != u32.MaxValue && guard < 128) {
+        if (!stmts.TryGetAt(curS, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.ExprStmt && s.ExprSlot != u32.MaxValue) {
+            if (exprs.TryGetAt(s.ExprSlot, out var ce)) {
+                if (ce.Tag == ExprsTag.Call && ce.CalleeExpr != u32.MaxValue) {
+                    if (exprs.TryGetAt(ce.CalleeExpr, out var calleeE)) {
+                        if (calleeE.Tag == ExprsTag.Ident) {
+                            u32 fnDecl = DeffFindFreeFnDecl(
+                                decls,
+                                buckets,
+                                nextLinks,
+                                text,
+                                calleeE.Sym,
+                            );
+
+                            DeffApplyCalleeEffectOrEdge(
+                                decls,
+                                params,
+                                args,
+                                exprs,
+                                regs,
+                                cols,
+                                fnEffects,
+                                declToFn,
+                                edges,
+                                scope,
+                                st,
+                                callerFnIdx,
+                                fnDecl,
+                                ce.ArgFirst,
+                                walkMode,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        curS = s.NextStmt;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void DeffBindVarDecl(
+    in Decls decls,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    DeffBindScope scope,
+    DeffState st,
+    TextId varName,
+    TextId varType,
+    u32 initExpr,
+    Text text,
+) {
+    if (varName == 0) {
+        return;
+    }
+    if (varType != 0) {
+        TextId baseTy = DeffStripTypeSuffix(text, varType);
+        TextId resolved = DeffResolveRegionAlias(decls, buckets, nextLinks, text, baseTy);
+        if (DeffFindRegIdx(regs, resolved) != u32.MaxValue) {
+            DeffScopePush(scope, st, varName, resolved, 1, 0);
+            return;
+        }
+        if (DeffIsContainerTypeStr(text.Get(baseTy))) {
+            DeffScopePush(scope, st, varName, baseTy, 3, 0);
+            return;
+        }
+    }
+    if (initExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(initExpr, out var ie)) {
+            if (ie.Tag == ExprsTag.Call && ie.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(ie.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Field && ce.BaseExpr != u32.MaxValue) {
+                        if (DeffIsRegionInitMethod(text.Get(ce.FieldName))) {
+                            if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+                                if (be.Tag == ExprsTag.Ident) {
+                                    TextId baseTy = DeffStripTypeSuffix(text, be.Sym);
+                                    TextId resolved = DeffResolveRegionAlias(
+                                        decls,
+                                        buckets,
+                                        nextLinks,
+                                        text,
+                                        baseTy,
+                                    );
+
+                                    if (DeffFindRegIdx(regs, resolved) != u32.MaxValue) {
+                                        DeffScopePush(scope, st, varName, resolved, 1, 0);
+                                        return;
+                                    }
+                                    if (DeffIsContainerTypeStr(text.Get(baseTy))) {
+                                        DeffScopePush(scope, st, varName, baseTy, 3, 0);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void DeffBindFnParams(
+    in Decls decls,
+    in Params params,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    DeffBindScope scope,
+    DeffState st,
+    u32 declSlot,
+    Text text,
+) {
+    DeffScopeRestore(st, 0);
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    TextId hasSchema = 0;
+    TextId typeParam = 0;
+    u32 paramFirst = u32.MaxValue;
+    if (d.Tag == DeclsTag.FnDecl) {
+        hasSchema = d.HasSchema;
+        typeParam = d.TypeParam;
+        paramFirst = d.ParamFirst;
+        if (d.ImplTarget != 0) {
+            TextId baseSelf = DeffStripTypeSuffix(text, d.ImplTarget);
+            TextId resSelf = DeffResolveRegionAlias(decls, buckets, nextLinks, text, baseSelf);
+            if (DeffFindRegIdx(regs, resSelf) != u32.MaxValue) {
+                var selfSym = text.Intern("self");
+                DeffScopePush(scope, st, selfSym, resSelf, 1, 0);
+            }
+        }
+    } else if (d.Tag == DeclsTag.PipelineDecl) {
+        paramFirst = d.ParamFirst;
+    }
+    u32 curP = paramFirst;
+    u32 guard = 0;
+    while (curP != u32.MaxValue && guard < 128) {
+        if (!params.TryGetAt(curP, out var p)) {
+            break;
+        }
+        u32 isIn = 0;
+        if (p.IsIn == 1 || p.ParamMode == 1) {
+            isIn = 1;
+        }
+        TextId baseTy = DeffStripTypeSuffix(text, p.TypeName);
+        if (typeParam != 0 && hasSchema != 0 && baseTy == typeParam) {
+            DeffScopePush(scope, st, p.Name, hasSchema, 1, isIn);
+        } else {
+            TextId resolved = DeffResolveRegionAlias(decls, buckets, nextLinks, text, baseTy);
+            if (DeffFindRegIdx(regs, resolved) != u32.MaxValue) {
+                DeffScopePush(scope, st, p.Name, resolved, 1, isIn);
+            } else if (DeffIsContainerTypeStr(text.Get(baseTy))) {
+                DeffScopePush(scope, st, p.Name, baseTy, 3, isIn);
+            }
+        }
+        curP = p.NextParam;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void DeffExtractTryGetCursor(
+    in Exprs exprs,
+    in ArgLinks args,
+    in DeffBindScope scope,
+    in DeffState st,
+    in Text text,
+    u32 condExpr,
+    DeffBindScope outSlot,
+) {
+    // Writes (VarName, RegionName, Kind=1 if positive / 2 if negated, IsIn=0) to outSlot[0]
+    if (outSlot.LiveCount == 0) {
+        var oid = outSlot.Spawn();
+        if (outSlot.TryGet(oid, out var o0)) {
+            o0.VarName = 0;
+            o0.RegionName = 0;
+            o0.Kind = 0;
+            o0.IsIn = 0;
+        }
+    } else if (outSlot.TryGetAt(0, out var o1)) {
+        o1.VarName = 0;
+        o1.RegionName = 0;
+        o1.Kind = 0;
+        o1.IsIn = 0;
+    }
+    if (condExpr == u32.MaxValue) {
+        return;
+    }
+    u32 cur = condExpr;
+    u32 negated = 0;
+    if (exprs.TryGetAt(cur, out var ce0)) {
+        if (ce0.Tag == ExprsTag.Unary && ce0.OpKind == TokenKind.Bang) {
+            negated = 1;
+            cur = ce0.RhsExpr;
+        }
+    }
+    if (cur == u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(cur, out var ce)) {
+        return;
+    }
+    if (ce.Tag != ExprsTag.Call || ce.CalleeExpr == u32.MaxValue) {
+        return;
+    }
+    if (!exprs.TryGetAt(ce.CalleeExpr, out var fe)) {
+        return;
+    }
+    if (fe.Tag != ExprsTag.Field) {
+        return;
+    }
+    str mStr = text.Get(fe.FieldName);
+    if (!StrEq(mStr, "TryGet") && !StrEq(mStr, "TryGetAt")) {
+        return;
+    }
+    TextId regName = DeffResolveExprRegionVar(exprs, scope, st, fe.BaseExpr);
+    if (regName == 0) {
+        return;
+    }
+    u32 curA = ce.ArgFirst;
+    u32 guard = 0;
+    while (curA != u32.MaxValue && guard < 8) {
+        if (!args.TryGetAt(curA, out var al)) {
+            break;
+        }
+        if (al.ExprSlot != u32.MaxValue) {
+            if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                if (ae.Tag == ExprsTag.OutVar) {
+                    if (outSlot.TryGetAt(0, out var o2)) {
+                        o2.VarName = ae.Sym;
+                        o2.RegionName = regName;
+                        if (negated == 1) {
+                            o2.Kind = 2;
+                        } else {
+                            o2.Kind = 1;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        curA = al.NextArg;
+        guard = AddU32(guard, 1);
+    }
+}
+
+void DeffWalkExprEffects(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges edges,
+    DeffBindScope scope,
+    DeffState st,
+    Text text,
+    u32 callerFnIdx,
+    u32 exprIdx,
+    u32 walkMode,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 64) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.Field: {
+            TextId curReg = DeffResolveExprCursorReg(exprs, scope, st, e.BaseExpr);
+            if (curReg != 0) {
+                u64 bMask = DeffLookupColBit(regs, cols, curReg, e.FieldName);
+                if (bMask != 0) {
+                    DeffAccAddRead(st, bMask);
+                } else {
+                    DeffAccAddRead(st, DeffRegBaseBit(regs, curReg));
+                }
+                return;
+            }
+            if (e.BaseExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+                    if (be.Tag == ExprsTag.IndexExpr) {
+                        TextId idxReg = DeffResolveExprRegionVar(exprs, scope, st, be.LhsExpr);
+                        if (idxReg != 0) {
+                            u64 bMask = DeffLookupColBit(regs, cols, idxReg, e.FieldName);
+                            if (bMask != 0) {
+                                DeffAccAddRead(st, bMask);
+                            } else {
+                                DeffAccAddRead(st, DeffRegBaseBit(regs, idxReg));
+                            }
+                            DeffWalkExprEffects(
+                                decls,
+                                params,
+                                args,
+                                arms,
+                                stmts,
+                                exprs,
+                                buckets,
+                                nextLinks,
+                                regs,
+                                cols,
+                                fnEffects,
+                                declToFn,
+                                edges,
+                                scope,
+                                st,
+                                text,
+                                callerFnIdx,
+                                be.RhsExpr,
+                                walkMode,
+                                nextD,
+                            );
+
+                            return;
+                        }
+                    }
+                }
+            }
+            TextId regVar = DeffResolveExprRegionVar(exprs, scope, st, e.BaseExpr);
+            if (regVar != 0) {
+                DeffAccAddRead(st, DeffRegBaseBit(regs, regVar));
+                return;
+            }
+            DeffWalkExprEffects(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                buckets,
+                nextLinks,
+                regs,
+                cols,
+                fnEffects,
+                declToFn,
+                edges,
+                scope,
+                st,
+                text,
+                callerFnIdx,
+                e.BaseExpr,
+                walkMode,
+                nextD,
+            );
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
