@@ -11,12 +11,43 @@ using Dekker1.Ast;
 using Dekker1.Diag;
 using Dekker1.Token;
 
-// Private auxiliary parser state for contract mode, nesting depth, and parenthesized expr tracking
+// Private auxiliary parser state for contract mode, nesting depth, pending attrs/contracts, and `>>` splitting
 [Static]
 region ClsAux[4] {
     u32 InContract;
     u32 Depth;
     u32 LastGroupedSlot;
+    u32 PendingAttrLen;
+    u32 PendingContractLen;
+    u32 PendingRAngle;
+}
+
+// Pending attribute stack flushed onto Decl / Member / Param after spawning
+[Static]
+region ClsPendingAttrs[256] {
+    TextId Name;
+    TextId ArgsRaw;
+    u32 Line;
+}
+
+// Pending contract/effect stack flushed onto FnDecl / InterfaceMethod / LoopStmt after spawning
+[Static]
+region ClsPendingContracts[256] {
+    u32 Kind;
+    u32 ExprSlot;
+    TextId RawText;
+    u32 Line;
+}
+
+struct ClsTypeRes {
+    TextId Name;
+    u32 TypeSlot;
+}
+
+struct ClsSwitchPatRes {
+    u32 PatExpr;
+    u32 PatKind;
+    TextId BindVar;
 }
 
 void ClsInitAux(ClsAux aux) {
@@ -25,6 +56,9 @@ void ClsInitAux(ClsAux aux) {
         a.InContract = 0;
         a.Depth = 0;
         a.LastGroupedSlot = u32.MaxValue;
+        a.PendingAttrLen = 0;
+        a.PendingContractLen = 0;
+        a.PendingRAngle = 0;
     }
 }
 
@@ -55,6 +89,192 @@ void ClsSetLastGrouped(ClsAux aux, u32 exprSlot) {
     if (aux.TryGetAt(0, out var a)) {
         a.LastGroupedSlot = exprSlot;
     }
+}
+
+u32 ClsGetPendingAttrLen(in ClsAux aux) {
+    if (aux.TryGetAt(0, out var a)) {
+        return a.PendingAttrLen;
+    }
+    return 0;
+}
+
+void ClsSetPendingAttrLen(ClsAux aux, u32 lenVal) {
+    if (aux.TryGetAt(0, out var a)) {
+        a.PendingAttrLen = lenVal;
+    }
+}
+
+void ClsPushPendingAttr(
+    ClsPendingAttrs pend,
+    ClsAux aux,
+    TextId nameSym,
+    TextId argsRaw,
+    u32 line,
+) {
+    u32 idx = ClsGetPendingAttrLen(aux);
+    if (idx >= 256) {
+        return;
+    }
+    if (idx >= pend.LiveCount) {
+        var newId = pend.Spawn();
+        if (pend.TryGet(newId, out var np)) {
+            np.Name = nameSym;
+            np.ArgsRaw = argsRaw;
+            np.Line = line;
+        }
+    } else if (pend.TryGetAt(idx, out var ep)) {
+        ep.Name = nameSym;
+        ep.ArgsRaw = argsRaw;
+        ep.Line = line;
+    }
+    ClsSetPendingAttrLen(aux, AddU32(idx, 1));
+}
+
+void ClsFlushPendingAttrs(
+    in ClsPendingAttrs pend,
+    ClsAux aux,
+    Attrs attrs,
+    u32 mark,
+    u32 ownerKind,
+    u32 ownerSlot,
+) {
+    u32 total = ClsGetPendingAttrLen(aux);
+    u32 i = mark;
+    u32 prevSlot = u32.MaxValue;
+    while (i < total) {
+        if (pend.TryGetAt(i, out var p)) {
+            u32 addedSlot = AstAddAttr(attrs, p.Name, p.ArgsRaw, ownerKind, ownerSlot, p.Line);
+            if (prevSlot != u32.MaxValue && addedSlot != u32.MaxValue) {
+                if (attrs.TryGetAt(prevSlot, out var prevA)) {
+                    prevA.NextAttr = addedSlot;
+                }
+            }
+            if (addedSlot != u32.MaxValue) {
+                prevSlot = addedSlot;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    ClsSetPendingAttrLen(aux, mark);
+}
+
+u32 ClsGetPendingContractLen(in ClsAux aux) {
+    if (aux.TryGetAt(0, out var a)) {
+        return a.PendingContractLen;
+    }
+    return 0;
+}
+
+void ClsSetPendingContractLen(ClsAux aux, u32 lenVal) {
+    if (aux.TryGetAt(0, out var a)) {
+        a.PendingContractLen = lenVal;
+    }
+}
+
+void ClsPushPendingContract(
+    ClsPendingContracts pend,
+    ClsAux aux,
+    u32 kind,
+    u32 exprSlot,
+    TextId rawText,
+    u32 line,
+) {
+    u32 idx = ClsGetPendingContractLen(aux);
+    if (idx >= 256) {
+        return;
+    }
+    if (idx >= pend.LiveCount) {
+        var newId = pend.Spawn();
+        if (pend.TryGet(newId, out var np)) {
+            np.Kind = kind;
+            np.ExprSlot = exprSlot;
+            np.RawText = rawText;
+            np.Line = line;
+        }
+    } else if (pend.TryGetAt(idx, out var ep)) {
+        ep.Kind = kind;
+        ep.ExprSlot = exprSlot;
+        ep.RawText = rawText;
+        ep.Line = line;
+    }
+    ClsSetPendingContractLen(aux, AddU32(idx, 1));
+}
+
+void ClsFlushPendingContracts(
+    in ClsPendingContracts pend,
+    ClsAux aux,
+    Contracts contracts,
+    u32 mark,
+    u32 ownerKind,
+    u32 ownerSlot,
+) {
+    u32 total = ClsGetPendingContractLen(aux);
+    u32 i = mark;
+    u32 prevSlot = u32.MaxValue;
+    while (i < total) {
+        if (pend.TryGetAt(i, out var p)) {
+            u32 addedSlot = AstAddContract(
+                contracts,
+                p.Kind,
+                p.ExprSlot,
+                p.RawText,
+                ownerKind,
+                ownerSlot,
+                p.Line,
+            );
+
+            if (prevSlot != u32.MaxValue && addedSlot != u32.MaxValue) {
+                if (contracts.TryGetAt(prevSlot, out var prevC)) {
+                    prevC.NextContract = addedSlot;
+                }
+            }
+            if (addedSlot != u32.MaxValue) {
+                prevSlot = addedSlot;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    ClsSetPendingContractLen(aux, mark);
+}
+
+u32 ClsGetPendingRAngle(in ClsAux aux) {
+    if (aux.TryGetAt(0, out var a)) {
+        return a.PendingRAngle;
+    }
+    return 0;
+}
+
+void ClsSetPendingRAngle(ClsAux aux, u32 val) {
+    if (aux.TryGetAt(0, out var a)) {
+        a.PendingRAngle = val;
+    }
+}
+
+bool ClsAtClosingRAngle(in ParseState ps, in Tokens tokens, in ClsAux aux) {
+    if (ClsGetPendingRAngle(aux) > 0) {
+        return true;
+    }
+    var k = PeekKind(ps, tokens);
+    return k == TokenKind.RAngle || k == TokenKind.Shr;
+}
+
+bool ClsEatClosingRAngle(ParseState ps, in Tokens tokens, ClsAux aux) {
+    u32 pend = ClsGetPendingRAngle(aux);
+    if (pend > 0) {
+        ClsSetPendingRAngle(aux, SubU32(pend, 1));
+        return true;
+    }
+    var k = PeekKind(ps, tokens);
+    if (k == TokenKind.RAngle) {
+        Advance(ps);
+        return true;
+    }
+    if (k == TokenKind.Shr) {
+        Advance(ps);
+        ClsSetPendingRAngle(aux, 1);
+        return true;
+    }
+    return false;
 }
 
 void InitParseState(ParseState ps, u32 tokenCount, TextId emptySym) {
@@ -891,8 +1111,152 @@ TextId ClsInternOptName(Text text, TextId target) {
     return text.Intern(optBuf.AsStr());
 }
 
-// Parses a Dekker type reference: `fn(...) -> R` or `Qual.Type[<Args>][[N]][?][where expr][! ErrType]`
-TextId ParseTypeRef(
+bool ClsIsAdjacentTokens(in Tokens tokens, u32 idxA, u32 idxB) {
+    if (tokens.TryGetAt(idxA, out var tokA)) {
+        if (tokens.TryGetAt(idxB, out var tokB)) {
+            return tokA.Line == tokB.Line && AddU32(tokA.Offset, tokA.Len) == tokB.Offset;
+        }
+    }
+    return false;
+}
+
+bool ClsIsTightTokenPair(in Tokens tokens, in Text text, u32 prevIdx, u32 curIdx) {
+    var pk = PeekKindAt(tokens, prevIdx);
+    var ck = PeekKindAt(tokens, curIdx);
+    if (pk == TokenKind.Dot || ck == TokenKind.Dot) {
+        return true;
+    }
+    if (pk == TokenKind.LParen || ck == TokenKind.RParen) {
+        return true;
+    }
+    if (pk == TokenKind.LBracket || ck == TokenKind.RBracket) {
+        return true;
+    }
+    if (ck == TokenKind.Comma || pk == TokenKind.LAngle) {
+        return true;
+    }
+    if (ck == TokenKind.Question || pk == TokenKind.Bang || pk == TokenKind.Tilde) {
+        return true;
+    }
+    if (pk == TokenKind.ColonColon || ck == TokenKind.ColonColon) {
+        return true;
+    }
+    if (ck == TokenKind.LParen) {
+        var prevStr = text.Get(PeekLexemeAt(tokens, prevIdx));
+        if (StrLen(prevStr) > 0) {
+            u8 ch = StrByteAt(prevStr, 0);
+            bool isAlnum = false;
+            if (ch >= 48 && ch <= 57) {
+                isAlnum = true;
+            }
+            if (ch >= 65 && ch <= 90) {
+                isAlnum = true;
+            }
+            if (ch >= 97 && ch <= 122) {
+                isAlnum = true;
+            }
+            if (ch == 95) {
+                isAlnum = true;
+            }
+            if (isAlnum) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+TextId ClsFormatTokenRange(in Tokens tokens, Text text, u32 startIdx, u32 endIdx) {
+    if (endIdx <= startIdx) {
+        return 0;
+    }
+    using var fmtBuf = Arena.Scratch(2.KB);
+    u32 i = startIdx;
+    while (i < endIdx) {
+        if (i > startIdx) {
+            if (!ClsIsTightTokenPair(tokens, text, SubU32(i, 1), i)) {
+                fmtBuf.AppendByte(32);
+            }
+        }
+        fmtBuf.AppendStr(text.Get(PeekLexemeAt(tokens, i)));
+        i = AddU32(i, 1);
+    }
+    return text.Intern(fmtBuf.AsStr());
+}
+
+bool ClsIsScalarNumericType(str s) {
+    bool hit = false;
+    if (StrEq(s, "f32") || StrEq(s, "f64") || StrEq(s, "u8") || StrEq(s, "u16")) {
+        hit = true;
+    }
+    if (StrEq(s, "u32") || StrEq(s, "u64") || StrEq(s, "i8") || StrEq(s, "i16")) {
+        hit = true;
+    }
+    if (StrEq(s, "i32") || StrEq(s, "i64") || StrEq(s, "usize") || StrEq(s, "isize")) {
+        hit = true;
+    }
+    return hit;
+}
+
+u32 ClsGenericTypeKind(str s) {
+    if (StrEq(s, "Span")) {
+        return 11;
+    }
+    if (StrEq(s, "ReadOnlySpan")) {
+        return 12;
+    }
+    if (StrEq(s, "OwnedRegion")) {
+        return 13;
+    }
+    if (StrEq(s, "Channel")) {
+        return 14;
+    }
+    return 4;
+}
+
+bool ClsAnglesLookLikeUnitExpr(in Tokens tokens, u32 angleIdx) {
+    if (PeekKindAt(tokens, angleIdx) != TokenKind.LAngle) {
+        return false;
+    }
+    u32 cur = AddU32(angleIdx, 1);
+    u32 depth = 1;
+    u32 steps = 0;
+    bool sawUnitOp = false;
+    while (depth > 0 && steps < 64) {
+        var k = PeekKindAt(tokens, cur);
+        if (
+            k == TokenKind.Eof
+            || k == TokenKind.Semi
+            || k == TokenKind.LBrace
+            || k == TokenKind.RBrace
+        ) {
+            return false;
+        }
+        if (k == TokenKind.LAngle) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RAngle) {
+            depth = SubU32(depth, 1);
+        } else if (k == TokenKind.Shr) {
+            if (depth >= 2) {
+                depth = SubU32(depth, 2);
+            } else {
+                depth = 0;
+            }
+        } else if (depth == 1) {
+            if (k == TokenKind.Comma) {
+                return false;
+            }
+            if (k == TokenKind.Star || k == TokenKind.Slash || k == TokenKind.Caret) {
+                sawUnitOp = true;
+            }
+        }
+        cur = AddU32(cur, 1);
+        steps = AddU32(steps, 1);
+    }
+    return sawUnitOp;
+}
+
+u32 ClsParseGenericArgList(
     ParseState ps,
     in Tokens tokens,
     Text text,
