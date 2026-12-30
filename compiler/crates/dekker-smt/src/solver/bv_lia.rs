@@ -1886,63 +1886,232 @@ fn eval_bv_term(
             |x, y| x & y,
         ),
         BvTerm::Or(a, b) => bv_zip(
-            eval_bv_term(a, bv, boolean, script)?,
-            eval_bv_term(b, bv, boolean, script)?,
+            eval_bv_term(a, bv, boolean)?,
+            eval_bv_term(b, bv, boolean)?,
             |x, y| x | y,
         ),
         BvTerm::Xor(a, b) => bv_zip(
-            eval_bv_term(a, bv, boolean, script)?,
-            eval_bv_term(b, bv, boolean, script)?,
+            eval_bv_term(a, bv, boolean)?,
+            eval_bv_term(b, bv, boolean)?,
             |x, y| x ^ y,
         ),
-        BvTerm::Neg(a) => {
-            let bits = eval_bv_term(a, bv, boolean, script)?;
-            let not: Vec<bool> = bits.iter().map(|b| !b).collect();
-            Some(bv_add_bits(&not, &one_bit(bits.len())))
-        }
+        BvTerm::Neg(a) => Some(bv_neg_bits(&eval_bv_term(a, bv, boolean)?)),
         BvTerm::Add(a, b) => Some(bv_add_bits(
-            &eval_bv_term(a, bv, boolean, script)?,
-            &eval_bv_term(b, bv, boolean, script)?,
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
         )),
-        BvTerm::Sub(a, b) => {
-            let aa = eval_bv_term(a, bv, boolean, script)?;
-            let bb = eval_bv_term(b, bv, boolean, script)?;
-            let not: Vec<bool> = bb.iter().map(|x| !x).collect();
-            Some(bv_add_bits(&bv_add_bits(&aa, &not), &one_bit(aa.len())))
-        }
+        BvTerm::Sub(a, b) => Some(bv_sub_bits(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
+        )),
         BvTerm::Mul(a, b) => Some(bv_mul_bits(
-            &eval_bv_term(a, bv, boolean, script)?,
-            &eval_bv_term(b, bv, boolean, script)?,
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
         )),
         BvTerm::ZeroExtend { extra, arg } => {
-            let mut bits = eval_bv_term(arg, bv, boolean, script)?;
+            let mut bits = eval_bv_term(arg, bv, boolean)?;
             bits.resize(bits.len() + *extra as usize, false);
             Some(bits)
         }
         BvTerm::SignExtend { extra, arg } => {
-            let mut bits = eval_bv_term(arg, bv, boolean, script)?;
+            let mut bits = eval_bv_term(arg, bv, boolean)?;
             let sign = *bits.last().unwrap_or(&false);
             bits.resize(bits.len() + *extra as usize, sign);
             Some(bits)
         }
         BvTerm::Extract { hi, lo, arg } => {
-            let bits = eval_bv_term(arg, bv, boolean, script)?;
+            let bits = eval_bv_term(arg, bv, boolean)?;
             Some(bits[*lo as usize..=*hi as usize].to_vec())
+        }
+        BvTerm::Repeat { count, arg } => {
+            let bits = eval_bv_term(arg, bv, boolean)?;
+            let mut out = Vec::with_capacity(bits.len() * (*count as usize));
+            for _ in 0..*count {
+                out.extend_from_slice(&bits);
+            }
+            Some(out)
+        }
+        BvTerm::RotateLeft { amount, arg } => {
+            let mut bits = eval_bv_term(arg, bv, boolean)?;
+            if !bits.is_empty() {
+                let k = (*amount as usize) % bits.len();
+                // LSB-first vector: rotating bit positions left by k moves old MSB to index 0.
+                bits.rotate_right(k);
+            }
+            Some(bits)
+        }
+        BvTerm::RotateRight { amount, arg } => {
+            let mut bits = eval_bv_term(arg, bv, boolean)?;
+            if !bits.is_empty() {
+                let k = (*amount as usize) % bits.len();
+                bits.rotate_left(k);
+            }
+            Some(bits)
         }
         BvTerm::Concat(a, b) => {
             // SMT concat: first arg is high bits.
-            let hi = eval_bv_term(a, bv, boolean, script)?;
-            let mut lo = eval_bv_term(b, bv, boolean, script)?;
+            let hi = eval_bv_term(a, bv, boolean)?;
+            let mut lo = eval_bv_term(b, bv, boolean)?;
             lo.extend(hi);
             Some(lo)
         }
         BvTerm::Ite(c, t, e) => {
-            if eval_bv_bool(c, bv, boolean, script)? {
-                eval_bv_term(t, bv, boolean, script)
+            if eval_bv_bool(c, bv, boolean)? {
+                eval_bv_term(t, bv, boolean)
             } else {
-                eval_bv_term(e, bv, boolean, script)
+                eval_bv_term(e, bv, boolean)
             }
         }
+        BvTerm::Shl(a, s) => Some(bv_shl_bits(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(s, bv, boolean)?,
+        )),
+        BvTerm::Lshr(a, s) => Some(bv_lshr_bits(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(s, bv, boolean)?,
+            false,
+        )),
+        BvTerm::Ashr(a, s) => Some(bv_lshr_bits(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(s, bv, boolean)?,
+            true,
+        )),
+        BvTerm::Udiv(a, b) => Some(
+            bv_udiv_rem_bits(
+                &eval_bv_term(a, bv, boolean)?,
+                &eval_bv_term(b, bv, boolean)?,
+            )
+            .0,
+        ),
+        BvTerm::Urem(a, b) => Some(
+            bv_udiv_rem_bits(
+                &eval_bv_term(a, bv, boolean)?,
+                &eval_bv_term(b, bv, boolean)?,
+            )
+            .1,
+        ),
+        BvTerm::Sdiv(a, b) => Some(bv_sdiv_bits(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
+            false,
+        )),
+        BvTerm::Srem(a, b) => Some(bv_sdiv_bits(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
+            true,
+        )),
+        BvTerm::Smod(a, b) => Some(bv_smod_bits(
+            &eval_bv_term(a, bv, boolean)?,
+            &eval_bv_term(b, bv, boolean)?,
+        )),
+    }
+}
+
+fn shift_amount(shift: &[bool], width: usize) -> usize {
+    let mut amt = 0usize;
+    for (i, &bit) in shift.iter().enumerate() {
+        if !bit {
+            continue;
+        }
+        if i >= usize::BITS as usize {
+            return width;
+        }
+        let step = 1usize << i;
+        if step >= width {
+            return width;
+        }
+        amt = amt.saturating_add(step);
+        if amt >= width {
+            return width;
+        }
+    }
+    amt
+}
+
+fn bv_shl_bits(a: &[bool], s: &[bool]) -> Vec<bool> {
+    let width = a.len();
+    let amt = shift_amount(s, width);
+    if amt >= width {
+        return vec![false; width];
+    }
+    let mut out = vec![false; width];
+    out[amt..width].copy_from_slice(&a[..(width - amt)]);
+    out
+}
+
+fn bv_lshr_bits(a: &[bool], s: &[bool], arithmetic: bool) -> Vec<bool> {
+    let width = a.len();
+    let fill = arithmetic && *a.last().unwrap_or(&false);
+    let amt = shift_amount(s, width);
+    if amt >= width {
+        return vec![fill; width];
+    }
+    let mut out = vec![fill; width];
+    out[..(width - amt)].copy_from_slice(&a[amt..width]);
+    out
+}
+
+fn bv_neg_bits(a: &[bool]) -> Vec<bool> {
+    let not: Vec<bool> = a.iter().map(|b| !*b).collect();
+    bv_add_bits(&not, &one_bit(a.len()))
+}
+
+fn bv_sub_bits(a: &[bool], b: &[bool]) -> Vec<bool> {
+    let not: Vec<bool> = b.iter().map(|x| !*x).collect();
+    bv_add_bits(&bv_add_bits(a, &not), &one_bit(a.len()))
+}
+
+fn bv_udiv_rem_bits(a: &[bool], b: &[bool]) -> (Vec<bool>, Vec<bool>) {
+    let width = a.len();
+    if b.iter().all(|&bit| !bit) {
+        return (vec![true; width], a.to_vec());
+    }
+    let mut rem_bits = vec![false; width];
+    let mut quot = vec![false; width];
+    for i in (0..width).rev() {
+        rem_bits.rotate_right(1);
+        rem_bits[0] = a[i];
+        if !bv_bits_ult(&rem_bits, b) {
+            quot[i] = true;
+            rem_bits = bv_sub_bits(&rem_bits, b);
+        }
+    }
+    (quot, rem_bits)
+}
+
+fn bv_sdiv_bits(a: &[bool], b: &[bool], rem: bool) -> Vec<bool> {
+    let sa = *a.last().unwrap_or(&false);
+    let sb = *b.last().unwrap_or(&false);
+    let abs_a = if sa { bv_neg_bits(a) } else { a.to_vec() };
+    let abs_b = if sb { bv_neg_bits(b) } else { b.to_vec() };
+    let (q, r) = bv_udiv_rem_bits(&abs_a, &abs_b);
+    if rem {
+        if sa {
+            bv_neg_bits(&r)
+        } else {
+            r
+        }
+    } else if sa ^ sb {
+        bv_neg_bits(&q)
+    } else {
+        q
+    }
+}
+
+fn bv_smod_bits(a: &[bool], b: &[bool]) -> Vec<bool> {
+    let sa = *a.last().unwrap_or(&false);
+    let sb = *b.last().unwrap_or(&false);
+    let abs_a = if sa { bv_neg_bits(a) } else { a.to_vec() };
+    let abs_b = if sb { bv_neg_bits(b) } else { b.to_vec() };
+    let (_, u) = bv_udiv_rem_bits(&abs_a, &abs_b);
+    if u.iter().all(|&bit| !bit) {
+        return u;
+    }
+    match (sa, sb) {
+        (false, false) => u,
+        (true, false) => bv_add_bits(&bv_neg_bits(&u), b),
+        (false, true) => bv_add_bits(&u, b),
+        (true, true) => bv_neg_bits(&u),
     }
 }
 
@@ -1980,107 +2149,143 @@ fn bv_mul_bits(a: &[bool], b: &[bool]) -> Vec<bool> {
     for i in 0..n {
         if b[i] {
             let mut row = vec![false; n];
-            for j in 0..n {
-                if j >= i {
-                    row[j] = a[j - i];
-                }
-            }
+            row[i..n].copy_from_slice(&a[..(n - i)]);
             acc = bv_add_bits(&acc, &row);
         }
     }
     acc
 }
 
-fn blast_bv_bool(form: &BvBool, sat: &mut SatBlaster) -> Option<BlastLit> {
-    match form {
-        BvBool::True => Some(BlastLit::Const(true)),
-        BvBool::False => Some(BlastLit::Const(false)),
-        BvBool::Var(v) => Some(BlastLit::Lit(sat.bool_var(v)?)),
-        BvBool::Not(x) => Some(blast_bv_bool(x, sat)?.negate()),
+fn blast_bv_bool(
+    form: &BvBool,
+    sat: &mut SatBlaster,
+    deadline: Option<Instant>,
+) -> Option<BlastLit> {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return None;
+    }
+    if let Some(&cached) = sat.bool_memo.get(form) {
+        return Some(cached);
+    }
+    let out = match form {
+        BvBool::True => BlastLit::Const(true),
+        BvBool::False => BlastLit::Const(false),
+        BvBool::Var(v) => BlastLit::Lit(sat.bool_var(v)?),
+        BvBool::Not(x) => blast_bv_bool(x, sat, deadline)?.negate(),
         BvBool::And(xs) => {
             let mut acc = BlastLit::Const(true);
             for x in xs {
-                let rhs = blast_bv_bool(x, sat)?;
+                let rhs = blast_bv_bool(x, sat, deadline)?;
                 acc = sat.blast_and(acc, rhs)?;
             }
-            Some(acc)
+            acc
         }
         BvBool::Or(xs) => {
             let mut acc = BlastLit::Const(false);
             for x in xs {
-                let rhs = blast_bv_bool(x, sat)?;
+                let rhs = blast_bv_bool(x, sat, deadline)?;
                 acc = sat.blast_or(acc, rhs)?;
             }
-            Some(acc)
+            acc
         }
         BvBool::Imp(a, b) => {
-            let na = blast_bv_bool(a, sat)?.negate();
-            let rhs = blast_bv_bool(b, sat)?;
-            sat.blast_or(na, rhs)
+            let na = blast_bv_bool(a, sat, deadline)?.negate();
+            let rhs = blast_bv_bool(b, sat, deadline)?;
+            sat.blast_or(na, rhs)?
         }
         BvBool::EqBool(a, b) => {
-            let la = blast_bv_bool(a, sat)?;
-            let lb = blast_bv_bool(b, sat)?;
-            sat.blast_eq_lit(la, lb)
+            let la = blast_bv_bool(a, sat, deadline)?;
+            let lb = blast_bv_bool(b, sat, deadline)?;
+            sat.blast_eq_lit(la, lb)?
         }
         BvBool::EqBv(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_eq_bv(&aa, &bb)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_eq_bv(&aa, &bb)?
         }
         BvBool::Ult(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_ult(&aa, &bb)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_ult(&aa, &bb)?
         }
         BvBool::Ule(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            Some(sat.blast_ult(&bb, &aa)?.negate())
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_ult(&bb, &aa)?.negate()
         }
         BvBool::Ugt(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_ult(&bb, &aa)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_ult(&bb, &aa)?
         }
         BvBool::Uge(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            Some(sat.blast_ult(&aa, &bb)?.negate())
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_ult(&aa, &bb)?.negate()
+        }
+        BvBool::Slt(a, b) => {
+            let aa = blast_flip_msb(blast_bv_term(a, sat, deadline)?);
+            let bb = blast_flip_msb(blast_bv_term(b, sat, deadline)?);
+            sat.blast_ult(&aa, &bb)?
+        }
+        BvBool::Sle(a, b) => {
+            let aa = blast_flip_msb(blast_bv_term(a, sat, deadline)?);
+            let bb = blast_flip_msb(blast_bv_term(b, sat, deadline)?);
+            sat.blast_ult(&bb, &aa)?.negate()
+        }
+        BvBool::Sgt(a, b) => {
+            let aa = blast_flip_msb(blast_bv_term(a, sat, deadline)?);
+            let bb = blast_flip_msb(blast_bv_term(b, sat, deadline)?);
+            sat.blast_ult(&bb, &aa)?
+        }
+        BvBool::Sge(a, b) => {
+            let aa = blast_flip_msb(blast_bv_term(a, sat, deadline)?);
+            let bb = blast_flip_msb(blast_bv_term(b, sat, deadline)?);
+            sat.blast_ult(&aa, &bb)?.negate()
         }
         BvBool::Ite(c, t, e) => {
-            let lc = blast_bv_bool(c, sat)?;
-            let lt = blast_bv_bool(t, sat)?;
-            let le = blast_bv_bool(e, sat)?;
-            sat.blast_ite(lc, lt, le)
+            let lc = blast_bv_bool(c, sat, deadline)?;
+            let lt = blast_bv_bool(t, sat, deadline)?;
+            let le = blast_bv_bool(e, sat, deadline)?;
+            sat.blast_ite(lc, lt, le)?
         }
-    }
+    };
+    sat.bool_memo.insert(form.clone(), out);
+    Some(out)
 }
 
-fn blast_bv_term(term: &BvTerm, sat: &mut SatBlaster) -> Option<Vec<BlastLit>> {
-    match term {
-        BvTerm::Const { bits, .. } => Some(bits.iter().map(|b| BlastLit::Const(*b)).collect()),
-        BvTerm::Var { width, name } => sat.bv_var(name, *width),
-        BvTerm::Not(a) => Some(
-            blast_bv_term(a, sat)?
-                .into_iter()
-                .map(BlastLit::negate)
-                .collect(),
-        ),
+fn blast_bv_term(
+    term: &BvTerm,
+    sat: &mut SatBlaster,
+    deadline: Option<Instant>,
+) -> Option<Vec<BlastLit>> {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return None;
+    }
+    if let Some(cached) = sat.bv_memo.get(term) {
+        return Some(cached.clone());
+    }
+    let out = match term {
+        BvTerm::Const { bits, .. } => bits.iter().map(|b| BlastLit::Const(*b)).collect(),
+        BvTerm::Var { width, name } => sat.bv_var(name, *width)?,
+        BvTerm::Not(a) => blast_bv_term(a, sat, deadline)?
+            .into_iter()
+            .map(BlastLit::negate)
+            .collect(),
         BvTerm::And(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_and)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_and)?
         }
         BvTerm::Or(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_or)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_or)?
         }
         BvTerm::Xor(a, b) => {
-            let aa = blast_bv_term(a, sat)?;
-            let bb = blast_bv_term(b, sat)?;
-            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_xor)
+            let aa = blast_bv_term(a, sat, deadline)?;
+            let bb = blast_bv_term(b, sat, deadline)?;
+            sat.blast_bv_zip(&aa, &bb, SatBlaster::blast_xor)?
         }
         BvTerm::Neg(a) => {
             let bits = blast_bv_term(a, sat)?;
