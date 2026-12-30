@@ -390,6 +390,386 @@ bool BckParseExpectBind(ParseState ps, in Tokens tokens, Diagnostics diags, Text
         return true;
     }
     BckParseEmitAtCur(
+        ps,
+        tokens,
+        diags,
+        text,
+        "DK-E100",
+        "E_PARSE",
+        "parse",
+        msg,
+        "use `:=` to bind values or definitions in Clean C-Brace (`.bck`) syntax",
+        "insert `:=`",
+    );
+
+    return false;
+}
+
+bool BckParseExpectIdent(ParseState ps, in Tokens tokens, Diagnostics diags, Text text, str msg) {
+    if (BckParseIsRealIdentAt(tokens, text, BckParseGetPos(ps))) {
+        BckParseAdvance(ps);
+        return true;
+    }
+    BckParseEmitAtCur(
+        ps,
+        tokens,
+        diags,
+        text,
+        "DK-E100",
+        "E_PARSE",
+        "parse",
+        msg,
+        "provide a valid identifier",
+        "insert identifier",
+    );
+
+    if (!BckParseIsEof(ps, tokens) && BckParsePeekKind(ps, tokens) != TokenKind.Newline) {
+        BckParseAdvance(ps);
+    }
+    return false;
+}
+
+void BckParseSyncToLineOrBrace(ParseState ps, in Tokens tokens) {
+    u32 startPos = BckParseGetPos(ps);
+    u32 paren = 0;
+    u32 bracket = 0;
+    while (!BckParseIsEof(ps, tokens)) {
+        var k = BckParsePeekKind(ps, tokens);
+        if (k == TokenKind.LParen) {
+            paren = AddU32(paren, 1);
+            BckParseAdvance(ps);
+        } else if (k == TokenKind.RParen && paren > 0) {
+            paren = SubU32(paren, 1);
+            BckParseAdvance(ps);
+        } else if (k == TokenKind.LBracket) {
+            bracket = AddU32(bracket, 1);
+            BckParseAdvance(ps);
+        } else if (k == TokenKind.RBracket && bracket > 0) {
+            bracket = SubU32(bracket, 1);
+            BckParseAdvance(ps);
+        } else if (k == TokenKind.Newline && paren == 0 && bracket == 0) {
+            BckParseAdvance(ps);
+            break;
+        } else if (k == TokenKind.RBrace && paren == 0 && bracket == 0) {
+            break;
+        } else {
+            BckParseAdvance(ps);
+        }
+    }
+    if (BckParseGetPos(ps) == startPos && !BckParseIsEof(ps, tokens)) {
+        BckParseAdvance(ps);
+    }
+}
+
+void BckParseEatTerminator(ParseState ps, in Tokens tokens, Diagnostics diags, Text text) {
+    if (BckParseEatKind(ps, tokens, TokenKind.Newline)) {
+        return;
+    }
+    var k = BckParsePeekKind(ps, tokens);
+    if (k == TokenKind.RBrace || k == TokenKind.Eof) {
+        return;
+    }
+    if (k == TokenKind.Semi) {
+        BckParseEmitAtCur(
+            ps,
+            tokens,
+            diags,
+            text,
+            "DK-E151",
+            "E_SEMICOLON",
+            "syntax",
+            "semicolons `;` are forbidden in Clean C-Brace (`.bck`) syntax; statements are newline-terminated",
+            "omit semicolons `;` in Clean C-Brace (`.bck`) syntax",
+            "remove `;`",
+        );
+
+        BckParseAdvance(ps);
+        return;
+    }
+    BckParseEmitAtCur(
+        ps,
+        tokens,
+        diags,
+        text,
+        "DK-E100",
+        "E_PARSE",
+        "parse",
+        "expected newline at end of statement",
+        "terminate each statement with a newline",
+        "insert newline",
+    );
+
+    BckParseSyncToLineOrBrace(ps, tokens);
+}
+
+void BckParseSkipBalancedParens(ParseState ps, in Tokens tokens) {
+    u32 depth = 1;
+    while (!BckParseIsEof(ps, tokens) && depth > 0) {
+        var k = BckParsePeekKind(ps, tokens);
+        BckParseAdvance(ps);
+        if (k == TokenKind.LParen) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RParen) {
+            depth = SubU32(depth, 1);
+        }
+    }
+}
+
+void BckParseSkipBalancedBracesIfOpen(ParseState ps, in Tokens tokens) {
+    BckParseSkipNewlines(ps, tokens);
+    if (!BckParseEatKind(ps, tokens, TokenKind.LBrace)) {
+        return;
+    }
+    u32 depth = 1;
+    while (!BckParseIsEof(ps, tokens) && depth > 0) {
+        var k = BckParsePeekKind(ps, tokens);
+        BckParseAdvance(ps);
+        if (k == TokenKind.LBrace) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RBrace) {
+            depth = SubU32(depth, 1);
+        }
+    }
+    BckParseEatKind(ps, tokens, TokenKind.Newline);
+}
+
+void BckParseRecoverInParens(ParseState ps, in Tokens tokens) {
+    u32 depth = 0;
+    while (!BckParseIsEof(ps, tokens)) {
+        var k = BckParsePeekKind(ps, tokens);
+        if (k == TokenKind.LParen) {
+            depth = AddU32(depth, 1);
+            BckParseAdvance(ps);
+        } else if (k == TokenKind.RParen && depth > 0) {
+            depth = SubU32(depth, 1);
+            BckParseAdvance(ps);
+        } else if (k == TokenKind.Comma && depth == 0) {
+            BckParseAdvance(ps);
+            break;
+        } else if (k == TokenKind.RParen && depth == 0) {
+            break;
+        } else {
+            BckParseAdvance(ps);
+        }
+    }
+}
+
+// =========================================================================
+// Primitive / Builtin Type Tables & Lookahead Disambiguation
+// =========================================================================
+bool BckParseIsNumericPrim(str name) {
+    if (
+        StrEq(name, "u8")
+        || StrEq(name, "u16")
+        || StrEq(name, "u32")
+        || StrEq(name, "u64")
+        || StrEq(name, "u128")
+        || StrEq(name, "usize")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(name, "i8")
+        || StrEq(name, "i16")
+        || StrEq(name, "i32")
+        || StrEq(name, "i64")
+        || StrEq(name, "i128")
+        || StrEq(name, "isize")
+        || StrEq(name, "f32")
+        || StrEq(name, "f64")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool BckParseIsPrimType(str name) {
+    if (BckParseIsNumericPrim(name)) {
+        return true;
+    }
+    if (StrEq(name, "bool") || StrEq(name, "Text") || StrEq(name, "unit")) {
+        return true;
+    }
+    return false;
+}
+
+bool BckParseIsBuiltinType(str name) {
+    if (BckParseIsPrimType(name)) {
+        return true;
+    }
+    if (
+        StrEq(name, "void")
+        || StrEq(name, "byte")
+        || StrEq(name, "str")
+        || StrEq(name, "Arena")
+        || StrEq(name, "TextId")
+        || StrEq(name, "Id")
+        || StrEq(name, "OwnedId")
+        || StrEq(name, "ProvenId")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(name, "OwnedRegion")
+        || StrEq(name, "Span")
+        || StrEq(name, "ReadOnlySpan")
+        || StrEq(name, "SliceRange")
+        || StrEq(name, "ChunkPool")
+        || StrEq(name, "ChunkRange")
+        || StrEq(name, "SliceBuilder")
+        || StrEq(name, "Link")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(name, "Columnar")
+        || StrEq(name, "SealedPool")
+        || StrEq(name, "Slice")
+        || StrEq(name, "Mmio")
+        || StrEq(name, "SpscRing")
+        || StrEq(name, "ReadFile")
+        || StrEq(name, "WriteDir")
+        || StrEq(name, "Lines")
+        || StrEq(name, "IoErr")
+        || StrEq(name, "Option")
+        || StrEq(name, "topology")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool BckParseIsUpperStart(str name) {
+    if (StrLen(name) == 0) {
+        return false;
+    }
+    u8 b = StrByteAt(name, 0);
+    return b >= 65 && b <= 90;
+}
+
+bool BckParseIsCapQualAt(in Tokens tokens, in Text text, u32 idx) {
+    if (BckParsePeekKindAt(tokens, idx) != TokenKind.Keyword) {
+        return false;
+    }
+    var w = text.Get(BckParsePeekLexAt(tokens, idx));
+    if (StrEq(w, "iso") || StrEq(w, "mut") || StrEq(w, "val") || StrEq(w, "secret")) {
+        return true;
+    }
+    return false;
+}
+
+// Detects C/Classic prefix type declarations: `u32 x := 1`, `int main()`, `Slice[u8] buf`, `mut u32 x`.
+bool BckParseLooksLikePrefixType(in ParseState ps, in Tokens tokens, in Text text) {
+    u32 idx = BckParseGetPos(ps);
+    if (BckParseIsCapQualAt(tokens, text, idx)) {
+        idx = AddU32(idx, 1);
+    }
+    if (BckParseIsRealIdentAt(tokens, text, idx) || BckParseIsKwAt(tokens, text, idx, "topology")) {
+        idx = AddU32(idx, 1);
+    } else {
+        return false;
+    }
+    while (
+        BckParsePeekKindAt(tokens, idx) == TokenKind.Dot
+        && BckParseIsRealIdentAt(tokens, text, AddU32(idx, 1))
+    ) {
+        idx = AddU32(idx, 2);
+    }
+    var kOpen = BckParsePeekKindAt(tokens, idx);
+    if (kOpen == TokenKind.LBracket || kOpen == TokenKind.LAngle) {
+        TokenKind kClose = TokenKind.RBracket;
+        if (kOpen == TokenKind.LAngle) {
+            kClose = TokenKind.RAngle;
+        }
+        u32 depth = 1;
+        u32 j = AddU32(idx, 1);
+        while (BckParsePeekKindAt(tokens, j) != TokenKind.Eof) {
+            var kj = BckParsePeekKindAt(tokens, j);
+            if (kj == kOpen) {
+                depth = AddU32(depth, 1);
+            } else if (kj == kClose) {
+                depth = SubU32(depth, 1);
+                if (depth == 0) {
+                    idx = AddU32(j, 1);
+                    break;
+                }
+            } else if (
+                kj == TokenKind.Newline
+                || kj == TokenKind.LBrace
+                || kj == TokenKind.RBrace
+            ) {
+                return false;
+            }
+            j = AddU32(j, 1);
+        }
+        if (depth != 0) {
+            return false;
+        }
+    }
+    if (BckParsePeekKindAt(tokens, idx) == TokenKind.Question) {
+        idx = AddU32(idx, 1);
+    }
+    return BckParseIsRealIdentAt(tokens, text, idx);
+}
+
+// Distinguishes generic call brackets `columnar_new[u8]()` / `pool.alloc[Node](x)`
+// from indexing `arr[i]` or bit slicing `word[hi..lo]`.
+bool BckParseLooksLikeBracketTypeArgs(in ParseState ps, in Tokens tokens, in Text text) {
+    u32 pos = BckParseGetPos(ps);
+    if (BckParsePeekKindAt(tokens, pos) != TokenKind.LBracket) {
+        return false;
+    }
+    u32 depth = 1;
+    u32 idx = AddU32(pos, 1);
+    u32 innerCount = 0;
+    bool hasTypeOnly = false;
+    while (BckParsePeekKindAt(tokens, idx) != TokenKind.Eof) {
+        var k = BckParsePeekKindAt(tokens, idx);
+        if (k == TokenKind.LBracket) {
+            depth = AddU32(depth, 1);
+        } else if (k == TokenKind.RBracket) {
+            depth = SubU32(depth, 1);
+            if (depth == 0) {
+                var nextK = BckParsePeekKindAt(tokens, AddU32(idx, 1));
+                if (innerCount > 0 && nextK == TokenKind.LParen) {
+                    return true;
+                }
+                return innerCount > 0 && hasTypeOnly;
+            }
+        } else if (
+            k == TokenKind.DotDot
+            || k == TokenKind.Plus
+            || k == TokenKind.Minus
+            || k == TokenKind.LParen
+            || k == TokenKind.RParen
+            || k == TokenKind.Newline
+        ) {
+            return false;
+        } else if (k == TokenKind.Comma || k == TokenKind.At || k == TokenKind.Question) {
+            hasTypeOnly = true;
+        } else if (
+            BckParseIsCapQualAt(tokens, text, idx)
+            || BckParseIsKwAt(tokens, text, idx, "topology")
+        ) {
+            hasTypeOnly = true;
+        } else if (k == TokenKind.Ident) {
+            if (BckParseIsPrimType(text.Get(BckParsePeekLexAt(tokens, idx)))) {
+                hasTypeOnly = true;
+            }
+        } else if (k != TokenKind.IntLit && k != TokenKind.Dot) {
+            return false;
+        }
+        innerCount = AddU32(innerCount, 1);
+        idx = AddU32(idx, 1);
+    }
+    return false;
+}
+
+// Distinguishes angle-bracket generic call traps `foo<u8>(x)` from comparisons
+// like `both(a < b, c > (d + 1))` and `both(a<b,c>(d+1))`.
+bool BckParseLooksLikeAngleGenericCall(
+    in ParseState ps,
+    in Tokens tokens,
 pub ParseSummary ParseBckTokens(
     in Tokens tokens,
     u32 tokenCount,
