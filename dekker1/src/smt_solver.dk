@@ -2291,6 +2291,386 @@ u32 SsolCdclPropagate(
                 }
             }
             u32 v0 = SsolCdclLitVal(vars, l0);
+            if (v0 == 1) {
+                if (wn.TryGetAt(cur, out var kw)) {
+                    kw.NextNode = u32.MaxValue;
+                }
+                if (keepTail == u32.MaxValue) {
+                    keepHead = cur;
+                    keepTail = cur;
+                } else {
+                    if (wn.TryGetAt(keepTail, out var kt)) {
+                        kt.NextNode = cur;
+                    }
+                    keepTail = cur;
+                }
+                cur = nxt;
+                continue;
+            }
+            bool moved = false;
+            u32 k = 2;
+            while (k < cLen) {
+                u32 candLit = 0;
+                if (lits.TryGetAt(AddU32(cStart, k), out var lek)) {
+                    candLit = lek.Lit;
+                }
+                if (SsolCdclLitVal(vars, candLit) != 2) {
+                    if (lits.TryGetAt(AddU32(cStart, 1), out var w1b)) {
+                        w1b.Lit = candLit;
+                    }
+                    if (lits.TryGetAt(AddU32(cStart, k), out var wkb)) {
+                        wkb.Lit = l1;
+                    }
+                    SsolWatchLink(wh, wn, candLit, cur);
+                    moved = true;
+                    break;
+                }
+                k = AddU32(k, 1);
+            }
+            if (moved) {
+                cur = nxt;
+                continue;
+            }
+
+            // No replacement watch: keep `cur` on `falseLit`
+            if (wn.TryGetAt(cur, out var kw2)) {
+                kw2.NextNode = u32.MaxValue;
+            }
+            if (keepTail == u32.MaxValue) {
+                keepHead = cur;
+                keepTail = cur;
+            } else {
+                if (wn.TryGetAt(keepTail, out var kt2)) {
+                    kt2.NextNode = cur;
+                }
+                keepTail = cur;
+            }
+            if (v0 == 2) {
+                if (wn.TryGetAt(keepTail, out var ktFin)) {
+                    ktFin.NextNode = nxt;
+                }
+                if (wh.TryGetAt(falseLit, out var whFin)) {
+                    whFin.Head = keepHead;
+                }
+                return cid;
+            }
+            SsolCdclEnqueue(st, vars, trail, l0, cid);
+            cur = nxt;
+        }
+        if (wh.TryGetAt(falseLit, out var whDone)) {
+            whDone.Head = keepHead;
+        }
+    }
+    return u32.MaxValue;
+}
+
+void SsolCdclBumpVar(SsolCnfState st, SsolCnfVars vars, SsolCnfHeap heap, u32 v) {
+    u32 inc = 16;
+    if (st.TryGetAt(0, out var s)) {
+        inc = s.VarInc;
+    }
+    bool rescale = false;
+    u32 hPos = u32.MaxValue;
+    if (vars.TryGetAt(v, out var vr)) {
+        u32 nextAct = AddU32(vr.Activity, inc);
+        vr.Activity = nextAct;
+        hPos = vr.HeapPos;
+        if (nextAct >= 1_000_000_000) {
+            rescale = true;
+        }
+    }
+    if (rescale) {
+        u32 nVars = 0;
+        if (st.TryGetAt(0, out var s2)) {
+            nVars = s2.NumVars;
+            s2.VarInc = (s2.VarInc >> 16) +% 1;
+        }
+        u32 i = 0;
+        while (i < nVars) {
+            if (vars.TryGetAt(i, out var rv)) {
+                rv.Activity = rv.Activity >> 16;
+            }
+            i = AddU32(i, 1);
+        }
+    } else if (hPos != u32.MaxValue) {
+        SsolHeapSiftUp(heap, vars, hPos);
+    }
+}
+
+void SsolCdclBacktrack(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    SsolCnfTrail trail,
+    u32 targetLevel,
+) {
+    u32 curLvl = 0;
+    u32 tLen = 0;
+    if (st.TryGetAt(0, out var s)) {
+        curLvl = s.DecLevel;
+        tLen = s.TrailLen;
+    }
+    if (curLvl <= targetLevel) {
+        return;
+    }
+    u32 keep = 0;
+    if (trail.TryGetAt(targetLevel, out var limE)) {
+        keep = limE.Lim;
+    }
+    u32 i = tLen;
+    while (i > keep) {
+        i = SubU32(i, 1);
+        u32 lit = 0;
+        if (trail.TryGetAt(i, out var te)) {
+            lit = te.Lit;
+        }
+        u32 v = lit >> 1;
+        if (vars.TryGetAt(v, out var vr)) {
+            if ((lit & 1) == 0) {
+                vr.SavedPhase = 1;
+            } else {
+                vr.SavedPhase = 0;
+            }
+            vr.Val = 0;
+            vr.Level = 0;
+            vr.Reason = u32.MaxValue;
+        }
+        SsolHeapInsert(st, heap, vars, v);
+    }
+    if (st.TryGetAt(0, out var s2)) {
+        s2.TrailLen = keep;
+        s2.QHead = keep;
+        s2.DecLevel = targetLevel;
+    }
+}
+
+void SsolCdclResetTrail(SsolCnfState st, SsolCnfVars vars, SsolCnfHeap heap, SsolCnfTrail trail) {
+    u32 tLen = 0;
+    if (st.TryGetAt(0, out var s)) {
+        tLen = s.TrailLen;
+    }
+    u32 i = tLen;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        u32 lit = 0;
+        if (trail.TryGetAt(i, out var te)) {
+            lit = te.Lit;
+        }
+        u32 v = lit >> 1;
+        if (vars.TryGetAt(v, out var vr)) {
+            if ((lit & 1) == 0) {
+                vr.SavedPhase = 1;
+            } else {
+                vr.SavedPhase = 0;
+            }
+            vr.Val = 0;
+            vr.Level = 0;
+            vr.Reason = u32.MaxValue;
+        }
+        SsolHeapInsert(st, heap, vars, v);
+    }
+    if (st.TryGetAt(0, out var s2)) {
+        s2.TrailLen = 0;
+        s2.QHead = 0;
+        s2.DecLevel = 0;
+    }
+}
+
+// 1-UIP conflict analysis: writes learned clause into learnBuf[0..learnLen],
+// returns learnLen (or 0 on overflow/error). Sets backtrack level via learnBuf[4095].
+u32 SsolCdclAnalyze(
+    SsolCnfState st,
+    SsolCnfVars vars,
+    SsolCnfHeap heap,
+    in SsolCnfClauses clauses,
+    in SsolCnfLits lits,
+    in SsolCnfTrail trail,
+    SsolCnfLearnBuf learnBuf,
+    u32 conflictCid,
+) {
+    u32 stamp = 0;
+    u32 dLvl = 0;
+    u32 trailIdx = 0;
+    if (st.TryGetAt(0, out var s)) {
+        if (s.SeenStamp >= 4_000_000_000) {
+            u32 nV = s.NumVars;
+            u32 z = 0;
+            while (z < nV) {
+                if (vars.TryGetAt(z, out var zv)) {
+                    zv.Seen = 0;
+                }
+                z = AddU32(z, 1);
+            }
+            s.SeenStamp = 1;
+        } else {
+            s.SeenStamp = AddU32(s.SeenStamp, 1);
+        }
+        stamp = s.SeenStamp;
+        dLvl = s.DecLevel;
+        trailIdx = s.TrailLen;
+    }
+    u32 learnLen = 1;
+    SsolSetLearnLit(learnBuf, 0, 0);
+    u32 curLvlCnt = 0;
+    u32 cid = conflictCid;
+    bool firstIter = true;
+    while (true) {
+        u32 cStart = 0;
+        u32 cLen = 0;
+        if (clauses.TryGetAt(cid, out var cl)) {
+            cStart = cl.Start;
+            cLen = cl.Len;
+        }
+        u32 k = 0;
+        if (!firstIter) {
+            k = 1;
+        }
+        while (k < cLen) {
+            u32 lit = 0;
+            if (lits.TryGetAt(AddU32(cStart, k), out var le)) {
+                lit = le.Lit;
+            }
+            u32 v = lit >> 1;
+            u32 vSeen = 0;
+            u32 vLvl = 0;
+            if (vars.TryGetAt(v, out var vr)) {
+                vSeen = vr.Seen;
+                vLvl = vr.Level;
+            }
+            if (vSeen != stamp && vLvl > 0) {
+                if (vars.TryGetAt(v, out var vr2)) {
+                    vr2.Seen = stamp;
+                }
+                SsolCdclBumpVar(st, vars, heap, v);
+                if (vLvl == dLvl) {
+                    curLvlCnt = AddU32(curLvlCnt, 1);
+                } else {
+                    if (learnLen >= 4_090) {
+                        if (st.TryGetAt(0, out var sOv)) {
+                            sOv.Overflowed = 1;
+                        }
+                        return 0;
+                    }
+                    SsolSetLearnLit(learnBuf, learnLen, lit);
+                    learnLen = AddU32(learnLen, 1);
+                }
+            }
+            k = AddU32(k, 1);
+        }
+
+        // Find next seen literal backwards on trail
+        u32 pivot = u32.MaxValue;
+        while (trailIdx > 0) {
+            trailIdx = SubU32(trailIdx, 1);
+            u32 tLit = 0;
+            if (trail.TryGetAt(trailIdx, out var te)) {
+                tLit = te.Lit;
+            }
+            u32 tv = tLit >> 1;
+            u32 tSeen = 0;
+            if (vars.TryGetAt(tv, out var tvr)) {
+                tSeen = tvr.Seen;
+            }
+            if (tSeen == stamp) {
+                pivot = tLit;
+                break;
+            }
+        }
+        if (pivot == u32.MaxValue) {
+            if (st.TryGetAt(0, out var sErr)) {
+                sErr.Overflowed = 1;
+            }
+            return 0;
+        }
+        u32 pv = pivot >> 1;
+        u32 pReason = u32.MaxValue;
+        if (vars.TryGetAt(pv, out var pvr)) {
+            pvr.Seen = 0;
+            pReason = pvr.Reason;
+        }
+        curLvlCnt = SubU32(curLvlCnt, 1);
+        if (curLvlCnt == 0) {
+            SsolSetLearnLit(learnBuf, 0, pivot ^ 1);
+            break;
+        }
+        if (pReason == u32.MaxValue) {
+            if (st.TryGetAt(0, out var sErr2)) {
+                sErr2.Overflowed = 1;
+            }
+            return 0;
+        }
+        cid = pReason;
+        firstIter = false;
+    }
+
+    // Move second-highest level literal to index 1 for 2WL invariant
+    u32 btLevel = 0;
+    if (learnLen >= 2) {
+        u32 bestPos = 1;
+        u32 bestLvl = 0;
+        u32 idx = 1;
+        while (idx < learnLen) {
+            u32 lv = SsolGetLearnLit(learnBuf, idx) >> 1;
+            u32 ll = 0;
+            if (vars.TryGetAt(lv, out var lvr)) {
+                ll = lvr.Level;
+            }
+            if (ll > bestLvl) {
+                bestLvl = ll;
+                bestPos = idx;
+            }
+            idx = AddU32(idx, 1);
+        }
+        if (bestPos != 1) {
+            u32 l1 = SsolGetLearnLit(learnBuf, 1);
+            u32 lb = SsolGetLearnLit(learnBuf, bestPos);
+            SsolSetLearnLit(learnBuf, 1, lb);
+            SsolSetLearnLit(learnBuf, bestPos, l1);
+        }
+        btLevel = bestLvl;
+    }
+    SsolSetLearnLit(learnBuf, 4_095, btLevel);
+    return learnLen;
+}
+
+u32 SsolLuby(u32 idxRaw) {
+    if (idxRaw == 0) {
+        return 1;
+    }
+    u32 idx = idxRaw;
+    u32 sz = 1;
+    u32 seq = 1;
+    while (sz < AddU32(idx, 1) && seq < 24) {
+        seq = AddU32(seq, 1);
+        sz = AddU32(sz *% 2, 1);
+    }
+    while (SubU32(sz, 1) != idx && seq > 1) {
+        sz = SubU32(sz, 1) >> 1;
+        if (sz == 0) {
+            return 1;
+        }
+        idx = idx % sz;
+        seq = SubU32(seq, 1);
+    }
+    u32 sh = SubU32(seq, 1);
+    if (sh >= 20) {
+        sh = 20;
+    }
+    u32 one = 1;
+    return one << sh;
+}
+
+bool SsolCdclConsumeFuel(SsolCnfState st) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.FuelLeft == 0) {
+            s.FuelHit = 1;
+            return false;
+        }
+        s.FuelLeft = SubU32(s.FuelLeft, 1);
+        return true;
+    }
+    return false;
+}
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
