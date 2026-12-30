@@ -16730,6 +16730,386 @@ void C23bEmitStmtDepth(
                 outBuf,
                 AddU32(depth, 1),
             );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "if (");
+            C23hPushStr(outBuf, text.Get(cvW.ExprSym));
+            C23hEmitLn(outBuf, ") {");
+            C23bEmitScopedBlock(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                s.ThenFirst,
+                AddU32(indent, 1),
+                outBuf,
+                AddU32(depth, 1),
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            if (s.ElseFirst != u32.MaxValue) {
+                C23hEmitLn(outBuf, "} else {");
+                C23bEmitScopedBlock(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    s.ElseFirst,
+                    AddU32(indent, 1),
+                    outBuf,
+                    AddU32(depth, 1),
+                );
+
+                C23hEmitIndent(outBuf, indent);
+            }
+            C23hEmitLn(outBuf, "}");
+        }
+        case StmtsTag.IfStmt: {
+            var cvI = C23bEmitExprDepth(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                s.CondExpr,
+                C23bMkScalar(types, 1),
+                indent,
+                outBuf,
+                AddU32(depth, 1),
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "if (");
+            C23hPushStr(outBuf, text.Get(cvI.ExprSym));
+            C23hEmitLn(outBuf, ") {");
+            C23bEmitScopedBlock(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                s.ThenFirst,
+                AddU32(indent, 1),
+                outBuf,
+                AddU32(depth, 1),
+            );
+
+            C23hEmitIndent(outBuf, indent);
+            if (s.ElseFirst != u32.MaxValue) {
+                C23hEmitLn(outBuf, "} else {");
+                C23bEmitScopedBlock(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    s.ElseFirst,
+                    AddU32(indent, 1),
+                    outBuf,
+                    AddU32(depth, 1),
+                );
+
+                C23hEmitIndent(outBuf, indent);
+            }
+            C23hEmitLn(outBuf, "}");
+        }
+        case StmtsTag.SwitchStmt: {
+            C23bEmitMatchStmt(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                s.ScrutineeExpr,
+                s.ArmFirst,
+                indent,
+                outBuf,
+                AddU32(depth, 1),
+            );
+        }
+        case StmtsTag.WhileStmt: {
+            u32 lBase = AddU32(scopeD, 1);
+            u32 lbSlot = u32.MaxValue;
+            if (loopBase.LiveCount < 128) {
+                var lbId = loopBase.Spawn();
+                lbSlot = lbId.Slot;
+                if (loopBase.TryGet(lbId, out var lb)) {
+                    lb.ScopeDepth = lBase;
+                }
+            }
+            if (ctx.TryGetAt(0, out var cW)) {
+                cW.LoopDepth = AddU32(cW.LoopDepth, 1);
+            }
+            if (C23bIsConstTrueExpr(exprs, consts, text, s.CondExpr)) {
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "for (;;) {");
+                C23bEmitScopedBlock(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    s.BodyFirst,
+                    AddU32(indent, 1),
+                    outBuf,
+                    AddU32(depth, 1),
+                );
+
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            } else {
+                using var condPre = Arena.Scratch(16.KB);
+                var cv = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    s.CondExpr,
+                    C23bMkScalar(types, 1),
+                    AddU32(indent, 1),
+                    condPre,
+                    AddU32(depth, 1),
+                );
+
+                if (condPre.UsedBytes == 0) {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "while (");
+                    C23hPushStr(outBuf, text.Get(cv.ExprSym));
+                    C23hEmitLn(outBuf, ") {");
+                    C23bEmitScopedBlock(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        vpay,
+                        consts,
+                        fnSpecs,
+                        ctx,
+                        types,
+                        comps,
+                        locals,
+                        secrets,
+                        defers,
+                        loopBase,
+                        capSub,
+                        text,
+                        s.BodyFirst,
+                        AddU32(indent, 1),
+                        outBuf,
+                        AddU32(depth, 1),
+                    );
+
+                    C23hEmitIndent(outBuf, indent);
+                    C23hEmitLn(outBuf, "}");
+                } else {
+                    C23hEmitIndent(outBuf, indent);
+                    C23hEmitLn(outBuf, "for (;;) {");
+                    C23hPushStr(outBuf, condPre.AsStr());
+                    C23hEmitIndent(outBuf, AddU32(indent, 1));
+                    C23hPushStr(outBuf, "if (!(");
+                    C23hPushStr(outBuf, text.Get(cv.ExprSym));
+                    C23hEmitLn(outBuf, ")) { break; }");
+                    C23bEmitScopedBlock(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        schemas,
+                        sfields,
+                        variants,
+                        varms,
+                        vpay,
+                        consts,
+                        fnSpecs,
+                        ctx,
+                        types,
+                        comps,
+                        locals,
+                        secrets,
+                        defers,
+                        loopBase,
+                        capSub,
+                        text,
+                        s.BodyFirst,
+                        AddU32(indent, 1),
+                        outBuf,
+                        AddU32(depth, 1),
+                    );
+
+                    C23hEmitIndent(outBuf, indent);
+                    C23hEmitLn(outBuf, "}");
+                }
+            }
+            if (ctx.TryGetAt(0, out var cWe)) {
+                cWe.LoopDepth = SubU32(cWe.LoopDepth, 1);
+            }
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
