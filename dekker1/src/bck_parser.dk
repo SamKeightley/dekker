@@ -7322,14 +7322,21 @@ void BckParseFile(
             }
         }
 
+        if (declSlot != u32.MaxValue && pendCount > 0) {
+            BckParseAttachPendingAttrs(declPend, pendCount, attrs, 1, declSlot);
+        }
+        pendCount = 0;
+
         if (BckParseGetPos(ps) == before && !BckParseIsEof(ps, tokens)) {
             BckParseAdvance(ps);
         }
     }
+
+    BckParseApplyExportVisibility(ps, members, decls, text);
 }
 
-// Stage 1 Clean C-Brace (.bck) LL(1) parser entrypoint
-pub ParseSummary ParseBckTokens(
+// Stage 1 Clean C-Brace (.bck) LL(1) parser entrypoint with full Wave 0a companion AST metadata
+pub ParseSummary ParseBckTokensFull(
     in Tokens tokens,
     u32 tokenCount,
     Text text,
@@ -7340,10 +7347,15 @@ pub ParseSummary ParseBckTokens(
     Decls decls,
     Stmts stmts,
     Exprs exprs,
+    Attrs attrs,
+    TypeNodes typeNodes,
+    Contracts contracts,
     Diagnostics diags,
 ) {
     using var ps = ParseState.Init();
     using var ex = BckParseExtra.Init();
+    using var declPend = BckPendingAttrs.Init();
+    using var subPend = BckPendingAttrs.Init();
     using var ranges = BckParseRanges.Init();
     var emptySym = text.Intern("");
     u32 clampedCount = tokenCount;
@@ -7356,6 +7368,8 @@ pub ParseSummary ParseBckTokens(
     BckParseFile(
         ps,
         ex,
+        declPend,
+        subPend,
         ranges,
         tokens,
         diags,
@@ -7367,6 +7381,9 @@ pub ParseSummary ParseBckTokens(
         decls,
         stmts,
         exprs,
+        attrs,
+        typeNodes,
+        contracts,
     );
 
     if (ps.TryGetAt(0, out var st)) {
@@ -7424,4 +7441,39 @@ pub ParseSummary ParseBckTokens(
         ErrorCount = 1,
         ForeignIdiomErrors = 0,
     };
+}
+
+// Stage 1 Clean C-Brace (.bck) LL(1) parser compatibility wrapper
+pub ParseSummary ParseBckTokens(
+    in Tokens tokens,
+    u32 tokenCount,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+) {
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    return ParseBckTokensFull(
+        tokens,
+        tokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        diags,
+    );
 }
