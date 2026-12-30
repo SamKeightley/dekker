@@ -705,3 +705,72 @@ fn prove_div_lhs_nonneg(div_vc_smt2: &str, bits: u32, solver: SolverCtx<'_>) -> 
     let query = format!("{prefix}(assert (bvslt lhs {zero_idx}))\n(check-sat)\n");
     certify_unsat(&query, solver)
 }
+
+fn build_bitor_from_and_plus_xor_cert(bits: u8, signed: bool, checked_add: bool) -> String {
+    let w = u32::from(bits);
+    let mut smt = String::new();
+    smt.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(smt, "(declare-const a (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const b (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const x (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const y (_ BitVec {w}))");
+    smt.push_str("(assert (= x (bvand a b)))\n");
+    smt.push_str("(assert (= y (bvxor a b)))\n");
+    if checked_add {
+        if signed {
+            let _ = writeln!(
+                smt,
+                "(assert (or (distinct (bvadd x y) (bvor a b)) (distinct (bvadd ((_ sign_extend 1) x) ((_ sign_extend 1) y)) ((_ sign_extend 1) (bvadd x y)))))"
+            );
+        } else {
+            smt.push_str("(assert (or (distinct (bvadd x y) (bvor a b)) (bvult (bvadd x y) x)))\n");
+        }
+    } else {
+        smt.push_str("(assert (distinct (bvadd x y) (bvor a b)))\n");
+    }
+    smt.push_str("(check-sat)\n");
+    smt
+}
+
+fn build_wrap_add_from_and_plus_or_cert(bits: u8) -> String {
+    let w = u32::from(bits);
+    let mut smt = String::new();
+    smt.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(smt, "(declare-const a (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const b (_ BitVec {w}))");
+    smt.push_str("(assert (distinct (bvadd (bvand a b) (bvor a b)) (bvadd a b)))\n");
+    smt.push_str("(check-sat)\n");
+    smt
+}
+
+fn build_overflow_free_floor_avg_cert(bits: u8) -> String {
+    let w = u32::from(bits);
+    let one = bv_const(1, w);
+    let one_ext = bv_const(1, w + 1);
+    let mut smt = String::new();
+    smt.push_str("(set-logic QF_BV)\n");
+    let _ = writeln!(smt, "(declare-const a (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const b (_ BitVec {w}))");
+    let _ = writeln!(smt, "(declare-const avg (_ BitVec {w}))");
+    let _ = writeln!(
+        smt,
+        "(assert (= avg (bvadd (bvlshr (bvxor a b) {one}) (bvand a b))))"
+    );
+    let _ = writeln!(
+        smt,
+        "(assert (or (bvult avg (bvand a b)) (distinct ((_ zero_extend 1) avg) (bvlshr (bvadd ((_ zero_extend 1) a) ((_ zero_extend 1) b)) {one_ext}))))"
+    );
+    smt.push_str("(check-sat)\n");
+    smt
+}
+
+struct SuperoptWalkCtx<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    subject: &'a str,
+    solver: SolverCtx<'a>,
+    div_by_zero_vcs: &'a BTreeMap<ExprId, (String, u32)>,
+    cert_cache: &'a mut BTreeMap<String, bool>,
+    proven_ops: &'a mut ProvenOps,
+    local_int_types: BTreeMap<String, (bool, u8)>,
+}
