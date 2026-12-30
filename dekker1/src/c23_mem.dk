@@ -6060,6 +6060,386 @@ void C23mCollectSumCols(in Exprs exprs, in ArgLinks args, in Text text, C23mName
 
 void C23mEmitSumUpdate(str cty, str baseTy, str rName, str cName, str indentStr, Arena outBuf) {
     if (C23mIsFloatStr(baseTy)) {
+        C23hPushStr(outBuf, indentStr);
+        C23hPushStr(outBuf, "dk_acc += dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hEmitLn(outBuf, "(p, dk_slot);");
+        return;
+    }
+    u32 bits = C23mIntBitWidth(baseTy);
+    if (bits == 0) {
+        bits = 64;
+    }
+    C23hPushStr(outBuf, indentStr);
+    if (C23mIsSignedIntStr(baseTy)) {
+        C23hPushStr(outBuf, "dk_acc = (");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, ")dk_add_trap_i((int64_t)dk_acc, (int64_t)dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(p, dk_slot), ");
+        C23mPushU32(outBuf, bits);
+        C23hEmitLn(outBuf, "u);");
+    } else {
+        C23hPushStr(outBuf, "dk_acc = (");
+        C23hPushStr(outBuf, cty);
+        C23hPushStr(outBuf, ")dk_add_trap_u((uint64_t)dk_acc, (uint64_t)dk_");
+        C23hPushStr(outBuf, rName);
+        C23hPushStr(outBuf, "_get_");
+        C23hPushStr(outBuf, cName);
+        C23hPushStr(outBuf, "(p, dk_slot), ");
+        C23mPushU32(outBuf, bits);
+        C23hEmitLn(outBuf, "u);");
+    }
+}
+
+void C23mEmitSumHelpers(
+    C23mRegMeta meta,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23mRegCols cols,
+    in C23mNameSet sumCols,
+    C23mSubst subst,
+    in Text text,
+    Arena outBuf,
+) {
+    if (sumCols.LiveCount == 0) {
+        return;
+    }
+    str rName = text.Get(meta.EmitName);
+    u32 i = 0;
+    while (i < cols.LiveCount) {
+        if (cols.TryGetAt(i, out var c)) {
+            if ((c.ColFlags & 2048) == 0 && C23mNameSetHas(sumCols, c.ColName)) {
+                using var baseBuf = Arena.Scratch(256);
+                C23mResolveTypeStr(aliases, text, subst, c.TypeName, baseBuf);
+                str baseTy = baseBuf.AsStr();
+                if (C23mIsNumericStr(baseTy)) {
+                    using var ctyBuf = Arena.Scratch(256);
+                    C23mEmitCTypeSubst(
+                        decls,
+                        typeNodes,
+                        aliases,
+                        text,
+                        subst,
+                        c.TypeSlot,
+                        c.TypeName,
+                        ctyBuf,
+                    );
+
+                    str cty = ctyBuf.AsStr();
+                    str cName = text.Get(c.ColName);
+                    str zeroLit = "0u";
+                    if (StrEq(baseTy, "f64")) {
+                        zeroLit = "0.0";
+                    } else if (StrEq(baseTy, "f32")) {
+                        zeroLit = "0.0f";
+                    } else if (C23mIsSignedIntStr(baseTy)) {
+                        zeroLit = "0";
+                    }
+                    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+                    C23hPushStr(outBuf, cty);
+                    C23hPushStr(outBuf, " dk_");
+                    C23hPushStr(outBuf, rName);
+                    C23hPushStr(outBuf, "_sum_");
+                    C23hPushStr(outBuf, cName);
+                    C23hEmitLn(outBuf, "(const DkRegion * restrict p) {");
+                    C23hPushStr(outBuf, "    ");
+                    C23hPushStr(outBuf, cty);
+                    C23hPushStr(outBuf, " dk_acc = ");
+                    C23hPushStr(outBuf, zeroLit);
+                    C23hEmitLn(outBuf, ";");
+                    C23hEmitLn(outBuf, "    if (!p || !p->vm_base) { return dk_acc; }");
+                    C23hEmitLn(outBuf, "    if (p->is_monotonic || p->is_frame || !p->liveness) {");
+                    C23hEmitLn(
+                        outBuf,
+                        "        for (uint32_t dk_slot = 0u; dk_slot < p->live_count; dk_slot++) {",
+                    );
+
+                    C23mEmitSumUpdate(cty, baseTy, rName, cName, "            ", outBuf);
+                    C23hEmitLn(outBuf, "        }");
+                    C23hEmitLn(outBuf, "        return dk_acc;");
+                    C23hEmitLn(outBuf, "    }");
+                    C23hEmitLn(
+                        outBuf,
+                        "    for (uint32_t dk_w = 0u; dk_w < p->high_water_word; dk_w++) {",
+                    );
+
+                    C23hEmitLn(outBuf, "        uint64_t dk_word = p->liveness[dk_w];");
+                    C23hEmitLn(outBuf, "        while (dk_word != 0ULL) {");
+                    C23hEmitLn(
+                        outBuf,
+                        "            uint32_t dk_slot = (dk_w << 6) | dk_ctz64(dk_word);",
+                    );
+
+                    C23hEmitLn(outBuf, "            dk_word &= (dk_word - 1ULL);");
+                    C23mEmitSumUpdate(cty, baseTy, rName, cName, "            ", outBuf);
+                    C23hEmitLn(outBuf, "        }");
+                    C23hEmitLn(outBuf, "    }");
+                    C23hEmitLn(outBuf, "    return dk_acc;");
+                    C23hEmitLn(outBuf, "}");
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23mEmitOneRegionFull(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hOpts opts,
+    in C23mNameSet sumCols,
+    u32 declSlot,
+    TextId emitNameSym,
+    u64 capOverride,
+    u32 forceOwnedIsland,
+    C23mSubst subst,
+    Text text,
+    Arena outBuf,
+) {
+    var meta = C23mBuildRegMeta(
+        decls,
+        params,
+        members,
+        args,
+        stmts,
+        exprs,
+        attrs,
+        consts,
+        opts,
+        declSlot,
+        emitNameSym,
+        capOverride,
+        forceOwnedIsland,
+        subst,
+        text,
+    );
+
+    using var cols = C23mRegCols.Init();
+    using var fusedGroups = C23mFusedGroups.Init();
+    meta.PhysColCount = C23mCollectRegionCols(
+        decls,
+        members,
+        attrs,
+        consts,
+        aliases,
+        reachCols,
+        declSlot,
+        emitNameSym,
+        subst,
+        meta.IsVariant,
+        meta.IsTmr,
+        meta.IsPinL2,
+        meta.IsTcm,
+        meta.IsMpk,
+        text,
+        cols,
+        fusedGroups,
+    );
+
+    meta.SchemaHash = C23mComputeSchemaHash(text.Get(emitNameSym), meta.CapVal, cols, text);
+
+    C23mEmitRegionEnum(meta, cols, fusedGroups, text, outBuf);
+    C23mEmitRegionInits(
+        meta,
+        decls,
+        typeNodes,
+        aliases,
+        opts,
+        cols,
+        fusedGroups,
+        subst,
+        text,
+        outBuf,
+    );
+
+    u32 ci = 0;
+    while (ci < cols.LiveCount) {
+        C23mEmitOneColAccessors(meta, decls, typeNodes, aliases, cols, ci, subst, text, outBuf);
+
+        ci = AddU32(ci, 1);
+    }
+
+    C23mEmitDerivedCols(
+        meta,
+        decls,
+        args,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        cols,
+        subst,
+        text,
+        outBuf,
+    );
+
+    C23mEmitLifecycleHelpers(meta, decls, typeNodes, aliases, cols, subst, text, outBuf);
+    C23mEmitInternedHelpers(meta, decls, members, typeNodes, aliases, cols, subst, text, outBuf);
+    C23mEmitCompactAndCascadeHelpers(meta, decls, members, attrs, typeNodes, cols, text, outBuf);
+    C23mEmitSumHelpers(meta, decls, typeNodes, aliases, cols, sumCols, subst, text, outBuf);
+    C23hEmitLn(outBuf, "");
+}
+
+void C23mEmitMigrationExprHelpers(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    Text text,
+    Arena outBuf,
+) {
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var md)) {
+            if (md.Tag == DeclsTag.MigrateDecl) {
+                str srcName = text.Get(md.Name);
+                str dstName = text.Get(md.TargetType);
+                u32 srcSlot = C23mFindRegionDecl(decls, text, srcName);
+                u32 dstSlot = C23mFindRegionDecl(decls, text, dstName);
+                if (srcSlot != u32.MaxValue && dstSlot != u32.MaxValue) {
+                    using var srcCols = C23mRegCols.Init();
+                    using var srcFused = C23mFusedGroups.Init();
+                    using var dstCols = C23mRegCols.Init();
+                    using var dstFused = C23mFusedGroups.Init();
+                    var emptySub = C23mEmptySubst();
+                    C23mCollectRegionCols(
+                        decls,
+                        members,
+                        attrs,
+                        consts,
+                        aliases,
+                        reachCols,
+                        srcSlot,
+                        md.Name,
+                        emptySub,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        text,
+                        srcCols,
+                        srcFused,
+                    );
+
+                    C23mCollectRegionCols(
+                        decls,
+                        members,
+                        attrs,
+                        consts,
+                        aliases,
+                        reachCols,
+                        dstSlot,
+                        md.TargetType,
+                        emptySub,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        text,
+                        dstCols,
+                        dstFused,
+                    );
+
+                    u32 curC = md.MemberFirst;
+                    u32 steps = 0;
+                    while (curC != u32.MaxValue && steps < 256) {
+                        if (!members.TryGetAt(curC, out var cl)) {
+                            break;
+                        }
+                        if (
+                            ((cl.MemberFlags & 64) != 0 || (cl.MemberFlags & 128) != 0)
+                            && cl.ExprSlot != u32.MaxValue
+                        ) {
+                            TextId targetColSym = cl.Name;
+                            if ((cl.MemberFlags & 128) != 0 && cl.ExtraSym != 0) {
+                                targetColSym = cl.ExtraSym;
+                            }
+                            str dstColStr = text.Get(targetColSym);
+
+                            // Find destination column C type
+                            using var dCtyBuf = Arena.Scratch(256);
+                            u32 dcIdx = 0;
+                            bool foundDst = false;
+                            while (dcIdx < dstCols.LiveCount) {
+                                if (dstCols.TryGetAt(dcIdx, out var dc)) {
+                                    if (dc.ColName == targetColSym && (dc.ColFlags & 3072) == 0) {
+                                        C23hEmitCTypeFromNode(
+                                            decls,
+                                            typeNodes,
+                                            aliases,
+                                            text,
+                                            dc.TypeSlot,
+                                            text.Get(dc.TypeName),
+                                            dCtyBuf,
+                                        );
+
+                                        foundDst = true;
+                                        break;
+                                    }
+                                }
+                                dcIdx = AddU32(dcIdx, 1);
+                            }
+                            if (foundDst) {
+                                C23hPushStr(outBuf, "#ifndef DK_MIG_EXPR_");
+                                C23hPushStr(outBuf, srcName);
+                                C23hPushStr(outBuf, "_");
+                                C23hPushStr(outBuf, dstName);
+                                C23hPushStr(outBuf, "_");
+                                C23hPushStr(outBuf, dstColStr);
+                                C23hEmitLn(outBuf, "_DEFINED");
+                                C23hPushStr(outBuf, "#define DK_MIG_EXPR_");
+                                C23hPushStr(outBuf, srcName);
+                                C23hPushStr(outBuf, "_");
+                                C23hPushStr(outBuf, dstName);
+                                C23hPushStr(outBuf, "_");
+                                C23hPushStr(outBuf, dstColStr);
+                                C23hEmitLn(outBuf, "_DEFINED");
+                                C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+                                C23hPushStr(outBuf, dCtyBuf.AsStr());
+                                C23hPushStr(outBuf, " dk_mig_expr_");
+                                C23hPushStr(outBuf, srcName);
+                                C23hPushStr(outBuf, "_");
+                                C23hPushStr(outBuf, dstName);
+                                C23hPushStr(outBuf, "_");
+                                C23hPushStr(outBuf, dstColStr);
+                                C23hEmitLn(
+                                    outBuf,
+                                    "(const DkRegion * restrict p, uint32_t slot) {",
+                                );
+
+                                C23hEmitLn(outBuf, "    (void)p; (void)slot;");
+                                C23hPushStr(outBuf, "    return (");
+                                C23hPushStr(outBuf, dCtyBuf.AsStr());
+                                C23hPushStr(outBuf, ")(");
+                                C23mEmitRowExpr(
+                                    decls,
+                                    args,
+                                    exprs,
+                                    consts,
+                                    aliases,
+                                    srcCols,
     }
 }
 
