@@ -13,7 +13,385 @@ using Dekker1.SmtCore;
 using Dekker1.SmtSolver;
 using Dekker1.Token;
 
-// Wave 0 locked stub for W3 (`dekker1/src/smt_check.dk`, prefix `Schk*`)
+// ============================================================================
+// Private Structs & Static SoA Regions (DK-E010: all before any function)
+// ============================================================================
+struct SchkIntParse {
+    u32 Valid;
+    SmtcI128 Val;
+}
+
+struct SchkBitRange {
+    u32 Valid;
+    u32 Width;
+    u32 IsSigned;
+    SmtcI128 Min;
+    SmtcI128 Max;
+}
+
+struct SchkTypeWrap {
+    u32 IsOpt;
+    u32 IsRes;
+    TextId BaseName;
+    u32 BaseSlot;
+}
+
+struct SchkColResolve {
+    u32 Found;
+    u32 RegDeclIdx;
+    u32 MemIdx;
+    TextId RegName;
+    TextId ColName;
+}
+
+struct SchkLatDomain {
+    u32 Valid;
+    u32 IsBool;
+    u32 IsSigned;
+    u32 Bits;
+    SmtcI128 Min;
+    SmtcI128 Max;
+}
+
+struct SchkSymExecOut {
+    u32 IsOk;
+    u32 HasRet;
+    u32 AlwaysRet;
+    u32 RetCondNode;
+    u32 RetValNode;
+}
+
+struct SchkMigLowerRes {
+    u32 Valid;
+    TextId SmtText;
+    TextId TyName;
+}
+
+struct SchkConservTarget {
+    u32 Valid;
+    TextId OldCol;
+    TextId NewCol;
+}
+
+[Static]
+region SchkVars[2_048] {
+    TextId Name;
+    TextId BaseType;
+    TextId DeclType;
+    u32 DeclTypeSlot;
+    u32 IsBool;
+    u32 IsInt;
+    u32 IsRegion;
+    TextId RegionName;
+    u32 IsOpt;
+    u32 IsRes;
+    u32 IsGhost;
+    u32 Active;
+}
+
+[Static]
+region SchkSubst[64] {
+    TextId Key;
+    TextId SmtText;
+    u32 IsBool;
+}
+
+[Static]
+region SchkPremises[2_048] {
+    TextId SmtText;
+    u32 VarStart;
+    u32 VarCount;
+    u32 Active;
+}
+
+[Static]
+region SchkPremVars[8_192] {
+    TextId VarName;
+}
+
+[Static]
+region SchkUndoLog[4_096] {
+    u32 PremIdx;
+}
+
+[Static]
+region SchkMentioned[256] {
+    TextId VarName;
+    u32 IsBool;
+    TextId ScalarType;
+    u32 IsGhost;
+}
+
+[Static]
+region SchkRetPaths[64] {
+    u32 RetExprIdx;
+    u32 CondStart;
+    u32 CondCount;
+}
+
+[Static]
+region SchkRetConds[256] {
+    u32 ExprIdx;
+    u32 Truth;
+}
+
+[Static]
+region SchkModVars[256] {
+    TextId VarName;
+}
+
+[Static]
+region SchkMigSubChecks[128] {
+    TextId ExprSmt;
+    TextId Label;
+    TextId Kind;
+    u32 LoNeg;
+    u64 LoHi;
+    u64 LoLo;
+    u32 HiNeg;
+    u64 HiHi;
+    u64 HiLo;
+}
+
+[Static]
+region SchkMigPremises[64] {
+    TextId SmtText;
+    u32 VarStart;
+    u32 VarCount;
+}
+
+[Static]
+region SchkOvlCols[256] {
+    TextId RegName;
+    TextId ColName;
+    TextId GroupName;
+    u32 FirstWave;
+    u32 LastWave;
+    u64 ByteSize;
+    u32 GroupId;
+    u32 Active;
+}
+
+// Symbolic expression DAG for F22 CRDT LatticeDecl verification
+// Kind: 0=IntLit, 1=BoolConst, 2=ParamVar(AuxA: 0=p0, 1=p1), 3=Unary,
+//       4=Binary, 5=Ite, 6=BitSlice(AuxA=hi, AuxB=lo), 7=BitIndex(AuxA=bit)
+[Static]
+region SchkSymNodes[4_096] {
+    u32 Kind;
+    u32 IsBool;
+    TokenKind OpKind;
+    u32 Lhs;
+    u32 Rhs;
+    u32 Cond;
+    u32 ValNeg;
+    u64 ValHi;
+    u64 ValLo;
+    u32 AuxA;
+    u32 AuxB;
+}
+
+[Static]
+region SchkSymEnv[256] {
+    TextId VarName;
+    u32 NodeIdx;
+    u32 Active;
+}
+
+[Static]
+region SchkSymSave[512] {
+    u32 EnvIdx;
+    u32 OldNodeIdx;
+    u32 OldActive;
+}
+
+[Static]
+region SchkLatStatus[256] {
+    u32 DeclIdx;
+    TextId Name;
+    u32 Passed;
+    u32 HasTemplate;
+    u32 RootNode;
+    u32 IsBool;
+    u32 IsSigned;
+    u32 Bits;
+    u32 MinNeg;
+    u64 MinHi;
+    u64 MinLo;
+    u32 MaxNeg;
+    u64 MaxHi;
+    u64 MaxLo;
+}
+
+[Static]
+region SchkEmitTmp[16] {
+    u32 NextId;
+}
+
+// ============================================================================
+// Section 1: Core Type, Literal, Constant, and SMT-LIB2 Formatting Helpers
+// ============================================================================
+u64 SchkU32ToU64(u32 v) {
+    return v.ProvenTo<u64>();
+}
+
+u32 SchkUnwrapMoveExpr(in Exprs exprs, u32 exprIdx) {
+    u32 cur = exprIdx;
+    u32 depth = 0;
+    while (cur != u32.MaxValue && depth < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            break;
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+            depth = AddU32(depth, 1);
+            continue;
+        }
+        break;
+    }
+    return cur;
+}
+
+u8 SchkHexNib(u32 v) {
+    u32 d = v & 15;
+    if (d < 10) {
+        return AddU32(48, d).ClampTo<u8>();
+    }
+    return AddU32(87, d).ClampTo<u8>();
+}
+
+// Strictly injective SMT-LIB2 identifier encoding (`v_` + prefix-free escapes)
+void SchkPushSmtVarName(Arena outBuf, str name) {
+    SmtcPushStr(outBuf, "v_");
+    u32 len = StrLen(name);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(name, i);
+        bool isAlnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+        if (isAlnum) {
+            SmtcPushByte(outBuf, b);
+        } else if (b == 95) {
+            SmtcPushStr(outBuf, "__");
+        } else {
+            SmtcPushStr(outBuf, "_x");
+            u32 bv = b.ProvenTo<u32>();
+            SmtcPushByte(outBuf, SchkHexNib(bv >> 4));
+            SmtcPushByte(outBuf, SchkHexNib(bv & 15));
+            SmtcPushByte(outBuf, 95);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SchkPushSanitizedComment(Arena outBuf, str raw) {
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 10 || b == 13) {
+            SmtcPushByte(outBuf, 32);
+        } else {
+            SmtcPushByte(outBuf, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 SchkNextTmpId(SchkEmitTmp tmpState) {
+    if (tmpState.LiveCount == 0) {
+        var tid = tmpState.Spawn();
+        if (tmpState.TryGet(tid, out var st0)) {
+            st0.NextId = 1;
+        }
+        return 0;
+    }
+    if (tmpState.TryGetAt(0, out var st)) {
+        u32 cur = st.NextId;
+        st.NextId = AddU32(cur, 1);
+        return cur;
+    }
+    return 0;
+}
+
+SchkIntParse SchkParseIntLitStr(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p = StrByteAt(raw, 1);
+        if (p == 120 || p == 88 || p == 98 || p == 66) {
+            u64 v = AstParseU64Lit(raw);
+            return SchkIntParse { Valid = 1, Val = SmtcI128FromU64(v) };
+        }
+    }
+    SmtcI128Parse p = SmtcParseI128Dec(raw);
+    return SchkIntParse { Valid = p.Valid, Val = p.Val };
+}
+
+SchkIntParse SchkParseCharLitStr(str raw) {
+    u32 len = StrLen(raw);
+    if (len < 3 || StrByteAt(raw, 0) != 39) {
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u8 c1 = StrByteAt(raw, 1);
+    if (c1 != 92) {
+        return SchkIntParse { Valid = 1, Val = SmtcI128FromU64(c1.ProvenTo<u64>()) };
+    }
+    if (len < 4) {
+        return SchkIntParse { Valid = 0, Val = SmtcI128Zero() };
+    }
+    u8 esc = StrByteAt(raw, 2);
+    u64 chVal = esc.ProvenTo<u64>();
+    if (esc == 110) {
+        chVal = 10;
+    } else if (esc == 114) {
+        chVal = 13;
+    } else if (esc == 116) {
+        chVal = 9;
+    } else if (esc == 48) {
+        chVal = 0;
+    } else if (esc == 92) {
+        chVal = 92;
+    } else if (esc == 39) {
+        chVal = 39;
+    }
+    return SchkIntParse { Valid = 1, Val = SmtcI128FromU64(chVal) };
+}
+
+SchkBitRange SchkPackedBitRange(u32 width, u32 isSigned) {
+    if (width == 0 || width > 64) {
+        return SchkBitRange {
+            Valid = 0,
+            Width = 0,
+            IsSigned = 0,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128Zero(),
+        };
+    }
+    if (isSigned != 0) {
+        u32 sh = SubU32(width, 1);
+        u64 one = 1;
+        u64 half = one;
+        if (sh < 64) {
+            half = one << sh.ProvenTo<u64>();
+        }
+        SmtcI128 loVal = SmtcI128 { Neg = 1, Hi = 0, Lo = half };
+        u64 hiMag = 0;
+        if (half >= 1) {
+            hiMag = half - 1;
+        }
+        SmtcI128 hiVal = SmtcI128FromU64(hiMag);
+        return SchkBitRange { Valid = 1, Width = width, IsSigned = 1, Min = loVal, Max = hiVal };
+    }
+    if (width == 64) {
+        return SchkBitRange {
+            Valid = 1,
+            Width = 64,
+            IsSigned = 0,
+            Min = SmtcI128Zero(),
+            Max = SmtcI128FromU64(u64.MaxValue),
+        };
+    }
 pub void SchkVerifyConstRefinements(
     in Decls decls,
     in Members members,
