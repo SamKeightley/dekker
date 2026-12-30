@@ -2663,3 +2663,383 @@ impl<'a> Lowerer<'a> {
             if compact_only_retired {
                 k.contains("Retired")
             } else {
+                true
+            }
+        });
+    }
+
+    fn havoc_column_fields_matching(&mut self, root: Option<&str>, pred: impl Fn(&str) -> bool) {
+        let keys: Vec<String> = self
+            .versions
+            .keys()
+            .filter(|k| {
+                if !k.starts_with("col_") || !pred(k) {
+                    return false;
+                }
+                match root {
+                    Some(r) => k.starts_with(&format!("col_{r}_")) || k.contains(&format!("_{r}_")),
+                    None => true,
+                }
+            })
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(sort) = self.sorts.get(&key).cloned() {
+                let havoc = self.fresh(&key, sort.clone());
+                if let Some((lo, hi)) = sort.int_bounds() {
+                    self.emit(SsaInst::Assume {
+                        pred: and_expr(
+                            cmp(
+                                SsaBinOp::Le,
+                                SsaExpr::IntConst(lo),
+                                SsaExpr::Var(havoc.clone()),
+                            ),
+                            cmp(SsaBinOp::Le, SsaExpr::Var(havoc), SsaExpr::IntConst(hi)),
+                        ),
+                        reason: format!("havoc:{key}"),
+                    });
+                }
+            }
+        }
+    }
+
+    fn owner_of(&self, root: &str) -> String {
+        self.cursor_of
+            .get(root)
+            .cloned()
+            .unwrap_or_else(|| root.to_string())
+    }
+
+    fn record_col_meta_from_expr(&mut self, key: &str, eid: ExprId) {
+        if self.col_meta.contains_key(key) {
+            return;
+        }
+        let Expr::Field { base, field } = self.module.arena.expr(eid) else {
+            return;
+        };
+        let col = self.module.arena.text.resolve(*field).to_string();
+        let Some(root) = field_root_name(*base, &self.module.arena) else {
+            return;
+        };
+        let mut idx_key = None;
+        let mut index_idents = BTreeSet::new();
+        let mut cur = *base;
+        while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) =
+            self.module.arena.expr(cur)
+        {
+            cur = *inner;
+        }
+        if let Expr::BitIndex { bit, .. } = self.module.arena.expr(cur) {
+            let raw = dekker_front::ast::format_expr_canonical(&self.module.arena, *bit);
+            idx_key = Some(raw);
+            collect_expr_idents(*bit, &self.module.arena, &mut index_idents);
+        }
+        self.col_meta.insert(
+            key.to_string(),
+            ColKeyMeta {
+                root,
+                idx_key,
+                col,
+                index_idents,
+            },
+        );
+    }
+
+    fn col_keys_may_alias(
+        &self,
+        written_owner: &str,
+        written_meta: &ColKeyMeta,
+        other_key: &str,
+    ) -> bool {
+        if let Some(other_meta) = self.col_meta.get(other_key) {
+            if other_meta.col != written_meta.col {
+                return false;
+            }
+            if self.owner_of(&other_meta.root) != written_owner {
+                return false;
+            }
+            if let (Some(k1), Some(k2)) = (&written_meta.idx_key, &other_meta.idx_key) {
+                if let (Some(i1), Some(i2)) = (parse_int_lit(k1), parse_int_lit(k2)) {
+                    if i1 != i2 {
+                        return false;
+                    }
+                }
+            }
+            true
+        } else {
+            other_key.ends_with(&format!("_{}", written_meta.col))
+                && (other_key.starts_with(&format!("col_{written_owner}_"))
+                    || other_key.starts_with(&format!("col_{}_", written_meta.root)))
+        }
+    }
+
+    fn update_aliasing_column_keys(
+        &mut self,
+        written_key: &str,
+        prev_written: &SsaExpr,
+        written_val: &SsaExpr,
+    ) {
+        let Some(w_meta) = self.col_meta.get(written_key).cloned() else {
+            return;
+        };
+        let w_owner = self.owner_of(&w_meta.root);
+        let keys: Vec<String> = self
+            .versions
+            .keys()
+            .filter(|k| k.as_str() != written_key && k.starts_with("col_"))
+            .filter(|k| self.col_keys_may_alias(&w_owner, &w_meta, k))
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(prev_other_var) = self.current_var(&key) {
+                if prev_other_var.sort == written_val.sort() {
+                    let sort = prev_other_var.sort.clone();
+                    let alias_eq =
+                        self.fresh(&format!("alias_eq_{written_key}_{key}"), SsaSort::Bool);
+                    self.emit(SsaInst::Assume {
+                        pred: bin(
+                            SsaBinOp::Implies,
+                            SsaExpr::Var(alias_eq.clone()),
+                            cmp(
+                                SsaBinOp::Eq,
+                                prev_written.clone(),
+                                SsaExpr::Var(prev_other_var.clone()),
+                            ),
+                            SsaSort::Bool,
+                        ),
+                        reason: format!("alias_coherence:{written_key}=={key}"),
+                    });
+                    let next_other = self.fresh(&key, sort.clone());
+                    self.emit(SsaInst::Assign {
+                        dst: next_other,
+                        val: SsaExpr::Ite {
+                            cond: Box::new(SsaExpr::Var(alias_eq)),
+                            then_val: Box::new(written_val.clone()),
+                            else_val: Box::new(SsaExpr::Var(prev_other_var)),
+                            sort,
+                        },
+                    });
+                    continue;
+                }
+            }
+            if let Some(sort) = self.sorts.get(&key).cloned() {
+                let havoc = self.fresh(&key, sort.clone());
+                if let Some((lo, hi)) = sort.int_bounds() {
+                    self.emit(SsaInst::Assume {
+                        pred: and_expr(
+                            cmp(
+                                SsaBinOp::Le,
+                                SsaExpr::IntConst(lo),
+                                SsaExpr::Var(havoc.clone()),
+                            ),
+                            cmp(SsaBinOp::Le, SsaExpr::Var(havoc), SsaExpr::IntConst(hi)),
+                        ),
+                        reason: format!("alias_havoc:{key}"),
+                    });
+                }
+            }
+        }
+    }
+
+    fn havoc_columns_indexed_by(&mut self, local_name: &str) {
+        let keys: Vec<String> = self
+            .versions
+            .keys()
+            .filter(|k| {
+                self.col_meta
+                    .get(*k)
+                    .is_some_and(|m| m.index_idents.contains(local_name))
+            })
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(sort) = self.sorts.get(&key).cloned() {
+                let havoc = self.fresh(&key, sort.clone());
+                if let Some((lo, hi)) = sort.int_bounds() {
+                    self.emit(SsaInst::Assume {
+                        pred: and_expr(
+                            cmp(
+                                SsaBinOp::Le,
+                                SsaExpr::IntConst(lo),
+                                SsaExpr::Var(havoc.clone()),
+                            ),
+                            cmp(SsaBinOp::Le, SsaExpr::Var(havoc), SsaExpr::IntConst(hi)),
+                        ),
+                        reason: format!("idx_reassign_havoc:{key}"),
+                    });
+                }
+            }
+        }
+    }
+
+    fn emit_fixed_region_capacity_assume(&mut self, base_eid: ExprId, fname: &str, var: &SsaVar) {
+        if fname != "Capacity" {
+            return;
+        }
+        let Some(root) = field_root_name(base_eid, &self.module.arena) else {
+            return;
+        };
+        let region_name = self.sorts.get(&root).and_then(|s| match s {
+            SsaSort::Region(r) => Some(r.clone()),
+            _ => None,
+        });
+        if let Some(rname) = region_name {
+            if let Some(&r_idx) = self.dir.region_index.get(&rname) {
+                let reg = &self.dir.regions[r_idx];
+                if !reg.is_resizable {
+                    self.emit(SsaInst::Assume {
+                        pred: cmp(
+                            SsaBinOp::Eq,
+                            SsaExpr::Var(var.clone()),
+                            SsaExpr::IntConst(i128::from(reg.capacity)),
+                        ),
+                        reason: format!("region_cap:{root}"),
+                    });
+                }
+            }
+        }
+    }
+
+    fn infer_field_expr_sort(&self, eid: ExprId) -> Option<SsaSort> {
+        let Expr::Field { base, field } = self.module.arena.expr(eid) else {
+            return None;
+        };
+        let fname = self.module.arena.text.resolve(*field);
+        let root = field_root_name(*base, &self.module.arena)?;
+        let owner = self.owner_of(&root);
+        self.receiver_field_sort(&owner, fname)
+            .or_else(|| self.receiver_field_sort(&root, fname))
+    }
+
+    fn lower_call(&mut self, eid: ExprId, callee: ExprId, args: &[ExprId]) -> Option<SsaExpr> {
+        let mut lowered = Vec::new();
+        for &a in args {
+            lowered.push(self.lower_expr(a)?);
+        }
+        if let Expr::Field { base, field } = self.module.arena.expr(callee) {
+            let fname = self.module.arena.text.resolve(*field).to_string();
+            let base_e = self.lower_expr(*base)?;
+            let recv_is_span = matches!(base_e.sort(), SsaSort::Span { .. })
+                || self
+                    .dir
+                    .expr_types
+                    .get(base)
+                    .is_some_and(|t| is_span_ty(&t.name));
+
+            if fname == "ByteAt" && lowered.len() == 1 {
+                let len = match &base_e {
+                    SsaExpr::Var(v) => SsaExpr::ArenaUsed(v.clone()),
+                    _ => SsaExpr::Uninterp {
+                        tag: "used_bytes".into(),
+                        sort: SsaSort::UnboundedInt,
+                    },
+                };
+                if self.ghost_depth == 0 {
+                    self.emit(SsaInst::Check(SsaCheckSite {
+                        kind: SafetyCheckKind::SliceBounds { is_subslice: false },
+                        lhs: lowered[0].clone(),
+                        rhs: Some(len),
+                        extra: None,
+                        inline_guard: self.inline_guards.clone(),
+                        source_expr: dekker_front::ast::format_expr_canonical(
+                            &self.module.arena,
+                            eid,
+                        ),
+                        expr_id: Some(eid),
+                        stmt_id: None,
+                    }));
+                }
+            }
+            if recv_is_span && lowered.len() == 1 {
+                let wire_spec = match fname.as_str() {
+                    "u8" => Some((1u32, 8u32)),
+                    "u16_le" | "u16_be" => Some((2u32, 16u32)),
+                    "u32_le" | "u32_be" => Some((4u32, 32u32)),
+                    "u64_le" | "u64_be" => Some((8u32, 64u32)),
+                    _ => None,
+                };
+                if let Some((needed_bytes, ret_bits)) = wire_spec {
+                    let span_len = match &base_e {
+                        SsaExpr::Var(v) if matches!(v.sort, SsaSort::Arena) => {
+                            SsaExpr::ArenaUsed(v.clone())
+                        }
+                        SsaExpr::Var(v) => SsaExpr::SpanLen(v.clone()),
+                        _ => SsaExpr::Uninterp {
+                            tag: format!("span_len_{}", eid.0),
+                            sort: SsaSort::UnboundedInt,
+                        },
+                    };
+                    if self.ghost_depth == 0 {
+                        self.emit(SsaInst::Check(SsaCheckSite {
+                            kind: SafetyCheckKind::WireBounds { needed_bytes },
+                            lhs: lowered[0].clone(),
+                            rhs: Some(span_len),
+                            extra: None,
+                            inline_guard: self.inline_guards.clone(),
+                            source_expr: dekker_front::ast::format_expr_canonical(
+                                &self.module.arena,
+                                eid,
+                            ),
+                            expr_id: Some(eid),
+                            stmt_id: None,
+                        }));
+                    }
+                    let ret_sort = SsaSort::Int {
+                        signed: false,
+                        bits: ret_bits,
+                    };
+                    let dst = self.fresh("__wire", ret_sort.clone());
+                    self.emit(SsaInst::Assign {
+                        dst: dst.clone(),
+                        val: SsaExpr::Uninterp {
+                            tag: format!("wire_{}_{}", fname, eid.0),
+                            sort: ret_sort.clone(),
+                        },
+                    });
+                    if let Some((lo, hi)) = ret_sort.int_bounds() {
+                        self.emit(SsaInst::Assume {
+                            pred: and_expr(
+                                cmp(
+                                    SsaBinOp::Le,
+                                    SsaExpr::IntConst(lo),
+                                    SsaExpr::Var(dst.clone()),
+                                ),
+                                cmp(
+                                    SsaBinOp::Le,
+                                    SsaExpr::Var(dst.clone()),
+                                    SsaExpr::IntConst(hi),
+                                ),
+                            ),
+                            reason: "wire_width".into(),
+                        });
+                    }
+                    return Some(SsaExpr::Var(dst));
+                }
+            }
+            if is_invalidating_method(&fname) {
+                if fname == "MigrateTo" {
+                    if let Some(&dest) = args.first() {
+                        let dest_root = field_root_name(dest, &self.module.arena);
+                        self.havoc_column_fields(dest_root.as_deref(), false);
+                    } else {
+                        self.havoc_column_fields(None, false);
+                    }
+                } else if fname == "SweepOrphans" {
+                    let root = field_root_name(*base, &self.module.arena);
+                    self.havoc_column_fields(root.as_deref(), false);
+                } else if fname == "TrySpawn" || fname == "TrySpawnDefault" || fname == "Spawn" {
+                    let resizable = field_root_name(*base, &self.module.arena)
+                        .and_then(|name| {
+                            self.current_var(&name)
+                                .or_else(|| self.versions.get(&name).cloned())
+                        })
+                        .and_then(|v| match v.sort {
+                            SsaSort::Region(region) => self
+                                .dir
+                                .regions
+                                .iter()
+                                .find(|r| r.name == region)
+                                .map(|r| r.is_resizable),
+                            _ => None,
+                        })
+                        .unwrap_or(true);
