@@ -519,13 +519,273 @@ def main():
         assert j_dyn["bcast"]["dyn_tables"][0]["proto"] == "Worker"
         assert j_dyn["bcast"]["dyn_tables"][0]["impl_count"] == 2
         assert j_dyn["bcast"]["dyn_calls"] >= 1
-        print("[PASS] 3. Classic .dk Dyn<Worker, @G> compiled strict C11 (-Werror), ran natively (s1=35, s2=57), & verified in BCAST/LIR")
+
+        # 3b. Multi-brand (@A + @B) dispatch in a single Classic .dk module
+        mb_dk = tmp / "dyn_multibrand.dk"
+        write_lf(
+            mb_dk,
+            "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
+            "namespace Test.DynMultiBrand;\n\n"
+            "interface Worker {\n"
+            "    u32 Score(u32 bonus);\n"
+            "}\n\n"
+            "[Static]\n"
+            "region Alpha[8] {\n"
+            "    u32 Weight;\n"
+            "}\n\n"
+            "[Static]\n"
+            "region Beta[8] {\n"
+            "    u32 Power;\n"
+            "}\n\n"
+            "implement Worker for Alpha {\n"
+            "    u32 Score(Id<Alpha> id, u32 bonus) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return e.Weight +% bonus;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "implement Worker for Beta {\n"
+            "    u32 Score(Id<Beta> id, u32 bonus) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return (e.Power *% 2) +% bonus;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "u32 EvalA(Dyn<Worker, @A> h, in Alpha a, in Beta b, u32 bonus) {\n"
+            "    return h.Score(bonus);\n"
+            "}\n\n"
+            "u32 EvalB(Dyn<Worker, @B> h, in Alpha a, in Beta b, u32 bonus) {\n"
+            "    return h.Score(bonus);\n"
+            "}\n\n"
+            "i32 Main() {\n"
+            "    using var a1 = Alpha.Init();\n"
+            "    using var b1 = Beta.Init();\n"
+            "    using var a2 = Alpha.Init();\n"
+            "    using var b2 = Beta.Init();\n"
+            "    var aid1 = a1.Spawn();\n"
+            "    if (a1.TryGet(aid1, out var ra1)) {\n"
+            "        ra1.Weight = 10;\n"
+            "    }\n"
+            "    var bid1 = b1.Spawn();\n"
+            "    if (b1.TryGet(bid1, out var rb1)) {\n"
+            "        rb1.Power = 20;\n"
+            "    }\n"
+            "    var aid2 = a2.Spawn();\n"
+            "    if (a2.TryGet(aid2, out var ra2)) {\n"
+            "        ra2.Weight = 100;\n"
+            "    }\n"
+            "    var bid2 = b2.Spawn();\n"
+            "    if (b2.TryGet(bid2, out var rb2)) {\n"
+            "        rb2.Power = 200;\n"
+            "    }\n"
+            "    Dyn<Worker, @A> ha1 = DynPack<Worker, @A>(a1, aid1);\n"
+            "    Dyn<Worker, @A> ha2 = DynPack<Worker, @A>(b1, bid1);\n"
+            "    Dyn<Worker, @B> hb1 = DynPack<Worker, @B>(a2, aid2);\n"
+            "    Dyn<Worker, @B> hb2 = DynPack<Worker, @B>(b2, bid2);\n"
+            "    u32 eqOk = 0;\n"
+            "    if (ha1 == ha1 && ha1 != ha2 && hb1 == hb1 && hb1 != hb2) {\n"
+            "        eqOk = 1;\n"
+            "    }\n"
+            "    PrintU64(\"a1\", EvalA(ha1, a1, b1, 1));\n"
+            "    PrintU64(\"a2\", EvalA(ha2, a1, b1, 2));\n"
+            "    PrintU64(\"b1\", EvalB(hb1, a2, b2, 3));\n"
+            "    PrintU64(\"b2\", EvalB(hb2, a2, b2, 4));\n"
+            "    PrintU64(\"eq\", eqOk);\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        mb_dk_c = tmp / "dyn_multibrand.c"
+        r_mb_dk = run_cmd(d1, "build", mb_dk, mb_dk_c)
+        assert r_mb_dk.returncode == 0, f"build dyn_multibrand.dk failed:\n{r_mb_dk.stdout}\n{r_mb_dk.stderr}"
+        out_mb_dk = compile_and_run_c11(cc, mb_dk_c, tmp / f"dyn_multibrand{exe_ext}")
+        for tok in ("a1: 11", "a2: 42", "b1: 103", "b2: 404", "eq: 1"):
+            assert tok in out_mb_dk, f"Missing {tok!r} in dyn_multibrand.dk output:\n{out_mb_dk}"
+        r_mb_ins = run_cmd(d1, "inspect", mb_dk, "--json")
+        assert r_mb_ins.returncode == 0
+        j_mb = json.loads(r_mb_ins.stdout.strip())
+        assert j_mb["bcast"]["ok"] is True and j_mb["lir"]["verify"]["ok"] is True
+        assert len(j_mb["bcast"]["dyn_tables"]) == 2, f"Expected 2 brand tables (@A,@B): {j_mb}"
+
+        # 3c. Advanced Classic .dk Dyn suite:
+        #     Dyn<Worker, @G>? optional + `is some var x`, region column Queue.Task,
+        #     struct Box.Item, void returning Sink.Bump, dual-interface Alpha (ProtoA.Run + ProtoB.Run),
+        #     and Dyn<Proto, @G>.Pack(...) syntax
+        adv_dk = tmp / "dyn_advanced.dk"
+        write_lf(
+            adv_dk,
+            "[ModulePolicy(Environment = Std.Env.Sys, Deterministic = true, NoDynamicGrowth = true, MaxStackBytes = 4096)]\n"
+            "namespace Test.DynAdvanced;\n\n"
+            "interface Worker {\n"
+            "    u32 Score(u32 bonus);\n"
+            "}\n\n"
+            "interface ProtoA {\n"
+            "    u32 Run(u32 x);\n"
+            "}\n\n"
+            "interface ProtoB {\n"
+            "    u32 Run(u32 x);\n"
+            "}\n\n"
+            "interface Sink {\n"
+            "    void Bump(u32 delta);\n"
+            "}\n\n"
+            "[Static]\n"
+            "region Alpha[8] {\n"
+            "    u32 Weight;\n"
+            "}\n\n"
+            "[Static]\n"
+            "region Beta[8] {\n"
+            "    u32 Power;\n"
+            "}\n\n"
+            "[Static]\n"
+            "region Queue[8] {\n"
+            "    Dyn<Worker, @G> Task;\n"
+            "}\n\n"
+            "struct Box {\n"
+            "    Dyn<Worker, @G> Item;\n"
+            "    u32 Extra;\n"
+            "}\n\n"
+            "implement Worker for Alpha {\n"
+            "    u32 Score(Id<Alpha> id, u32 bonus) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return e.Weight +% bonus;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "implement Worker for Beta {\n"
+            "    u32 Score(Id<Beta> id, u32 bonus) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return (e.Power *% 2) +% bonus;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "implement ProtoA for Alpha {\n"
+            "    u32 Run(Id<Alpha> id, u32 x) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return e.Weight +% x;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "implement ProtoB for Alpha {\n"
+            "    u32 Run(Id<Alpha> id, u32 x) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            return (e.Weight *% 10) +% x;\n"
+            "        }\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n\n"
+            "implement Sink for Alpha {\n"
+            "    void Bump(Id<Alpha> id, u32 delta) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            e.Weight = e.Weight +% delta;\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            "implement Sink for Beta {\n"
+            "    void Bump(Id<Beta> id, u32 delta) {\n"
+            "        if (self.TryGet(id, out var e)) {\n"
+            "            e.Power = e.Power +% (delta *% 2);\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            "Dyn<Worker, @G>? MaybeWorker(bool flag, in Alpha a, Id<Alpha> aid) {\n"
+            "    if (flag) {\n"
+            "        return Dyn<Worker, @G>.Pack(a, aid);\n"
+            "    }\n"
+            "    return none;\n"
+            "}\n\n"
+            "u32 RunWorker(Dyn<Worker, @G> h, in Alpha a, in Beta b, u32 bonus) {\n"
+            "    return h.Score(bonus);\n"
+            "}\n\n"
+            "void DoBump(Dyn<Sink, @G> s, Alpha a, Beta b, u32 delta) {\n"
+            "    s.Bump(delta);\n"
+            "}\n\n"
+            "u32 RunA(Dyn<ProtoA, @G> p, in Alpha a, u32 x) {\n"
+            "    return p.Run(x);\n"
+            "}\n\n"
+            "u32 RunB(Dyn<ProtoB, @G> p, in Alpha a, u32 x) {\n"
+            "    return p.Run(x);\n"
+            "}\n\n"
+            "i32 Main() {\n"
+            "    using var a = Alpha.Init();\n"
+            "    using var b = Beta.Init();\n"
+            "    using var q = Queue.Init();\n"
+            "    var aid = a.Spawn();\n"
+            "    if (a.TryGet(aid, out var ra)) {\n"
+            "        ra.Weight = 12;\n"
+            "    }\n"
+            "    var bid = b.Spawn();\n"
+            "    if (b.TryGet(bid, out var rb)) {\n"
+            "        rb.Power = 7;\n"
+            "    }\n"
+            "    Dyn<Sink, @G> sa = Dyn<Sink, @G>.Pack(a, aid);\n"
+            "    Dyn<Sink, @G> sb = Dyn<Sink, @G>.Pack(b, bid);\n"
+            "    DoBump(sa, a, b, 3);\n"
+            "    DoBump(sb, a, b, 4);\n"
+            "    Dyn<Worker, @G>? optHit = MaybeWorker(true, a, aid);\n"
+            "    Dyn<Worker, @G>? optMiss = MaybeWorker(false, a, aid);\n"
+            "    u32 optScore = 0;\n"
+            "    if (optHit is some var x) {\n"
+            "        optScore = x.Score(5);\n"
+            "    }\n"
+            "    u32 missHit = 0;\n"
+            "    if (optMiss is some var y) {\n"
+            "        missHit = y.Score(1);\n"
+            "    }\n"
+            "    var qid = q.Spawn();\n"
+            "    Dyn<Worker, @G> hA = Dyn<Worker, @G>.Pack(a, aid);\n"
+            "    Dyn<Worker, @G> hB = Dyn<Worker, @G>.Pack(b, bid);\n"
+            "    if (q.TryGet(qid, out var qr)) {\n"
+            "        qr.Task = hA;\n"
+            "    }\n"
+            "    u32 qScore = 0;\n"
+            "    if (q.TryGet(qid, out var qr2)) {\n"
+            "        Dyn<Worker, @G> pulled = qr2.Task;\n"
+            "        qScore = RunWorker(pulled, a, b, 2);\n"
+            "    }\n"
+            "    Box bx = Box { Item = hB, Extra = 10 };\n"
+            "    u32 bScore = RunWorker(bx.Item, a, b, bx.Extra);\n"
+            "    Dyn<ProtoA, @G> pa = Dyn<ProtoA, @G>.Pack(a, aid);\n"
+            "    Dyn<ProtoB, @G> pb = Dyn<ProtoB, @G>.Pack(a, aid);\n"
+            "    u32 raVal = RunA(pa, a, 3);\n"
+            "    u32 rbVal = RunB(pb, a, 3);\n"
+            "    PrintU64(\"opt\", optScore);\n"
+            "    PrintU64(\"miss\", missHit);\n"
+            "    PrintU64(\"q\", qScore);\n"
+            "    PrintU64(\"box\", bScore);\n"
+            "    PrintU64(\"pa\", raVal);\n"
+            "    PrintU64(\"pb\", rbVal);\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        adv_c = tmp / "dyn_advanced.c"
+        r_adv = run_cmd(d1, "build", adv_dk, adv_c)
+        assert r_adv.returncode == 0, f"build dyn_advanced.dk failed:\n{r_adv.stdout}\n{r_adv.stderr}"
+        adv_c_txt = adv_c.read_text(encoding="utf-8")
+        assert "malloc(" not in adv_c_txt, "Zero malloc law violated in dyn_advanced.c!"
+        out_adv = compile_and_run_c11(cc, adv_c, tmp / f"dyn_advanced{exe_ext}")
+        for tok in ("opt: 20", "miss: 0", "q: 17", "box: 40", "pa: 18", "pb: 153"):
+            assert tok in out_adv, f"Missing {tok!r} in dyn_advanced.dk output:\n{out_adv}"
+        r_adv_ins = run_cmd(d1, "inspect", adv_dk, "--json")
+        assert r_adv_ins.returncode == 0
+        j_adv = json.loads(r_adv_ins.stdout.strip())
+        assert j_adv["bcast"]["ok"] is True and j_adv["lir"]["verify"]["ok"] is True
+        assert len(j_adv["bcast"]["dyn_tables"]) == 4, f"Expected 4 Dyn tables in dyn_advanced: {j_adv}"
+        print(
+            "[PASS] 3. Classic .dk Dyn<Worker, @G>, multi-brand (@A+@B), optional Dyn?, "
+            "region/struct storage, void method, dual-interface Run & .Pack verified natively"
+        )
 
         # ------------------------------------------------------------------
         # 4. End-to-End Bounded Slab-Backed Dyn[Proto @G] (Clean .bck)
+        #    + Multi-Brand (@A + @B) + Runtime Stale-Link Trap
         # ------------------------------------------------------------------
         dyn_bck = tmp / "dyn_clean.bck"
-        dyn_bck.write_text(
+        write_lf(
+            dyn_bck,
             "@profile(systems)\n"
             "module test.dyn_clean\n\n"
             "effect Scorer {\n"
@@ -556,7 +816,7 @@ def main():
             "    let fl := fPool.mint(Fast(@Base 20))\n"
             "    let hl := hPool.mint(Heavy(@Scale 10))\n"
             "    let d1 : Dyn[Scorer @G] := DynPack[Scorer @G](fPool, fl)\n"
-            "    let d2 : Dyn[Scorer @G] := DynPack[Scorer @G](hPool, hl)\n"
+            "    let d2 : Dyn[Scorer @G] := Dyn[Scorer @G].Pack(hPool, hl)\n"
             "    let r1 : u32 := EvalDyn(d1, fPool, hPool, 4)\n"
             "    let r2 : u32 := EvalDyn(d2, fPool, hPool, 6)\n"
             "    when r1 == 24 and r2 == 36 and d1 == d1 and d1 != d2 => {\n"
@@ -564,7 +824,6 @@ def main():
             "    }\n"
             "    return 1\n"
             "}\n",
-            encoding="utf-8",
         )
 
         dyn_bck_c = tmp / "dyn_clean.c"
@@ -581,7 +840,118 @@ def main():
         assert j_bck["bcast"]["ok"] is True and j_bck["lir"]["verify"]["ok"] is True
         assert len(j_bck["bcast"]["dyn_tables"]) == 1
         assert j_bck["bcast"]["dyn_tables"][0]["impl_count"] == 2
-        print("[PASS] 4. Clean .bck Dyn[Scorer @G] compiled strict C11 (-Werror), ran natively, & verified in BCAST/LIR")
+
+        # 4b. Multi-brand (@A + @B) dispatch in a single Clean .bck module & function
+        mb_bck = tmp / "dyn_multibrand.bck"
+        write_lf(
+            mb_bck,
+            "@profile(systems)\n"
+            "module test.dyn_multibrand_bck\n\n"
+            "effect Scorer {\n"
+            "    fn Score(bonus : u32) -> u32\n"
+            "}\n\n"
+            "schema Fast {\n"
+            "    Base : u32\n"
+            "}\n\n"
+            "schema Heavy {\n"
+            "    Scale : u32\n"
+            "}\n\n"
+            "implement Scorer for Fast {\n"
+            "    fn Score(bonus : u32) -> u32 {\n"
+            "        return self.Base + bonus\n"
+            "    }\n"
+            "}\n\n"
+            "implement Scorer for Heavy {\n"
+            "    fn Score(bonus : u32) -> u32 {\n"
+            "        return self.Scale * 3 + bonus\n"
+            "    }\n"
+            "}\n\n"
+            "fn EvalBoth(\n"
+            "    ha : Dyn[Scorer @A],\n"
+            "    hb : Dyn[Scorer @B],\n"
+            "    fPoolA : topology[Fast, 8] @A,\n"
+            "    hPoolA : topology[Heavy, 8] @A,\n"
+            "    fPoolB : topology[Fast, 8] @B,\n"
+            "    hPoolB : topology[Heavy, 8] @B,\n"
+            ") -> u32 {\n"
+            "    return ha.Score(1) + hb.Score(2)\n"
+            "}\n\n"
+            "fn main() -> i32 {\n"
+            "    var fPoolA : topology[Fast, 8] @A := topology_new[Fast, 8]()\n"
+            "    var hPoolA : topology[Heavy, 8] @A := topology_new[Heavy, 8]()\n"
+            "    var fPoolB : topology[Fast, 8] @B := topology_new[Fast, 8]()\n"
+            "    var hPoolB : topology[Heavy, 8] @B := topology_new[Heavy, 8]()\n"
+            "    let fla := fPoolA.mint(Fast(@Base 10))\n"
+            "    let hla := hPoolA.mint(Heavy(@Scale 5))\n"
+            "    let flb := fPoolB.mint(Fast(@Base 100))\n"
+            "    let hlb := hPoolB.mint(Heavy(@Scale 20))\n"
+            "    let da1 : Dyn[Scorer @A] := DynPack[Scorer @A](fPoolA, fla)\n"
+            "    let da2 : Dyn[Scorer @A] := DynPack[Scorer @A](hPoolA, hla)\n"
+            "    let db1 : Dyn[Scorer @B] := DynPack[Scorer @B](fPoolB, flb)\n"
+            "    let db2 : Dyn[Scorer @B] := DynPack[Scorer @B](hPoolB, hlb)\n"
+            "    let r1 : u32 := EvalBoth(da1, db1, fPoolA, hPoolA, fPoolB, hPoolB)\n"
+            "    let r2 : u32 := EvalBoth(da2, db2, fPoolA, hPoolA, fPoolB, hPoolB)\n"
+            "    when r1 == 113 and r2 == 78 and da1 != da2 and db1 != db2 => {\n"
+            "        return 0\n"
+            "    }\n"
+            "    return 1\n"
+            "}\n",
+        )
+        mb_bck_c = tmp / "dyn_multibrand_bck.c"
+        r_mb_bck = run_cmd(d1, "build", mb_bck, mb_bck_c)
+        assert r_mb_bck.returncode == 0, f"build dyn_multibrand.bck failed:\n{r_mb_bck.stdout}\n{r_mb_bck.stderr}"
+        compile_and_run_c11(cc, mb_bck_c, tmp / f"dyn_multibrand_bck{exe_ext}")
+        r_mb_bck_ins = run_cmd(d1, "inspect", mb_bck, "--json")
+        assert r_mb_bck_ins.returncode == 0
+        j_mb_bck = json.loads(r_mb_bck_ins.stdout.strip())
+        assert j_mb_bck["bcast"]["ok"] is True and j_mb_bck["lir"]["verify"]["ok"] is True
+        assert len(j_mb_bck["bcast"]["dyn_tables"]) == 2, f"Expected 2 brand tables in .bck: {j_mb_bck}"
+
+        # 4c. Runtime stale-link trap on Clean .bck Dyn[Scorer @G] (`fPool.destroy(fl)` -> `d1.Score(1)` traps!)
+        stale_bck = tmp / "dyn_stale_trap.bck"
+        write_lf(
+            stale_bck,
+            "@profile(systems)\n"
+            "module test.dyn_stale_trap\n\n"
+            "effect Scorer {\n"
+            "    fn Score(bonus : u32) -> u32\n"
+            "}\n\n"
+            "schema Fast {\n"
+            "    Base : u32\n"
+            "}\n\n"
+            "implement Scorer for Fast {\n"
+            "    fn Score(bonus : u32) -> u32 {\n"
+            "        return self.Base + bonus\n"
+            "    }\n"
+            "}\n\n"
+            "fn EvalDyn(h : Dyn[Scorer @G], fPool : topology[Fast, 8] @G, bonus : u32) -> u32 {\n"
+            "    return h.Score(bonus)\n"
+            "}\n\n"
+            "fn main() -> i32 {\n"
+            "    var fPool : topology[Fast, 8] @G := topology_new[Fast, 8]()\n"
+            "    let fl := fPool.mint(Fast(@Base 20))\n"
+            "    let d1 : Dyn[Scorer @G] := DynPack[Scorer @G](fPool, fl)\n"
+            "    fPool.destroy(fl)\n"
+            "    let r1 : u32 := EvalDyn(d1, fPool, 1)\n"
+            "    when r1 == 21 => {\n"
+            "        return 0\n"
+            "    }\n"
+            "    return 0\n"
+            "}\n",
+        )
+        stale_bck_c = tmp / "dyn_stale_trap.c"
+        r_stale_b = run_cmd(d1, "build", stale_bck, stale_bck_c)
+        assert r_stale_b.returncode == 0, f"build dyn_stale_trap.bck failed:\n{r_stale_b.stdout}\n{r_stale_b.stderr}"
+        compile_and_run_c11_expect_trap(
+            cc,
+            stale_bck_c,
+            tmp / f"dyn_stale_trap{exe_ext}",
+            expect_substr="E_STALE_LINK",
+        )
+        print(
+            "[PASS] 4. Clean .bck Dyn[Scorer @G], multi-brand (@A+@B) & runtime stale-link trap "
+            "(fPool.destroy -> E_STALE_LINK) verified natively"
+        )
 
         # ------------------------------------------------------------------
         # 5. Negative Fail-Closed Dyn & CLI Corpus (.dk + .bck)
