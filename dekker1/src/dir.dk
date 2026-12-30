@@ -665,7 +665,12 @@ bool IsPrimTypeName(str s) {
     if (TypeBaseEq(s, "f32") || TypeBaseEq(s, "f64")) {
         return true;
     }
-    if (TypeBaseEq(s, "Text") || TypeBaseEq(s, "Arena") || TypeBaseEq(s, "TextId")) {
+    if (
+        TypeBaseEq(s, "Text")
+        || TypeBaseEq(s, "Arena")
+        || TypeBaseEq(s, "TextId")
+        || TypeBaseEq(s, "Dyn")
+    ) {
         return true;
     }
     if (
@@ -2641,6 +2646,9 @@ DirTy CheckCall(
         }
 
         if (FindLocalSlot(locals, callee.Sym) != u32.MaxValue) {
+            return MakeUnknownTy();
+        }
+        if (StrEq(fname, "DynPack")) {
             return MakeUnknownTy();
         }
 
