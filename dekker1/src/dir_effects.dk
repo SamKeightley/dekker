@@ -7948,7 +7948,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.ExprSlot,
-                    0,
+                    nextD,
                 );
             }
             case StmtsTag.CheckStmt: {
@@ -7956,6 +7956,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -7965,7 +7966,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.ExprSlot,
-                    0,
+                    nextD,
                 );
             }
             case StmtsTag.ReturnStmt: {
@@ -7973,6 +7974,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -7982,7 +7984,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.ValueExpr,
-                    0,
+                    nextD,
                 );
             }
             case StmtsTag.FailStmt: {
@@ -7990,6 +7992,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -7999,7 +8002,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.ValueExpr,
-                    0,
+                    nextD,
                 );
             }
             case StmtsTag.IfStmt: {
@@ -8007,6 +8010,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8016,7 +8020,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.CondExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8058,6 +8062,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8067,7 +8072,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.CondExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8109,6 +8114,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8118,7 +8124,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.CondExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8160,6 +8166,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8169,7 +8176,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.CondExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8211,6 +8218,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8220,7 +8228,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.RegionExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8263,6 +8271,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8272,7 +8281,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.ScrutineeExpr,
-                    0,
+                    nextD,
                 );
 
                 u32 curA = s.ArmFirst;
@@ -8285,6 +8294,7 @@ void DeffReachWalkStmtChain(
                         decls,
                         args,
                         arms,
+                        stmts,
                         exprs,
                         typeNodes,
                         buckets,
@@ -8294,7 +8304,7 @@ void DeffReachWalkStmtChain(
                         marks,
                         queue,
                         arm.PatExpr,
-                        0,
+                        nextD,
                     );
 
                     DeffReachWalkStmtChain(
@@ -8323,6 +8333,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8332,13 +8343,14 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.CondExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkExpr(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8348,7 +8360,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.ValueExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8373,6 +8385,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8382,7 +8395,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.InitExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8442,6 +8455,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8451,7 +8465,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.RegionExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8494,6 +8508,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8503,7 +8518,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.InitExpr,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8528,6 +8543,7 @@ void DeffReachWalkStmtChain(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8537,7 +8553,7 @@ void DeffReachWalkStmtChain(
                     marks,
                     queue,
                     s.ExprSlot,
-                    0,
+                    nextD,
                 );
 
                 DeffReachWalkStmtChain(
@@ -8611,6 +8627,7 @@ void DeffReachWalkMembers(
     in Members members,
     in ArgLinks args,
     in SwitchArms arms,
+    in Stmts stmts,
     in Exprs exprs,
     in TypeNodes typeNodes,
     in DeffDeclBucket buckets,
@@ -8631,6 +8648,19 @@ void DeffReachWalkMembers(
             DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, m.Name);
         } else {
             DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, m.TypeName);
+            if ((m.MemberFlags & 4) != 0 && m.ExtraSym != 0) {
+                DeffReachMarkName(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    m.ExtraSym,
+                );
+            }
+
             if (m.TypeSlot != u32.MaxValue) {
                 DeffReachWalkTypeNode(
                     decls,
@@ -8651,6 +8681,7 @@ void DeffReachWalkMembers(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8670,7 +8701,7 @@ void DeffReachWalkMembers(
     }
 }
 
-bool DeffIsReachRootDecl(in Decls decls, in Text text, u32 declSlot) {
+bool DeffIsReachRootDecl(in Decls decls, in Attrs attrs, in Text text, u32 declSlot) {
     if (!decls.TryGetAt(declSlot, out var d)) {
         return false;
     }
@@ -8684,6 +8715,18 @@ bool DeffIsReachRootDecl(in Decls decls, in Text text, u32 declSlot) {
         }
     }
     if (
+        d.Tag == DeclsTag.FnDecl
+        && AstFindDeclAttr(attrs, text, declSlot, "Entry") != u32.MaxValue
+    ) {
+        return true;
+    }
+    if (
+        d.Tag == DeclsTag.RegionDecl
+        && AstFindDeclAttr(attrs, text, declSlot, "Replicated") != u32.MaxValue
+    ) {
+        return true;
+    }
+    if (
         d.Tag == DeclsTag.PipelineDecl
         || d.Tag == DeclsTag.ClaimDecl
         || d.Tag == DeclsTag.VerifyDecl
@@ -8695,6 +8738,8 @@ bool DeffIsReachRootDecl(in Decls decls, in Text text, u32 declSlot) {
         d.Tag == DeclsTag.UsingDecl
         || d.Tag == DeclsTag.ModuleHeaderDecl
         || d.Tag == DeclsTag.ImplementDecl
+        || d.Tag == DeclsTag.MigrateDecl
+        || d.Tag == DeclsTag.LatticeDecl
     ) {
         return true;
     }
@@ -8709,6 +8754,7 @@ void DeffPruneReachable(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
+    in Attrs attrs,
     in TypeNodes typeNodes,
     in DeffDeclBucket buckets,
     in DeffDeclNext nextLinks,
@@ -8735,10 +8781,36 @@ void DeffPruneReachable(
     // Seed roots
     i = 0;
     while (i < declCount && i < 16_384) {
-        if (DeffIsReachRootDecl(decls, text, i)) {
+        if (DeffIsReachRootDecl(decls, attrs, text, i)) {
             DeffReachMarkDecl(reachable, marks, queue, i);
         }
         i = AddU32(i, 1);
+    }
+
+    // Seed any FnDecl/LatticeDecl referenced by `[Lattice(FnName)]` on a region or member
+    u32 ai = 0;
+    while (ai < attrs.LiveCount && ai < 32_768) {
+        if (attrs.TryGetAt(ai, out var a)) {
+            if (
+                (a.OwnerKind == 1 || a.OwnerKind == 2)
+                && a.Name != 0
+                && StrEq(text.Get(a.Name), "Lattice")
+                && a.ArgsRaw != 0
+            ) {
+                DeffReachMarkLatticeAttr(
+                    decls,
+                    buckets,
+                    nextLinks,
+                    text,
+                    reachable,
+                    marks,
+                    queue,
+                    text.Get(a.ArgsRaw),
+                );
+            }
+        }
+
+        ai = AddU32(ai, 1);
     }
 
     // BFS worklist expansion (each decl expanded at most once)
@@ -8907,6 +8979,7 @@ void DeffPruneReachable(
                     members,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8924,6 +8997,7 @@ void DeffPruneReachable(
                     members,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8941,6 +9015,7 @@ void DeffPruneReachable(
                     members,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8958,6 +9033,7 @@ void DeffPruneReachable(
                     members,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -8986,6 +9062,7 @@ void DeffPruneReachable(
                     members,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -9003,6 +9080,7 @@ void DeffPruneReachable(
                     members,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -9044,6 +9122,7 @@ void DeffPruneReachable(
                     decls,
                     args,
                     arms,
+                    stmts,
                     exprs,
                     typeNodes,
                     buckets,
@@ -9151,6 +9230,35 @@ void DeffPruneReachable(
                     queue,
                     d.TargetType,
                 );
+
+                u32 curMig = d.MemberFirst;
+                u32 migGuard = 0;
+                while (curMig != u32.MaxValue && migGuard < 1024) {
+                    if (!members.TryGetAt(curMig, out var mm)) {
+                        break;
+                    }
+                    if (mm.ExprSlot != u32.MaxValue) {
+                        DeffReachWalkExpr(
+                            decls,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            buckets,
+                            nextLinks,
+                            text,
+                            reachable,
+                            marks,
+                            queue,
+                            mm.ExprSlot,
+                            0,
+                        );
+                    }
+
+                    curMig = mm.NextMember;
+                    migGuard = AddU32(migGuard, 1);
+                }
             }
             default: {
                 u32 noop = 0;
@@ -10116,6 +10224,7 @@ pub u32 DeffAnalyzeEffects(
         arms,
         stmts,
         exprs,
+        attrs,
         typeNodes,
         buckets,
         nextLinks,
