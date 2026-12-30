@@ -2534,6 +2534,386 @@ TextId DocResolveRegionAliasSym(in CastDecls decls, in CastTypes types, TextId n
         if (taIdx == u32.MaxValue) {
             break;
         }
+        if (!decls.TryGetAt(taIdx, out var ta)) {
+            break;
+        }
+        if (!types.TryGetAt(ta.RetTySlot, out var bt)) {
+            break;
+        }
+        if (bt.Name == cur) {
+            break;
+        }
+        cur = bt.Name;
+        steps = AddU32(steps, 1);
+    }
+    return cur;
+}
+
+// Formats unwrapped TypeRef with refinement cleared (for schema_hash_u64 parity)
+void DocFormatUnwrappedTypeForHash(
+    in CastDecls decls,
+    in CastTypes types,
+    in Text text,
+    u32 tySlot,
+    Arena outBuf,
+) {
+    if (tySlot == u32.MaxValue) {
+        return;
+    }
+    u32 baseSlot = DocUnwrapAliasTypeSlot(decls, types, tySlot);
+    bool isOpt = DocTypeIsOptionalUnwrapped(decls, types, tySlot);
+    u32 errSlot = DocTypeErrSlotUnwrapped(decls, types, tySlot);
+    if (!types.TryGetAt(baseSlot, out var t)) {
+        return;
+    }
+    var nm = text.Get(t.Name);
+    if (StrEq(nm, "fn") && t.HasUnit != 0) {
+        DocBufPushStr(outBuf, "fn");
+        DocBufPushStr(outBuf, text.Get(t.Unit));
+    } else {
+        DocBufPushStr(outBuf, nm);
+        if (t.HasUnit != 0) {
+            DocBufPushByte(outBuf, 60);
+            DocBufPushStr(outBuf, text.Get(t.Unit));
+            DocBufPushByte(outBuf, 62);
+        }
+    }
+    if (isOpt) {
+        DocBufPushByte(outBuf, 63);
+    }
+    if (errSlot != u32.MaxValue) {
+        DocBufPushStr(outBuf, " ! ");
+        CastFormatTypeRef(types, text, errSlot, outBuf);
+    }
+}
+
+u32 DocFindRegionIdx(in DocRegions regs, TextId nameSym) {
+    u32 count = regs.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (regs.TryGetAt(i, out var r)) {
+            if (r.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DocFindStructDecl(in CastDecls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 5 && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DocFindEnumDecl(in CastDecls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 4 && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u64 DocEstimateTypeSizeBytes(
+    in CastDecls decls,
+    in CastMembers members,
+    in CastTypes types,
+    in DocRegions regs,
+    in Text text,
+    u32 tySlot,
+    u32 depth,
+) {
+    if (tySlot == u32.MaxValue || depth >= 16) {
+        return 32;
+    }
+    u32 baseSlot = DocUnwrapAliasTypeSlot(decls, types, tySlot);
+    bool isOpt = DocTypeIsOptionalUnwrapped(decls, types, tySlot);
+    u32 errSlot = DocTypeErrSlotUnwrapped(decls, types, tySlot);
+    if (!types.TryGetAt(baseSlot, out var t)) {
+        return 32;
+    }
+    var nm = text.Get(t.Name);
+    u64 base = 32;
+    if (StrEq(nm, "void")) {
+        base = 0;
+    } else if (StrEq(nm, "bool") || StrEq(nm, "i8") || StrEq(nm, "u8") || StrEq(nm, "byte")) {
+        base = 1;
+    } else if (StrEq(nm, "i16") || StrEq(nm, "u16")) {
+        base = 2;
+    } else if (
+        StrEq(nm, "i32")
+        || StrEq(nm, "u32")
+        || StrEq(nm, "f32")
+        || StrEq(nm, "Id")
+        || StrEq(nm, "ProvenId")
+        || StrEq(nm, "OwnedId")
+        || StrEq(nm, "TextId")
+    ) {
+        base = 4;
+    } else if (
+        StrEq(nm, "i64")
+        || StrEq(nm, "u64")
+        || StrEq(nm, "f64")
+        || StrEq(nm, "SliceRange")
+    ) {
+        base = 8;
+    } else if (StrEq(nm, "str")) {
+        base = 16;
+    } else if (StrEq(nm, "Region") || StrEq(nm, "Arena") || StrEq(nm, "Text")) {
+        base = 32;
+    } else if (DocFindRegionIdx(regs, t.Name) != u32.MaxValue) {
+        base = 32;
+    } else {
+        u32 stIdx = DocFindStructDecl(decls, t.Name);
+        if (stIdx != u32.MaxValue) {
+            u64 sum = 0;
+            if (decls.TryGetAt(stIdx, out var sd)) {
+                u32 mf = sd.MemberFirst;
+                while (mf != u32.MaxValue) {
+                    if (members.TryGetAt(mf, out var fm)) {
+                        u64 fsz = DocEstimateTypeSizeBytes(
+                            decls,
+                            members,
+                            types,
+                            regs,
+                            text,
+                            fm.TySlot,
+                            AddU32(depth, 1),
+                        );
+
+                        sum = DocSatAddU64(sum, fsz);
+                        mf = fm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            base = DocAlignUpU64(sum, 8);
+        } else {
+            u32 enIdx = DocFindEnumDecl(decls, t.Name);
+            if (enIdx != u32.MaxValue) {
+                base = 4;
+                if (decls.TryGetAt(enIdx, out var ed)) {
+                    if ((ed.Flags & 1) != 0) {
+                        var bty = text.Get(ed.AuxSym);
+                        if (StrEq(bty, "i8") || StrEq(bty, "u8")) {
+                            base = 1;
+                        } else if (StrEq(bty, "i16") || StrEq(bty, "u16")) {
+                            base = 2;
+                        } else if (StrEq(bty, "i64") || StrEq(bty, "u64")) {
+                            base = 8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    u64 optAdd = 0;
+    if (isOpt) {
+        optAdd = 8;
+    }
+    u64 errAdd = 0;
+    if (errSlot != u32.MaxValue) {
+        u64 esz = DocEstimateTypeSizeBytes(
+            decls,
+            members,
+            types,
+            regs,
+            text,
+            errSlot,
+            AddU32(depth, 1),
+        );
+
+        errAdd = DocSatAddU64(esz, 8);
+    }
+    return DocSatAddU64(DocSatAddU64(base, optAdd), errAdd);
+}
+
+// Resolves `Id<R>` / `ProvenId<R>` / `OwnedId<R, ...>` (through aliases) to target region sym
+TextId DocFkTargetRegion(in CastDecls decls, in CastTypes types, Text text, u32 tySlot) {
+    if (tySlot == u32.MaxValue) {
+        return 0;
+    }
+    if (DocTypeErrSlotUnwrapped(decls, types, tySlot) != u32.MaxValue) {
+        return 0;
+    }
+    u32 baseSlot = DocUnwrapAliasTypeSlot(decls, types, tySlot);
+    if (!types.TryGetAt(baseSlot, out var t)) {
+        return 0;
+    }
+    if (t.HasUnit == 0) {
+        return 0;
+    }
+    var nm = text.Get(t.Name);
+    if (!StrEq(nm, "Id") && !StrEq(nm, "ProvenId") && !StrEq(nm, "OwnedId")) {
+        return 0;
+    }
+    using var ub = Arena.Scratch(1.KB);
+    DocBufPushStr(ub, text.Get(t.Unit));
+    u32 s = 0;
+    u32 e = ub.UsedBytes;
+    if (StrEq(nm, "OwnedId")) {
+        u32 ci = 0;
+        while (ci < e) {
+            if (ub.ByteAt(ci) == 44) {
+                e = ci;
+                break;
+            }
+            ci = AddU32(ci, 1);
+        }
+    }
+    while (s < e && DocIsAsciiSpace(ub.ByteAt(s))) {
+        s = AddU32(s, 1);
+    }
+    while (e > s && DocIsAsciiSpace(ub.ByteAt(SubU32(e, 1)))) {
+        e = SubU32(e, 1);
+    }
+    if (s >= e) {
+        return 0;
+    }
+    TextId regSym = DocInternRange(ub, s, e, text);
+    return DocResolveRegionAliasSym(decls, types, regSym);
+}
+
+u32 DocIntBitWidth(str nm) {
+    if (StrEq(nm, "u8") || StrEq(nm, "i8") || StrEq(nm, "byte")) {
+        return 8;
+    }
+    if (StrEq(nm, "u16") || StrEq(nm, "i16")) {
+        return 16;
+    }
+    if (StrEq(nm, "u32") || StrEq(nm, "i32")) {
+        return 32;
+    }
+    if (StrEq(nm, "u64") || StrEq(nm, "i64")) {
+        return 64;
+    }
+    return 0;
+}
+
+bool DocIsPow2U32(u32 v) {
+    return v > 0 && (v & SubU32(v, 1)) == 0;
+}
+
+u32 DocEnumVariantCount(
+    in CastDecls decls,
+    in CastMembers members,
+    in DocRegions regs,
+    in DocRegExtra regExtra,
+    in Text text,
+    TextId tySym,
+) {
+    u32 enIdx = DocFindEnumDecl(decls, tySym);
+    if (enIdx != u32.MaxValue) {
+        u32 cnt = 0;
+        if (decls.TryGetAt(enIdx, out var ed)) {
+            u32 cur = ed.MemberFirst;
+            while (cur != u32.MaxValue) {
+                if (members.TryGetAt(cur, out var m)) {
+                    cnt = AddU32(cnt, 1);
+                    cur = m.NextMember;
+                } else {
+                    break;
+                }
+            }
+        }
+        return cnt;
+    }
+    u32 rCount = regs.LiveCount;
+    u32 ri = 0;
+    while (ri < rCount) {
+        if (regs.TryGetAt(ri, out var r)) {
+            if ((r.Flags1 & 1) != 0) {
+                using var tb = Arena.Scratch(1.KB);
+                DocBufPushStr(tb, text.Get(r.Name));
+                DocBufPushStr(tb, "Tag");
+                if (DocArenaEqStr(tb, 0, tb.UsedBytes, text.Get(tySym))) {
+                    u32 vc = 0;
+                    u32 ei = 0;
+                    while (ei < regExtra.LiveCount) {
+                        if (regExtra.TryGetAt(ei, out var ex)) {
+                            if (ex.Kind == 0 && ex.RegIdx == ri) {
+                                vc = AddU32(vc, 1);
+                            }
+                        }
+                        ei = AddU32(ei, 1);
+                    }
+                    return vc;
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 DocCeilLog2Variants(u32 n) {
+    if (n <= 1) {
+        return 1;
+    }
+    u32 v = SubU32(n, 1);
+    u32 bits = 0;
+    while (v > 0 && bits < 32) {
+        bits = AddU32(bits, 1);
+        v = v >> 1;
+    }
+    return bits;
+}
+
+// Derived column expression identifier collection & transitive dependency closure
+void DocCollectExprIdentsForDerived(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    u32 exprSlot,
+    DocStrTmp outIds,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue || depth >= 48) {
+        return;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return;
+    }
+    if (e.Kind == 7) {
+        u32 i = 0;
+        while (i < outIds.LiveCount) {
+            if (outIds.TryGetAt(i, out var cur)) {
+                if (cur.Val == e.Sym) {
+                    return;
+                }
+            }
+            i = AddU32(i, 1);
+        }
+        if (outIds.LiveCount < 512) {
+            var id = outIds.Spawn();
+            if (outIds.TryGet(id, out var nr)) {
+                nr.Val = e.Sym;
+            }
+        }
+        return;
+    }
+    u32 nd = AddU32(depth, 1);
+    if (
+        e.Kind == 9
+        || e.Kind == 10
+        || e.Kind == 11
+        || e.Kind == 14
+        || e.Kind == 15
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
