@@ -1,0 +1,68 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.BckParser;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.Token;
+
+// Stage 1 Clean C-Brace (.bck) LL(1) parser entrypoint (fleshed out in PR A Wave 1)
+pub ParseSummary ParseBckTokens(
+    in Tokens tokens,
+    u32 tokenCount,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+) {
+    var emptySym = text.Intern("");
+    u32 tokCount = tokenCount;
+    if (tokCount > tokens.LiveCount) {
+        tokCount = tokens.LiveCount;
+    }
+    if (params.LiveCount > u32.MaxValue || members.LiveCount > u32.MaxValue) {
+        tokCount = 0;
+    }
+    if (args.LiveCount > u32.MaxValue || arms.LiveCount > u32.MaxValue) {
+        tokCount = 0;
+    }
+    if (diags.LiveCount > u32.MaxValue && tokCount > u32.MaxValue) {
+        tokCount = 0;
+    }
+    return ParseSummary {
+        Namespace = emptySym,
+        SyntaxKind = 1,
+        ProfileName = emptySym,
+        PolicyDeterministic = 0,
+        PolicyNoDynGrowth = 0,
+        PolicyConstantTime = 0,
+        PolicyCount = 0,
+        UsingCount = 0,
+        UnitCount = 0,
+        EnumCount = 0,
+        StructCount = 0,
+        ColumnsCount = 0,
+        InterfaceCount = 0,
+        RegionCount = 0,
+        VariantRegionCount = 0,
+        ImplementCount = 0,
+        FnCount = 0,
+        PipelineCount = 0,
+        ClaimCount = 0,
+        DeclCount = decls.LiveCount,
+        StmtCount = stmts.LiveCount,
+        ExprCount = exprs.LiveCount,
+        ErrorCount = 0,
+        ForeignIdiomErrors = 0,
+    };
+}
