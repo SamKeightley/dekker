@@ -3400,3 +3400,383 @@ impl<'a> EquivEncoder<'a> {
             then_st.continued_const,
             &else_st.continued,
             else_st.continued_const,
+        );
+        out.continued = cnt;
+        out.continued_const = cnc;
+        let (trp, trc) = self.mk_ite_bool(
+            cond,
+            cc,
+            &then_st.trapped,
+            then_st.trapped_const,
+            &else_st.trapped,
+            else_st.trapped_const,
+        );
+        out.trapped = trp;
+        out.trapped_const = trc;
+        Ok(out)
+    }
+
+    fn apply_assign_op(
+        &mut self,
+        cur: SymVal,
+        op: AssignOp,
+        rhs: SymVal,
+        state: &mut SymState,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        match op {
+            AssignOp::Assign => match cur.equiv_ty() {
+                Some(ty) => self.coerce_to_ty(rhs, &ty),
+                None => Ok(rhs),
+            },
+            AssignOp::AddAssign => self.eval_binary_vals(BinaryOp::Add, cur, rhs, state),
+            AssignOp::SubAssign => self.eval_binary_vals(BinaryOp::Sub, cur, rhs, state),
+            AssignOp::MulAssign => self.eval_binary_vals(BinaryOp::Mul, cur, rhs, state),
+            AssignOp::DivAssign => self.eval_binary_vals(BinaryOp::Div, cur, rhs, state),
+        }
+    }
+
+    fn eval_expr_in_arena(
+        &mut self,
+        eid: ExprId,
+        arena: &AstArena,
+        state: &mut SymState,
+        call_stack: &BTreeSet<String>,
+        depth: usize,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        match arena.expr(eid).clone() {
+            Expr::Grouped(inner) => self.eval_expr_in_arena(inner, arena, state, call_stack, depth),
+            Expr::IntLit(raw) => {
+                let v = parse_int_lit_i128(&raw).ok_or_else(|| {
+                    EquivEncodeErr::Unsupported(format!("unparseable integer literal `{raw}`"))
+                })?;
+                Ok(SymVal::IntLit(v))
+            }
+            Expr::BoolLit(b) => Ok(SymVal::bool_const(b)),
+            Expr::Ident(sym) => {
+                let name = arena.text.resolve(sym);
+                if let Some(v) = state.locals.get(name) {
+                    return Ok(v.clone());
+                }
+                if let Some(cv) = self.dir.const_values.get(name) {
+                    return Ok(match cv {
+                        ConstValue::Int(v) => SymVal::IntLit(*v),
+                        ConstValue::Bool(b) => SymVal::bool_const(*b),
+                    });
+                }
+                Err(EquivEncodeErr::Unsupported(format!(
+                    "unresolved identifier `{name}` in equivalence check"
+                )))
+            }
+            Expr::Field { base, field } => {
+                let Expr::Ident(base_sym) = arena.expr(unwrap_grouped(arena, base)) else {
+                    return Err(EquivEncodeErr::Unsupported(
+                        "complex field read in equivalence check".to_string(),
+                    ));
+                };
+                let bname = arena.text.resolve(*base_sym);
+                let col_name = arena.text.resolve(field);
+                if let Some(&reg_idx) = state.cursors.get(bname) {
+                    return self.read_col(state, reg_idx, col_name);
+                }
+                Err(EquivEncodeErr::Unsupported(format!(
+                    "field access `{bname}.{col_name}` on non-cursor in equivalence check"
+                )))
+            }
+            Expr::Unary { op, rhs } => {
+                let rv = self.eval_expr_in_arena(rhs, arena, state, call_stack, depth)?;
+                match op {
+                    UnaryOp::Neg => match rv {
+                        SymVal::IntLit(c) => c.checked_neg().map(SymVal::IntLit).ok_or_else(|| {
+                            EquivEncodeErr::Unsupported("integer literal negation overflow".into())
+                        }),
+                        SymVal::Bv {
+                            smt,
+                            signed,
+                            bits,
+                            const_val,
+                        } => {
+                            if signed && bits > 0 && bits <= 64 {
+                                let min_i = -(1i128 << (bits - 1));
+                                if let Some(c) = const_val {
+                                    if c == min_i {
+                                        self.record_trap(state, "true", Some(true));
+                                    }
+                                } else {
+                                    let trap = format!("(= {smt} {})", bv_const(min_i, bits));
+                                    self.record_trap(state, &trap, None);
+                                }
+                            }
+                            let cv = const_val.map(|c| trunc_int(c.wrapping_neg(), signed, bits));
+                            Ok(self.bind_bv(format!("(bvneg {smt})"), signed, bits, cv))
+                        }
+                        _ => Err(EquivEncodeErr::Unsupported(
+                            "unary `-` on non-integer".to_string(),
+                        )),
+                    },
+                    UnaryOp::Not => match rv {
+                        SymVal::Bool { smt, const_val } => {
+                            let (ns, nc) = self.mk_not(&smt, const_val);
+                            Ok(SymVal::Bool {
+                                smt: ns,
+                                const_val: nc,
+                            })
+                        }
+                        SymVal::Bv {
+                            smt,
+                            signed,
+                            bits,
+                            const_val,
+                        } => {
+                            let cv = const_val.map(|c| trunc_int(!c, signed, bits));
+                            Ok(self.bind_bv(format!("(bvnot {smt})"), signed, bits, cv))
+                        }
+                        _ => Err(EquivEncodeErr::Unsupported(
+                            "unary `!` on unsupported type".to_string(),
+                        )),
+                    },
+                }
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Implies) {
+                    let lv = self.eval_expr_in_arena(lhs, arena, state, call_stack, depth)?;
+                    let SymVal::Bool {
+                        smt: ls,
+                        const_val: lc,
+                    } = lv
+                    else {
+                        return Err(EquivEncodeErr::Unsupported(
+                            "boolean operator applied to non-bool".to_string(),
+                        ));
+                    };
+                    return match (op, lc) {
+                        (BinaryOp::And, Some(false)) => Ok(SymVal::bool_const(false)),
+                        (BinaryOp::Or, Some(true)) | (BinaryOp::Implies, Some(false)) => {
+                            Ok(SymVal::bool_const(true))
+                        }
+                        (BinaryOp::And, Some(true))
+                        | (BinaryOp::Or, Some(false))
+                        | (BinaryOp::Implies, Some(true)) => {
+                            let rv =
+                                self.eval_expr_in_arena(rhs, arena, state, call_stack, depth)?;
+                            let SymVal::Bool { .. } = rv else {
+                                return Err(EquivEncodeErr::Unsupported(
+                                    "boolean operator applied to non-bool".to_string(),
+                                ));
+                            };
+                            Ok(rv)
+                        }
+                        _ => {
+                            let outer_keys: BTreeSet<String> =
+                                state.locals.keys().cloned().collect();
+                            let mut rhs_st = state.clone();
+                            let rv = self.eval_expr_in_arena(
+                                rhs,
+                                arena,
+                                &mut rhs_st,
+                                call_stack,
+                                depth,
+                            )?;
+                            let SymVal::Bool {
+                                smt: rs,
+                                const_val: rc,
+                            } = rv
+                            else {
+                                return Err(EquivEncodeErr::Unsupported(
+                                    "boolean operator applied to non-bool".to_string(),
+                                ));
+                            };
+                            *state = match op {
+                                BinaryOp::And | BinaryOp::Implies => {
+                                    self.merge_states(&ls, lc, &rhs_st, state, &outer_keys)?
+                                }
+                                BinaryOp::Or => {
+                                    self.merge_states(&ls, lc, state, &rhs_st, &outer_keys)?
+                                }
+                                _ => unreachable!(),
+                            };
+                            let (smt, cv) = match op {
+                                BinaryOp::And => self.mk_and(&ls, lc, &rs, rc),
+                                BinaryOp::Or => self.mk_or(&ls, lc, &rs, rc),
+                                BinaryOp::Implies => {
+                                    let (nl, nlc) = self.mk_not(&ls, lc);
+                                    self.mk_or(&nl, nlc, &rs, rc)
+                                }
+                                _ => unreachable!(),
+                            };
+                            Ok(SymVal::Bool { smt, const_val: cv })
+                        }
+                    };
+                }
+                let lv = self.eval_expr_in_arena(lhs, arena, state, call_stack, depth)?;
+                let rv = self.eval_expr_in_arena(rhs, arena, state, call_stack, depth)?;
+                self.eval_binary_vals(op, lv, rv, state)
+            }
+            Expr::BitIndex { base, bit } => {
+                let bv = self.eval_expr_in_arena(base, arena, state, call_stack, depth)?;
+                let kv = self.eval_expr_in_arena(bit, arena, state, call_stack, depth)?;
+                let SymVal::Bv {
+                    smt: b_smt,
+                    bits,
+                    const_val: bc,
+                    ..
+                } = bv
+                else {
+                    return Err(EquivEncodeErr::Unsupported(
+                        "bit index base must be integer".to_string(),
+                    ));
+                };
+                match &kv {
+                    SymVal::IntLit(k_i) => {
+                        if *k_i < 0 || *k_i >= i128::from(bits) {
+                            self.record_trap(state, "true", Some(true));
+                            return Ok(SymVal::bool_const(false));
+                        }
+                    }
+                    SymVal::Bv {
+                        smt: orig_ks,
+                        bits: kb,
+                        const_val: orig_kc,
+                        ..
+                    } => {
+                        if let Some(k_i) = *orig_kc {
+                            if k_i < 0 || k_i >= i128::from(bits) {
+                                self.record_trap(state, "true", Some(true));
+                                return Ok(SymVal::bool_const(false));
+                            }
+                        } else {
+                            let trap =
+                                format!("(bvuge {orig_ks} {})", bv_const(i128::from(bits), *kb));
+                            self.record_trap(state, &trap, None);
+                        }
+                    }
+                    _ => {
+                        return Err(EquivEncodeErr::Unsupported(
+                            "bit index must be integer".to_string(),
+                        ));
+                    }
+                }
+                let kv = self.coerce_to_int(kv, false, bits)?;
+                let SymVal::Bv {
+                    smt: k_smt,
+                    const_val: kc,
+                    ..
+                } = kv
+                else {
+                    unreachable!();
+                };
+                if let (Some(b_i), Some(k_i)) = (bc, kc) {
+                    if k_i >= 0 && (k_i as u32) < bits {
+                        let bit_set = (((b_i as u128) >> (k_i as u32)) & 1) == 1;
+                        return Ok(SymVal::bool_const(bit_set));
+                    }
+                }
+                let shifted = self.bind_bv(format!("(bvlshr {b_smt} {k_smt})"), false, bits, None);
+                let masked = self.bind_bv(
+                    format!(
+                        "(bvand {} {})",
+                        shifted.smt_expr().unwrap(),
+                        bv_const(1, bits)
+                    ),
+                    false,
+                    bits,
+                    None,
+                );
+                Ok(self.bind_bool(
+                    format!(
+                        "(not (= {} {}))",
+                        masked.smt_expr().unwrap(),
+                        bv_const(0, bits)
+                    ),
+                    None,
+                ))
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                let bv = self.eval_expr_in_arena(base, arena, state, call_stack, depth)?;
+                let hv = self.eval_expr_in_arena(hi, arena, state, call_stack, depth)?;
+                let lv = self.eval_expr_in_arena(lo, arena, state, call_stack, depth)?;
+                let SymVal::Bv {
+                    smt: b_smt,
+                    bits,
+                    const_val: bc,
+                    ..
+                } = bv
+                else {
+                    return Err(EquivEncodeErr::Unsupported(
+                        "bit slice base must be integer".to_string(),
+                    ));
+                };
+                if let (Some(h_i), Some(l_i)) = (sym_const_int(&hv), sym_const_int(&lv)) {
+                    if l_i < 0 || h_i < l_i || h_i >= i128::from(bits) {
+                        self.record_trap(state, "true", Some(true));
+                        return Ok(SymVal::bv_const(0, false, bits));
+                    }
+                    let h_u = h_i as u32;
+                    let l_u = l_i as u32;
+                    let w = h_u - l_u + 1;
+                    if let Some(b_i) = bc {
+                        let mask = if w >= 128 {
+                            u128::MAX
+                        } else {
+                            (1u128 << w) - 1
+                        };
+                        let extracted = (((b_i as u128) >> l_u) & mask) as i128;
+                        return Ok(SymVal::bv_const(extracted, false, bits));
+                    }
+                    let ext = format!("((_ extract {h_u} {l_u}) {b_smt})");
+                    if w == bits {
+                        return Ok(self.bind_bv(ext, false, bits, None));
+                    }
+                    let diff = bits - w;
+                    return Ok(self.bind_bv(
+                        format!("((_ zero_extend {diff}) {ext})"),
+                        false,
+                        bits,
+                        None,
+                    ));
+                }
+                // Symbolic bit-slice bounds: check `hi >= bits || lo > hi` (unsigned comparison
+                // also catches negative `hi`/`lo` because `bits <= 64 < 2^(w-1)`).
+                if sym_const_int(&hv).is_some_and(|c| c < 0 || c >= i128::from(bits))
+                    || sym_const_int(&lv).is_some_and(|c| c < 0 || c >= i128::from(bits))
+                {
+                    self.record_trap(state, "true", Some(true));
+                    return Ok(SymVal::bv_const(0, false, bits));
+                }
+                let idx_bits = match (&hv, &lv) {
+                    (SymVal::Bv { bits: hb, .. }, SymVal::Bv { bits: lb, .. }) => {
+                        (*hb).max(*lb).max(bits)
+                    }
+                    (SymVal::Bv { bits: b, .. }, _) | (_, SymVal::Bv { bits: b, .. }) => {
+                        (*b).max(bits)
+                    }
+                    _ => bits,
+                };
+                let hi_w = self.coerce_to_int(hv, false, idx_bits)?;
+                let lo_w = self.coerce_to_int(lv, false, idx_bits)?;
+                let (Some(hi_ws), Some(lo_ws)) = (hi_w.smt_expr(), lo_w.smt_expr()) else {
+                    return Err(EquivEncodeErr::Unsupported(
+                        "bit slice bounds must be integers".to_string(),
+                    ));
+                };
+                let trap = format!(
+                    "(or (bvuge {hi_ws} {}) (bvugt {lo_ws} {hi_ws}))",
+                    bv_const(i128::from(bits), idx_bits)
+                );
+                self.record_trap(state, &trap, None);
+                let hi_b = self.coerce_to_int(hi_w, false, bits)?;
+                let lo_b = self.coerce_to_int(lo_w, false, bits)?;
+                let hi_s = hi_b.smt_expr().unwrap();
+                let lo_s = lo_b.smt_expr().unwrap();
+                let width = self.bind_bv(
+                    format!("(bvadd (bvsub {hi_s} {lo_s}) {})", bv_const(1, bits)),
+                    false,
+                    bits,
+                    None,
+                );
+                let shift_mask = self.bind_bv(
+                    format!(
+                        "(bvsub {} {})",
+                        bv_const(i128::from(bits), bits),
+                        width.smt_expr().unwrap()
+                    ),
+                    false,
