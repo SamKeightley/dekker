@@ -1289,3 +1289,370 @@ fn profile_name(prof: ExecProfile) -> &'static str {
 // ============================================================================
 
 /// Encodes a deterministic `DKMETA01` binary `.dmeta` artifact.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_dmeta(
+    module: &Module,
+    dir: &DirModule,
+    package_name: &str,
+    version: &str,
+    own_obligations_merkle_root: [u8; 32],
+    proof_merkle_root: [u8; 32],
+    obligation_count: u32,
+    proof_verified: bool,
+    dep_links: &[DmetaDepLink],
+) -> Vec<u8> {
+    let flags = encode_flags(module, dir, proof_verified);
+    let ast_sha256 =
+        hex_to_sha256(&dir.ast_sha256).unwrap_or_else(|| sha256(dir.ast_sha256.as_bytes()));
+    let iface_hex = crate::canonical_proof_interface_sha256(module, dir);
+    let interface_sha256 =
+        hex_to_sha256(&iface_hex).unwrap_or_else(|| sha256(iface_hex.as_bytes()));
+
+    let mut out = Vec::with_capacity(512);
+    // Fixed 108-byte little-endian header:
+    //   0..8   : DMETA_MAGIC ("DKMETA01")
+    //   8..12  : flags (u32 LE)
+    //   12..44 : ast_sha256 ([u8; 32])
+    //   44..76 : interface_sha256 ([u8; 32])
+    //   76..108: proof_merkle_root ([u8; 32])
+    out.extend_from_slice(DMETA_MAGIC);
+    write_u32(&mut out, flags);
+    out.extend_from_slice(&ast_sha256);
+    out.extend_from_slice(&interface_sha256);
+    out.extend_from_slice(&proof_merkle_root);
+    debug_assert_eq!(out.len(), DMETA_HEADER_BYTES);
+
+    let filter = ExportFilter::new(module);
+    let (fn_caps, module_caps) = compute_transitive_caps(module, dir);
+
+    let namespace = if !module.namespace.is_empty() {
+        module.namespace.as_str()
+    } else {
+        dir.namespace.as_str()
+    };
+
+    // 0x01 SEC_PACKAGE_POLICY
+    let mut sec1 = Vec::new();
+    write_str(&mut sec1, package_name);
+    write_str(&mut sec1, version);
+    write_str(&mut sec1, namespace);
+    write_str(&mut sec1, &dir.policy.environment);
+    write_opt_u32(&mut sec1, dir.policy.max_stack_bytes);
+    write_opt_u64(&mut sec1, dir.policy.max_memory_bytes);
+    write_opt_u32(&mut sec1, dir.policy.max_solver_ms);
+    let sorted_caps: Vec<String> = module_caps.into_iter().collect();
+    write_str_list(&mut sec1, &sorted_caps);
+    let sorted_forbid: Vec<String> = dir.policy.forbid_capabilities.iter().cloned().collect();
+    write_str_list(&mut sec1, &sorted_forbid);
+    let sorted_exports: Vec<String> = module
+        .exports
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    write_str_list(&mut sec1, &sorted_exports);
+    push_section(&mut out, SEC_PACKAGE_POLICY, &sec1);
+
+    // 0x02 SEC_TYPES_LAYOUTS (each sub-table deterministically BTreeMap-sorted by name)
+    let mut sec2 = Vec::new();
+
+    let mut units_map: BTreeMap<&str, &UnitDecl> = BTreeMap::new();
+    for u in &module.units {
+        if filter.include(&u.name, u.is_pub) {
+            units_map.entry(u.name.as_str()).or_insert(u);
+        }
+    }
+    write_u32(&mut sec2, units_map.len() as u32);
+    for u in units_map.values() {
+        write_str(&mut sec2, &u.name);
+        write_bool(&mut sec2, filter.effective_pub(&u.name, u.is_pub));
+        write_opt_str(&mut sec2, u.expr.as_deref());
+    }
+
+    let mut aliases_map: BTreeMap<&str, &TypeAliasDecl> = BTreeMap::new();
+    for ta in &module.type_aliases {
+        if filter.include(&ta.name, ta.is_pub) {
+            aliases_map.entry(ta.name.as_str()).or_insert(ta);
+        }
+    }
+    write_u32(&mut sec2, aliases_map.len() as u32);
+    for ta in aliases_map.values() {
+        write_str(&mut sec2, &ta.name);
+        write_bool(&mut sec2, filter.effective_pub(&ta.name, ta.is_pub));
+        write_type_ref(&mut sec2, &ta.base_ty);
+        let preds: Vec<String> = dir
+            .type_aliases
+            .get(&ta.name)
+            .map(|r| r.predicates.clone())
+            .unwrap_or_else(|| ta.base_ty.refinement.iter().cloned().collect());
+        write_str_list(&mut sec2, &preds);
+    }
+
+    let mut consts_map: BTreeMap<&str, &ConstDecl> = BTreeMap::new();
+    for c in &module.consts {
+        if filter.include(&c.name, c.is_pub) {
+            consts_map.entry(c.name.as_str()).or_insert(c);
+        }
+    }
+    write_u32(&mut sec2, consts_map.len() as u32);
+    for c in consts_map.values() {
+        write_str(&mut sec2, &c.name);
+        write_bool(&mut sec2, filter.effective_pub(&c.name, c.is_pub));
+        write_type_ref(&mut sec2, &c.ty);
+        match dir.const_values.get(&c.name) {
+            Some(ConstValue::Int(n)) => {
+                write_u8(&mut sec2, 0);
+                write_i128(&mut sec2, *n);
+            }
+            Some(ConstValue::Bool(b)) => {
+                write_u8(&mut sec2, 1);
+                write_bool(&mut sec2, *b);
+            }
+            None => {
+                write_u8(&mut sec2, 2);
+                let expr_txt = format_expr_canonical(&module.arena, c.init);
+                write_str(&mut sec2, &expr_txt);
+            }
+        }
+    }
+
+    let mut enums_map: BTreeMap<&str, &EnumDecl> = BTreeMap::new();
+    for en in &module.enums {
+        if filter.include(&en.name, en.is_pub) {
+            enums_map.entry(en.name.as_str()).or_insert(en);
+        }
+    }
+    write_u32(&mut sec2, enums_map.len() as u32);
+    for en in enums_map.values() {
+        write_str(&mut sec2, &en.name);
+        write_bool(&mut sec2, filter.effective_pub(&en.name, en.is_pub));
+        write_opt_str(&mut sec2, en.backing_ty.as_deref());
+        write_u32(&mut sec2, en.variants.len() as u32);
+        for v in &en.variants {
+            write_str(&mut sec2, &v.name);
+            write_opt_i64(&mut sec2, v.value);
+        }
+    }
+
+    let mut structs_map: BTreeMap<&str, &StructDecl> = BTreeMap::new();
+    for st in &module.structs {
+        if filter.include(&st.name, st.is_pub) {
+            structs_map.entry(st.name.as_str()).or_insert(st);
+        }
+    }
+    write_u32(&mut sec2, structs_map.len() as u32);
+    for st in structs_map.values() {
+        write_str(&mut sec2, &st.name);
+        write_bool(&mut sec2, filter.effective_pub(&st.name, st.is_pub));
+        write_bool(&mut sec2, st.is_wire);
+        write_u32(&mut sec2, st.fields.len() as u32);
+        for f in &st.fields {
+            write_str(&mut sec2, &f.name);
+            write_type_ref(&mut sec2, &f.ty);
+        }
+        if let Some(wl) = dir.wire_layouts.get(&st.name) {
+            write_u8(&mut sec2, 1);
+            write_u8(
+                &mut sec2,
+                match wl.endian {
+                    WireEndian::Big => 0,
+                    WireEndian::Little => 1,
+                },
+            );
+            write_bool(&mut sec2, wl.is_packed);
+            write_u32(&mut sec2, wl.total_bytes);
+            write_u32(&mut sec2, wl.fields.len() as u32);
+            for wf in &wl.fields {
+                write_str(&mut sec2, &wf.name);
+                write_u32(&mut sec2, wf.offset);
+                write_u32(&mut sec2, wf.size);
+            }
+        } else {
+            write_u8(&mut sec2, 0);
+        }
+    }
+
+    let mut ifaces_map: BTreeMap<&str, &InterfaceDecl> = BTreeMap::new();
+    for iface in &module.interfaces {
+        if filter.include(&iface.name, iface.is_pub) {
+            ifaces_map.entry(iface.name.as_str()).or_insert(iface);
+        }
+    }
+    write_u32(&mut sec2, ifaces_map.len() as u32);
+    for iface in ifaces_map.values() {
+        write_str(&mut sec2, &iface.name);
+        write_bool(&mut sec2, filter.effective_pub(&iface.name, iface.is_pub));
+        write_u32(&mut sec2, iface.methods.len() as u32);
+        for m in &iface.methods {
+            write_str(&mut sec2, &m.name);
+            write_type_ref(&mut sec2, &m.ret_ty);
+            write_u32(&mut sec2, m.params.len() as u32);
+            for p in &m.params {
+                write_str(&mut sec2, &p.name);
+                write_param_mode(&mut sec2, p.mode);
+                write_type_ref(&mut sec2, &p.ty);
+            }
+            write_u32(&mut sec2, m.effects.len() as u32);
+            for eff in &m.effects {
+                write_effect_kind(&mut sec2, eff.kind);
+                write_str_list(&mut sec2, &eff.targets);
+            }
+            write_u32(&mut sec2, m.contracts.len() as u32);
+            for c in &m.contracts {
+                write_contract_kind(&mut sec2, c.kind);
+                write_str(&mut sec2, &c.expr_text);
+            }
+        }
+    }
+    push_section(&mut out, SEC_TYPES_LAYOUTS, &sec2);
+
+    // 0x03 SEC_REGIONS (deterministically sorted by region name)
+    let mut sec3 = Vec::new();
+    let region_pub_map: BTreeMap<&str, bool> = module
+        .regions
+        .iter()
+        .map(|r| (r.name.as_str(), r.is_pub))
+        .collect();
+    let mut regions_map: BTreeMap<&str, (&crate::DirRegion, bool)> = BTreeMap::new();
+    for dr in &dir.regions {
+        let is_pub = region_pub_map
+            .get(dr.name.as_str())
+            .copied()
+            .unwrap_or(false);
+        if filter.include(&dr.name, is_pub) {
+            regions_map
+                .entry(dr.name.as_str())
+                .or_insert((dr, filter.effective_pub(&dr.name, is_pub)));
+        }
+    }
+    write_u32(&mut sec3, regions_map.len() as u32);
+    for (dr, is_pub) in regions_map.values() {
+        write_str(&mut sec3, &dr.name);
+        write_bool(&mut sec3, *is_pub);
+        write_u32(&mut sec3, dr.capacity);
+        write_bool(&mut sec3, dr.is_resizable);
+        write_opt_u32(&mut sec3, dr.resizable_max_capacity);
+        write_bool(&mut sec3, dr.is_monotonic);
+        write_bool(&mut sec3, dr.is_frame);
+        write_u64(&mut sec3, dr.schema_hash_u64);
+        let cols: Vec<&crate::DirColumn> = dr
+            .columns
+            .iter()
+            .filter(|c| c.is_synthesized_grad_for.is_none())
+            .collect();
+        write_u32(&mut sec3, cols.len() as u32);
+        for col in cols {
+            write_str(&mut sec3, &col.name);
+            write_type_ref(&mut sec3, &col.ty);
+            write_bool(&mut sec3, col.is_ghost);
+            let derived_txt = col
+                .derived_expr
+                .map(|eid| format_expr_canonical(&module.arena, eid));
+            write_opt_str(&mut sec3, derived_txt.as_deref());
+        }
+    }
+    push_section(&mut out, SEC_REGIONS, &sec3);
+
+    // 0x04 SEC_FUNCTIONS (deterministically sorted by function name)
+    let mut sec4 = Vec::new();
+    let mut fns_map: BTreeMap<&str, &FnDecl> = BTreeMap::new();
+    for f in &module.functions {
+        if filter.include(&f.name, f.is_pub) {
+            fns_map.entry(f.name.as_str()).or_insert(f);
+        }
+    }
+    write_u32(&mut sec4, fns_map.len() as u32);
+    for f in fns_map.values() {
+        write_str(&mut sec4, &f.name);
+        write_bool(&mut sec4, filter.effective_pub(&f.name, f.is_pub));
+        write_bool(&mut sec4, f.is_ghost);
+        write_u32(&mut sec4, f.params.len() as u32);
+        for p in &f.params {
+            write_str(&mut sec4, &p.name);
+            write_param_mode(&mut sec4, p.mode);
+            write_type_ref(&mut sec4, &p.ty);
+        }
+        write_type_ref(&mut sec4, &f.ret_ty);
+        let effects = collect_fn_effects(f, dir);
+        write_u32(&mut sec4, effects.len() as u32);
+        for eff in &effects {
+            write_str(&mut sec4, &eff.region);
+            write_str(&mut sec4, &eff.column);
+            write_column_access(&mut sec4, eff.access);
+        }
+        let caps: Vec<String> = fn_caps
+            .get(&f.name)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        write_str_list(&mut sec4, &caps);
+        write_u32(&mut sec4, f.contracts.len() as u32);
+        for c in &f.contracts {
+            write_contract_kind(&mut sec4, c.kind);
+            write_str(&mut sec4, &c.expr_text);
+        }
+    }
+    push_section(&mut out, SEC_FUNCTIONS, &sec4);
+
+    // 0x05 SEC_PROOF_CHAIN (dep_links deterministically sorted)
+    let mut sec5 = Vec::new();
+    sec5.extend_from_slice(&own_obligations_merkle_root);
+    write_u32(&mut sec5, obligation_count);
+    let mut sorted_links: Vec<DmetaDepLink> = dep_links
+        .iter()
+        .map(|l| {
+            let caps: Vec<String> = l
+                .capabilities
+                .iter()
+                .map(|c| strip_cap_prefix(c).to_string())
+                .filter(|c| !c.is_empty())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            DmetaDepLink {
+                package: l.package.clone(),
+                version: l.version.clone(),
+                dmeta_sha256: l.dmeta_sha256.clone(),
+                proof_merkle_root: l.proof_merkle_root.clone(),
+                capabilities: caps,
+            }
+        })
+        .collect();
+    sorted_links.sort_by(|a, b| {
+        (
+            &a.package,
+            &a.version,
+            &a.dmeta_sha256,
+            &a.proof_merkle_root,
+            &a.capabilities,
+        )
+            .cmp(&(
+                &b.package,
+                &b.version,
+                &b.dmeta_sha256,
+                &b.proof_merkle_root,
+                &b.capabilities,
+            ))
+    });
+    write_u32(&mut sec5, sorted_links.len() as u32);
+    for link in &sorted_links {
+        write_str(&mut sec5, &link.package);
+        write_str(&mut sec5, &link.version);
+        write_str(&mut sec5, &link.dmeta_sha256);
+        write_str(&mut sec5, &link.proof_merkle_root);
+        write_str_list(&mut sec5, &link.capabilities);
+    }
+    push_section(&mut out, SEC_PROOF_CHAIN, &sec5);
+
+    // 0xFF SEC_TRAILER_SHA256
+    let trailer_start = out.len();
+    let trailer_digest = sha256(&out[0..trailer_start]);
+    push_section(&mut out, SEC_TRAILER_SHA256, &trailer_digest);
+
+    out
+}
+
+// ============================================================================
+// Public Decoder (`decode_dmeta` — Fail-Closed)
+// ============================================================================
+
