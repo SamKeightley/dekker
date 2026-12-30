@@ -1143,3 +1143,383 @@ impl<'a> Lowerer<'a> {
             self.sorts.insert(name.clone(), sort);
             self.blocks[join.0].phis.push(SsaPhi {
                 dst: dst.clone(),
+                incoming,
+            });
+            merged.insert(name, dst);
+        }
+        self.versions = merged;
+    }
+
+    fn lower_loop(
+        &mut self,
+        sid: StmtId,
+        cond: Option<ExprId>,
+        body: &[StmtId],
+        range: Option<(SsaVar, SsaExpr, SsaExpr)>,
+        step: Option<StmtId>,
+    ) -> Option<()> {
+        let mut modified: BTreeSet<String> = BTreeSet::new();
+        let mut modified_fields: Vec<(String, ExprId)> = Vec::new();
+        let mut has_call_in_loop = false;
+        collect_modified(body, &self.module.arena, &mut modified);
+        collect_modified_field_targets(
+            body,
+            &self.module.arena,
+            &mut modified_fields,
+            &mut has_call_in_loop,
+        );
+        if let Some(step) = step {
+            collect_modified(&[step], &self.module.arena, &mut modified);
+            collect_modified_field_targets(
+                &[step],
+                &self.module.arena,
+                &mut modified_fields,
+                &mut has_call_in_loop,
+            );
+        }
+        if let Some((var, _, _)) = &range {
+            modified.insert(var.base.clone());
+        }
+        // Pre-materialize modified `col_*` field keys in the preheader so loop header
+        // and exit phis are emitted even when a column is first written inside the loop,
+        // and include any already-live aliasing `col_*` keys in `modified`.
+        for (key, target_eid) in &modified_fields {
+            self.record_col_meta_from_expr(key, *target_eid);
+            if !self.sorts.contains_key(key) {
+                let sort = self
+                    .dir
+                    .expr_types
+                    .get(target_eid)
+                    .and_then(|t| sort_of_type(&t.name))
+                    .or_else(|| self.infer_field_expr_sort(*target_eid))
+                    .unwrap_or(SsaSort::UnboundedInt);
+                let var = self.fresh(key, sort.clone());
+                if let Some((lo, hi)) = sort.int_bounds() {
+                    self.emit(SsaInst::Assume {
+                        pred: and_expr(
+                            cmp(
+                                SsaBinOp::Le,
+                                SsaExpr::IntConst(lo),
+                                SsaExpr::Var(var.clone()),
+                            ),
+                            cmp(SsaBinOp::Le, SsaExpr::Var(var), SsaExpr::IntConst(hi)),
+                        ),
+                        reason: format!("preloop_col:{key}"),
+                    });
+                }
+            }
+            if let Some(w_meta) = self.col_meta.get(key).cloned() {
+                let w_owner = self.owner_of(&w_meta.root);
+                let live_keys: Vec<String> = self.versions.keys().cloned().collect();
+                for live in live_keys {
+                    if live.starts_with("col_") && self.col_keys_may_alias(&w_owner, &w_meta, &live)
+                    {
+                        modified.insert(live);
+                    }
+                }
+            }
+        }
+        if has_call_in_loop {
+            for live in self.versions.keys() {
+                if live.starts_with("col_") {
+                    modified.insert(live.clone());
+                }
+            }
+        }
+        // Also include any live `col_*` key indexed by a loop-modified local variable.
+        let live_keys: Vec<String> = self.versions.keys().cloned().collect();
+        for live in live_keys {
+            if let Some(meta) = self.col_meta.get(&live) {
+                if meta.index_idents.iter().any(|id| modified.contains(id)) {
+                    modified.insert(live);
+                }
+            }
+        }
+
+        let header = self.new_block();
+        let body_bb = self.new_block();
+        let latch = self.new_block();
+        let after = self.new_block();
+        let preheader = self.current;
+        let pre_versions = self.versions.clone();
+        let defer_scope_depth = self.defer_scopes.len();
+        self.terminate(SsaTerminator::Goto(header));
+        self.loops.push(LoopCtx {
+            header,
+            latch,
+            after,
+            step,
+            defer_scope_depth,
+            exits: Vec::new(),
+            latch_incoming: Vec::new(),
+        });
+        self.switch_to(header);
+        for name in &modified {
+            if let Some(sort) = self.sorts.get(name).cloned() {
+                let dst = self.fresh(name, sort.clone());
+                if let Some((lo, hi)) = sort.int_bounds() {
+                    self.emit(SsaInst::Assume {
+                        pred: and_expr(
+                            cmp(
+                                SsaBinOp::Le,
+                                SsaExpr::IntConst(lo),
+                                SsaExpr::Var(dst.clone()),
+                            ),
+                            cmp(SsaBinOp::Le, SsaExpr::Var(dst), SsaExpr::IntConst(hi)),
+                        ),
+                        reason: "loop_phi_width".into(),
+                    });
+                }
+            }
+        }
+        if let Some((var, start, end)) = &range {
+            if let Some(iter) = self.current_var(&var.base) {
+                self.emit(SsaInst::Assume {
+                    pred: cmp(SsaBinOp::Le, start.clone(), SsaExpr::Var(iter)),
+                    reason: "for_range".into(),
+                });
+            }
+            let _ = end;
+        }
+        if let Some(contracts) = self.module.arena.loop_contracts.get(&sid).cloned() {
+            for c in contracts {
+                if c.kind == dekker_front::ast::ContractKind::Invariant {
+                    if let Some(eid) = c.expr {
+                        self.ghost_depth += 1;
+                        let pred_opt = self.lower_expr(eid);
+                        self.ghost_depth -= 1;
+                        if let Some(pred) = pred_opt {
+                            self.emit(SsaInst::Check(SsaCheckSite {
+                                kind: SafetyCheckKind::LoopInvariant { step: false },
+                                lhs: pred.clone(),
+                                rhs: None,
+                                extra: None,
+                                inline_guard: self.inline_guards.clone(),
+                                source_expr: format!("invariant({})", c.expr_text),
+                                expr_id: Some(eid),
+                                stmt_id: Some(sid),
+                            }));
+                            self.emit(SsaInst::Assume {
+                                pred,
+                                reason: "loop_invariant".into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let loop_pred = if let Some(cond) = cond {
+            self.lower_expr(cond)?
+        } else if let Some((var, _, end)) = &range {
+            let iter = self
+                .current_var(&var.base)
+                .map(SsaExpr::Var)
+                .unwrap_or_else(|| SsaExpr::IntConst(0));
+            cmp(SsaBinOp::Lt, iter, end.clone())
+        } else {
+            SsaExpr::Uninterp {
+                tag: format!("loop_more_{}", sid.0),
+                sort: SsaSort::Bool,
+            }
+        };
+        self.terminate(SsaTerminator::Branch {
+            cond: loop_pred.clone(),
+            then_bb: body_bb,
+            else_bb: after,
+        });
+        let header_versions = self.versions.clone();
+        self.switch_to(body_bb);
+        self.emit(SsaInst::Assume {
+            pred: loop_pred.clone(),
+            reason: "loop_cond".into(),
+        });
+        self.loop_depth += 1;
+        self.lower_scoped_stmts(body)?;
+        self.loop_depth -= 1;
+        if !self.terminated {
+            let incoming = (self.current, self.versions.clone());
+            if let Some(ctx) = self.loops.last_mut() {
+                ctx.latch_incoming.push(incoming);
+            }
+            self.terminate(SsaTerminator::Goto(latch));
+        }
+        let latch_incoming = self
+            .loops
+            .last()
+            .map(|ctx| ctx.latch_incoming.clone())
+            .unwrap_or_default();
+        self.switch_to(latch);
+        self.insert_exit_phis(latch, &latch_incoming, &modified);
+        if let Some(step) = step {
+            self.lower_stmt(step)?;
+        }
+        if let Some((var, _, _)) = &range {
+            if let Some(cur) = self.current_var(&var.base) {
+                let lhs = SsaExpr::Var(cur.clone());
+                let rhs = SsaExpr::IntConst(1);
+                if let Some(kind) = arith_check(&cur.sort, SsaBinOp::Add, &lhs, &rhs) {
+                    self.emit(SsaInst::Check(SsaCheckSite {
+                        kind,
+                        lhs: lhs.clone(),
+                        rhs: Some(rhs.clone()),
+                        extra: None,
+                        inline_guard: self.inline_guards.clone(),
+                        source_expr: var.base.clone(),
+                        expr_id: None,
+                        stmt_id: Some(sid),
+                    }));
+                }
+                let dst = self.fresh(&var.base, cur.sort.clone());
+                self.emit(SsaInst::Assign {
+                    dst,
+                    val: bin(SsaBinOp::Add, lhs, rhs, cur.sort),
+                });
+            }
+        }
+        if let Some(contracts) = self.module.arena.loop_contracts.get(&sid).cloned() {
+            for c in contracts {
+                if c.kind == dekker_front::ast::ContractKind::Invariant {
+                    if let Some(eid) = c.expr {
+                        self.ghost_depth += 1;
+                        let pred_opt = self.lower_expr(eid);
+                        self.ghost_depth -= 1;
+                        if let Some(pred) = pred_opt {
+                            self.emit(SsaInst::Check(SsaCheckSite {
+                                kind: SafetyCheckKind::LoopInvariant { step: true },
+                                lhs: pred,
+                                rhs: None,
+                                extra: None,
+                                inline_guard: self.inline_guards.clone(),
+                                source_expr: format!("invariant({})", c.expr_text),
+                                expr_id: Some(eid),
+                                stmt_id: Some(sid),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        if !self.terminated {
+            self.terminate(SsaTerminator::Goto(header));
+        }
+        let latch_versions = self.versions.clone();
+        self.insert_header_phis(
+            header,
+            &modified,
+            &header_versions,
+            preheader,
+            &pre_versions,
+            latch,
+            &latch_versions,
+        );
+        let mut ctx = self.loops.pop().expect("loop context");
+        ctx.exits.push((header, header_versions));
+        self.switch_to(after);
+        self.insert_exit_phis(after, &ctx.exits, &modified);
+        Some(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_header_phis(
+        &mut self,
+        header: BlockId,
+        modified: &BTreeSet<String>,
+        header_versions: &BTreeMap<String, SsaVar>,
+        preheader: BlockId,
+        pre_versions: &BTreeMap<String, SsaVar>,
+        latch: BlockId,
+        latch_versions: &BTreeMap<String, SsaVar>,
+    ) {
+        for name in modified {
+            let Some(dst) = header_versions.get(name).cloned() else {
+                continue;
+            };
+            let pre = pre_versions
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| dst.clone());
+            let back = latch_versions
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| dst.clone());
+            self.blocks[header.0].phis.push(SsaPhi {
+                dst,
+                incoming: vec![(preheader, SsaExpr::Var(pre)), (latch, SsaExpr::Var(back))],
+            });
+        }
+    }
+
+    fn insert_exit_phis(
+        &mut self,
+        after: BlockId,
+        exits: &[(BlockId, BTreeMap<String, SsaVar>)],
+        modified: &BTreeSet<String>,
+    ) {
+        if exits.is_empty() {
+            return;
+        }
+        for name in modified {
+            let Some(sort) = self.sorts.get(name).cloned() else {
+                continue;
+            };
+            let mut incoming = Vec::new();
+            for (pred, versions) in exits {
+                if let Some(var) = versions.get(name) {
+                    incoming.push((*pred, SsaExpr::Var(var.clone())));
+                }
+            }
+            if incoming.is_empty() {
+                continue;
+            }
+            if incoming.len() == 1 {
+                let var = match &incoming[0].1 {
+                    SsaExpr::Var(v) => v.clone(),
+                    _ => self.fresh(name, sort),
+                };
+                self.versions.insert(name.clone(), var);
+                continue;
+            }
+            let dst = self.fresh(name, sort);
+            self.blocks[after.0].phis.push(SsaPhi { dst, incoming });
+        }
+    }
+
+    fn lower_switch(
+        &mut self,
+        sid: StmtId,
+        scr_eid: ExprId,
+        scr: SsaExpr,
+        arms: &[dekker_front::ast::SwitchArm],
+    ) -> Option<()> {
+        let join = self.new_block();
+        let entry_versions = self.versions.clone();
+        let entry_cursors = self.cursor_of.clone();
+        let mut exits: Vec<(BlockId, BTreeMap<String, SsaVar>)> = Vec::new();
+        let mut saw_catch_all = false;
+        let mut saw_some = false;
+        let mut saw_none = false;
+        let mut saw_ok = false;
+        let mut saw_err = false;
+        let scr_can_eq = scr.sort().is_int() || matches!(scr.sort(), SsaSort::Bool);
+
+        for (arm_idx, arm) in arms.iter().enumerate() {
+            if self.terminated {
+                break;
+            }
+            match &arm.pattern {
+                dekker_front::ast::SwitchPattern::Some(_) => saw_some = true,
+                dekker_front::ast::SwitchPattern::None => saw_none = true,
+                dekker_front::ast::SwitchPattern::Ok(_) => saw_ok = true,
+                dekker_front::ast::SwitchPattern::Err(_) => saw_err = true,
+                _ => {}
+            }
+            let has_variant_destructure = self
+                .module
+                .arena
+                .switch_variant_bindings
+                .contains_key(&(sid, arm_idx));
+            let (cond, is_catch_all) = match &arm.pattern {
+                dekker_front::ast::SwitchPattern::Default => (SsaExpr::BoolConst(true), true),
+                dekker_front::ast::SwitchPattern::Expr(peid) => {
+                    let v = self.lower_expr(*peid)?;
+                    let v_can_eq = v.sort().is_int() || matches!(v.sort(), SsaSort::Bool);
