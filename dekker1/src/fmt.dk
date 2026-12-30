@@ -437,6 +437,386 @@ void FmtCanonicalizeLines(in Arena rawBuf, Arena outBuf) {
             u8 b = rawBuf.ByteAt(pos);
             if (b == 10) {
                 break;
+            }
+            pos = AddU32(pos, 1);
+        }
+        u32 lineEnd = pos;
+        if (lineEnd > lineStart) {
+            u32 prevPos = SubU32(lineEnd, 1);
+            if (prevPos < rawBuf.UsedBytes && rawBuf.ByteAt(prevPos) == 13) {
+                lineEnd = prevPos;
+            }
+        }
+        if (pos < n) {
+            pos = AddU32(pos, 1);
+        }
+        while (lineEnd > lineStart) {
+            u32 pLast = SubU32(lineEnd, 1);
+            if (pLast >= rawBuf.UsedBytes) {
+                break;
+            }
+            u8 tail = rawBuf.ByteAt(pLast);
+            if (tail == 32 || tail == 9 || tail == 13 || tail == 11 || tail == 12) {
+                lineEnd = pLast;
+            } else {
+                break;
+            }
+        }
+        if (lineEnd == lineStart) {
+            pendingBlank = outBuf.UsedBytes > 0;
+            continue;
+        }
+        if (pendingBlank) {
+            outBuf.AppendByte(10);
+            pendingBlank = false;
+        }
+        u32 j = lineStart;
+        while (j < lineEnd) {
+            if (j >= rawBuf.UsedBytes) {
+                break;
+            }
+            u8 ch = rawBuf.ByteAt(j);
+            if (ch == 9) {
+                outBuf.AppendStr("    ");
+            } else if (ch != 13) {
+                outBuf.AppendByte(ch);
+            }
+            j = AddU32(j, 1);
+        }
+        outBuf.AppendByte(10);
+    }
+    if (outBuf.UsedBytes == 0) {
+        outBuf.AppendByte(10);
+    }
+}
+
+// ============================================================================
+// Part 2: Classic `.dk` AST Formatter (`FmtFormatClassic`, fmt.rs 1:1 Parity)
+// ============================================================================
+void FmtAppendNormCommentClassic(in Arena srcBuf, u32 start, u32 end, u32 kind, Arena outBuf) {
+    u32 sLen = srcBuf.UsedBytes;
+    u32 stop = end;
+    if (stop > sLen) {
+        stop = sLen;
+    }
+    while (stop > start) {
+        u32 p = SubU32(stop, 1);
+        if (p >= srcBuf.UsedBytes) {
+            break;
+        }
+        u8 ch = srcBuf.ByteAt(p);
+        if (ch == 32 || ch == 9 || ch == 13 || ch == 10) {
+            stop = p;
+        } else {
+            break;
+        }
+    }
+    if (kind == 1 || kind == 2) {
+        u32 prefEnd = AddU32(start, 3);
+        if (prefEnd > stop) {
+            prefEnd = stop;
+        }
+        FmtCopyRange(srcBuf, start, prefEnd, outBuf);
+        if (stop > prefEnd && prefEnd < srcBuf.UsedBytes) {
+            if (srcBuf.ByteAt(prefEnd) != 32) {
+                outBuf.AppendByte(32);
+            }
+            FmtCopyRange(srcBuf, prefEnd, stop, outBuf);
+        }
+        return;
+    }
+    FmtCopyRange(srcBuf, start, stop, outBuf);
+}
+
+u32 FmtGetCommentIdx(in FmtCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.CommentIdx;
+    }
+    return 0;
+}
+
+u32 FmtGetCommentCount(in FmtCursor cur) {
+    if (cur.TryGetAt(0, out var c)) {
+        return c.CommentCount;
+    }
+    return 0;
+}
+
+void FmtSetCommentIdx(FmtCursor cur, u32 idx) {
+    if (cur.TryGetAt(0, out var c)) {
+        c.CommentIdx = idx;
+    }
+}
+
+bool FmtFlushModuleDocs(
+    in Arena srcBuf,
+    in CastComments cmts,
+    FmtCursor cur,
+    u32 limitOffset,
+    Arena rawBuf,
+) {
+    u32 idx = FmtGetCommentIdx(cur);
+    u32 count = FmtGetCommentCount(cur);
+    bool emitted = false;
+    while (idx < count) {
+        if (!cmts.TryGetAt(idx, out var c)) {
+            break;
+        }
+        if (c.EndOff > limitOffset || c.Kind != 1) {
+            break;
+        }
+        FmtAppendNormCommentClassic(srcBuf, c.StartOff, c.EndOff, c.Kind, rawBuf);
+        rawBuf.AppendByte(10);
+        idx = AddU32(idx, 1);
+        emitted = true;
+    }
+    FmtSetCommentIdx(cur, idx);
+    return emitted;
+}
+
+void FmtFlushCommentsBefore(
+    in Arena srcBuf,
+    in CastComments cmts,
+    FmtCursor cur,
+    u32 byteOffset,
+    u32 indentSpaces,
+    bool blankBeforeInBlock,
+    Arena rawBuf,
+) {
+    u32 idx = FmtGetCommentIdx(cur);
+    u32 count = FmtGetCommentCount(cur);
+    bool emitted = false;
+    while (idx < count) {
+        if (!cmts.TryGetAt(idx, out var c)) {
+            break;
+        }
+        if (c.EndOff > byteOffset) {
+            break;
+        }
+        if (
+            !emitted
+            && blankBeforeInBlock
+            && !FmtEndsWithDoubleNewline(rawBuf)
+            && rawBuf.UsedBytes > 0
+        ) {
+            rawBuf.AppendByte(10);
+        }
+        FmtPushSpaces(rawBuf, indentSpaces);
+        FmtAppendNormCommentClassic(srcBuf, c.StartOff, c.EndOff, c.Kind, rawBuf);
+        rawBuf.AppendByte(10);
+        idx = AddU32(idx, 1);
+        emitted = true;
+    }
+    FmtSetCommentIdx(cur, idx);
+}
+
+void FmtFlushRemainingComments(
+    in Arena srcBuf,
+    in CastComments cmts,
+    FmtCursor cur,
+    u32 indentSpaces,
+    Arena rawBuf,
+) {
+    u32 idx = FmtGetCommentIdx(cur);
+    u32 count = FmtGetCommentCount(cur);
+    while (idx < count) {
+        if (!cmts.TryGetAt(idx, out var c)) {
+            break;
+        }
+        FmtPushSpaces(rawBuf, indentSpaces);
+        FmtAppendNormCommentClassic(srcBuf, c.StartOff, c.EndOff, c.Kind, rawBuf);
+        rawBuf.AppendByte(10);
+        idx = AddU32(idx, 1);
+    }
+    FmtSetCommentIdx(cur, idx);
+}
+
+void FmtRenderAttrsClassic(
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in Text text,
+    u32 attrFirst,
+    Arena outBuf,
+) {
+    u32 curA = attrFirst;
+    u32 idx = 0;
+    while (curA != u32.MaxValue) {
+        if (!attrs.TryGetAt(curA, out var a)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        outBuf.AppendStr(text.Get(a.Name));
+        if (a.ArgFirst != u32.MaxValue) {
+            outBuf.AppendByte(40);
+            u32 curArg = a.ArgFirst;
+            u32 j = 0;
+            while (curArg != u32.MaxValue) {
+                if (!aargs.TryGetAt(curArg, out var ag)) {
+                    break;
+                }
+                if (j > 0) {
+                    outBuf.AppendStr(", ");
+                }
+                if (ag.HasKey != 0) {
+                    outBuf.AppendStr(text.Get(ag.Key));
+                    outBuf.AppendStr(" = ");
+                }
+                CastCanonicalizeFragment(text.Get(ag.Value), outBuf);
+                j = AddU32(j, 1);
+                curArg = ag.NextArg;
+            }
+            outBuf.AppendByte(41);
+        }
+        idx = AddU32(idx, 1);
+        curA = a.NextAttr;
+    }
+}
+
+void FmtFormatAttrsLineClassic(
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in Text text,
+    u32 attrFirst,
+    u32 indentSpaces,
+    Arena rawBuf,
+) {
+    if (attrFirst == u32.MaxValue) {
+        return;
+    }
+    FmtPushSpaces(rawBuf, indentSpaces);
+    rawBuf.AppendByte(91);
+    FmtRenderAttrsClassic(attrs, aargs, text, attrFirst, rawBuf);
+    rawBuf.AppendStr("]\n");
+}
+
+void FmtAppendParamModePrefix(u32 mode, Arena outBuf) {
+    if (mode == 1) {
+        outBuf.AppendStr("in ");
+    } else if (mode == 2) {
+        outBuf.AppendStr("ref ");
+    } else if (mode == 3) {
+        outBuf.AppendStr("out ");
+    } else if (mode == 4) {
+        outBuf.AppendStr("move ");
+    }
+}
+
+void FmtRenderParamsClassic(
+    in CastMeta meta,
+    in CastTypes types,
+    in Text text,
+    u32 paramFirst,
+    Arena outBuf,
+) {
+    u32 cur = paramFirst;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (!meta.TryGetAt(cur, out var p)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        FmtAppendParamModePrefix(p.Mode, outBuf);
+        CastFormatTypeRef(types, text, p.TySlot, outBuf);
+        outBuf.AppendByte(32);
+        outBuf.AppendStr(text.Get(p.Name));
+        idx = AddU32(idx, 1);
+        cur = p.NextNode;
+    }
+}
+
+void FmtRenderEffectClassic(in CastMeta meta, in Text text, u32 effSlot, Arena outBuf) {
+    if (effSlot == u32.MaxValue) {
+        return;
+    }
+    if (!meta.TryGetAt(effSlot, out var ef)) {
+        return;
+    }
+    if (ef.Mode == 0) {
+        outBuf.AppendStr("reads(");
+    } else if (ef.Mode == 1) {
+        outBuf.AppendStr("writes(");
+    } else {
+        outBuf.AppendStr("mutates_layout(");
+    }
+    u32 curT = ef.TySlot;
+    u32 idx = 0;
+    while (curT != u32.MaxValue) {
+        if (!meta.TryGetAt(curT, out var t)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        outBuf.AppendStr(text.Get(t.Name));
+        idx = AddU32(idx, 1);
+        curT = t.NextNode;
+    }
+    outBuf.AppendByte(41);
+}
+
+void FmtRenderContractClassic(
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in CastStmts stmts,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in Text text,
+    u32 cSlot,
+    Arena outBuf,
+) {
+    if (cSlot == u32.MaxValue) {
+        return;
+    }
+    if (!contracts.TryGetAt(cSlot, out var c)) {
+        return;
+    }
+    if (c.Kind == 0) {
+        outBuf.AppendStr("requires(");
+    } else if (c.Kind == 1) {
+        outBuf.AppendStr("ensures(");
+    } else if (c.Kind == 2) {
+        outBuf.AppendStr("invariant(");
+    } else {
+        outBuf.AppendStr("decreases(");
+    }
+    if (c.ExprSlot != u32.MaxValue) {
+        CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, c.ExprSlot, outBuf);
+        u32 curEx = c.ExtraFirst;
+        while (curEx != u32.MaxValue) {
+            if (!eaux.TryGetAt(curEx, out var ex)) {
+                break;
+            }
+            outBuf.AppendStr(", ");
+            CastFormatExpr(exprs, eaux, stmts, types, meta, contracts, text, ex.Expr1, outBuf);
+            curEx = ex.NextAux;
+        }
+    } else {
+        CastCanonicalizeFragment(text.Get(c.RawText), outBuf);
+    }
+    outBuf.AppendByte(41);
+}
+
+void FmtRenderReductionsClassic(in CastMeta meta, in Text text, u32 redFirst, Arena outBuf) {
+    if (redFirst == u32.MaxValue) {
+        return;
+    }
+    outBuf.AppendStr(" reduce(");
+    u32 cur = redFirst;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (!meta.TryGetAt(cur, out var r)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        outBuf.AppendStr(text.Get(r.Name));
+        outBuf.AppendStr(" : ");
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
