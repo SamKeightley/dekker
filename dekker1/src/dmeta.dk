@@ -564,17 +564,204 @@ u32 DmtaShaK(u32 idx) {
     }
 }
 
+u32 DmtaShaLoadBe32(in Arena buf, u32 off) {
+    u64 b0 = buf.ByteAt(off).ProvenTo<u64>();
+    u64 b1 = buf.ByteAt(AddU32(off, 1)).ProvenTo<u64>();
+    u64 b2 = buf.ByteAt(AddU32(off, 2)).ProvenTo<u64>();
+    u64 b3 = buf.ByteAt(AddU32(off, 3)).ProvenTo<u64>();
+    return ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3).ClampTo<u32>();
+}
+
+void DmtaShaStoreBe32(Arena buf, u32 off, u32 val) {
+    if (buf.UsedBytes < 4 || off > SubU32(buf.UsedBytes, 4)) {
+        return;
+    }
+    buf.SetByte(off, ((val >> 24) & 255).ClampTo<u8>());
+    buf.SetByte(AddU32(off, 1), ((val >> 16) & 255).ClampTo<u8>());
+    buf.SetByte(AddU32(off, 2), ((val >> 8) & 255).ClampTo<u8>());
+    buf.SetByte(AddU32(off, 3), (val & 255).ClampTo<u8>());
+}
+
+// Layout of workBuf (352 bytes):
+//   0..64   : active 64-byte message block
+//   64..320 : 64 message schedule words W[0..64] (big-endian u32)
+//   320..352: 8 hash state words H[0..8] (big-endian u32)
+void DmtaShaInitWork(Arena workBuf) {
+    workBuf.Reset();
+    u32 i = 0;
+    while (i < 352) {
+        DmtaPushByte(workBuf, 0);
+        i = AddU32(i, 1);
+    }
+    DmtaShaStoreBe32(workBuf, 320, 0x6a09_e667);
+    DmtaShaStoreBe32(workBuf, 324, 0xbb67_ae85);
+    DmtaShaStoreBe32(workBuf, 328, 0x3c6e_f372);
+    DmtaShaStoreBe32(workBuf, 332, 0xa54f_f53a);
+    DmtaShaStoreBe32(workBuf, 336, 0x510e_527f);
+    DmtaShaStoreBe32(workBuf, 340, 0x9b05_688c);
+    DmtaShaStoreBe32(workBuf, 344, 0x1f83_d9ab);
+    DmtaShaStoreBe32(workBuf, 348, 0x5be0_cd19);
+}
+
+void DmtaShaCompressBlock(Arena workBuf) {
+    u32 i = 0;
+    while (i < 16) {
+        u32 word = DmtaShaLoadBe32(workBuf, i * 4);
+        DmtaShaStoreBe32(workBuf, AddU32(64, i * 4), word);
+        i = AddU32(i, 1);
+    }
+    i = 16;
+    while (i < 64) {
+        u32 w15 = DmtaShaLoadBe32(workBuf, AddU32(64, SubU32(i, 15) * 4));
+        u32 w2 = DmtaShaLoadBe32(workBuf, AddU32(64, SubU32(i, 2) * 4));
+        u32 w16 = DmtaShaLoadBe32(workBuf, AddU32(64, SubU32(i, 16) * 4));
+        u32 w7 = DmtaShaLoadBe32(workBuf, AddU32(64, SubU32(i, 7) * 4));
+        u32 s0 = DmtaRotr32(w15, 7) ^ DmtaRotr32(w15, 18) ^ (w15 >> 3);
+        u32 s1 = DmtaRotr32(w2, 17) ^ DmtaRotr32(w2, 19) ^ (w2 >> 10);
+        u32 wi = DmtaAdd32(DmtaAdd32(w16, s0), DmtaAdd32(w7, s1));
+        DmtaShaStoreBe32(workBuf, AddU32(64, i * 4), wi);
+        i = AddU32(i, 1);
+    }
+
+    u32 a = DmtaShaLoadBe32(workBuf, 320);
+    u32 b = DmtaShaLoadBe32(workBuf, 324);
+    u32 c = DmtaShaLoadBe32(workBuf, 328);
+    u32 d = DmtaShaLoadBe32(workBuf, 332);
+    u32 e = DmtaShaLoadBe32(workBuf, 336);
+    u32 f = DmtaShaLoadBe32(workBuf, 340);
+    u32 g = DmtaShaLoadBe32(workBuf, 344);
+    u32 h = DmtaShaLoadBe32(workBuf, 348);
+
+    i = 0;
+    while (i < 64) {
+        u32 sig1 = DmtaRotr32(e, 6) ^ DmtaRotr32(e, 11) ^ DmtaRotr32(e, 25);
+        u32 ch = (e & f) ^ (DmtaNot32(e) & g);
+        u32 wi = DmtaShaLoadBe32(workBuf, AddU32(64, i * 4));
+        u32 t1 = DmtaAdd32(DmtaAdd32(h, sig1), DmtaAdd32(ch, DmtaAdd32(DmtaShaK(i), wi)));
+        u32 sig0 = DmtaRotr32(a, 2) ^ DmtaRotr32(a, 13) ^ DmtaRotr32(a, 22);
+        u32 maj = (a & b) ^ (a & c) ^ (b & c);
+        u32 t2 = DmtaAdd32(sig0, maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = DmtaAdd32(d, t1);
+        d = c;
+        c = b;
+        b = a;
+        a = DmtaAdd32(t1, t2);
+        i = AddU32(i, 1);
+    }
+
+    DmtaShaStoreBe32(workBuf, 320, DmtaAdd32(DmtaShaLoadBe32(workBuf, 320), a));
+    DmtaShaStoreBe32(workBuf, 324, DmtaAdd32(DmtaShaLoadBe32(workBuf, 324), b));
+    DmtaShaStoreBe32(workBuf, 328, DmtaAdd32(DmtaShaLoadBe32(workBuf, 328), c));
+    DmtaShaStoreBe32(workBuf, 332, DmtaAdd32(DmtaShaLoadBe32(workBuf, 332), d));
+    DmtaShaStoreBe32(workBuf, 336, DmtaAdd32(DmtaShaLoadBe32(workBuf, 336), e));
+    DmtaShaStoreBe32(workBuf, 340, DmtaAdd32(DmtaShaLoadBe32(workBuf, 340), f));
+    DmtaShaStoreBe32(workBuf, 344, DmtaAdd32(DmtaShaLoadBe32(workBuf, 344), g));
+    DmtaShaStoreBe32(workBuf, 348, DmtaAdd32(DmtaShaLoadBe32(workBuf, 348), h));
+}
+
+void DmtaShaFinalizeTail(Arena workBuf, u32 rem, u64 totalBits, Arena digest32) {
+    workBuf.SetByte(rem, 128);
+    u32 z = AddU32(rem, 1);
+    while (z < 64) {
+        workBuf.SetByte(z, 0);
+        z = AddU32(z, 1);
+    }
+    if (rem >= 56) {
+        DmtaShaCompressBlock(workBuf);
+        z = 0;
+        while (z < 56) {
+            workBuf.SetByte(z, 0);
+            z = AddU32(z, 1);
+        }
+    }
+    u32 hiBits = ((totalBits >> 32) & 4_294_967_295).ClampTo<u32>();
+    u32 loBits = (totalBits & 4_294_967_295).ClampTo<u32>();
+    DmtaShaStoreBe32(workBuf, 56, hiBits);
+    DmtaShaStoreBe32(workBuf, 60, loBits);
+    DmtaShaCompressBlock(workBuf);
+
+    digest32.Reset();
+    u32 k = 0;
+    while (k < 32) {
+        DmtaPushByte(digest32, workBuf.ByteAt(AddU32(320, k)));
+        k = AddU32(k, 1);
+    }
+}
+
+// Pure FIPS 180-4 SHA-256 over `input[0..inputLen]` into 32 raw bytes in `digest32`
+pub void DmtaSha256Arena(in Arena input, u32 inputLen, Arena digest32) {
+    u32 effLen = inputLen;
+    if (effLen > input.UsedBytes) {
+        effLen = input.UsedBytes;
+    }
+    using var workBuf = Arena.Scratch(4.KB);
+    DmtaShaInitWork(workBuf);
+
+    u32 pos = 0;
+    while (SubU32(effLen, pos) >= 64) {
+        u32 j = 0;
+        while (j < 64) {
+            workBuf.SetByte(j, input.ByteAt(AddU32(pos, j)));
+            j = AddU32(j, 1);
+        }
+        DmtaShaCompressBlock(workBuf);
+        pos = AddU32(pos, 64);
+    }
+
+    u32 rem = SubU32(effLen, pos);
+    u32 rIdx = 0;
+    while (rIdx < rem) {
+        workBuf.SetByte(rIdx, input.ByteAt(AddU32(pos, rIdx)));
+        rIdx = AddU32(rIdx, 1);
+    }
+    u64 totalBits = effLen.ProvenTo<u64>() * 8;
+    DmtaShaFinalizeTail(workBuf, rem, totalBits, digest32);
+}
+
+// Pure FIPS 180-4 SHA-256 directly over a string into 32 raw bytes in `digest32`
+pub void DmtaSha256Str(str s, Arena digest32) {
+    u32 effLen = StrLen(s);
+    using var workBuf = Arena.Scratch(4.KB);
+    DmtaShaInitWork(workBuf);
+
+    u32 pos = 0;
+    while (SubU32(effLen, pos) >= 64) {
+        u32 j = 0;
+        while (j < 64) {
+            workBuf.SetByte(j, StrByteAt(s, AddU32(pos, j)));
+            j = AddU32(j, 1);
+        }
+        DmtaShaCompressBlock(workBuf);
+        pos = AddU32(pos, 64);
+    }
+
+    u32 rem = SubU32(effLen, pos);
+    u32 rIdx = 0;
+    while (rIdx < rem) {
+        workBuf.SetByte(rIdx, StrByteAt(s, AddU32(pos, rIdx)));
+        rIdx = AddU32(rIdx, 1);
+    }
+    u64 totalBits = effLen.ProvenTo<u64>() * 8;
+    DmtaShaFinalizeTail(workBuf, rem, totalBits, digest32);
+}
+
+// Lowercase 64-character hex digest from 32 raw bytes in `digest32`
 pub void DmtaHexDigest(in Arena digest32, Arena outHex) {
     outHex.Reset();
     u32 i = 0;
-    while (i < 64) {
-        outHex.AppendByte(48);
-        if (i < u32.MaxValue) {
-            i += 1;
+    while (i < 32) {
+        u8 b = 0;
+        if (i < digest32.UsedBytes) {
+            b = digest32.ByteAt(i);
         }
-    }
-    if (digest32.UsedBytes > u32.MaxValue) {
-        return;
+        u32 bv = b.ProvenTo<u32>();
+        DmtaPushByte(outHex, DmtaHexNibble(bv >> 4));
+        DmtaPushByte(outHex, DmtaHexNibble(bv & 15));
+        i = AddU32(i, 1);
     }
 }
 
