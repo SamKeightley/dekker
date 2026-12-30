@@ -8093,6 +8093,313 @@ TextId C23bEmitSecretEqDepth(
         TextId okEq = C23bEmitSecretEqDepth(
             schemas,
             sfields,
+            variants,
+            varms,
+            vpay,
+            ctx,
+            types,
+            secrets,
+            text,
+            text.Get(okL),
+            text.Get(okR),
+            okTyR,
+            rArmScopeD,
+            rInnerIndent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, text.Get(accR));
+        C23hPushStr(preBuf, " &= ((1u ^ ");
+        C23hPushStr(preBuf, text.Get(okmFlag));
+        C23hPushStr(preBuf, ") | (unsigned int)(");
+        C23hPushStr(preBuf, text.Get(okEq));
+        C23hEmitLn(preBuf, "));");
+
+        C23bEmitZeroizeFromDepth(secrets, text, rArmScopeD, rInnerIndent, preBuf);
+        C23bDeactivateSecretsFromDepth(secrets, rArmScopeD);
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "}");
+
+        // Err arm canonical copy comparison
+        TextId errlFlag = C23bFreshTmp(ctx, text, "rerrl");
+        TextId errrFlag = C23bFreshTmp(ctx, text, "rerrr");
+        TextId errmFlag = C23bFreshTmp(ctx, text, "rerrm");
+        TextId errL = C23bFreshTmp(ctx, text, "rerrvl");
+        TextId errR = C23bFreshTmp(ctx, text, "rerrvr");
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "{");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(errlFlag));
+        C23hPushStr(preBuf, " = 1u ^ (unsigned int)(uint8_t)(");
+        C23hPushStr(preBuf, lhsC);
+        C23hEmitLn(preBuf, ".is_ok);");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(errrFlag));
+        C23hPushStr(preBuf, " = 1u ^ (unsigned int)(uint8_t)(");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".is_ok);");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(errmFlag));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, text.Get(errlFlag));
+        C23hPushStr(preBuf, " & ");
+        C23hPushStr(preBuf, text.Get(errrFlag));
+        C23hEmitLn(preBuf, ";");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23bEmitTypeC(types, text, errTyR, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(errL));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "memset(&");
+        C23hPushStr(preBuf, text.Get(errL));
+        C23hPushStr(preBuf, ", 0, sizeof(");
+        C23hPushStr(preBuf, text.Get(errL));
+        C23hEmitLn(preBuf, "));");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23bEmitTypeC(types, text, errTyR, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(errR));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "memset(&");
+        C23hPushStr(preBuf, text.Get(errR));
+        C23hPushStr(preBuf, ", 0, sizeof(");
+        C23hPushStr(preBuf, text.Get(errR));
+        C23hEmitLn(preBuf, "));");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "if (");
+        C23hPushStr(preBuf, text.Get(errlFlag));
+        C23hPushStr(preBuf, " != 0u) { ");
+        C23hPushStr(preBuf, text.Get(errL));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, lhsC);
+        C23hEmitLn(preBuf, ".u.err; }");
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, "if (");
+        C23hPushStr(preBuf, text.Get(errrFlag));
+        C23hPushStr(preBuf, " != 0u) { ");
+        C23hPushStr(preBuf, text.Get(errR));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".u.err; }");
+
+        C23bRegisterSecret(secrets, 0, errlFlag, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, errrFlag, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, errmFlag, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, errL, rArmScopeD);
+        C23bRegisterSecret(secrets, 0, errR, rArmScopeD);
+
+        TextId errEq = C23bEmitSecretEqDepth(
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            ctx,
+            types,
+            secrets,
+            text,
+            text.Get(errL),
+            text.Get(errR),
+            errTyR,
+            rArmScopeD,
+            rInnerIndent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        C23hEmitIndent(preBuf, rInnerIndent);
+        C23hPushStr(preBuf, text.Get(accR));
+        C23hPushStr(preBuf, " &= ((1u ^ ");
+        C23hPushStr(preBuf, text.Get(errmFlag));
+        C23hPushStr(preBuf, ") | (unsigned int)(");
+        C23hPushStr(preBuf, text.Get(errEq));
+        C23hEmitLn(preBuf, "));");
+
+        C23bEmitZeroizeFromDepth(secrets, text, rArmScopeD, rInnerIndent, preBuf);
+        C23bDeactivateSecretsFromDepth(secrets, rArmScopeD);
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "}");
+
+        using var rResBuf = Arena.Scratch(128);
+        C23hPushByte(rResBuf, 40);
+        C23hPushStr(rResBuf, text.Get(accR));
+        C23hPushStr(rResBuf, " != 0u)");
+        return text.Intern(rResBuf.AsStr());
+    }
+    if (depth < 12 && k == 15) {
+        u32 elTyC = C23bTypeInner(types, tyId);
+        u32 capC = C23bTypeCap(types, tyId);
+        if (capC == 0) {
+            capC = 1;
+        }
+        TextId accC = C23bFreshTmp(ctx, text, "ceq");
+        TextId ciTmp = C23bFreshTmp(ctx, text, "ci");
+        TextId clFlag = C23bFreshTmp(ctx, text, "cfl");
+        TextId crFlag = C23bFreshTmp(ctx, text, "cfr");
+        TextId cmFlag = C23bFreshTmp(ctx, text, "cfm");
+        TextId elL = C23bFreshTmp(ctx, text, "cel");
+        TextId elR = C23bFreshTmp(ctx, text, "cer");
+        u32 cInnerIndent = AddU32(indent, 1);
+        u32 cLoopScopeD = AddU32(scopeD, 1);
+
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(accC));
+        C23hPushStr(preBuf, " = (unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(preBuf, lhsC);
+        C23hPushStr(preBuf, ".len), (uint64_t)(");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".len));");
+        C23bRegisterSecret(secrets, 0, accC, scopeD);
+
+        C23hEmitIndent(preBuf, indent);
+        C23hPushStr(preBuf, "for (size_t ");
+        C23hPushStr(preBuf, text.Get(ciTmp));
+        C23hPushStr(preBuf, " = 0u; ");
+        C23hPushStr(preBuf, text.Get(ciTmp));
+        C23hPushStr(preBuf, " < ");
+        C23hPushU64(preBuf, capC.ProvenTo<u64>());
+        C23hPushStr(preBuf, "u; ++");
+        C23hPushStr(preBuf, text.Get(ciTmp));
+        C23hEmitLn(preBuf, ") {");
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(clFlag));
+        C23hPushStr(preBuf, " = (unsigned int)(");
+        C23hPushStr(preBuf, text.Get(ciTmp));
+        C23hPushStr(preBuf, " < ");
+        C23hPushStr(preBuf, lhsC);
+        C23hEmitLn(preBuf, ".len);");
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(crFlag));
+        C23hPushStr(preBuf, " = (unsigned int)(");
+        C23hPushStr(preBuf, text.Get(ciTmp));
+        C23hPushStr(preBuf, " < ");
+        C23hPushStr(preBuf, rhsC);
+        C23hEmitLn(preBuf, ".len);");
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, "unsigned int ");
+        C23hPushStr(preBuf, text.Get(cmFlag));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, text.Get(clFlag));
+        C23hPushStr(preBuf, " & ");
+        C23hPushStr(preBuf, text.Get(crFlag));
+        C23hEmitLn(preBuf, ";");
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23bEmitTypeC(types, text, elTyC, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(elL));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, "memset(&");
+        C23hPushStr(preBuf, text.Get(elL));
+        C23hPushStr(preBuf, ", 0, sizeof(");
+        C23hPushStr(preBuf, text.Get(elL));
+        C23hEmitLn(preBuf, "));");
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23bEmitTypeC(types, text, elTyC, preBuf);
+        C23hPushByte(preBuf, 32);
+        C23hPushStr(preBuf, text.Get(elR));
+        C23hEmitLn(preBuf, ";");
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, "memset(&");
+        C23hPushStr(preBuf, text.Get(elR));
+        C23hPushStr(preBuf, ", 0, sizeof(");
+        C23hPushStr(preBuf, text.Get(elR));
+        C23hEmitLn(preBuf, "));");
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, "if (");
+        C23hPushStr(preBuf, text.Get(clFlag));
+        C23hPushStr(preBuf, " != 0u) { ");
+        C23hPushStr(preBuf, text.Get(elL));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, lhsC);
+        C23hPushStr(preBuf, ".items[");
+        C23hPushStr(preBuf, text.Get(ciTmp));
+        C23hEmitLn(preBuf, "]; }");
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, "if (");
+        C23hPushStr(preBuf, text.Get(crFlag));
+        C23hPushStr(preBuf, " != 0u) { ");
+        C23hPushStr(preBuf, text.Get(elR));
+        C23hPushStr(preBuf, " = ");
+        C23hPushStr(preBuf, rhsC);
+        C23hPushStr(preBuf, ".items[");
+        C23hPushStr(preBuf, text.Get(ciTmp));
+        C23hEmitLn(preBuf, "]; }");
+
+        C23bRegisterSecret(secrets, 0, clFlag, cLoopScopeD);
+        C23bRegisterSecret(secrets, 0, crFlag, cLoopScopeD);
+        C23bRegisterSecret(secrets, 0, cmFlag, cLoopScopeD);
+        C23bRegisterSecret(secrets, 0, elL, cLoopScopeD);
+        C23bRegisterSecret(secrets, 0, elR, cLoopScopeD);
+
+        TextId elEq = C23bEmitSecretEqDepth(
+            schemas,
+            sfields,
+            variants,
+            varms,
+            vpay,
+            ctx,
+            types,
+            secrets,
+            text,
+            text.Get(elL),
+            text.Get(elR),
+            elTyC,
+            cLoopScopeD,
+            cInnerIndent,
+            preBuf,
+            AddU32(depth, 1),
+        );
+
+        C23hEmitIndent(preBuf, cInnerIndent);
+        C23hPushStr(preBuf, text.Get(accC));
+        C23hPushStr(preBuf, " &= ((1u ^ ");
+        C23hPushStr(preBuf, text.Get(cmFlag));
+        C23hPushStr(preBuf, ") | (unsigned int)(");
+        C23hPushStr(preBuf, text.Get(elEq));
+        C23hEmitLn(preBuf, "));");
+
+        C23bEmitZeroizeFromDepth(secrets, text, cLoopScopeD, cInnerIndent, preBuf);
+        C23bDeactivateSecretsFromDepth(secrets, cLoopScopeD);
+        C23hEmitIndent(preBuf, indent);
+        C23hEmitLn(preBuf, "}");
+
+        using var cResBuf = Arena.Scratch(128);
+        C23hPushByte(cResBuf, 40);
+        C23hPushStr(cResBuf, text.Get(accC));
+        C23hPushStr(cResBuf, " != 0u)");
+        return text.Intern(cResBuf.AsStr());
+    }
+    using var bufDef = Arena.Scratch(1.KB);
+    C23hPushStr(bufDef, "dk_bck_secret_eq(&(");
+    C23hPushStr(bufDef, lhsC);
+    C23hPushStr(bufDef, "), &(");
+    C23hPushStr(bufDef, rhsC);
+    C23hPushStr(bufDef, "), sizeof(");
+    C23hPushStr(bufDef, lhsC);
+    C23hPushStr(bufDef, "))");
+    return text.Intern(bufDef.AsStr());
 }
 
 u32 C23bArgAtIndex(in ArgLinks args, u32 argFirst, u32 idx) {
@@ -11319,7 +11626,25 @@ C23bVal C23bEmitCallExpr(
             C23hEmitLn(preBuf, ";");
             C23bRegisterSecret(secrets, 0, t0, scopeD);
             C23bRegisterSecret(secrets, 0, t1, scopeD);
-            TextId eqExpr = C23bFormatSecretEq(types, text, text.Get(t0), text.Get(t1), v0.TyId);
+            TextId eqExpr = C23bEmitSecretEqDepth(
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                ctx,
+                types,
+                secrets,
+                text,
+                text.Get(t0),
+                text.Get(t1),
+                v0.TyId,
+                scopeD,
+                indent,
+                preBuf,
+                0,
+            );
+
             return C23bMakeVal(eqExpr, C23bMkScalar(types, 1), 0, 0);
         }
 
@@ -12040,6 +12365,8 @@ C23bVal C23bEmitBinaryExpr(
             AddU32(depth, 1),
         );
 
+        u32 rhsDepth = AddU32(scopeD, 1);
+        C23bSetScopeDepth(ctx, rhsDepth);
         using var rhsPre = Arena.Scratch(16.KB);
         var rv = C23bEmitExprDepth(
             decls,
@@ -12074,7 +12401,8 @@ C23bVal C23bEmitBinaryExpr(
         );
 
         u32 isSecB = lv.IsSecret | rv.IsSecret;
-        if (rhsPre.UsedBytes == 0) {
+        if (rhsPre.UsedBytes == 0 && !C23bHasActiveSecretFromDepth(secrets, rhsDepth)) {
+            C23bPopScope(ctx, locals, secrets, defers, rhsDepth, scopeD);
             using var lBuf = Arena.Scratch(1.KB);
             C23hPushStr(lBuf, "((");
             C23hPushStr(lBuf, text.Get(lv.ExprSym));
@@ -12110,6 +12438,8 @@ C23bVal C23bEmitBinaryExpr(
         C23hPushStr(preBuf, " = (bool)(");
         C23hPushStr(preBuf, text.Get(rv.ExprSym));
         C23hEmitLn(preBuf, ");");
+        C23bEmitZeroizeFromDepth(secrets, text, rhsDepth, AddU32(indent, 1), preBuf);
+        C23bPopScope(ctx, locals, secrets, defers, rhsDepth, scopeD);
         C23hEmitIndent(preBuf, indent);
         C23hEmitLn(preBuf, "}");
         if (isSecB == 1) {
@@ -12156,6 +12486,13 @@ C23bVal C23bEmitBinaryExpr(
             u32 inTy = C23bTypeInner(types, lvC.TyId);
             TextId optTmp = C23bFreshTmp(ctx, text, "opt");
             TextId resTmp = C23bFreshTmp(ctx, text, "coal");
+            u32 optSec = lvC.IsSecret;
+            if (
+                C23bTyContainsSecretDepth(types, schemas, variants, text, lvC.TyId, 0)
+                || C23bTyContainsSecretDepth(types, schemas, variants, text, inTy, 0)
+            ) {
+                optSec = 1;
+            }
             C23hEmitIndent(preBuf, indent);
             C23bEmitTypeC(types, text, lvC.TyId, preBuf);
             C23hPushByte(preBuf, 32);
@@ -12163,6 +12500,9 @@ C23bVal C23bEmitBinaryExpr(
             C23hPushStr(preBuf, " = ");
             C23hPushStr(preBuf, text.Get(lvC.ExprSym));
             C23hEmitLn(preBuf, ";");
+            if (optSec == 1) {
+                C23bRegisterSecret(secrets, 0, optTmp, scopeD);
+            }
             C23hEmitIndent(preBuf, indent);
             C23bEmitTypeC(types, text, inTy, preBuf);
             C23hPushByte(preBuf, 32);
@@ -12179,6 +12519,8 @@ C23bVal C23bEmitBinaryExpr(
             C23hEmitLn(preBuf, ".value;");
             C23hEmitIndent(preBuf, indent);
             C23hEmitLn(preBuf, "} else {");
+            u32 elseDepthC = AddU32(scopeD, 1);
+            C23bSetScopeDepth(ctx, elseDepthC);
             var rvC = C23bEmitExprDepth(
                 decls,
                 params,
@@ -12217,11 +12559,15 @@ C23bVal C23bEmitBinaryExpr(
             C23hPushStr(preBuf, " = ");
             C23hPushStr(preBuf, text.Get(rcC));
             C23hEmitLn(preBuf, ";");
+            C23bEmitZeroizeFromDepth(secrets, text, elseDepthC, AddU32(indent, 1), preBuf);
+            C23bPopScope(ctx, locals, secrets, defers, elseDepthC, scopeD);
             C23hEmitIndent(preBuf, indent);
             C23hEmitLn(preBuf, "}");
-            u32 isSecC = lvC.IsSecret | rvC.IsSecret;
+            u32 isSecC = optSec | rvC.IsSecret;
             if (isSecC == 1) {
-                C23bRegisterSecret(secrets, 0, optTmp, scopeD);
+                if (optSec == 0) {
+                    C23bRegisterSecret(secrets, 0, optTmp, scopeD);
+                }
                 C23bRegisterSecret(secrets, 0, resTmp, scopeD);
             }
             return C23bMakeVal(resTmp, inTy, isSecC, 0);
@@ -12356,6 +12702,12 @@ C23bVal C23bEmitBinaryExpr(
     );
 
     u32 isSec2 = lv2.IsSecret | rv2.IsSecret;
+    if (
+        C23bTyContainsSecretDepth(types, schemas, variants, text, lv2.TyId, 0)
+        || C23bTyContainsSecretDepth(types, schemas, variants, text, rv2.TyId, 0)
+    ) {
+        isSec2 = 1;
+    }
 
     // Comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`)
     bool isCmp = op == TokenKind.EqEq || op == TokenKind.NotEq || op == TokenKind.LAngle || op == TokenKind.Le || op == TokenKind.RAngle || op == TokenKind.Ge;
