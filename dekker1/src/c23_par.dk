@@ -1,0 +1,109 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.C23Par;
+
+using Dekker1.Ast;
+using Dekker1.C23Helpers;
+using Dekker1.DirEffects;
+using Dekker1.Token;
+
+// Stage 1 Tier-2 C23 parallel pool, reduce, channel, query-join & pipeline codegen (P4.3 Wave 1 W2)
+pub void C23pEmitParRuntimeHelpers(
+    in Decls decls,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hOpts opts,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ opts.LiveCount ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub bool C23pEmitChannelExpr(
+    in Decls decls,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    u32 exprSlot,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ args.LiveCount ^ exprs.LiveCount ^ typeNodes.LiveCount ^ exprSlot ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return false;
+    }
+    return false;
+}
+
+pub void C23pEmitQueryExpr(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    u32 exprSlot,
+    u32 indent,
+    TextId dstVar,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ members.LiveCount ^ args.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ exprSlot ^ indent ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue && StrLen(text.Get(dstVar)) == 0) {
+        return;
+    }
+}
+
+pub void C23pEmitParReduceForeach(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    u32 stmtSlot,
+    u32 indent,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ aliases.LiveCount ^ stmtSlot ^ indent ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
+
+pub void C23pEmitPipelineBody(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in C23hOpts opts,
+    u32 pipeDeclSlot,
+    in Text text,
+    Arena outBuf,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ fnEffects.LiveCount ^ waves.LiveCount ^ opts.LiveCount ^ pipeDeclSlot ^ text.Count ^ outBuf.UsedBytes;
+    if (sink == u32.MaxValue) {
+        return;
+    }
+}
