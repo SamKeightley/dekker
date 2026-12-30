@@ -4950,6 +4950,386 @@ DtypTy DtypEvalInterpInnerSlice(
                             decls,
                             members,
                             text,
+                            sd.MemberFirst,
+                            fieldSym,
+                            0,
+                        );
+
+                        if (mSlot != u32.MaxValue) {
+                            if (members.TryGetAt(mSlot, out var fm)) {
+                                return DtypResolveTypeNode(
+                                    decls,
+                                    typeNodes,
+                                    aliases,
+                                    gparams,
+                                    udecls,
+                                    dims,
+                                    text,
+                                    st,
+                                    diags,
+                                    fm.TypeSlot,
+                                    fm.TypeName,
+                                    line,
+                                    0,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return DtypUnknownTy();
+}
+
+void DtypCheckInterpRaw(
+    str raw,
+    u32 rawStart,
+    u32 rawLim,
+    u32 line,
+    bool allowRuntimeInterp,
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in DtypConsts consts,
+    in DtypAliases aliases,
+    in DtypLocals locals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    if (depth >= 16 || AddU32(rawStart, 2) >= rawLim) {
+        return;
+    }
+
+    // Skip leading `$"`, stop at matching closing `"`
+    u32 pos = AddU32(rawStart, 2);
+    bool hasRuntime = false;
+    while (pos < rawLim) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 34) {
+            break;
+        }
+        if (ch == 92 && AddU32(pos, 1) < rawLim) {
+            pos = AddU32(pos, 2);
+            continue;
+        }
+        if (ch == 123) {
+            if (AddU32(pos, 1) < rawLim && StrByteAt(raw, AddU32(pos, 1)) == 123) {
+                pos = AddU32(pos, 2);
+                continue;
+            }
+            hasRuntime = true;
+            u32 exprStart = AddU32(pos, 1);
+            pos = exprStart;
+            u32 bDepth = 1;
+            while (pos < rawLim && bDepth > 0) {
+                u8 ec = StrByteAt(raw, pos);
+                if (ec == 123) {
+                    bDepth = AddU32(bDepth, 1);
+                    pos = AddU32(pos, 1);
+                } else if (ec == 125) {
+                    bDepth = SubU32(bDepth, 1);
+                    if (bDepth == 0) {
+                        break;
+                    }
+                    pos = AddU32(pos, 1);
+                } else if (ec == 34) {
+                    pos = AddU32(pos, 1);
+                    while (pos < rawLim) {
+                        u8 sc = StrByteAt(raw, pos);
+                        if (sc == 92 && AddU32(pos, 1) < rawLim) {
+                            pos = AddU32(pos, 2);
+                            continue;
+                        }
+                        pos = AddU32(pos, 1);
+                        if (sc == 34) {
+                            break;
+                        }
+                    }
+                } else if (ec == 39) {
+                    pos = AddU32(pos, 1);
+                    while (pos < rawLim) {
+                        u8 cc = StrByteAt(raw, pos);
+                        if (cc == 92 && AddU32(pos, 1) < rawLim) {
+                            pos = AddU32(pos, 2);
+                            continue;
+                        }
+                        pos = AddU32(pos, 1);
+                        if (cc == 39) {
+                            break;
+                        }
+                    }
+                } else {
+                    pos = AddU32(pos, 1);
+                }
+            }
+            u32 exprEnd = pos;
+            if (pos < rawLim && StrByteAt(raw, pos) == 125) {
+                pos = AddU32(pos, 1);
+            }
+            DtypTy innerTy = DtypEvalInterpInnerSlice(
+                raw,
+                exprStart,
+                exprEnd,
+                line,
+                decls,
+                members,
+                typeNodes,
+                consts,
+                aliases,
+                locals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (!DtypIsPrintableTy(innerTy)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "interpolated expression expects printable `str`, `bool`, integer, or float type",
+                    "format a scalar field or pass a printable scalar/string inside `{...}`",
+                    "interpolate a printable scalar expression",
+                );
+            }
+
+            continue;
+        }
+        if (ch == 125 && AddU32(pos, 1) < rawLim && StrByteAt(raw, AddU32(pos, 1)) == 125) {
+            pos = AddU32(pos, 2);
+            continue;
+        }
+        pos = AddU32(pos, 1);
+    }
+    if (hasRuntime && !allowRuntimeInterp) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "interpolated string `$\"...\"` with runtime values requires `Print(...)`, `Arena.Append(...)`, or `Arena.Format(...)`",
+            "Dekker forbids hidden heap allocation for string formatting",
+            "pass `$\"...\"` to `Print(...)` or format it into a lexical `Arena.Scratch`",
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Switch Exhaustiveness (DK-E320) & Einsum Checking (DK-E312 / DK-E325)
+// ---------------------------------------------------------------------------
+bool DtypArmMatchesVariant(in Exprs exprs, u32 patExpr, TextId variantSym) {
+    if (patExpr == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(patExpr, out var pe)) {
+        return false;
+    }
+    if (pe.Tag == ExprsTag.Field) {
+        return pe.FieldName == variantSym;
+    }
+    if (pe.Tag == ExprsTag.Ident) {
+        return pe.Sym == variantSym;
+    }
+    return false;
+}
+
+void DtypCheckSwitchExhaustive(
+    DtypTy scrutTy,
+    u32 armFirst,
+    u32 line,
+    in Decls decls,
+    in Members members,
+    in SwitchArms arms,
+    in Exprs exprs,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    if (scrutTy.Kind == 0) {
+        return;
+    }
+    bool hasDefault = false;
+    bool sawOk = false;
+    bool sawErr = false;
+    bool sawSome = false;
+    bool sawNone = false;
+    bool sawTrue = false;
+    bool sawFalse = false;
+    u32 cur = armFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 512) {
+        if (!arms.TryGetAt(cur, out var arm)) {
+            break;
+        }
+        if (arm.PatKind == 0) {
+            hasDefault = true;
+            break;
+        }
+        if (arm.PatKind == 2) {
+            sawOk = true;
+        } else if (arm.PatKind == 3) {
+            sawErr = true;
+        } else if (arm.PatKind == 4) {
+            sawSome = true;
+        } else if (arm.PatKind == 5) {
+            sawNone = true;
+        } else if (arm.PatExpr != u32.MaxValue) {
+            if (exprs.TryGetAt(arm.PatExpr, out var pe)) {
+                if (pe.Tag == ExprsTag.BoolLit) {
+                    if (pe.BoolVal == 1) {
+                        sawTrue = true;
+                    } else {
+                        sawFalse = true;
+                    }
+                }
+            }
+        }
+        cur = arm.NextArm;
+        steps = AddU32(steps, 1);
+    }
+    if (hasDefault) {
+        return;
+    }
+    if (scrutTy.Kind == 16) {
+        if (!sawSome || !sawNone) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E320",
+                "exhaustiveness",
+                line,
+                "non-exhaustive `switch` over optional `T?` (must handle both `some` and `none` or add `default:`)",
+                "add the missing `case some var x:` or `case none:` arm",
+                "cover both `some` and `none` cases",
+            );
+        }
+
+        return;
+    }
+    if (scrutTy.Kind == 17) {
+        if (!sawOk || !sawErr) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E320",
+                "exhaustiveness",
+                line,
+                "non-exhaustive `switch` over result `T ! E` (must handle both `ok` and `err` or add `default:`)",
+                "add the missing `case ok var x:` or `case err var e:` arm",
+                "cover both `ok` and `err` cases",
+            );
+        }
+
+        return;
+    }
+    if (scrutTy.Kind == 2) {
+        if (!sawTrue || !sawFalse) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E320",
+                "exhaustiveness",
+                line,
+                "non-exhaustive `switch` over `bool` (must handle both `true` and `false` or add `default:`)",
+                "add both `case true:` and `case false:` arms",
+                "cover both `true` and `false`",
+            );
+        }
+
+        return;
+    }
+    if (scrutTy.Kind == 12 && scrutTy.Name != 0) {
+        u32 eDecl = DtypFindEnumDecl(decls, text, scrutTy.Name);
+        if (eDecl != u32.MaxValue) {
+            if (decls.TryGetAt(eDecl, out var ed)) {
+                u32 vm = ed.MemberFirst;
+                u32 vSteps = 0;
+                while (vm != u32.MaxValue && vSteps < 256) {
+                    if (!members.TryGetAt(vm, out var v)) {
+                        break;
+                    }
+                    bool covered = false;
+                    u32 aCur = armFirst;
+                    u32 aSteps = 0;
+                    while (aCur != u32.MaxValue && aSteps < 512) {
+                        if (!arms.TryGetAt(aCur, out var arm2)) {
+                            break;
+                        }
+                        if (DtypArmMatchesVariant(exprs, arm2.PatExpr, v.Name)) {
+                            covered = true;
+                            break;
+                        }
+                        aCur = arm2.NextArm;
+                        aSteps = AddU32(aSteps, 1);
+                    }
+                    if (!covered) {
+                        DtypEmitErrSym(
+                            st,
+                            diags,
+                            text,
+                            "DK-E320",
+                            "exhaustiveness",
+                            line,
+                            "non-exhaustive `switch`: missing enum variant `",
+                            v.Name,
+                            "`",
+                            "add the missing `case` arm or an explicit `default: { }`",
+                            "add a `case` arm for the missing variant",
+                        );
+
+                        return;
+                    }
+                    vm = v.NextMember;
+                    vSteps = AddU32(vSteps, 1);
+                }
+            }
+            return;
+        }
+        u32 vReg = DtypFindVariantRegionByTag(decls, text, scrutTy.Name);
+        if (vReg != u32.MaxValue) {
+            if (decls.TryGetAt(vReg, out var rd)) {
+                u32 cm = rd.MemberFirst;
+                u32 cSteps = 0;
+                while (cm != u32.MaxValue && cSteps < 512) {
+                    if (!members.TryGetAt(cm, out var m)) {
+                        break;
+                    }
+                    if (m.IsCase == 1) {
+                        bool covered = false;
+                        u32 aCur = armFirst;
+                        u32 aSteps = 0;
+                        while (aCur != u32.MaxValue && aSteps < 512) {
+                            if (!arms.TryGetAt(aCur, out var arm3)) {
+                                break;
+                            }
+                            if (DtypArmMatchesVariant(exprs, arm3.PatExpr, m.Name)) {
+                                covered = true;
+                                break;
+                            }
+                            aCur = arm3.NextArm;
+                            aSteps = AddU32(aSteps, 1);
+                        }
+                        if (!covered) {
+                            DtypEmitErrSym(
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
