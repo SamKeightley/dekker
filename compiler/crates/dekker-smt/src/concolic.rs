@@ -743,3 +743,359 @@ impl SplitMix64 {
 // Symbolic Expressions & Runtime Values
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+struct SymBv {
+    bits: u32,
+    smt: String,
+    is_const: bool,
+}
+
+impl SymBv {
+    fn const_bv(bits: u32, raw_bits: u128) -> Self {
+        Self {
+            bits,
+            smt: format_bv_const(bits, raw_bits),
+            is_const: true,
+        }
+    }
+
+    fn var(bits: u32, name: String) -> Self {
+        Self {
+            bits,
+            smt: name,
+            is_const: false,
+        }
+    }
+
+    fn expr(bits: u32, smt: String, is_const: bool) -> Option<Self> {
+        if smt.len() > MAX_SYM_EXPR_LEN {
+            return None;
+        }
+        Some(Self {
+            bits,
+            smt,
+            is_const,
+        })
+    }
+
+    fn coerce_width(&self, target_bits: u32, signed: bool) -> Option<Self> {
+        if self.bits == target_bits {
+            return Some(self.clone());
+        }
+        if self.bits < target_bits {
+            let extra = target_bits - self.bits;
+            let op = if signed { "sign_extend" } else { "zero_extend" };
+            Self::expr(
+                target_bits,
+                format!("((_ {op} {extra}) {})", self.smt),
+                self.is_const,
+            )
+        } else {
+            Self::expr(
+                target_bits,
+                format!("((_ extract {} 0) {})", target_bits - 1, self.smt),
+                self.is_const,
+            )
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SymBool {
+    smt: String,
+    is_const: bool,
+}
+
+impl SymBool {
+    fn const_bool(b: bool) -> Self {
+        Self {
+            smt: if b {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            },
+            is_const: true,
+        }
+    }
+
+    fn var(name: String) -> Self {
+        Self {
+            smt: name,
+            is_const: false,
+        }
+    }
+
+    fn expr(smt: String, is_const: bool) -> Option<Self> {
+        if smt.len() > MAX_SYM_EXPR_LEN {
+            return None;
+        }
+        Some(Self { smt, is_const })
+    }
+
+    fn negate(&self) -> Option<Self> {
+        if self.smt == "true" {
+            return Some(Self::const_bool(false));
+        }
+        if self.smt == "false" {
+            return Some(Self::const_bool(true));
+        }
+        Self::expr(format!("(not {})", self.smt), self.is_const)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Val {
+    Unit,
+    Int {
+        spec: IntSpec,
+        val: i128,
+        sym: Option<SymBv>,
+        is_untyped_lit: bool,
+    },
+    Bool {
+        val: bool,
+        sym: Option<SymBool>,
+    },
+    ByteSlice {
+        origin: Option<String>,
+        base_offset: usize,
+        bytes: Vec<u8>,
+        sym_len: Option<SymBv>,
+    },
+    Struct {
+        fields: BTreeMap<String, Val>,
+    },
+    Some(Box<Val>),
+    None,
+    Ok(Box<Val>),
+    Err(Box<Val>),
+    Tag(String),
+}
+
+impl Val {
+    fn from_int_const(spec: IntSpec, val: i128, is_untyped_lit: bool) -> Self {
+        let sym = Some(SymBv::const_bv(
+            spec.bits(),
+            u128::from(spec.to_u64_bits(val)),
+        ));
+        Self::Int {
+            spec,
+            val,
+            sym,
+            is_untyped_lit,
+        }
+    }
+
+    fn coerce_int(&self, target: IntSpec) -> Option<Self> {
+        let Val::Int {
+            spec,
+            val,
+            sym,
+            is_untyped_lit,
+        } = self
+        else {
+            return None;
+        };
+        if *spec == target {
+            return Some(self.clone());
+        }
+        if *is_untyped_lit {
+            let wrapped = target.wrap_i128(*val);
+            return Some(Self::from_int_const(target, wrapped, false));
+        }
+        let next_sym = sym
+            .as_ref()
+            .and_then(|s| s.coerce_width(target.bits(), spec.is_signed()));
+        Some(Self::Int {
+            spec: target,
+            val: target.wrap_i128(*val),
+            sym: next_sym,
+            is_untyped_lit: false,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PathCond {
+    site_id: usize,
+    sym_pred: String,
+    taken: bool,
+    is_safety_guard: bool,
+}
+
+#[derive(Debug, Clone)]
+struct TrapEvent {
+    kind: String,
+    message: String,
+}
+
+enum Control {
+    Next,
+    Break,
+    Continue,
+    Return(Val),
+    Trap(TrapEvent),
+    StepLimit,
+}
+
+// ---------------------------------------------------------------------------
+// Per-Function Concolic Driver (SAGE Generational Search)
+// ---------------------------------------------------------------------------
+
+fn fuzz_single_function(
+    func: &FnDecl,
+    params: &[FuzzParam],
+    module: &Module,
+    dir: &DirModule,
+    cfg: &GuidedFuzzConfig,
+    report: &mut GuidedFuzzReport,
+    dedup_findings: &mut BTreeSet<(String, String, String)>,
+) {
+    let max_slice_len = infer_max_slice_len(func, module, dir);
+    let req_sym = collect_symbolic_requires(func, params, module, dir);
+
+    let mut rng = SplitMix64::new(cfg.rng_seed ^ fn_name_seed(&func.name));
+    let mut seen_seeds: BTreeSet<String> = BTreeSet::new();
+    let mut tried_queries: BTreeSet<String> = BTreeSet::new();
+    let mut covered_branches: BTreeSet<(usize, bool)> = BTreeSet::new();
+    let mut worklist: VecDeque<(Seed, usize)> = VecDeque::new();
+
+    // 1. SMT-solved contract-valid initial seed
+    if let Some(smt_seed) =
+        solve_initial_contract_seed(params, &req_sym, max_slice_len, cfg.max_solver_ms)
+    {
+        if seed_satisfies_requires(&smt_seed, func, params, module, dir)
+            && seen_seeds.insert(smt_seed.fingerprint())
+        {
+            worklist.push_back((smt_seed, 0));
+        }
+    }
+
+    // 2. Deterministic boundary seeds (0, 1, MAX, MIN, wire total_bytes)
+    let wire_sizes: Vec<usize> = dir
+        .wire_layouts
+        .values()
+        .map(|w| (w.total_bytes as usize).min(max_slice_len))
+        .collect();
+    for bseed in build_boundary_seeds(params, &wire_sizes, max_slice_len) {
+        if worklist.len() >= (cfg.max_seeds / 4).clamp(2, 10) {
+            break;
+        }
+        if seed_satisfies_requires(&bseed, func, params, module, dir)
+            && seen_seeds.insert(bseed.fingerprint())
+        {
+            worklist.push_back((bseed, 0));
+        }
+    }
+
+    let mut fn_seeds_run = 0usize;
+    let mut prng_attempts = 0usize;
+    let max_prng_attempts = cfg.max_seeds.saturating_mul(8).max(32);
+
+    while fn_seeds_run < cfg.max_seeds {
+        let Some((seed, bound)) = worklist.pop_front() else {
+            if prng_attempts >= max_prng_attempts {
+                break;
+            }
+            prng_attempts += 1;
+            let cand = gen_prng_seed(params, &mut rng, max_slice_len);
+            if seed_satisfies_requires(&cand, func, params, module, dir)
+                && seen_seeds.insert(cand.fingerprint())
+            {
+                worklist.push_back((cand, 0));
+            }
+            continue;
+        };
+
+        fn_seeds_run += 1;
+        report.seeds_executed += 1;
+
+        let exec_res = execute_concolic(func, params, &seed, module, dir, cfg.max_steps);
+        for pc in &exec_res.trace {
+            if !pc.is_safety_guard {
+                covered_branches.insert((pc.site_id, pc.taken));
+            }
+        }
+
+        if let Some(trap) = exec_res.trap {
+            let key = (func.name.clone(), trap.kind.clone(), trap.message.clone());
+            if dedup_findings.insert(key) {
+                report.findings.push(FuzzFinding {
+                    function: func.name.clone(),
+                    kind: trap.kind,
+                    message: trap.message,
+                    inputs: seed.format_inputs(),
+                    repro_snippet: build_repro_snippet(func, &seed, module.syntax_style),
+                });
+            }
+        }
+
+        // Generational SAGE path negation over `bound..trace.len()`
+        // Prioritize implicit safety-guard flips so bug witnesses execute immediately.
+        let mut indices: Vec<usize> = (bound..exec_res.trace.len()).collect();
+        indices.sort_by_key(|&k| (!exec_res.trace[k].is_safety_guard, k));
+
+        for k in indices {
+            if worklist.len() + fn_seeds_run >= cfg.max_seeds.saturating_mul(2) {
+                break;
+            }
+            let target_pc = &exec_res.trace[k];
+            let script = build_path_flip_smt(
+                params,
+                &req_sym,
+                &exec_res.trace[..k],
+                target_pc,
+                &exec_res.sym_byte_decls,
+                max_slice_len,
+            );
+            if !tried_queries.insert(script.clone()) {
+                continue;
+            }
+            let (answer, model_opt, _) = crate::interpret_smt2_limited(&script, cfg.max_solver_ms);
+            if answer == SmtAnswer::Sat {
+                if let Some(model) = model_opt {
+                    if let Some(next_seed) =
+                        decode_model_to_seed(params, &model, Some(&seed), max_slice_len)
+                    {
+                        if seed_satisfies_requires(&next_seed, func, params, module, dir)
+                            && seen_seeds.insert(next_seed.fingerprint())
+                        {
+                            report.smt_flips_solved += 1;
+                            if target_pc.is_safety_guard {
+                                worklist.push_front((next_seed, k + 1));
+                            } else {
+                                worklist.push_back((next_seed, k + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    report.branches_covered += covered_branches.len();
+}
+
+fn fn_name_seed(name: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in name.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn infer_max_slice_len(func: &FnDecl, module: &Module, dir: &DirModule) -> usize {
+    let mut cap = DEFAULT_MAX_SLICE_LEN;
+    for w in dir.wire_layouts.values() {
+        cap = cap.max((w.total_bytes as usize).saturating_add(16));
+    }
+    if let FnBody::Block(stmts) = &func.body {
+        let mut max_small = 0usize;
+        scan_small_consts_stmts(stmts, &module.arena, &mut max_small);
+        if max_small > 0 {
+            cap = cap.max(max_small.saturating_add(16));
+        }
+    }
+    cap.min(HARD_MAX_SLICE_LEN)
+}
