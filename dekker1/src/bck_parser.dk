@@ -11,7 +11,385 @@ using Dekker1.Ast;
 using Dekker1.Diag;
 using Dekker1.Token;
 
-// Stage 1 Clean C-Brace (.bck) LL(1) parser entrypoint (fleshed out in PR A Wave 1)
+// Auxiliary single-slot parser state for Clean C-Brace (.bck) recursion guard,
+// active `@profile(...)` tracking, pending `@attr` state, and mixed-bool checks.
+[Static]
+region BckParseExtra[16] {
+    u32 Depth;
+    u32 HasProfile;
+    TextId ProfileSym;
+    u32 PendingAttrCount;
+    u32 PendingProfCount;
+    TextId PendingProfSym;
+    u32 PendingProfLine;
+    u32 PendingProfCol;
+    u32 PendingProfStart;
+    u32 PendingProfEnd;
+    u32 LastAttrEndLine;
+    u32 LastTypeIsOpt;
+    TextId LastTypeErr;
+    TextId LastTypeParam;
+    u32 SawAndFlag;
+    u32 HasCapFs;
+}
+
+// Tracks `a..b` range expressions so `for x in a..b` and `w[hi..lo]` lower accurately.
+[Static]
+region BckParseRanges[4_096] {
+    u32 ExprSlot;
+    u32 StartExpr;
+    u32 EndExpr;
+}
+
+void BckParseInitState(ParseState ps, u32 tokenCount, TextId emptySym) {
+    var slotId = ps.Spawn();
+    if (ps.TryGet(slotId, out var st)) {
+        st.Pos = 0;
+        st.TokenCount = tokenCount;
+        st.Namespace = emptySym;
+        st.SyntaxKind = 1;
+        st.ProfileName = emptySym;
+        st.PolicyDeterministic = 0;
+        st.PolicyNoDynGrowth = 0;
+        st.PolicyConstantTime = 0;
+        st.LastIsTmr = 0;
+        st.LastHasCapFs = 0;
+        st.LastErrType = 0;
+        st.LastTypeParam = 0;
+        st.LastHasSchema = 0;
+        st.PolicyCount = 0;
+        st.UsingCount = 0;
+        st.UnitCount = 0;
+        st.EnumCount = 0;
+        st.StructCount = 0;
+        st.ColumnsCount = 0;
+        st.InterfaceCount = 0;
+        st.RegionCount = 0;
+        st.VariantRegionCount = 0;
+        st.ImplementCount = 0;
+        st.FnCount = 0;
+        st.PipelineCount = 0;
+        st.ClaimCount = 0;
+        st.ErrorCount = 0;
+        st.ForeignIdiomErrors = 0;
+    }
+}
+
+void BckParseInitExtra(BckParseExtra ex, TextId emptySym) {
+    var slotId = ex.Spawn();
+    if (ex.TryGet(slotId, out var x)) {
+        x.Depth = 0;
+        x.HasProfile = 0;
+        x.ProfileSym = emptySym;
+        x.PendingAttrCount = 0;
+        x.PendingProfCount = 0;
+        x.PendingProfSym = emptySym;
+        x.PendingProfLine = 0;
+        x.PendingProfCol = 0;
+        x.PendingProfStart = 0;
+        x.PendingProfEnd = 0;
+        x.LastAttrEndLine = 0;
+        x.LastTypeIsOpt = 0;
+        x.LastTypeErr = 0;
+        x.LastTypeParam = 0;
+        x.SawAndFlag = 0;
+        x.HasCapFs = 0;
+    }
+}
+
+u32 BckParseGetPos(in ParseState ps) {
+    if (ps.TryGetAt(0, out var st)) {
+        return st.Pos;
+    }
+    return 0;
+}
+
+void BckParseAdvance(ParseState ps) {
+    if (ps.TryGetAt(0, out var st)) {
+        if (st.Pos < st.TokenCount) {
+            st.Pos = AddU32(st.Pos, 1);
+        }
+    }
+}
+
+TokenKind BckParsePeekKindAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Kind;
+    }
+    return TokenKind.Eof;
+}
+
+TextId BckParsePeekLexAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Lexeme;
+    }
+    return 0;
+}
+
+u32 BckParsePeekLineAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Line;
+    }
+    return 1;
+}
+
+u32 BckParsePeekColAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Col;
+    }
+    return 1;
+}
+
+u32 BckParsePeekOffAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return tok.Offset;
+    }
+    return 0;
+}
+
+u32 BckParsePeekEndAt(in Tokens tokens, u32 idx) {
+    if (tokens.TryGetAt(idx, out var tok)) {
+        return AddU32(tok.Offset, tok.Len);
+    }
+    return 0;
+}
+
+TokenKind BckParsePeekKind(in ParseState ps, in Tokens tokens) {
+    return BckParsePeekKindAt(tokens, BckParseGetPos(ps));
+}
+
+TextId BckParsePeekLex(in ParseState ps, in Tokens tokens) {
+    return BckParsePeekLexAt(tokens, BckParseGetPos(ps));
+}
+
+u32 BckParsePeekLine(in ParseState ps, in Tokens tokens) {
+    return BckParsePeekLineAt(tokens, BckParseGetPos(ps));
+}
+
+u32 BckParsePrevLine(in ParseState ps, in Tokens tokens) {
+    u32 pos = BckParseGetPos(ps);
+    if (pos > 0) {
+        return BckParsePeekLineAt(tokens, SubU32(pos, 1));
+    }
+    return BckParsePeekLineAt(tokens, pos);
+}
+
+u32 BckParsePrevEnd(in ParseState ps, in Tokens tokens) {
+    u32 pos = BckParseGetPos(ps);
+    if (pos > 0) {
+        return BckParsePeekEndAt(tokens, SubU32(pos, 1));
+    }
+    return BckParsePeekEndAt(tokens, pos);
+}
+
+bool BckParseIsEof(in ParseState ps, in Tokens tokens) {
+    return BckParsePeekKind(ps, tokens) == TokenKind.Eof;
+}
+
+bool BckParseIsKwAt(in Tokens tokens, in Text text, u32 idx, str word) {
+    if (BckParsePeekKindAt(tokens, idx) == TokenKind.Keyword) {
+        return StrEq(text.Get(BckParsePeekLexAt(tokens, idx)), word);
+    }
+    return false;
+}
+
+bool BckParseIsKw(in ParseState ps, in Tokens tokens, in Text text, str word) {
+    return BckParseIsKwAt(tokens, text, BckParseGetPos(ps), word);
+}
+
+bool BckParseIsUnderscoreAt(in Tokens tokens, in Text text, u32 idx) {
+    if (BckParsePeekKindAt(tokens, idx) == TokenKind.Ident) {
+        return StrEq(text.Get(BckParsePeekLexAt(tokens, idx)), "_");
+    }
+    return false;
+}
+
+bool BckParseIsRealIdentAt(in Tokens tokens, in Text text, u32 idx) {
+    if (BckParsePeekKindAt(tokens, idx) == TokenKind.Ident) {
+        return !StrEq(text.Get(BckParsePeekLexAt(tokens, idx)), "_");
+    }
+    return false;
+}
+
+bool BckParseEatKind(ParseState ps, in Tokens tokens, TokenKind target) {
+    if (BckParsePeekKind(ps, tokens) == target) {
+        BckParseAdvance(ps);
+        return true;
+    }
+    return false;
+}
+
+bool BckParseEatKw(ParseState ps, in Tokens tokens, in Text text, str word) {
+    if (BckParseIsKw(ps, tokens, text, word)) {
+        BckParseAdvance(ps);
+        return true;
+    }
+    return false;
+}
+
+// Consumes `:=` (`ColonAssign`) or recovers silently from `Assign` (which already emitted `DK-E150`).
+bool BckParseEatBind(ParseState ps, in Tokens tokens) {
+    var k = BckParsePeekKind(ps, tokens);
+    if (k == TokenKind.ColonAssign || k == TokenKind.Assign) {
+        BckParseAdvance(ps);
+        return true;
+    }
+    return false;
+}
+
+void BckParseSkipNewlines(ParseState ps, in Tokens tokens) {
+    while (BckParseEatKind(ps, tokens, TokenKind.Newline)) {
+    }
+}
+
+// advance past consecutive newlines
+void BckParseEmitDiag(
+    ParseState ps,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str bckCode,
+    str category,
+    u32 line,
+    u32 col,
+    u32 startOff,
+    u32 endOff,
+    str msg,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount < 256) {
+        EmitDiagWithBck(
+            diags,
+            text,
+            code,
+            bckCode,
+            category,
+            line,
+            col,
+            startOff,
+            endOff,
+            msg,
+            hint,
+            repair,
+            "",
+        );
+    }
+
+    if (ps.TryGetAt(0, out var st)) {
+        st.ErrorCount = AddU32(st.ErrorCount, 1);
+    }
+}
+
+void BckParseEmitAtCur(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str bckCode,
+    str category,
+    str msg,
+    str hint,
+    str repair,
+) {
+    u32 pos = BckParseGetPos(ps);
+    BckParseEmitDiag(
+        ps,
+        diags,
+        text,
+        code,
+        bckCode,
+        category,
+        BckParsePeekLineAt(tokens, pos),
+        BckParsePeekColAt(tokens, pos),
+        BckParsePeekOffAt(tokens, pos),
+        BckParsePeekEndAt(tokens, pos),
+        msg,
+        hint,
+        repair,
+    );
+}
+
+bool BckParseEnterDepth(
+    ParseState ps,
+    BckParseExtra ex,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+) {
+    if (!ex.TryGetAt(0, out var x)) {
+        return false;
+    }
+    if (x.Depth >= 128) {
+        BckParseEmitAtCur(
+            ps,
+            tokens,
+            diags,
+            text,
+            "DK-E140",
+            "",
+            "parse",
+            "maximum nesting depth exceeded",
+            "reduce nesting depth below 128 levels",
+            "refactor deeply nested construct",
+        );
+
+        var k = BckParsePeekKind(ps, tokens);
+        if (
+            k != TokenKind.RBrace
+            && k != TokenKind.RParen
+            && k != TokenKind.RBracket
+            && k != TokenKind.Newline
+            && k != TokenKind.Eof
+        ) {
+            BckParseAdvance(ps);
+        }
+        return false;
+    }
+    x.Depth = AddU32(x.Depth, 1);
+    return true;
+}
+
+void BckParseLeaveDepth(BckParseExtra ex) {
+    if (ex.TryGetAt(0, out var x)) {
+        x.Depth = SubU32(x.Depth, 1);
+    }
+}
+
+bool BckParseExpectKind(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    TokenKind expected,
+    str msg,
+) {
+    if (BckParsePeekKind(ps, tokens) == expected) {
+        BckParseAdvance(ps);
+        return true;
+    }
+    BckParseEmitAtCur(
+        ps,
+        tokens,
+        diags,
+        text,
+        "DK-E100",
+        "E_PARSE",
+        "parse",
+        msg,
+        "fix the syntax at the caret so the construct matches Clean C-Brace (`.bck`) grammar",
+        msg,
+    );
+
+    return false;
+}
+
+bool BckParseExpectBind(ParseState ps, in Tokens tokens, Diagnostics diags, Text text, str msg) {
+    if (BckParseEatBind(ps, tokens)) {
+        return true;
+    }
+    BckParseEmitAtCur(
 pub ParseSummary ParseBckTokens(
     in Tokens tokens,
     u32 tokenCount,
