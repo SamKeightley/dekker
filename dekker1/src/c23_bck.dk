@@ -2670,6 +2670,386 @@ void C23bComputeSecretComposites(
                 if (foundSec) {
                     if (schemas.TryGetAt(si, out var scMut)) {
                         scMut.IsSecret = 1;
+                    }
+                    changed = 1;
+                }
+            }
+            si = AddU32(si, 1);
+        }
+
+        u32 vi = 0;
+        while (vi < variants.LiveCount) {
+            u32 alreadyV = 1;
+            u32 aCur = u32.MaxValue;
+            if (variants.TryGetAt(vi, out var vr)) {
+                if (vr.IsGenericTemplate == 0 && vr.IsSecret == 0) {
+                    alreadyV = 0;
+                    aCur = vr.ArmFirst;
+                }
+            }
+            if (alreadyV == 0) {
+                bool foundSecV = false;
+                u32 aGuard = 0;
+                while (aCur != u32.MaxValue && aGuard < 256 && !foundSecV) {
+                    if (!varms.TryGetAt(aCur, out var va)) {
+                        break;
+                    }
+                    u32 pCur = va.PayFirst;
+                    u32 pGuard = 0;
+                    while (pCur != u32.MaxValue && pGuard < 64) {
+                        if (!vpay.TryGetAt(pCur, out var vp)) {
+                            break;
+                        }
+                        if (
+                            vp.IsSecret == 1
+                            || C23bTyContainsSecretDepth(types, schemas, variants, text, vp.TyId, 0)
+                        ) {
+                            foundSecV = true;
+                            break;
+                        }
+                        pCur = vp.NextPay;
+                        pGuard = AddU32(pGuard, 1);
+                    }
+                    aCur = va.NextArm;
+                    aGuard = AddU32(aGuard, 1);
+                }
+                if (foundSecV) {
+                    if (variants.TryGetAt(vi, out var vrMut)) {
+                        vrMut.IsSecret = 1;
+                    }
+                    changed = 1;
+                }
+            }
+            vi = AddU32(vi, 1);
+        }
+
+        if (changed == 0) {
+            break;
+        }
+        passIdx = AddU32(passIdx, 1);
+    }
+}
+
+bool C23bHasModuleHeaderDecl(in Decls decls) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ModuleHeaderDecl) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool C23bIsFnExported(in Decls decls, in Text text, u32 fnDeclSlot, bool hasModHdr) {
+    if (!decls.TryGetAt(fnDeclSlot, out var d)) {
+        return false;
+    }
+    str fnStr = text.Get(d.Name);
+    if (StrEq(fnStr, "main") || StrEq(fnStr, "Main")) {
+        return false;
+    }
+    if ((d.DeclFlags & 1) != 0) {
+        return true;
+    }
+    if (!hasModHdr) {
+        return true;
+    }
+    return false;
+}
+
+C23bCapPair C23bExtractFnCapParams(in TypeNodes typeNodes, u32 genericFirst) {
+    TextId cap0 = 0;
+    TextId cap1 = 0;
+    u32 cur = genericFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 32) {
+        if (!typeNodes.TryGetAt(cur, out var gp)) {
+            break;
+        }
+        if ((gp.Flags & 32) != 0) {
+            if (cap0 == 0) {
+                cap0 = gp.Name;
+            } else if (cap1 == 0) {
+                cap1 = gp.Name;
+            }
+        }
+        cur = gp.NextType;
+        guard = AddU32(guard, 1);
+    }
+    return C23bCapPair { Cap0 = cap0, Cap1 = cap1 };
+}
+
+u32 C23bFindFnSpec(in C23bFnSpecs fnSpecs, in Text text, str fnName, u32 capVal0, u32 capVal1) {
+    u32 i = 0;
+    while (i < fnSpecs.LiveCount) {
+        if (fnSpecs.TryGetAt(i, out var sp)) {
+            if (
+                StrEq(text.Get(sp.FnName), fnName)
+                && sp.CapVal0 == capVal0
+                && sp.CapVal1 == capVal1
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bFindDefaultFnSpec(in C23bFnSpecs fnSpecs, in Text text, str fnName) {
+    u32 i = 0;
+    while (i < fnSpecs.LiveCount) {
+        if (fnSpecs.TryGetAt(i, out var sp)) {
+            if (StrEq(text.Get(sp.FnName), fnName)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+void C23bRegisterFnSpec(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    C23bCapSub capSub,
+    C23bTypes types,
+    C23bFnSpecs fnSpecs,
+    Text text,
+    u32 declSlot,
+    TextId capParam0,
+    u32 capVal0,
+    TextId capParam1,
+    u32 capVal1,
+    bool isDefaultSpec,
+    bool isExported,
+) {
+    if (fnSpecs.LiveCount >= 2_048) {
+        return;
+    }
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    str fnStr = text.Get(d.Name);
+    if (C23bFindFnSpec(fnSpecs, text, fnStr, capVal0, capVal1) != u32.MaxValue) {
+        return;
+    }
+    C23bClearCapSub(capSub);
+    if (capParam0 != 0) {
+        C23bSetCapSub(capSub, capParam0, capVal0);
+    }
+    if (capParam1 != 0) {
+        C23bSetCapSub(capSub, capParam1, capVal1);
+    }
+    u32 retTy = C23bResolveTypeNode(
+        decls,
+        typeNodes,
+        schemas,
+        variants,
+        consts,
+        capSub,
+        types,
+        text,
+        d.RetTypeSlot,
+        d.RetType,
+    );
+
+    u32 retSec = 0;
+    if (
+        C23bTypeNodeHasSecretDepth(typeNodes, schemas, variants, text, d.RetTypeSlot, 0)
+        || C23bTyContainsSecretDepth(types, schemas, variants, text, retTy, 0)
+    ) {
+        retSec = 1;
+    }
+    using var cnameBuf = Arena.Scratch(256);
+    C23hPushStr(cnameBuf, "bck_");
+    C23bSanitizeIdentPart(fnStr, cnameBuf);
+    if (!isDefaultSpec) {
+        C23hPushStr(cnameBuf, "__cap_");
+        C23hPushU64(cnameBuf, capVal0.ProvenTo<u64>());
+        if (capParam1 != 0) {
+            C23hPushByte(cnameBuf, 95);
+            C23hPushU64(cnameBuf, capVal1.ProvenTo<u64>());
+        }
+    }
+    var cNameSym = text.Intern(cnameBuf.AsStr());
+    var id = fnSpecs.Spawn();
+    if (fnSpecs.TryGet(id, out var sp)) {
+        sp.DeclSlot = declSlot;
+        sp.FnName = d.Name;
+        sp.CName = cNameSym;
+        sp.CapParam0 = capParam0;
+        sp.CapVal0 = capVal0;
+        sp.CapParam1 = capParam1;
+        sp.CapVal1 = capVal1;
+        sp.RetTy = retTy;
+        sp.RetIsSecret = retSec;
+        if (isExported) {
+            sp.IsExported = 1;
+        } else {
+            sp.IsExported = 0;
+        }
+    }
+}
+
+void C23bIndexDefaultFnSpecs(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    in C23bConsts consts,
+    C23bCtx ctx,
+    C23bCapSub capSub,
+    C23bTypes types,
+    C23bFnSpecs fnSpecs,
+    Text text,
+) {
+    bool hasModHdr = C23bHasModuleHeaderDecl(decls);
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl && (d.DeclFlags & 2) == 0) {
+                if (!C23bDeclHasUnconstrainedTypeParam(typeNodes, text, d.GenericFirst)) {
+                    str fnStr = text.Get(d.Name);
+                    if (StrEq(fnStr, "main") || StrEq(fnStr, "Main")) {
+                        if (ctx.TryGetAt(0, out var c)) {
+                            c.HasMainFn = 1;
+                            c.MainFnDecl = di;
+                        }
+                    }
+                    bool exp = C23bIsFnExported(decls, text, di, hasModHdr);
+                    if (exp) {
+                        if (ctx.TryGetAt(0, out var c2)) {
+                            c2.HasAnyExport = 1;
+                        }
+                    }
+                    var cp = C23bExtractFnCapParams(typeNodes, d.GenericFirst);
+                    C23bRegisterFnSpec(
+                        decls,
+                        typeNodes,
+                        schemas,
+                        variants,
+                        consts,
+                        capSub,
+                        types,
+                        fnSpecs,
+                        text,
+                        di,
+                        cp.Cap0,
+                        256,
+                        cp.Cap1,
+                        256,
+                        true,
+                        exp,
+                    );
+                }
+            }
+        }
+
+        di = AddU32(di, 1);
+    }
+}
+
+bool C23bParamIsMut(in Params params, in TypeNodes typeNodes, u32 paramSlot) {
+    if (!params.TryGetAt(paramSlot, out var p)) {
+        return false;
+    }
+    if (p.ParamMode == 2 || p.ParamMode == 3) {
+        return true;
+    }
+    if (p.TypeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(p.TypeSlot, out var tn)) {
+            if ((tn.Flags & 2) != 0 || (tn.Flags & 16) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool C23bParamIsByPtr(
+    in Params params,
+    in TypeNodes typeNodes,
+    in C23bTypes types,
+    u32 paramSlot,
+    u32 pTy,
+) {
+    if (C23bTypeIsAlwaysByPtr(types, pTy)) {
+        return true;
+    }
+    return C23bParamIsMut(params, typeNodes, paramSlot);
+}
+
+// ============================================================================
+// 5. Composite Collection & Topological C Type Emission
+// ============================================================================
+u32 C23bFindComposite(in C23bComposites comps, u32 kind, u32 tyId, TextId name, u32 cap) {
+    u32 i = 0;
+    while (i < comps.LiveCount) {
+        if (comps.TryGetAt(i, out var cp)) {
+            if (cp.Kind == kind) {
+                if (kind == 1 || kind == 2) {
+                    if (cp.Name == name) {
+                        return i;
+                    }
+                } else if (kind == 7) {
+                    if (cp.Name == name && cp.Cap == cap) {
+                        return i;
+                    }
+                } else if (cp.TyId == tyId) {
+                    return i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+void C23bAddComposite(
+    C23bComposites comps,
+    u32 kind,
+    u32 tyId,
+    u32 declSlot,
+    TextId name,
+    u32 cap,
+) {
+    if (C23bFindComposite(comps, kind, tyId, name, cap) != u32.MaxValue) {
+        return;
+    }
+    if (comps.LiveCount >= 4_096) {
+        return;
+    }
+    var id = comps.Spawn();
+    if (comps.TryGet(id, out var cp)) {
+        cp.Kind = kind;
+        cp.TyId = tyId;
+        cp.DeclSlot = declSlot;
+        cp.Name = name;
+        cp.Cap = cap;
+        cp.EmitState = 0;
+    }
+}
+
+void C23bVisitCompositeTypeDepth(
+    in C23bSchemas schemas,
+    in C23bVariants variants,
+    C23bTypes types,
+    C23bComposites comps,
+    in Text text,
+    u32 tyId,
+    u32 depth,
+) {
+    if (depth >= 24) {
+        return;
+    }
+    if (!types.TryGetAt(tyId, out var t)) {
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
