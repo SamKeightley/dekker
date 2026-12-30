@@ -4160,3 +4160,383 @@ impl<'a> EquivEncoder<'a> {
                     const_val: lc,
                 },
                 SymVal::Bool {
+                    smt: rs,
+                    const_val: rc,
+                },
+            ) = (lhs, rhs)
+            else {
+                return Err(EquivEncodeErr::Unsupported(
+                    "boolean operator applied to non-bool".to_string(),
+                ));
+            };
+            let (smt, cv) = match op {
+                BinaryOp::And => self.mk_and(&ls, lc, &rs, rc),
+                BinaryOp::Or => self.mk_or(&ls, lc, &rs, rc),
+                BinaryOp::Implies => {
+                    let (nl, nlc) = self.mk_not(&ls, lc);
+                    self.mk_or(&nl, nlc, &rs, rc)
+                }
+                _ => unreachable!(),
+            };
+            return Ok(SymVal::Bool { smt, const_val: cv });
+        }
+
+        // Bool equality
+        if let (
+            SymVal::Bool {
+                smt: ls,
+                const_val: lc,
+            },
+            SymVal::Bool {
+                smt: rs,
+                const_val: rc,
+            },
+        ) = (&lhs, &rhs)
+        {
+            return match op {
+                BinaryOp::Eq => {
+                    let cv = lc.zip(*rc).map(|(a, b)| a == b);
+                    Ok(self.bind_bool(format!("(= {ls} {rs})"), cv))
+                }
+                BinaryOp::Ne => {
+                    let cv = lc.zip(*rc).map(|(a, b)| a != b);
+                    Ok(self.bind_bool(format!("(not (= {ls} {rs}))"), cv))
+                }
+                _ => Err(EquivEncodeErr::Unsupported(
+                    "unsupported operator on bool".to_string(),
+                )),
+            };
+        }
+
+        // Untyped integer literal pair constant folding
+        if let (SymVal::IntLit(a), SymVal::IntLit(b)) = (&lhs, &rhs) {
+            if matches!(op, BinaryOp::Div | BinaryOp::Rem) && *b == 0 {
+                self.record_trap(state, "true", Some(true));
+                return Ok(SymVal::IntLit(0));
+            }
+            if matches!(op, BinaryOp::Shl | BinaryOp::Shr) && (*b < 0 || *b >= 64) {
+                self.record_trap(state, "true", Some(true));
+                return Ok(SymVal::IntLit(0));
+            }
+            return eval_int_lit_pair(op, *a, *b);
+        }
+
+        // Capture shift-count out-of-range trap BEFORE any narrowing coercion of `rhs`.
+        let shift_width_trap: Option<(String, Option<bool>)> =
+            if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                match (&lhs, &rhs) {
+                    (SymVal::Bv { bits: b1, .. }, SymVal::IntLit(c)) => {
+                        let oor = *c < 0 || *c >= i128::from(*b1);
+                        Some((if oor { "true" } else { "false" }.to_string(), Some(oor)))
+                    }
+                    (
+                        SymVal::Bv { bits: b1, .. },
+                        SymVal::Bv {
+                            smt: rs2,
+                            bits: b2,
+                            const_val: rc2,
+                            ..
+                        },
+                    ) => {
+                        if let Some(c) = *rc2 {
+                            let oor = c < 0 || c >= i128::from(*b1);
+                            Some((if oor { "true" } else { "false" }.to_string(), Some(oor)))
+                        } else {
+                            // Exact for both signed and unsigned `rhs` because `b1 <= 64 < 2^(b2-1)` for all b2 >= 8.
+                            Some((
+                                format!("(bvuge {rs2} {})", bv_const(i128::from(*b1), *b2)),
+                                None,
+                            ))
+                        }
+                    }
+                    (
+                        SymVal::IntLit(_),
+                        SymVal::Bv {
+                            smt: rs2,
+                            bits: b2,
+                            const_val: rc2,
+                            ..
+                        },
+                    ) => {
+                        if let Some(c) = *rc2 {
+                            let oor = c < 0 || c >= i128::from(*b2);
+                            Some((if oor { "true" } else { "false" }.to_string(), Some(oor)))
+                        } else {
+                            Some((
+                                format!("(bvuge {rs2} {})", bv_const(i128::from(*b2), *b2)),
+                                None,
+                            ))
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+        // Determine common BV width and signedness (coerce IntLit to sibling BV).
+        let (lhs_bv, rhs_bv) = match (lhs, rhs) {
+            (
+                SymVal::Bv {
+                    smt: ls,
+                    signed: s1,
+                    bits: b1,
+                    const_val: lc,
+                },
+                SymVal::IntLit(c),
+            ) => ((ls, s1, b1, lc), {
+                let norm = trunc_int(c, s1, b1);
+                (bv_const(norm, b1), s1, b1, Some(norm))
+            }),
+            (
+                SymVal::IntLit(c),
+                SymVal::Bv {
+                    smt: rs,
+                    signed: s2,
+                    bits: b2,
+                    const_val: rc,
+                },
+            ) => (
+                {
+                    let norm = trunc_int(c, s2, b2);
+                    (bv_const(norm, b2), s2, b2, Some(norm))
+                },
+                (rs, s2, b2, rc),
+            ),
+            (
+                SymVal::Bv {
+                    smt: ls,
+                    signed: s1,
+                    bits: b1,
+                    const_val: lc,
+                },
+                SymVal::Bv {
+                    smt: rs,
+                    signed: s2,
+                    bits: b2,
+                    const_val: rc,
+                },
+            ) => {
+                if matches!(op, BinaryOp::Shl | BinaryOp::Shr) && b1 != b2 {
+                    let coerced = self.coerce_to_int(
+                        SymVal::Bv {
+                            smt: rs,
+                            signed: s2,
+                            bits: b2,
+                            const_val: rc,
+                        },
+                        false,
+                        b1,
+                    )?;
+                    let SymVal::Bv {
+                        smt: crs,
+                        const_val: crc,
+                        ..
+                    } = coerced
+                    else {
+                        unreachable!();
+                    };
+                    ((ls, s1, b1, lc), (crs, s1, b1, crc))
+                } else if b1 == b2 {
+                    ((ls, s1, b1, lc), (rs, s2, b2, rc))
+                } else {
+                    // Lossless widening for mixed unsigned widths (e.g. `.bck` `u8` + `u32`).
+                    let target_bits = b1.max(b2);
+                    let target_signed = s1 || s2;
+                    let lv = self.coerce_to_int(
+                        SymVal::Bv {
+                            smt: ls,
+                            signed: s1,
+                            bits: b1,
+                            const_val: lc,
+                        },
+                        target_signed,
+                        target_bits,
+                    )?;
+                    let rv = self.coerce_to_int(
+                        SymVal::Bv {
+                            smt: rs,
+                            signed: s2,
+                            bits: b2,
+                            const_val: rc,
+                        },
+                        target_signed,
+                        target_bits,
+                    )?;
+                    let (
+                        SymVal::Bv {
+                            smt: ls2,
+                            const_val: lc2,
+                            ..
+                        },
+                        SymVal::Bv {
+                            smt: rs2,
+                            const_val: rc2,
+                            ..
+                        },
+                    ) = (lv, rv)
+                    else {
+                        unreachable!();
+                    };
+                    (
+                        (ls2, target_signed, target_bits, lc2),
+                        (rs2, target_signed, target_bits, rc2),
+                    )
+                }
+            }
+            (
+                SymVal::Id {
+                    smt: s1,
+                    region: r1,
+                },
+                SymVal::Id {
+                    smt: s2,
+                    region: r2,
+                },
+            ) if r1 == r2 && matches!(op, BinaryOp::Eq | BinaryOp::Ne) => {
+                return Ok(self.bind_bool(
+                    if op == BinaryOp::Eq {
+                        format!("(= {s1} {s2})")
+                    } else {
+                        format!("(not (= {s1} {s2}))")
+                    },
+                    None,
+                ));
+            }
+            _ => {
+                return Err(EquivEncodeErr::Unsupported(
+                    "incompatible operand types in binary expression".to_string(),
+                ));
+            }
+        };
+
+        let (ls, signed, bits, lc) = lhs_bv;
+        let (rs, _, _, rc) = rhs_bv;
+
+        // Comparisons -> Bool
+        if matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) {
+            let cv = lc.zip(rc).map(|(a, b)| match op {
+                BinaryOp::Eq => a == b,
+                BinaryOp::Ne => a != b,
+                BinaryOp::Lt => a < b,
+                BinaryOp::Le => a <= b,
+                BinaryOp::Gt => a > b,
+                BinaryOp::Ge => a >= b,
+                _ => unreachable!(),
+            });
+            let expr = match (op, signed) {
+                (BinaryOp::Eq, _) => format!("(= {ls} {rs})"),
+                (BinaryOp::Ne, _) => format!("(not (= {ls} {rs}))"),
+                (BinaryOp::Lt, true) => format!("(bvslt {ls} {rs})"),
+                (BinaryOp::Lt, false) => format!("(bvult {ls} {rs})"),
+                (BinaryOp::Le, true) => format!("(bvsle {ls} {rs})"),
+                (BinaryOp::Le, false) => format!("(bvule {ls} {rs})"),
+                (BinaryOp::Gt, true) => format!("(bvsgt {ls} {rs})"),
+                (BinaryOp::Gt, false) => format!("(bvugt {ls} {rs})"),
+                (BinaryOp::Ge, true) => format!("(bvsge {ls} {rs})"),
+                (BinaryOp::Ge, false) => format!("(bvuge {ls} {rs})"),
+                _ => unreachable!(),
+            };
+            return Ok(self.bind_bool(expr, cv));
+        }
+
+        // Arithmetic & bitwise -> BitVec (with exact checked runtime trap tracking)
+        let cv = lc
+            .zip(rc)
+            .and_then(|(a, b)| eval_bv_const_op(op, a, b, signed, bits));
+        match op {
+            BinaryOp::Add => {
+                let res = self.bind_bv(format!("(bvadd {ls} {rs})"), signed, bits, cv);
+                let res_s = res.smt_expr().unwrap();
+                if lc != Some(0) && rc != Some(0) {
+                    if let (Some(a), Some(b)) = (lc, rc) {
+                        let ovf = if signed {
+                            let min_i = -(1i128 << (bits - 1));
+                            let max_i = (1i128 << (bits - 1)) - 1;
+                            a + b < min_i || a + b > max_i
+                        } else {
+                            let max_u = (1i128 << bits) - 1;
+                            a + b > max_u
+                        };
+                        if ovf {
+                            self.record_trap(state, "true", Some(true));
+                        }
+                    } else if signed {
+                        let msb_l = format!("((_ extract {} {}) {ls})", bits - 1, bits - 1);
+                        let msb_r = format!("((_ extract {} {}) {rs})", bits - 1, bits - 1);
+                        let msb_s = format!("((_ extract {} {}) {res_s})", bits - 1, bits - 1);
+                        let trap = format!("(and (= {msb_l} {msb_r}) (not (= {msb_l} {msb_s})))");
+                        self.record_trap(state, &trap, None);
+                    } else {
+                        let trap = format!("(bvult {res_s} {ls})");
+                        self.record_trap(state, &trap, None);
+                    }
+                }
+                return Ok(res);
+            }
+            BinaryOp::Sub => {
+                let res = self.bind_bv(format!("(bvsub {ls} {rs})"), signed, bits, cv);
+                let res_s = res.smt_expr().unwrap();
+                if rc != Some(0) {
+                    if let (Some(a), Some(b)) = (lc, rc) {
+                        let ovf = if signed {
+                            let min_i = -(1i128 << (bits - 1));
+                            let max_i = (1i128 << (bits - 1)) - 1;
+                            a - b < min_i || a - b > max_i
+                        } else {
+                            a < b
+                        };
+                        if ovf {
+                            self.record_trap(state, "true", Some(true));
+                        }
+                    } else if signed {
+                        let msb_l = format!("((_ extract {} {}) {ls})", bits - 1, bits - 1);
+                        let msb_r = format!("((_ extract {} {}) {rs})", bits - 1, bits - 1);
+                        let msb_d = format!("((_ extract {} {}) {res_s})", bits - 1, bits - 1);
+                        let trap =
+                            format!("(and (not (= {msb_l} {msb_r})) (not (= {msb_l} {msb_d})))");
+                        self.record_trap(state, &trap, None);
+                    } else {
+                        let trap = format!("(bvult {ls} {rs})");
+                        self.record_trap(state, &trap, None);
+                    }
+                }
+                return Ok(res);
+            }
+            BinaryOp::Mul => {
+                let res = self.bind_bv(format!("(bvmul {ls} {rs})"), signed, bits, cv);
+                if lc != Some(0) && rc != Some(0) && lc != Some(1) && rc != Some(1) {
+                    if let (Some(a), Some(b)) = (lc, rc) {
+                        let ovf = if signed {
+                            let min_i = -(1i128 << (bits - 1));
+                            let max_i = (1i128 << (bits - 1)) - 1;
+                            a.checked_mul(b).is_none_or(|p| p < min_i || p > max_i)
+                        } else {
+                            let max_u = (1u128 << bits) - 1;
+                            (a as u128).checked_mul(b as u128).is_none_or(|p| p > max_u)
+                        };
+                        if ovf {
+                            self.record_trap(state, "true", Some(true));
+                        }
+                    } else if !signed {
+                        if let Some(c) = rc.filter(|&c| c > 1) {
+                            let lim = ((1u128 << bits) - 1) / (c as u128);
+                            let trap = format!("(bvugt {ls} {})", bv_const(lim as i128, bits));
+                            self.record_trap(state, &trap, None);
+                        } else if let Some(c) = lc.filter(|&c| c > 1) {
+                            let lim = ((1u128 << bits) - 1) / (c as u128);
+                            let trap = format!("(bvugt {rs} {})", bv_const(lim as i128, bits));
+                            self.record_trap(state, &trap, None);
+                        } else {
+                            let trap = format!(
+                                "(not (= ((_ extract {} {}) (bvmul ((_ zero_extend {bits}) {ls}) ((_ zero_extend {bits}) {rs}))) {}))",
+                                2 * bits - 1,
+                                bits,
+                                bv_const(0, bits)
+                            );
+                            self.record_trap(state, &trap, None);
+                        }
+                    } else {
