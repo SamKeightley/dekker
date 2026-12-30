@@ -748,32 +748,19 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
     u32 totalTokens = 0;
     u32 totalParseErrs = 0;
     var lastNs = text.Intern("Dekker1.App");
-    while (mPos < tomlLen) {
-        u8 ch = StrByteAt(tomlStr, mPos);
-        if (ch == 93) {
-            break;
-        }
-        if (ch == 34) {
-            if (mPos < tomlLen) {
-                if (mPos < u32.MaxValue) {
-                    mPos += 1;
-                }
-            }
-            modPathBuf.Reset();
-            modPathBuf.AppendStr(dirPrefix.AsStr());
-            while (mPos < tomlLen && StrByteAt(tomlStr, mPos) != 34) {
-                modPathBuf.AppendByte(StrByteAt(tomlStr, mPos));
-                if (mPos < tomlLen) {
-                    if (mPos < u32.MaxValue) {
-                        mPos += 1;
-                    }
-                }
-            }
-            if (mPos < tomlLen) {
-                if (mPos < u32.MaxValue) {
-                    mPos += 1;
-                }
-            }
+    u32 pkgNoDyn = 0;
+    u32 pkgDet = 0;
+    u32 pkgCt = 0;
+    if (pkg.TryGetAt(0, out var pol0)) {
+        pkgDet = pol0.Deterministic;
+        pkgNoDyn = pol0.NoDynamicGrowth;
+        pkgCt = pol0.ConstantTime;
+    }
+
+    u32 mi = 0;
+    while (mi < mods.LiveCount) {
+        if (mods.TryGetAt(mi, out var m)) {
+            AppJoinPath(dirPrefix.AsStr(), text.Get(m.Path), modPathBuf);
             var fullPath = modPathBuf.AsStr();
             if (!ReadSourceFile(fullPath, srcBuf)) {
                 PrintStr("[ERROR] Failed to read module source file");
@@ -782,56 +769,126 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
             }
             using var tokens = Tokens.Init();
             using var modDiags = Diagnostics.Init();
-            var lexStats = LexSourceWithDiagnostics(srcBuf.AsStr(), text, tokens, modDiags);
-            var ast = ParseTokensWithDiagnostics(
-                tokens,
-                lexStats.TokenCount,
-                text,
-                params,
-                members,
-                args,
-                arms,
-                decls,
-                stmts,
-                exprs,
-                modDiags,
-            );
-
-            if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0) {
-                if (modDiags.LiveCount > 0) {
-                    using var modDiagBuf = Arena.Scratch(128.KB);
-                    RenderDiagsHuman(modDiags, text, fullPath, srcBuf.AsStr(), modDiagBuf);
-                    PrintStr(modDiagBuf.AsStr());
+            u32 prevDeclCount = decls.LiveCount;
+            bool modIsBck = PathEndsWithBck(fullPath);
+            var lexStats = LexStats {
+                TokenCount = 0,
+                KeywordCount = 0,
+                IdentCount = 0,
+                LiteralCount = 0,
+                ForeignIdiomCount = 0,
+                UnknownCount = 0,
+                LineCount = 1,
+            };
+            var ast = ParseSummary {
+                Namespace = 0,
+                SyntaxKind = 0,
+                ProfileName = 0,
+                PolicyDeterministic = 0,
+                PolicyNoDynGrowth = 0,
+                PolicyConstantTime = 0,
+                PolicyCount = 0,
+                UsingCount = 0,
+                UnitCount = 0,
+                EnumCount = 0,
+                StructCount = 0,
+                ColumnsCount = 0,
+                InterfaceCount = 0,
+                RegionCount = 0,
+                VariantRegionCount = 0,
+                ImplementCount = 0,
+                FnCount = 0,
+                PipelineCount = 0,
+                ClaimCount = 0,
+                DeclCount = 0,
+                StmtCount = 0,
+                ExprCount = 0,
+                ErrorCount = 0,
+                ForeignIdiomErrors = 0,
+            };
+            if (modIsBck) {
+                lexStats = LexBckArena(srcBuf, text, tokens, modDiags);
+                if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+                    ast = ParseBckTokensFull(
+                        tokens,
+                        lexStats.TokenCount,
+                        text,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        decls,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        modDiags,
+                    );
                 }
-                PrintStr("[ERROR] Lex/parse error in module");
-                PrintStr(fullPath);
+            } else {
+                lexStats = LexArena(srcBuf, text, tokens, modDiags);
+                if (lexStats.UnknownCount == 0 || lexStats.TokenCount < 131071) {
+                    ast = ParseTokensFull(
+                        tokens,
+                        lexStats.TokenCount,
+                        text,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        decls,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        modDiags,
+                    );
+                }
+            }
+
+            if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || DiagErrorCount(modDiags) > 0) {
+                EmitRenderedDiags(modDiags, text, fullPath, srcBuf.AsStr(), diagFormat);
+                if (diagFormat == 0) {
+                    PrintStr("[ERROR] Lex/parse error in module");
+                    PrintStr(fullPath);
+                }
                 return 1;
             }
-            if (modCount < u32.MaxValue) {
-                modCount += 1;
-            }
-            if (lexStats.LineCount <= u32.MaxValue - totalLines) {
-                totalLines = totalLines + lexStats.LineCount;
-            }
+            u32 modIdxVal = modNs.LiveCount;
+            AppRegisterModUsings(decls, prevDeclCount, modIdxVal, ast.Namespace, modNs, usingEdges);
 
-            if (lexStats.TokenCount <= u32.MaxValue - totalTokens) {
-                totalTokens = totalTokens + lexStats.TokenCount;
+            modCount = AddU32(modCount, 1);
+            totalLines = AddU32(totalLines, lexStats.LineCount);
+            totalTokens = AddU32(totalTokens, lexStats.TokenCount);
+            totalParseErrs = AddU32(totalParseErrs, ast.ErrorCount);
+            if (ast.Namespace != 0) {
+                lastNs = ast.Namespace;
             }
-
-            if (ast.ErrorCount <= u32.MaxValue - totalParseErrs) {
-                totalParseErrs = totalParseErrs + ast.ErrorCount;
+            if (ast.PolicyNoDynGrowth != 0) {
+                pkgNoDyn = 1;
             }
-
-            lastNs = ast.Namespace;
-        } else if (mPos < tomlLen) {
-            if (mPos < u32.MaxValue) {
-                mPos += 1;
+            if (ast.PolicyDeterministic != 0) {
+                pkgDet = 1;
+            }
+            if (ast.PolicyConstantTime != 0) {
+                pkgCt = 1;
             }
         }
+        mi = AddU32(mi, 1);
     }
 
-    using var pkgDiags = Diagnostics.Init();
-    var dir = AnalyzeModuleDirWithDiagnostics(
+    u32 usingErrs = MfstVerifyUsingGraph(modNs, usingEdges, true, text, pkgDiags);
+    u32 polErrs = MfstEnforcePackagePolicy(pkg, decls, attrs, text, pkgDiags);
+
+    using var fnEffects = DeffFnEffects.Init();
+    using var fnHashes = DeffFnHashes.Init();
+    using var reachable = DeffReachable.Init();
+    using var waves = DeffWaves.Init();
+    using var holes = BchkHoles.Init();
+
+    var dir = AnalyzeModuleDirFull(
         decls,
         params,
         members,
@@ -839,21 +896,95 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
         arms,
         stmts,
         exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        0,
+        0,
+        pkgNoDyn,
+        pkgDet,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        holes,
         text,
         pkgDiags,
     );
 
-    if (totalParseErrs > 0 || dir.ErrorCount > 0) {
-        if (pkgDiags.LiveCount > 0) {
-            using var pkgDiagBuf = Arena.Scratch(128.KB);
-            RenderDiagsHuman(pkgDiags, text, manifestPath, "", pkgDiagBuf);
-            PrintStr(pkgDiagBuf.AsStr());
+    u32 totalErrs = AddU32(
+        AddU32(totalParseErrs, dir.ErrorCount),
+        AddU32(depErrs, AddU32(usingErrs, polErrs)),
+    );
+
+    if (totalErrs > 0 || DiagErrorCount(pkgDiags) > 0) {
+        EmitRenderedDiags(pkgDiags, text, manifestPath, manifestBuf.AsStr(), diagFormat);
+        if (diagFormat == 0) {
+            PrintStr("[ERROR] Package DIR verification failed");
+            PrintU64("DIR errors", totalErrs);
         }
-        PrintStr("[ERROR] Package DIR verification failed");
-        PrintU64("DIR errors", dir.ErrorCount);
         return 1;
     }
-    using var c23Buf = Arena.Scratch(8.MB);
+
+    if (mode == 0) {
+        if (diagFormat == 1 || diagFormat == 2) {
+            EmitRenderedDiags(pkgDiags, text, manifestPath, manifestBuf.AsStr(), diagFormat);
+            return 0;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native Package Check ===");
+        PrintStr(manifestPath);
+        PrintU64("Modules checked", modCount);
+        PrintU64("Dependencies verified", deps.LiveCount);
+        PrintU64("C5 fn hashes", fnHashes.LiveCount);
+        PrintU64("C7 live decls", AppCountLiveReachable(reachable));
+        PrintStr("[PASS] dekker1 verified package with zero malloc!");
+        return 0;
+    }
+
+    if (mode == 2) {
+        str pkgNameStr = "pkg";
+        str pkgVerStr = "0.0.0";
+        if (pkg.TryGetAt(0, out var pm)) {
+            if (pm.Name != 0) {
+                pkgNameStr = text.Get(pm.Name);
+            }
+            if (pm.Version != 0) {
+                pkgVerStr = text.Get(pm.Version);
+            }
+        }
+        u32 dFlags = AppComputeDmetaFlags(pkgDet, pkgCt, pkgNoDyn, text, 0);
+        using var dmetaBin = Arena.Scratch(1.MB);
+        if (!DmtaEncodeBinary(
+            decls,
+            params,
+            members,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            text,
+            pkgNameStr,
+            pkgVerStr,
+            lastNs,
+            dFlags,
+            dmetaBin,
+        )) {
+            PrintStr("[ERROR] Failed to encode DKMETA01 binary artifact");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, dmetaBin)) {
+            PrintStr("[ERROR] Failed to write DKMETA01 output file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native DKMETA01 Package Artifact ===");
+        PrintStr(manifestPath);
+        PrintStr(outPath);
+        PrintU64("Emitted DKMETA01 bytes", dmetaBin.UsedBytes);
+        PrintStr("[PASS] dekker1 emitted DKMETA01 metadata artifact!");
+        return 0;
+    }
+
+    using var c23Buf = Arena.Scratch(16.MB);
     EmitC23Module(decls, params, members, args, arms, stmts, exprs, text, lastNs, c23Buf);
     if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
         PrintStr("[ERROR] Failed to write C23 package output");
@@ -869,6 +1000,8 @@ i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
     PrintU64("Merged AST Stmts", stmts.LiveCount);
     PrintU64("Merged AST Exprs", exprs.LiveCount);
     PrintU64("Interned symbols", text.Count);
+    PrintU64("C5 fn hashes", fnHashes.LiveCount);
+    PrintU64("C7 live decls", AppCountLiveReachable(reachable));
     PrintU64("Emitted C23 bytes", c23Buf.UsedBytes);
     PrintStr("[PASS] dekker1 built multi-module package -> C23 with zero malloc!");
     return 0;
