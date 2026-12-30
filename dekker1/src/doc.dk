@@ -1496,20 +1496,281 @@ void DocFlushPara(Arena paraBuf, in DocLinks links, Text text, Arena outBuf) {
     paraBuf.Reset();
 }
 
-void DocAppendSlug(Arena outBuf, str name) {
-    u32 len = StrLen(name);
-    u32 i = 0;
-    while (i < len) {
-        u8 b = StrByteAt(name, i);
-        if (b >= 65 && b <= 90) {
-            outBuf.AppendByte(b + 32);
-        } else if ((b >= 97 && b <= 122) || (b >= 48 && b <= 57)) {
-            outBuf.AppendByte(b);
-        } else {
-            outBuf.AppendByte(45);
+void DocRenderMdChunk(
+    in Arena buf,
+    u32 chunkStart,
+    u32 chunkEnd,
+    in DocLinks links,
+    Text text,
+    Arena outBuf,
+) {
+    if (chunkStart >= chunkEnd || chunkEnd > buf.UsedBytes) {
+        return;
+    }
+    using var paraBuf = Arena.Scratch(16.KB);
+    bool inCode = false;
+    bool inIndented = false;
+    bool inList = false;
+    u32 pos = chunkStart;
+    while (pos < chunkEnd) {
+        u32 lineStart = pos;
+        while (pos < chunkEnd && buf.ByteAt(pos) != 10) {
+            pos = AddU32(pos, 1);
         }
-        if (i < u32.MaxValue) {
-            i += 1;
+        u32 lineEnd = pos;
+        if (pos < chunkEnd && buf.ByteAt(pos) == 10) {
+            pos = AddU32(pos, 1);
+        }
+        if (lineEnd > lineStart && buf.ByteAt(SubU32(lineEnd, 1)) == 13) {
+            lineEnd = SubU32(lineEnd, 1);
+        }
+        u32 ts = lineStart;
+        u32 te = lineEnd;
+        while (ts < te && DocIsAsciiSpace(buf.ByteAt(ts))) {
+            ts = AddU32(ts, 1);
+        }
+        while (te > ts && DocIsAsciiSpace(buf.ByteAt(SubU32(te, 1)))) {
+            te = SubU32(te, 1);
+        }
+
+        if (DocArenaStartsWithStr(buf, ts, te, "```")) {
+            DocFlushPara(paraBuf, links, text, outBuf);
+            if (inIndented) {
+                DocBufPushStr(outBuf, "</code></pre>\n");
+                inIndented = false;
+            }
+            if (inList) {
+                DocBufPushStr(outBuf, "</ul>\n");
+                inList = false;
+            }
+            if (inCode) {
+                DocBufPushStr(outBuf, "</code></pre>\n");
+                inCode = false;
+            } else {
+                u32 ls = ts;
+                while (ls < te && buf.ByteAt(ls) == 96) {
+                    ls = AddU32(ls, 1);
+                }
+                while (ls < te && DocIsAsciiSpace(buf.ByteAt(ls))) {
+                    ls = AddU32(ls, 1);
+                }
+                if (ls >= te) {
+                    DocBufPushStr(outBuf, "<pre><code>");
+                } else {
+                    DocBufPushStr(outBuf, "<pre><code class=\"language-");
+                    DocAppendHtmlEscRange(outBuf, buf, ls, te);
+                    DocBufPushStr(outBuf, "\">");
+                }
+                inCode = true;
+            }
+            continue;
+        }
+        if (inCode) {
+            DocAppendHtmlEscRange(outBuf, buf, lineStart, lineEnd);
+            DocBufPushByte(outBuf, 10);
+            continue;
+        }
+        bool isInd = false;
+        if (lineStart < lineEnd && buf.ByteAt(lineStart) == 9) {
+            isInd = true;
+        } else if (DocArenaStartsWithStr(buf, lineStart, lineEnd, "    ")) {
+            isInd = true;
+        }
+        if (isInd && paraBuf.UsedBytes == 0 && !inList) {
+            if (!inIndented) {
+                DocBufPushStr(outBuf, "<pre><code>");
+                inIndented = true;
+            }
+            u32 cs = lineStart;
+            if (buf.ByteAt(lineStart) == 9) {
+                cs = AddU32(lineStart, 1);
+            } else {
+                cs = AddU32(lineStart, 4);
+            }
+            DocAppendHtmlEscRange(outBuf, buf, cs, lineEnd);
+            DocBufPushByte(outBuf, 10);
+            continue;
+        }
+        if (inIndented) {
+            DocBufPushStr(outBuf, "</code></pre>\n");
+            inIndented = false;
+        }
+        if (ts >= te) {
+            DocFlushPara(paraBuf, links, text, outBuf);
+            if (inList) {
+                DocBufPushStr(outBuf, "</ul>\n");
+                inList = false;
+            }
+            continue;
+        }
+        u32 hSkip = 0;
+        if (DocArenaStartsWithStr(buf, ts, te, "### ")) {
+            hSkip = 4;
+        } else if (DocArenaStartsWithStr(buf, ts, te, "## ")) {
+            hSkip = 3;
+        } else if (DocArenaStartsWithStr(buf, ts, te, "# ")) {
+            hSkip = 2;
+        }
+        if (hSkip > 0) {
+            DocFlushPara(paraBuf, links, text, outBuf);
+            if (inList) {
+                DocBufPushStr(outBuf, "</ul>\n");
+                inList = false;
+            }
+            DocBufPushStr(outBuf, "<h4>");
+            DocRenderInlineMd(buf, AddU32(ts, hSkip), te, links, text, outBuf);
+            DocBufPushStr(outBuf, "</h4>\n");
+            continue;
+        }
+        if (DocArenaStartsWithStr(buf, ts, te, "- ") || DocArenaStartsWithStr(buf, ts, te, "* ")) {
+            DocFlushPara(paraBuf, links, text, outBuf);
+            if (!inList) {
+                DocBufPushStr(outBuf, "<ul>\n");
+                inList = true;
+            }
+            DocBufPushStr(outBuf, "<li>");
+            DocRenderInlineMd(buf, AddU32(ts, 2), te, links, text, outBuf);
+            DocBufPushStr(outBuf, "</li>\n");
+            continue;
+        }
+        if (inList) {
+            DocBufPushStr(outBuf, "</ul>\n");
+            inList = false;
+        }
+        if (paraBuf.UsedBytes > 0) {
+            DocBufPushByte(paraBuf, 32);
+        }
+        DocBufPushRange(paraBuf, buf, ts, te);
+    }
+    DocFlushPara(paraBuf, links, text, outBuf);
+    if (inIndented) {
+        DocBufPushStr(outBuf, "</code></pre>\n");
+    }
+    if (inList) {
+        DocBufPushStr(outBuf, "</ul>\n");
+    }
+    if (inCode) {
+        DocBufPushStr(outBuf, "</code></pre>\n");
+    }
+}
+
+void DocRenderDocHtml(
+    in Arena buf,
+    DocRange range,
+    str anchorPrefix,
+    in DocLinks links,
+    Text text,
+    Arena outBuf,
+) {
+    if (range.Len == 0) {
+        return;
+    }
+    u32 docEnd = AddU32(range.Off, range.Len);
+    if (docEnd > buf.UsedBytes) {
+        docEnd = buf.UsedBytes;
+    }
+    u32 cEx = 0;
+    u32 cEr = 0;
+    u32 cRt = 0;
+    u32 cPn = 0;
+    u32 cTr = 0;
+    u32 cSf = 0;
+    u32 pos = range.Off;
+    while (pos < docEnd) {
+        u32 lStart = pos;
+        u32 lEnd = pos;
+        while (lEnd < docEnd && buf.ByteAt(lEnd) != 10) {
+            lEnd = AddU32(lEnd, 1);
+        }
+        u32 nextPos = lEnd;
+        if (nextPos < docEnd && buf.ByteAt(nextPos) == 10) {
+            nextPos = AddU32(nextPos, 1);
+        }
+        u32 crEnd = lEnd;
+        if (crEnd > lStart && buf.ByteAt(SubU32(crEnd, 1)) == 13) {
+            crEnd = SubU32(crEnd, 1);
+        }
+        u32 secKind = DocRustdocSectionKind(buf, lStart, crEnd);
+        if (secKind != 0) {
+            u32 cnt = 0;
+            if (secKind == 1) {
+                cEx = AddU32(cEx, 1);
+                cnt = cEx;
+            } else if (secKind == 2) {
+                cEr = AddU32(cEr, 1);
+                cnt = cEr;
+            } else if (secKind == 3) {
+                cRt = AddU32(cRt, 1);
+                cnt = cRt;
+            } else if (secKind == 4) {
+                cPn = AddU32(cPn, 1);
+                cnt = cPn;
+            } else if (secKind == 5) {
+                cTr = AddU32(cTr, 1);
+                cnt = cTr;
+            } else {
+                cSf = AddU32(cSf, 1);
+                cnt = cSf;
+            }
+            u32 bodyStart = nextPos;
+            u32 scan = bodyStart;
+            while (scan < docEnd) {
+                u32 slEnd = scan;
+                while (slEnd < docEnd && buf.ByteAt(slEnd) != 10) {
+                    slEnd = AddU32(slEnd, 1);
+                }
+                u32 sCrEnd = slEnd;
+                if (sCrEnd > scan && buf.ByteAt(SubU32(sCrEnd, 1)) == 13) {
+                    sCrEnd = SubU32(sCrEnd, 1);
+                }
+                if (DocRustdocSectionKind(buf, scan, sCrEnd) != 0) {
+                    break;
+                }
+                scan = slEnd;
+                if (scan < docEnd && buf.ByteAt(scan) == 10) {
+                    scan = AddU32(scan, 1);
+                }
+            }
+            using var sidBuf = Arena.Scratch(1.KB);
+            DocBufPushStr(sidBuf, anchorPrefix);
+            DocBufPushByte(sidBuf, 45);
+            DocBufPushStr(sidBuf, DocRustdocSectionSlug(secKind));
+            if (cnt > 1) {
+                DocBufPushByte(sidBuf, 45);
+                DocAppendU32Dec(sidBuf, cnt);
+            }
+            DocBufPushStr(outBuf, "<section class=\"doc-rustdoc\" id=\"");
+            DocAppendHtmlEscRange(outBuf, sidBuf, 0, sidBuf.UsedBytes);
+            DocBufPushStr(outBuf, "\">\n<h4 class=\"doc-section-title\" id=\"");
+            DocAppendHtmlEscRange(outBuf, sidBuf, 0, sidBuf.UsedBytes);
+            DocBufPushStr(outBuf, "-title\">");
+            DocAppendHtmlEscStr(outBuf, DocRustdocSectionName(secKind));
+            DocBufPushStr(outBuf, "</h4>\n");
+            DocRenderMdChunk(buf, bodyStart, scan, links, text, outBuf);
+            DocBufPushStr(outBuf, "</section>\n");
+            pos = scan;
+        } else {
+            u32 chunkStart = lStart;
+            u32 scan2 = nextPos;
+            while (scan2 < docEnd) {
+                u32 slEnd2 = scan2;
+                while (slEnd2 < docEnd && buf.ByteAt(slEnd2) != 10) {
+                    slEnd2 = AddU32(slEnd2, 1);
+                }
+                u32 sCrEnd2 = slEnd2;
+                if (sCrEnd2 > scan2 && buf.ByteAt(SubU32(sCrEnd2, 1)) == 13) {
+                    sCrEnd2 = SubU32(sCrEnd2, 1);
+                }
+                if (DocRustdocSectionKind(buf, scan2, sCrEnd2) != 0) {
+                    break;
+                }
+                scan2 = slEnd2;
+                if (scan2 < docEnd && buf.ByteAt(scan2) == 10) {
+                    scan2 = AddU32(scan2, 1);
+                }
+            }
+            DocRenderMdChunk(buf, chunkStart, scan2, links, text, outBuf);
+            pos = scan2;
         }
     }
 }
