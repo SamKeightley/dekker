@@ -2621,3 +2621,383 @@ impl<'a> ConcolicInterp<'a> {
                         _ => None,
                     };
                     let sym = match (ls, rs) {
+                        (Some(a), Some(b)) => SymBool::expr(
+                            format!("(and {} {})", a.smt, b.smt),
+                            a.is_const && b.is_const,
+                        ),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    };
+                    return Ok(Val::Bool { val: lc, sym });
+                }
+                self.record_branch(lhs_id.0 as usize, ls.as_ref(), lc);
+                if !lc {
+                    return Ok(Val::Bool {
+                        val: false,
+                        sym: ls,
+                    });
+                }
+                let rv = self.eval_expr_in(rhs_id, arena, None)?;
+                let Val::Bool { val: rc, sym: rs } = rv else {
+                    return Ok(Val::Bool {
+                        val: false,
+                        sym: None,
+                    });
+                };
+                let combined = match (ls, rs) {
+                    (Some(a), Some(b)) => {
+                        if a.is_const {
+                            Some(b)
+                        } else if b.is_const {
+                            Some(a)
+                        } else {
+                            SymBool::expr(format!("(and {} {})", a.smt, b.smt), false)
+                        }
+                    }
+                    (_, Some(b)) => Some(b),
+                    (Some(a), _) => Some(a),
+                    _ => None,
+                };
+                Ok(Val::Bool {
+                    val: rc,
+                    sym: combined,
+                })
+            }
+            BinaryOp::Or => {
+                let lv = self.eval_expr_in(lhs_id, arena, None)?;
+                let Val::Bool { val: lc, sym: ls } = lv else {
+                    return Ok(Val::Bool {
+                        val: false,
+                        sym: None,
+                    });
+                };
+                if self.symbolic_contract_mode {
+                    let rv = self.eval_expr_in(rhs_id, arena, None)?;
+                    let rs = match rv {
+                        Val::Bool { sym, .. } => sym,
+                        _ => None,
+                    };
+                    let sym = match (ls, rs) {
+                        (Some(a), Some(b)) => SymBool::expr(
+                            format!("(or {} {})", a.smt, b.smt),
+                            a.is_const && b.is_const,
+                        ),
+                        _ => None,
+                    };
+                    return Ok(Val::Bool { val: lc, sym });
+                }
+                self.record_branch(lhs_id.0 as usize, ls.as_ref(), lc);
+                if lc {
+                    return Ok(Val::Bool { val: true, sym: ls });
+                }
+                let rv = self.eval_expr_in(rhs_id, arena, None)?;
+                let Val::Bool { val: rc, sym: rs } = rv else {
+                    return Ok(Val::Bool {
+                        val: false,
+                        sym: None,
+                    });
+                };
+                let combined = match (ls, rs) {
+                    (Some(a), Some(b)) => {
+                        if a.is_const {
+                            Some(b)
+                        } else if b.is_const {
+                            Some(a)
+                        } else {
+                            SymBool::expr(format!("(or {} {})", a.smt, b.smt), false)
+                        }
+                    }
+                    (_, Some(b)) => Some(b),
+                    (Some(a), _) => Some(a),
+                    _ => None,
+                };
+                Ok(Val::Bool {
+                    val: rc,
+                    sym: combined,
+                })
+            }
+            BinaryOp::Implies => {
+                let lv = self.eval_expr_in(lhs_id, arena, None)?;
+                let Val::Bool { val: lc, sym: ls } = lv else {
+                    return Ok(Val::Bool {
+                        val: true,
+                        sym: None,
+                    });
+                };
+                if !self.symbolic_contract_mode && !lc {
+                    return Ok(Val::Bool {
+                        val: true,
+                        sym: ls.and_then(|a| a.negate()),
+                    });
+                }
+                let rv = self.eval_expr_in(rhs_id, arena, None)?;
+                let Val::Bool { val: rc, sym: rs } = rv else {
+                    return Ok(Val::Bool {
+                        val: true,
+                        sym: None,
+                    });
+                };
+                let combined = match (ls, rs) {
+                    (Some(a), Some(b)) => SymBool::expr(
+                        format!("(=> {} {})", a.smt, b.smt),
+                        a.is_const && b.is_const,
+                    ),
+                    _ => None,
+                };
+                Ok(Val::Bool {
+                    val: !lc || rc,
+                    sym: combined,
+                })
+            }
+            BinaryOp::Coalesce => {
+                let lv = self.eval_expr_in(lhs_id, arena, expected)?;
+                match lv {
+                    Val::Some(inner) => Ok(*inner),
+                    Val::None => self.eval_expr_in(rhs_id, arena, expected),
+                    other => Ok(other),
+                }
+            }
+            _ => {
+                let lhs_exp = if matches!(
+                    op,
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
+                ) {
+                    None
+                } else {
+                    expected
+                };
+                let lv = self.eval_expr_in(lhs_id, arena, lhs_exp)?;
+                let rhs_exp = match &lv {
+                    Val::Int {
+                        spec,
+                        is_untyped_lit: false,
+                        ..
+                    } => Some(*spec),
+                    _ => lhs_exp,
+                };
+                let rv = self.eval_expr_in(rhs_id, arena, rhs_exp)?;
+                self.eval_binary_vals(eid.0 as usize, op, lv, rv)
+            }
+        }
+    }
+
+    fn eval_eq_vals(&self, lhs: &Val, rhs: &Val, negate: bool) -> Result<Val, Control> {
+        match (lhs, rhs) {
+            (Val::Bool { val: a, sym: sa }, Val::Bool { val: b, sym: sb }) => {
+                let res = if negate { a != b } else { a == b };
+                let sym = match (sa, sb) {
+                    (Some(x), Some(y)) => {
+                        let base = format!("(= {} {})", x.smt, y.smt);
+                        let expr = if negate {
+                            format!("(not {base})")
+                        } else {
+                            base
+                        };
+                        SymBool::expr(expr, x.is_const && y.is_const)
+                    }
+                    _ => None,
+                };
+                Ok(Val::Bool { val: res, sym })
+            }
+            (Val::Tag(a), Val::Tag(b)) => Ok(Val::Bool {
+                val: if negate { a != b } else { a == b },
+                sym: Some(SymBool::const_bool(if negate { a != b } else { a == b })),
+            }),
+            (Val::Int { .. }, Val::Int { .. }) => {
+                let (spec, a, sa, b, sb) = unify_int_pair(lhs, rhs)?;
+                let _ = spec;
+                let res = if negate { a != b } else { a == b };
+                let sym = match (sa, sb) {
+                    (Some(x), Some(y)) => {
+                        let base = format!("(= {} {})", x.smt, y.smt);
+                        let expr = if negate {
+                            format!("(not {base})")
+                        } else {
+                            base
+                        };
+                        SymBool::expr(expr, x.is_const && y.is_const)
+                    }
+                    _ => None,
+                };
+                Ok(Val::Bool { val: res, sym })
+            }
+            _ => Ok(Val::Bool {
+                val: negate,
+                sym: None,
+            }),
+        }
+    }
+
+    fn eval_binary_vals(
+        &mut self,
+        site_id: usize,
+        op: BinaryOp,
+        lhs: Val,
+        rhs: Val,
+    ) -> Result<Val, Control> {
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            return self.eval_eq_vals(&lhs, &rhs, op == BinaryOp::Ne);
+        }
+        let (spec, a, sa, b, sb) = unify_int_pair(&lhs, &rhs)?;
+        let bits = spec.bits();
+        let signed = spec.is_signed();
+
+        match op {
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                let res = match op {
+                    BinaryOp::Lt => a < b,
+                    BinaryOp::Le => a <= b,
+                    BinaryOp::Gt => a > b,
+                    BinaryOp::Ge => a >= b,
+                    _ => unreachable!(),
+                };
+                let smt_op = match (signed, op) {
+                    (false, BinaryOp::Lt) => "bvult",
+                    (false, BinaryOp::Le) => "bvule",
+                    (false, BinaryOp::Gt) => "bvugt",
+                    (false, BinaryOp::Ge) => "bvuge",
+                    (true, BinaryOp::Lt) => "bvslt",
+                    (true, BinaryOp::Le) => "bvsle",
+                    (true, BinaryOp::Gt) => "bvsgt",
+                    (true, BinaryOp::Ge) => "bvsge",
+                    _ => unreachable!(),
+                };
+                let sym = match (sa, sb) {
+                    (Some(x), Some(y)) => SymBool::expr(
+                        format!("({smt_op} {} {})", x.smt, y.smt),
+                        x.is_const && y.is_const,
+                    ),
+                    _ => None,
+                };
+                Ok(Val::Bool { val: res, sym })
+            }
+            BinaryOp::Add => {
+                let sum = a.saturating_add(b);
+                if !spec.contains(sum) && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "arith_overflow".to_string(),
+                        message: format!(
+                            "{} addition overflow: `{a} + {b}` outside [{}..={}]",
+                            if signed { "signed" } else { "unsigned" },
+                            spec.min_i128(),
+                            spec.max_i128()
+                        ),
+                    }));
+                }
+                if let (Some(x), Some(y)) = (&sa, &sb) {
+                    if !x.is_const || !y.is_const {
+                        let guard = if !signed {
+                            format!("(bvuge (bvadd {} {}) {})", x.smt, y.smt, x.smt)
+                        } else {
+                            let msb = bits - 1;
+                            let ma = format!("((_ extract {msb} {msb}) {})", x.smt);
+                            let mb = format!("((_ extract {msb} {msb}) {})", y.smt);
+                            let mr =
+                                format!("((_ extract {msb} {msb}) (bvadd {} {}))", x.smt, y.smt);
+                            format!("(or (not (= {ma} {mb})) (= {mr} {ma}))")
+                        };
+                        self.record_safety_guard(site_id, guard);
+                    }
+                }
+                let sym = combine_bv2("bvadd", bits, sa, sb);
+                Ok(Val::Int {
+                    spec,
+                    val: spec.wrap_i128(sum),
+                    sym,
+                    is_untyped_lit: false,
+                })
+            }
+            BinaryOp::Sub => {
+                let diff = a.saturating_sub(b);
+                if !spec.contains(diff) && !self.symbolic_contract_mode {
+                    let kind = if !signed {
+                        "arith_underflow"
+                    } else {
+                        "arith_overflow"
+                    };
+                    return Err(Control::Trap(TrapEvent {
+                        kind: kind.to_string(),
+                        message: format!(
+                            "{} subtraction {}: `{a} - {b}` outside [{}..={}]",
+                            if signed { "signed" } else { "unsigned" },
+                            if !signed { "underflow" } else { "overflow" },
+                            spec.min_i128(),
+                            spec.max_i128()
+                        ),
+                    }));
+                }
+                if let (Some(x), Some(y)) = (&sa, &sb) {
+                    if !x.is_const || !y.is_const {
+                        let guard = if !signed {
+                            format!("(bvuge {} {})", x.smt, y.smt)
+                        } else {
+                            let msb = bits - 1;
+                            let ma = format!("((_ extract {msb} {msb}) {})", x.smt);
+                            let mb = format!("((_ extract {msb} {msb}) {})", y.smt);
+                            let mr =
+                                format!("((_ extract {msb} {msb}) (bvsub {} {}))", x.smt, y.smt);
+                            format!("(or (= {ma} {mb}) (= {mr} {ma}))")
+                        };
+                        self.record_safety_guard(site_id, guard);
+                    }
+                }
+                let sym = combine_bv2("bvsub", bits, sa, sb);
+                Ok(Val::Int {
+                    spec,
+                    val: spec.wrap_i128(diff),
+                    sym,
+                    is_untyped_lit: false,
+                })
+            }
+            BinaryOp::Mul => {
+                let prod = a.checked_mul(b);
+                let overflowed = prod.is_none_or(|p| !spec.contains(p));
+                if overflowed && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "arith_overflow".to_string(),
+                        message: format!(
+                            "{} multiplication overflow: `{a} * {b}`",
+                            if signed { "signed" } else { "unsigned" }
+                        ),
+                    }));
+                }
+                if let (Some(x), Some(y)) = (&sa, &sb) {
+                    if (!x.is_const || !y.is_const)
+                        && (bits <= 32 || x.is_const || y.is_const)
+                        && !signed
+                    {
+                        let ext = bits;
+                        let zero_hi = format_bv_const(bits, 0);
+                        let guard = format!(
+                            "(= ((_ extract {} {bits}) (bvmul ((_ zero_extend {ext}) {}) ((_ zero_extend {ext}) {}))) {zero_hi})",
+                            bits * 2 - 1,
+                            x.smt,
+                            y.smt
+                        );
+                        self.record_safety_guard(site_id, guard);
+                    }
+                }
+                let sym = combine_bv2("bvmul", bits, sa, sb);
+                Ok(Val::Int {
+                    spec,
+                    val: spec.wrap_i128(prod.unwrap_or(0)),
+                    sym,
+                    is_untyped_lit: false,
+                })
+            }
+            BinaryOp::Div | BinaryOp::Rem => {
+                if b == 0 && !self.symbolic_contract_mode {
+                    return Err(Control::Trap(TrapEvent {
+                        kind: "div_by_zero".to_string(),
+                        message: format!(
+                            "{} by zero (`{a} {} 0`)",
+                            if op == BinaryOp::Div {
+                                "division"
+                            } else {
+                                "remainder"
