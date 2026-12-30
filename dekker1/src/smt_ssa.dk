@@ -4573,6 +4573,386 @@ bool SssaFnIsPureBoolPredicate(
     in Decls decls,
     in Stmts stmts,
     in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in Text text,
+    u32 calleeSlot,
+) {
+    if (calleeSlot == u32.MaxValue) {
+        return false;
+    }
+    if (!decls.TryGetAt(calleeSlot, out var fd)) {
+        return false;
+    }
+    if (fd.Tag != DeclsTag.FnDecl || fd.IsTodo == 1 || fd.BodyFirst == u32.MaxValue) {
+        return false;
+    }
+    if (!StrEq(text.Get(fd.RetType), "bool")) {
+        return false;
+    }
+
+    // Must have no writes or layout mutations
+    u32 ei = 0;
+    while (ei < fnEffects.LiveCount) {
+        if (fnEffects.TryGetAt(ei, out var ef)) {
+            if (ef.DeclSlot == calleeSlot) {
+                if (ef.WriteMask != 0 || ef.LayoutMask != 0) {
+                    return false;
+                }
+                break;
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+
+    // Must have no contracts (if it has contracts, use compositional summary)
+    u32 ci = 0;
+    while (ci < contracts.LiveCount) {
+        if (contracts.TryGetAt(ci, out var ct)) {
+            if (ct.OwnerKind == 0 && ct.OwnerSlot == calleeSlot) {
+                return false;
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    // Allow single ReturnStmt OR up to 4 `if (cond) { return true; }` followed by `return <expr>;`
+    u32 cur = fd.BodyFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 6) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            return false;
+        }
+        if (
+            s.Tag == StmtsTag.ReturnStmt
+            && s.NextStmt == u32.MaxValue
+            && s.ValueExpr != u32.MaxValue
+        ) {
+            return true;
+        }
+        if (
+            s.Tag == StmtsTag.IfStmt
+            && s.ElseFirst == u32.MaxValue
+            && s.ThenFirst != u32.MaxValue
+        ) {
+            if (stmts.TryGetAt(s.ThenFirst, out var ts)) {
+                if (
+                    ts.Tag == StmtsTag.ReturnStmt
+                    && ts.NextStmt == u32.MaxValue
+                    && ts.ValueExpr != u32.MaxValue
+                ) {
+                    cur = s.NextStmt;
+                    steps = AddU32(steps, 1);
+                    continue;
+                }
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+// Havoc region/cursor fields when calling a callee with writes, or `Compact()`
+void SssaHavocCompactRegion(
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    Text text,
+    TextId regSym,
+) {
+    if (regSym == 0) {
+        return;
+    }
+    TextId retiredSym = text.Intern("RetiredCount");
+    u32 vCount = SssaGetVarCount(st);
+    u32 i = 0;
+    while (i < vCount) {
+        bool shouldHavoc = false;
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.BaseSym == regSym && v.FieldSym == retiredSym) {
+                shouldHavoc = true;
+            } else if (v.FieldSym != 0) {
+                // Check if v.BaseSym is a cursor on regSym
+                u32 baseIdx = SssaFindVar(st, vars, v.BaseSym, 0);
+                if (baseIdx != u32.MaxValue) {
+                    if (vars.TryGetAt(baseIdx, out var bv)) {
+                        if (bv.CursorRegionSym == regSym) {
+                            shouldHavoc = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (shouldHavoc) {
+            SssaBumpVar(st, vars, ssaDecls, text, i, u32.MaxValue);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SssaHavocMutatedRegionFields(
+    SssaState st,
+    SssaVars vars,
+    SssaSsaDecls ssaDecls,
+    Text text,
+    TextId regSym,
+    bool havocLayout,
+) {
+    if (regSym == 0) {
+        return;
+    }
+    TextId capSym = text.Intern("Capacity");
+    TextId liveSym = text.Intern("LiveCount");
+    TextId retSym = text.Intern("RetiredCount");
+    u32 vCount = SssaGetVarCount(st);
+    u32 i = 0;
+    while (i < vCount) {
+        bool shouldHavoc = false;
+        if (vars.TryGetAt(i, out var v)) {
+            if (v.BaseSym == regSym && v.FieldSym != 0) {
+                if (v.FieldSym == capSym) {
+                    shouldHavoc = false;
+                } else if (v.FieldSym == liveSym || v.FieldSym == retSym) {
+                    shouldHavoc = havocLayout;
+                } else {
+                    shouldHavoc = true;
+                }
+            } else if (v.FieldSym != 0) {
+                u32 baseIdx = SssaFindVar(st, vars, v.BaseSym, 0);
+                if (baseIdx != u32.MaxValue) {
+                    if (vars.TryGetAt(baseIdx, out var bv)) {
+                        if (bv.CursorRegionSym == regSym) {
+                            shouldHavoc = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (shouldHavoc) {
+            SssaBumpVar(st, vars, ssaDecls, text, i, u32.MaxValue);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+// Lower a single expression into `SssaTerms`, emitting all checked VCs when `GhostDepth == 0`
+u32 SssaLowerExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaFacts facts,
+    SssaSumDelta deltas,
+    SssaPureCalls pureCalls,
+    SssaSubst subst,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 exprIdx,
+    SssaTypeInfo expectedTy,
+    u32 depth,
+) {
+    if (exprIdx == u32.MaxValue || depth >= 44) {
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (!exprs.TryGetAt(exprIdx, out var e)) {
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    u32 curStmt = u32.MaxValue;
+    u32 inContract = 0;
+    if (st.TryGetAt(0, out var s0)) {
+        curStmt = s0.CurStmtSlot;
+        inContract = s0.InContract;
+    }
+
+    if (e.Tag == ExprsTag.IntLit) {
+        SmtcI128Parse p = SssaParseIntLit(text.Get(e.Raw));
+        if (p.Valid == 1) {
+            return SssaMkInt(terms, p.Val);
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.FloatLit) {
+        SmtcI128Parse fp = SssaParseFloatScaled(text.Get(e.Raw));
+        if (fp.Valid == 1) {
+            return SssaMkFloatScaled(terms, fp.Val);
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.CharLit) {
+        SssaCharParse cp = SssaParseCharLit(text.Get(e.Raw));
+        if (cp.Valid == 1) {
+            return SssaMkIntU64(terms, cp.Val.ProvenTo<u64>());
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, SssaIntTypeFromName(text, "u8"));
+    }
+    if (e.Tag == ExprsTag.BoolLit) {
+        return SssaMkBool(terms, e.BoolVal != 0);
+    }
+    if (e.Tag == ExprsTag.Ident) {
+        u32 subTerm = SssaLookupSubst(st, subst, e.Sym, 0);
+        if (subTerm != u32.MaxValue) {
+            return subTerm;
+        }
+        u32 vIdx = SssaFindVar(st, vars, e.Sym, 0);
+        if (vIdx != u32.MaxValue) {
+            if (vars.TryGetAt(vIdx, out var v)) {
+                return SssaMkVar(terms, ssaDecls, v.CurSsaId);
+            }
+        }
+        u32 cDecl = SssaFindDeclByTag(decls, e.Sym, DeclsTag.ConstDecl);
+        if (cDecl != u32.MaxValue) {
+            if (decls.TryGetAt(cDecl, out var cd)) {
+                if (cd.BodyFirst != u32.MaxValue) {
+                    SssaIncGhostDepth(st);
+                    u32 cTerm = SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        cd.BodyFirst,
+                        SssaResolveTypeInfo(decls, typeNodes, text, cd.RetType, cd.RetTypeSlot),
+                        AddU32(depth, 1),
+                    );
+
+                    SssaDecGhostDepth(st);
+                    return cTerm;
+                }
+            }
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, expectedTy);
+    }
+    if (e.Tag == ExprsTag.Field) {
+        if (exprs.TryGetAt(e.BaseExpr, out var be)) {
+            if (be.Tag == ExprsTag.Ident) {
+                str baseStr = text.Get(be.Sym);
+                str fStr = text.Get(e.FieldName);
+                SmtcIntRange r = SmtcIntTypeRange(baseStr);
+                if (r.Valid == 1) {
+                    if (StrEq(fStr, "MaxValue")) {
+                        return SssaMkInt(terms, r.Max);
+                    }
+                    if (StrEq(fStr, "MinValue")) {
+                        return SssaMkInt(terms, r.Min);
+                    }
+                }
+                u32 fVar = SssaMaterializeFieldVar(
+                    decls,
+                    members,
+                    typeNodes,
+                    st,
+                    vars,
+                    ssaDecls,
+                    text,
+                    be.Sym,
+                    e.FieldName,
+                );
+
+                if (fVar != u32.MaxValue) {
+                    if (vars.TryGetAt(fVar, out var fv)) {
+                        return SssaMkVar(terms, ssaDecls, fv.CurSsaId);
+                    }
+                }
+            }
+        }
+
+        // Lower base expression for any side-effect checks inside it
+        SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            e.BaseExpr,
+            SssaUnknownType(),
+            AddU32(depth, 1),
+        );
+
+        SssaTypeInfo fTy = SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            exprIdx,
+            0,
+        );
+
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, fTy);
+    }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        SssaTypeInfo srcTy = SssaInferExprType(
+            decls,
+            members,
+            exprs,
+            typeNodes,
+            st,
+            vars,
+            text,
+            e.ConversionSource,
+            0,
+        );
+
+        u32 srcTerm = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
