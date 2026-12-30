@@ -6506,6 +6506,386 @@ TextId DeffExtractStepName(in Stmts stmts, in Exprs exprs, Text text, u32 stmtId
     if (stmtIdx == u32.MaxValue) {
         return text.Intern("");
     }
+    if (!stmts.TryGetAt(stmtIdx, out var s)) {
+        return text.Intern("");
+    }
+    if (s.Tag == StmtsTag.ExprStmt && s.ExprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(s.ExprSlot, out var e)) {
+            if (e.Tag == ExprsTag.Call && e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Ident) {
+                        return ce.Sym;
+                    }
+                    if (ce.Tag == ExprsTag.Field) {
+                        return ce.FieldName;
+                    }
+                }
+            }
+        }
+    }
+    return text.Intern("step");
+}
+
+void DeffSetPipeStep(
+    DeffPipeSteps steps,
+    u32 idx,
+    u32 stmtIdx,
+    TextId stepName,
+    u64 rMask,
+    u64 wMask,
+    u64 lMask,
+) {
+    if (idx >= 256) {
+        return;
+    }
+    if (idx < steps.LiveCount) {
+        if (steps.TryGetAt(idx, out var p)) {
+            p.StmtSlot = stmtIdx;
+            p.StepName = stepName;
+            p.ReadMask = rMask;
+            p.WriteMask = wMask;
+            p.LayoutMask = lMask;
+            p.InDegree = 0;
+            p.Scheduled = 0;
+        }
+    } else {
+        var pid = steps.Spawn();
+        if (steps.TryGet(pid, out var p)) {
+            p.StmtSlot = stmtIdx;
+            p.StepName = stepName;
+            p.ReadMask = rMask;
+            p.WriteMask = wMask;
+            p.LayoutMask = lMask;
+            p.InDegree = 0;
+            p.Scheduled = 0;
+        }
+    }
+}
+
+void DeffSetPipeEdge(DeffPipeEdges pipeEdges, u32 idx, u32 srcStep, u32 dstStep) {
+    if (idx >= 4_096) {
+        return;
+    }
+    if (idx < pipeEdges.LiveCount) {
+        if (pipeEdges.TryGetAt(idx, out var ed)) {
+            ed.FromStep = srcStep;
+            ed.ToStep = dstStep;
+        }
+    } else {
+        var eid = pipeEdges.Spawn();
+        if (pipeEdges.TryGet(eid, out var ed)) {
+            ed.FromStep = srcStep;
+            ed.ToStep = dstStep;
+        }
+    }
+}
+
+void DeffSchedulePipelines(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in DeffRegTable regs,
+    in DeffColTable cols,
+    in DeffFnEffects fnEffects,
+    in DeffDeclToFn declToFn,
+    DeffCallEdges dummyEdges,
+    DeffBindScope scope,
+    DeffBindScope tryGetScratch,
+    DeffState st,
+    DeffWaves waves,
+    Text text,
+) {
+    using var steps = DeffPipeSteps.Init();
+    using var pipeEdges = DeffPipeEdges.Init();
+    u32 declCount = decls.LiveCount;
+    u32 dIdx = 0;
+    while (dIdx < declCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.PipelineDecl) {
+                DeffBindFnParams(decls, params, buckets, nextLinks, regs, scope, st, dIdx, text);
+                u32 stepCount = 0;
+                u32 curS = d.BodyFirst;
+                while (curS != u32.MaxValue && stepCount < 256) {
+                    u32 nextS = u32.MaxValue;
+                    if (stmts.TryGetAt(curS, out var sNode)) {
+                        nextS = sNode.NextStmt;
+                    } else {
+                        break;
+                    }
+                    u32 sMark = DeffScopeMark(st);
+                    DeffAccReset(st);
+                    DeffWalkOneStmtEffects(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        buckets,
+                        nextLinks,
+                        regs,
+                        cols,
+                        fnEffects,
+                        declToFn,
+                        dummyEdges,
+                        scope,
+                        tryGetScratch,
+                        st,
+                        text,
+                        u32.MaxValue,
+                        curS,
+                        1,
+                        0,
+                    );
+
+                    DeffScopeRestore(st, sMark);
+                    u64 sR = 0;
+                    u64 sW = 0;
+                    u64 sL = 0;
+                    if (st.TryGetAt(0, out var acc)) {
+                        sR = acc.AccRead;
+                        sW = acc.AccWrite;
+                        sL = acc.AccLayout;
+                    }
+                    var sName = DeffExtractStepName(stmts, exprs, text, curS);
+                    DeffSetPipeStep(steps, stepCount, curS, sName, sR, sW, sL);
+                    stepCount = AddU32(stepCount, 1);
+                    curS = nextS;
+                }
+
+                // Build pairwise hazard DAG edges i -> j (i < j)
+                u32 edgeCount = 0;
+                u32 si = 0;
+                while (si < stepCount) {
+                    u64 rI = 0;
+                    u64 wI = 0;
+                    u64 lI = 0;
+                    if (steps.TryGetAt(si, out var nodeI)) {
+                        rI = nodeI.ReadMask;
+                        wI = nodeI.WriteMask;
+                        lI = nodeI.LayoutMask;
+                    }
+                    u32 sj = AddU32(si, 1);
+                    while (sj < stepCount) {
+                        u64 rJ = 0;
+                        u64 wJ = 0;
+                        u64 lJ = 0;
+                        if (steps.TryGetAt(sj, out var nodeJ)) {
+                            rJ = nodeJ.ReadMask;
+                            wJ = nodeJ.WriteMask;
+                            lJ = nodeJ.LayoutMask;
+                        }
+                        if (DeffHasConflict(rI, wI, lI, rJ, wJ, lJ)) {
+                            if (edgeCount < 4_096) {
+                                DeffSetPipeEdge(pipeEdges, edgeCount, si, sj);
+                                edgeCount = AddU32(edgeCount, 1);
+                                if (steps.TryGetAt(sj, out var dstNode)) {
+                                    dstNode.InDegree = AddU32(dstNode.InDegree, 1);
+                                }
+                            }
+                        }
+                        sj = AddU32(sj, 1);
+                    }
+                    si = AddU32(si, 1);
+                }
+
+                // Level-synchronous Kahn's topological layering
+                u32 waveIdx = 0;
+                u32 doneCount = 0;
+                while (doneCount < stepCount && waveIdx < 256) {
+                    u32 waveMembers = 0;
+                    u32 u = 0;
+                    while (u < stepCount) {
+                        if (steps.TryGetAt(u, out var sn)) {
+                            if (sn.Scheduled == 0 && sn.InDegree == 0) {
+                                sn.Scheduled = 2;
+                                waveMembers = AddU32(waveMembers, 1);
+                                if (waves.LiveCount < 4_096) {
+                                    var wid = waves.Spawn();
+                                    if (waves.TryGet(wid, out var w)) {
+                                        w.PipelineDeclSlot = dIdx;
+                                        w.StepIdx = u;
+                                        w.WaveIdx = waveIdx;
+                                        w.StepName = sn.StepName;
+                                    }
+                                }
+                            }
+                        }
+                        u = AddU32(u, 1);
+                    }
+                    if (waveMembers == 0) {
+                        break;
+                    }
+                    u32 ei = 0;
+                    while (ei < edgeCount) {
+                        if (pipeEdges.TryGetAt(ei, out var pe)) {
+                            bool srcInWave = false;
+                            if (steps.TryGetAt(pe.FromStep, out var srcS)) {
+                                if (srcS.Scheduled == 2) {
+                                    srcInWave = true;
+                                }
+                            }
+                            if (srcInWave) {
+                                if (steps.TryGetAt(pe.ToStep, out var dstS)) {
+                                    if (dstS.InDegree > 0) {
+                                        dstS.InDegree = SubU32(dstS.InDegree, 1);
+                                    }
+                                }
+                            }
+                        }
+                        ei = AddU32(ei, 1);
+                    }
+                    u = 0;
+                    while (u < stepCount) {
+                        if (steps.TryGetAt(u, out var sn2)) {
+                            if (sn2.Scheduled == 2) {
+                                sn2.Scheduled = 1;
+                                doneCount = AddU32(doneCount, 1);
+                            }
+                        }
+                        u = AddU32(u, 1);
+                    }
+                    waveIdx = AddU32(waveIdx, 1);
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+}
+
+// ============================================================================
+// Section 6: `C7` Lazy Reachability Pruning (`DeffReachable`)
+// ============================================================================
+void DeffReachMarkDecl(
+    DeffReachable reachable,
+    DeffReachMarks marks,
+    DeffReachQueue queue,
+    u32 declSlot,
+) {
+    if (declSlot == u32.MaxValue || declSlot >= marks.LiveCount) {
+        return;
+    }
+    if (marks.TryGetAt(declSlot, out var m)) {
+        if (m.Mark != 0) {
+            return;
+        }
+        m.Mark = 1;
+    }
+    if (declSlot < reachable.LiveCount) {
+        if (reachable.TryGetAt(declSlot, out var r)) {
+            r.IsLive = 1;
+        }
+    }
+    if (queue.LiveCount < 16_384) {
+        var qid = queue.Spawn();
+        if (queue.TryGet(qid, out var q)) {
+            q.DeclSlot = declSlot;
+        }
+    }
+}
+
+void DeffReachMarkName(
+    in Decls decls,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in Text text,
+    DeffReachable reachable,
+    DeffReachMarks marks,
+    DeffReachQueue queue,
+    TextId nameSym,
+) {
+    if (nameSym == 0) {
+        return;
+    }
+    u32 idx = DeffNameBucketIdx(text, nameSym);
+    if (!buckets.TryGetAt(idx, out var bkt)) {
+        return;
+    }
+    u32 cur = bkt.HeadDecl;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 1024) {
+        if (decls.TryGetAt(cur, out var d)) {
+            if (d.Name == nameSym) {
+                DeffReachMarkDecl(reachable, marks, queue, cur);
+            }
+        }
+        if (nextLinks.TryGetAt(cur, out var nl)) {
+            cur = nl.NextDecl;
+        } else {
+            break;
+        }
+        steps = AddU32(steps, 1);
+    }
+}
+
+void DeffReachWalkTypeNode(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DeffDeclBucket buckets,
+    in DeffDeclNext nextLinks,
+    in Text text,
+    DeffReachable reachable,
+    DeffReachMarks marks,
+    DeffReachQueue queue,
+    u32 typeSlot,
+    u32 depth,
+) {
+    if (typeSlot == u32.MaxValue || depth >= 16) {
+        return;
+    }
+    if (!typeNodes.TryGetAt(typeSlot, out var tn)) {
+        return;
+    }
+    u32 nextD = AddU32(depth, 1);
+    if (tn.Name != 0) {
+        DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, tn.Name);
+    }
+    if (tn.UnitOrBrand != 0) {
+        DeffReachMarkName(decls, buckets, nextLinks, text, reachable, marks, queue, tn.UnitOrBrand);
+    }
+    DeffReachWalkTypeNode(
+        decls,
+        typeNodes,
+        buckets,
+        nextLinks,
+        text,
+        reachable,
+        marks,
+        queue,
+        tn.InnerSlot,
+        nextD,
+    );
+
+    DeffReachWalkTypeNode(
+        decls,
+        typeNodes,
+        buckets,
+        nextLinks,
+        text,
+        reachable,
+        marks,
+        queue,
+        tn.ErrSlot,
+        nextD,
+    );
+
+    u32 curA = tn.ArgFirst;
+    u32 aGuard = 0;
+    while (curA != u32.MaxValue && aGuard < 32) {
+        DeffReachWalkTypeNode(
+            decls,
+            typeNodes,
+            buckets,
+            nextLinks,
+            text,
+            reachable,
+            marks,
+            queue,
 // Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
 pub u32 DeffAnalyzeEffects(
     in Decls decls,
