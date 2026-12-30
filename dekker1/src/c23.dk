@@ -20517,3 +20517,383 @@ void C23fEmitExpr(
                 monoSpecs,
                 vars,
                 hoisted,
+                tenv,
+                st,
+                e.LhsExpr,
+                text,
+            );
+
+            if (lhsInf.Kind == 3 || lhsInf.Kind == 4) {
+                // Span<T>[i] / ReadOnlySpan<T>[i]
+                C23hPushByte(outBuf, 40);
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.LhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ").ptr[dk_c23f_span_idx((uint32_t)(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.RhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), (");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.LhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, ").len)]");
+                return;
+            }
+            var lw = C23fScalarWidthOf(aliases, text, text.Get(lhsInf.DkType));
+            u32 wBits = 64;
+            if (lw.Bits > 0) {
+                wBits = lw.Bits;
+            }
+            if (C23fStProveElide(st) && C23hCanElideBinopTrap(provenElide, exprSlot, 32)) {
+                C23hPushStr(outBuf, "dk_bit_index_unchecked_u((uint64_t)(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.LhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), (uint64_t)(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.RhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return;
+            }
+            C23hPushStr(outBuf, "dk_bit_index_u((uint64_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.LhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), (uint64_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.RhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), ");
+            C23hPushU64(outBuf, wBits.ProvenTo<u64>());
+            C23hPushStr(outBuf, "u)");
+        }
+        case ExprsTag.BitSliceExpr: {
+            var lhsInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.LhsExpr,
+                text,
+            );
+
+            var lw = C23fScalarWidthOf(aliases, text, text.Get(lhsInf.DkType));
+            u32 wBits = 64;
+            if (lw.Bits > 0) {
+                wBits = lw.Bits;
+            }
+            if (C23fStProveElide(st) && C23hCanElideBinopTrap(provenElide, exprSlot, 32)) {
+                C23hPushStr(outBuf, "dk_bit_slice_unchecked_u((uint64_t)(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.LhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), (uint64_t)(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.RhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), (uint64_t)(");
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.InnerExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "))");
+                return;
+            }
+            C23hPushStr(outBuf, "dk_bit_slice_u((uint64_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.LhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), (uint64_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.RhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), (uint64_t)(");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                e.InnerExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, "), ");
+            C23hPushU64(outBuf, wBits.ProvenTo<u64>());
+            C23hPushStr(outBuf, "u)");
+        }
+        case ExprsTag.Field: {
+            C23fEmitFieldExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
