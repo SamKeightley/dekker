@@ -7876,6 +7876,258 @@ void C23mEmitSimpleScalarExpr(
         C23hPushStr(outBuf, "0");
         return;
     }
+    switch (e.Tag) {
+        case ExprsTag.IntLit: {
+            C23hEmitCleanNum(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.FloatLit: {
+            C23hEmitCleanNum(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.CharLit: {
+            C23hEmitEscapedChar(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.StrLit: {
+            C23hPushStr(outBuf, text.Get(e.Raw));
+        }
+        case ExprsTag.BoolLit: {
+            if (e.BoolVal == 1) {
+                C23hPushStr(outBuf, "true");
+            } else {
+                C23hPushStr(outBuf, "false");
+            }
+        }
+        case ExprsTag.Ident: {
+            str symStr = text.Get(e.Sym);
+            u32 cIdx = C23hLookupConst(consts, text, symStr);
+            if (cIdx != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx, out var c)) {
+                    if (c.ValKind == 1 || c.ValKind == 3) {
+                        C23hPushI64(outBuf, c.IntVal);
+                        return;
+                    }
+                }
+            }
+            C23hPushStr(outBuf, symStr);
+        }
+        default: {
+            C23hPushStr(outBuf, "0");
+        }
+    }
+}
+
+TextId C23mUnwrapIdentOrMove(in Exprs exprs, u32 exprSlot) {
+    if (exprSlot == u32.MaxValue) {
+        return 0;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return 0;
+    }
+    if (e.Tag == ExprsTag.Ident || e.Tag == ExprsTag.OutVar) {
+        return e.Sym;
+    }
+    if (e.Tag == ExprsTag.MoveExpr && e.InnerExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(e.InnerExpr, out var ie)) {
+            if (ie.Tag == ExprsTag.Ident) {
+                return ie.Sym;
+            }
+        }
+    }
+    return 0;
+}
+
+bool C23mEmitWireStaticCall(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in Text text,
+    str wireName,
+    str method,
+    u32 argCount,
+    u32 argFirst,
+    Arena outBuf,
+) {
+    if (StrEq(method, "Encode") && argCount == 2) {
+        u32 a0 = C23mArgExprAt(args, argFirst, 0);
+        u32 a1 = C23mArgExprAt(args, argFirst, 1);
+        TextId bufSym = C23mUnwrapIdentOrMove(exprs, a0);
+        TextId valSym = C23mUnwrapIdentOrMove(exprs, a1);
+        if (bufSym == 0 || valSym == 0) {
+            return false;
+        }
+        var bb = C23mResolveUniqueVar(decls, params, stmts, exprs, typeNodes, text, bufSym);
+        if (bb.BindKind == 2) {
+            C23hPushStr(outBuf, "dk_wire_encode_");
+            C23hPushStr(outBuf, wireName);
+            C23hPushStr(outBuf, "(");
+            C23mEmitVarPtr(text.Get(bufSym), bb.IsPtr, outBuf);
+            C23hPushStr(outBuf, ", ");
+            C23hPushStr(outBuf, text.Get(valSym));
+            C23hPushStr(outBuf, ")");
+            return true;
+        }
+        if (bb.BindKind == 3) {
+            C23hPushStr(outBuf, "dk_wire_encode_span_");
+            C23hPushStr(outBuf, wireName);
+            C23hPushStr(outBuf, "(");
+            C23hPushStr(outBuf, text.Get(bufSym));
+            C23hPushStr(outBuf, ", ");
+            C23hPushStr(outBuf, text.Get(valSym));
+            C23hPushStr(outBuf, ")");
+            return true;
+        }
+        return false;
+    }
+
+    if (StrEq(method, "TryDecode") && (argCount == 2 || argCount == 3)) {
+        u32 a0 = C23mArgExprAt(args, argFirst, 0);
+        TextId bufSym = C23mUnwrapIdentOrMove(exprs, a0);
+        if (bufSym == 0) {
+            return false;
+        }
+        u32 offExpr = u32.MaxValue;
+        u32 outExpr = C23mArgExprAt(args, argFirst, 1);
+        if (argCount == 3) {
+            offExpr = C23mArgExprAt(args, argFirst, 1);
+            outExpr = C23mArgExprAt(args, argFirst, 2);
+            if (!C23mIsSimpleScalarExpr(exprs, offExpr)) {
+                return false;
+            }
+        }
+        TextId outSym = C23mUnwrapIdentOrMove(exprs, outExpr);
+        if (outSym == 0) {
+            return false;
+        }
+        var bb2 = C23mResolveUniqueVar(decls, params, stmts, exprs, typeNodes, text, bufSym);
+        if (bb2.BindKind == 2) {
+            C23hPushStr(outBuf, "dk_wire_try_decode_");
+            C23hPushStr(outBuf, wireName);
+            C23hPushStr(outBuf, "(");
+            C23mEmitVarPtr(text.Get(bufSym), bb2.IsPtr, outBuf);
+            C23hPushStr(outBuf, ", ");
+            if (offExpr == u32.MaxValue) {
+                C23hPushStr(outBuf, "0u");
+            } else {
+                C23hPushStr(outBuf, "(uint32_t)(");
+                C23mEmitSimpleScalarExpr(exprs, consts, text, offExpr, outBuf);
+                C23hPushStr(outBuf, ")");
+            }
+            C23hPushStr(outBuf, ", &");
+            C23hPushStr(outBuf, text.Get(outSym));
+            C23hPushStr(outBuf, ")");
+            return true;
+        }
+        if (bb2.BindKind == 3 || bb2.BindKind == 4) {
+            C23hPushStr(outBuf, "dk_wire_try_decode_span_");
+            C23hPushStr(outBuf, wireName);
+            C23hPushStr(outBuf, "(");
+            if (bb2.BindKind == 3) {
+                C23hPushStr(outBuf, "dk_span_to_ro_u8(");
+                C23hPushStr(outBuf, text.Get(bufSym));
+                C23hPushStr(outBuf, ")");
+            } else {
+                C23hPushStr(outBuf, text.Get(bufSym));
+            }
+            C23hPushStr(outBuf, ", ");
+            if (offExpr == u32.MaxValue) {
+                C23hPushStr(outBuf, "0u");
+            } else {
+                C23hPushStr(outBuf, "(uint32_t)(");
+                C23mEmitSimpleScalarExpr(exprs, consts, text, offExpr, outBuf);
+                C23hPushStr(outBuf, ")");
+            }
+            C23hPushStr(outBuf, ", &");
+            C23hPushStr(outBuf, text.Get(outSym));
+            C23hPushStr(outBuf, ")");
+            return true;
+        }
+    }
+    return false;
+}
+
+bool C23mEmitZeroArgRegionMethod(
+    in Attrs attrs,
+    in Text text,
+    u32 regSlot,
+    str rName,
+    str recvVar,
+    u32 isPtr,
+    str method,
+    Arena outBuf,
+) {
+    str helper = "";
+    if (StrEq(method, "Spawn")) {
+        helper = "_spawn";
+    } else if (StrEq(method, "TrySpawn")) {
+        helper = "_try_spawn";
+    } else if (StrEq(method, "SpawnDefault")) {
+        helper = "_spawn_default";
+    } else if (StrEq(method, "TrySpawnDefault")) {
+        helper = "_try_spawn_default";
+    } else if (StrEq(method, "AcquireOwned")) {
+        helper = "_acquire_owned";
+    } else if (StrEq(method, "TryAcquireOwned")) {
+        helper = "_try_acquire_owned";
+    } else if (StrEq(method, "AcquireOwnedDefault")) {
+        helper = "_acquire_owned_default";
+    } else if (StrEq(method, "TryAcquireOwnedDefault")) {
+        helper = "_try_acquire_owned_default";
+    } else if (StrEq(method, "Drop")) {
+        helper = "_drop";
+    } else if (StrEq(method, "Compact")) {
+        helper = "_compact";
+    } else if (StrEq(method, "FlipFrame") && C23hHasRegionAttr(attrs, text, regSlot, "Frame")) {
+        helper = "_flip_frame";
+    } else if (
+        StrEq(method, "FreezeBase")
+        && C23hHasRegionAttr(attrs, text, regSlot, "AppendDelta")
+    ) {
+        helper = "_freeze_base";
+    } else if (
+        StrEq(method, "DiscardDeltas")
+        && C23hHasRegionAttr(attrs, text, regSlot, "AppendDelta")
+    ) {
+        helper = "_discard_deltas";
+    } else if (
+        StrEq(method, "FlushDeltas")
+        && C23hHasRegionAttr(attrs, text, regSlot, "AppendDelta")
+    ) {
+        helper = "_flush_deltas";
+    } else if (
+        StrEq(method, "DeltaCount")
+        && C23hHasRegionAttr(attrs, text, regSlot, "AppendDelta")
+    ) {
+        helper = "_delta_count";
+    } else if (StrEq(method, "Freeze")) {
+        helper = "_freeze";
+    } else if (StrEq(method, "Reclaim")) {
+        helper = "_reclaim";
+    } else if (StrEq(method, "AdvancePhase")) {
+        helper = "_advance_phase";
+    } else if (StrEq(method, "Sync")) {
+        C23hPushStr(outBuf, "dk_region_sync_persistent(");
+        C23mEmitVarPtr(recvVar, isPtr, outBuf);
+        C23hPushStr(outBuf, ")");
+        return true;
+    } else if (StrEq(method, "Commit")) {
+        C23hPushStr(outBuf, "dk_region_persist_commit(");
+        C23mEmitVarPtr(recvVar, isPtr, outBuf);
+        C23hPushStr(outBuf, ")");
+        return true;
+    }
+    if (StrLen(helper) == 0) {
+        return false;
+    }
+    C23hPushStr(outBuf, "dk_");
+    C23hPushStr(outBuf, rName);
+    C23hPushStr(outBuf, helper);
+    C23hPushStr(outBuf, "(");
+    C23mEmitVarPtr(recvVar, isPtr, outBuf);
+    C23hPushStr(outBuf, ")");
+    return true;
 }
 
 pub bool C23mEmitRegionCall(
@@ -7894,8 +8146,8 @@ pub bool C23mEmitRegionCall(
     Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ consts.LiveCount ^ aliases.LiveCount ^ reachCols.LiveCount ^ callExprSlot ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
+    u32 sink = members.LiveCount ^ aliases.LiveCount ^ reachCols.LiveCount;
+    if (sink == u32.MaxValue && callExprSlot == u32.MaxValue) {
         return false;
     }
     return false;
