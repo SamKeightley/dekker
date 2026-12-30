@@ -4570,6 +4570,386 @@ DmemExprVal DmemCheckRegionMethodCall(
             typeNodes,
             regInfo,
             regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        var res2 = DmemEmptyExprVal();
+        res2.VarKind = 2;
+        res2.RegName = regName;
+        res2.SourceVar = recvVar;
+        res2.AffineKind = 1;
+        u32 hf2 = 1 | 8;
+        if ((rFlags & 2) != 0) {
+            hf2 = hf2 | 64;
+        }
+        if (StrEq(method, "TryAcquireOwned")) {
+            hf2 = hf2 | 2 | 1024;
+        }
+        res2.HandleFlags = hf2;
+        return res2;
+    }
+
+    if (StrEq(method, "Intern") || StrEq(method, "TryIntern") || StrEq(method, "Find")) {
+        if (!StrEq(method, "Find")) {
+            if (recvReadOnly == 1) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "effects",
+                    callLine,
+                    "cannot call `",
+                    methodSym,
+                    "` on read-only `in` region",
+                    "remove `in` from the region parameter",
+                    "",
+                );
+            } else if (recvPhase == 1) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E321",
+                    "phase",
+                    callLine,
+                    "cannot intern into frozen region `",
+                    recvVar,
+                    "`",
+                    "intern entries before calling `Freeze()`",
+                    "",
+                );
+            }
+        }
+
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        var res3 = DmemEmptyExprVal();
+        res3.VarKind = 2;
+        res3.RegName = regName;
+        res3.SourceVar = recvVar;
+        if (StrEq(method, "Intern")) {
+            res3.HandleFlags = 1;
+        } else {
+            res3.HandleFlags = 2 | 1024;
+        }
+        return res3;
+    }
+
+    if (StrEq(method, "TryProve") || StrEq(method, "IsAlive")) {
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        var res4 = DmemEmptyExprVal();
+        res4.VarKind = 2;
+        res4.RegName = regName;
+        res4.SourceVar = recvVar;
+        u32 hf4 = 2 | 1024;
+        if ((rFlags & 2) != 0) {
+            hf4 = hf4 | 64;
+        }
+        res4.HandleFlags = hf4;
+        return res4;
+    }
+
+    if (StrEq(method, "Get")) {
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        var curRes = DmemEmptyExprVal();
+        curRes.VarKind = 6;
+        curRes.RegName = regName;
+        curRes.SourceVar = recvVar;
+        curRes.IsReadOnly = recvReadOnly;
+        return curRes;
+    }
+
+    if (StrEq(method, "ColumnSpan")) {
+        var spRes = DmemEmptyExprVal();
+        spRes.VarKind = 3;
+        spRes.IsReadOnly = recvReadOnly;
+        spRes.SpanOwnerDepth = recvScopeDepth;
+        spRes.SpanOwnerVar = recvVar;
+        return spRes;
+    }
+
+    if (
+        StrEq(method, "PageFlip")
+        || StrEq(method, "PageFlipSwap")
+        || StrEq(method, "SweepOrphans")
+        || StrEq(method, "Rollback")
+    ) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `",
+                methodSym,
+                "` on read-only `in` region",
+                "remove `in` from the region parameter",
+                "",
+            );
+        } else if (recvPhase == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E321",
+                "phase",
+                callLine,
+                "cannot mutate frozen region `",
+                recvVar,
+                "`",
+                "avoid mutating a region after `Freeze()`",
+                "",
+            );
+        }
+
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        if (StrEq(method, "SweepOrphans") || StrEq(method, "Rollback")) {
+            if ((rFlags & 1) == 0) {
+                DmemInvalidateRegionHandles(locals, regName, 512, true);
+            }
+        }
+        DmemInvalidateSpansForOwner(locals, recvVar);
+        return DmemEmptyExprVal();
+    }
+
+    if (
+        StrEq(method, "FreezeBase")
+        || StrEq(method, "DiscardDeltas")
+        || StrEq(method, "FlushDeltas")
+        || StrEq(method, "Merge")
+    ) {
+        if (recvReadOnly == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E306",
+                "effects",
+                callLine,
+                "cannot call `",
+                methodSym,
+                "` on read-only `in` region",
+                "remove `in` from the region parameter",
+                "",
+            );
+        } else if (recvPhase == 1) {
+            DmemEmitSym(
+                ms,
+                diags,
+                text,
+                "DK-E321",
+                "phase",
+                callLine,
+                "cannot mutate frozen region `",
+                recvVar,
+                "`",
+                "avoid mutating a region after `Freeze()`",
+                "",
+            );
+        }
+
+        DmemCheckCallArgs(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            regInfo,
+            regDeps,
+            protoStates,
+            fnCtx,
+            locals,
+            snaps,
+            defers,
+            snapStack,
+            ms,
+            text,
+            diags,
+            argFirst,
+            u32.MaxValue,
+            callLine,
+            AddU32(depth, 1),
+        );
+
+        return DmemEmptyExprVal();
+    }
+
+    // Check implement method if declared on regName
+    u32 implSlot = DmemFindImplMethodDecl(decls, regName, methodSym);
+    u32 pHead = u32.MaxValue;
+    u32 retTySlot = u32.MaxValue;
+    TextId retTyName = 0;
+    if (implSlot != u32.MaxValue) {
+        if (decls.TryGetAt(implSlot, out var id)) {
+            pHead = id.ParamFirst;
+            retTySlot = id.RetTypeSlot;
+            retTyName = id.RetType;
+        }
+    }
+    DmemCheckCallArgs(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        regInfo,
+        regDeps,
+        protoStates,
+        fnCtx,
+        locals,
+        snaps,
+        defers,
+        snapStack,
+        ms,
+        text,
+        diags,
+        argFirst,
+        pHead,
+        callLine,
+        AddU32(depth, 1),
+    );
+
+    if (implSlot != u32.MaxValue) {
+        return DmemExprValFromType(decls, typeNodes, regInfo, text, retTySlot, retTyName);
+    }
+    return DmemEmptyExprVal();
+}
+
+DmemExprVal DmemCheckCallExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
