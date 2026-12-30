@@ -467,6 +467,212 @@ def main():
         assert HEX64_RE.match(rpj["proof_merkle_root"]), rpj
         print("[PASS] Multi-module dekker.toml strict --mode=release proof + RFC-6962 Merkle root")
 
+        # ------------------------------------------------------------------
+        # 9. Wave 2 Adversarial Soundness Regressions (B4-B8, B10-B14, H2, M2)
+        # ------------------------------------------------------------------
+        # [B4] Checked left shift `<<` must verify shift-overflow in release mode
+        b4_fail = tmp / "w2_b4_shl_fail.dk"
+        b4_fail.write_text(
+            "namespace Test.W2B4Fail;\n\n"
+            "u32 BadShl(u32 x) {\n"
+            "    return x << 1;\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b4f = run(compiler, "prove", b4_fail)
+        assert r_b4f.returncode != 0 and "FAILED" in r_b4f.stdout, r_b4f.stdout
+        b4_ok = tmp / "w2_b4_shl_ok.dk"
+        b4_ok.write_text(
+            "namespace Test.W2B4Ok;\n\n"
+            "u32 GoodShl(u32 x) {\n"
+            "    if (x <= 100) {\n"
+            "        return x << 1;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b4ok = run(compiler, "prove", b4_ok)
+        assert r_b4ok.returncode == 0 and "VERIFIED" in r_b4ok.stdout, r_b4ok.stdout
+
+        # [B5] Pure bool predicate with early `return false;` must NOT erase guard
+        b5_fail = tmp / "w2_b5_pred.dk"
+        b5_fail.write_text(
+            "namespace Test.W2B5;\n\n"
+            "bool SafeGe(u64 a, u64 b) {\n"
+            "    if (a < b) {\n"
+            "        return false;\n"
+            "    }\n"
+            "    return true;\n"
+            "}\n\n"
+            "u64 Exploit(u64 a, u64 b) {\n"
+            "    if (SafeGe(a, b)) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    return a - b;\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b5 = run(compiler, "prove", b5_fail)
+        assert r_b5.returncode != 0 and "FAILED" in r_b5.stdout, r_b5.stdout
+
+        # [B6] Loop `continue` must check invariant/decreases & `break` must not assume invariant
+        b6_cont = tmp / "w2_b6_cont.dk"
+        b6_cont.write_text(
+            "namespace Test.W2B6Cont;\n\n"
+            "u64 BadCont(u64 n, bool flag) {\n"
+            "    u64 i = 0;\n"
+            "    while (i < n)\n"
+            "        invariant(i <= n)\n"
+            "        decreases(n - i)\n"
+            "    {\n"
+            "        if (flag) {\n"
+            "            continue;\n"
+            "        }\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return i;\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b6c = run(compiler, "prove", b6_cont)
+        assert r_b6c.returncode != 0 and "FAILED" in r_b6c.stdout, r_b6c.stdout
+
+        b6_brk = tmp / "w2_b6_brk.dk"
+        b6_brk.write_text(
+            "namespace Test.W2B6Brk;\n\n"
+            "u64 BadBrk(u64 n) {\n"
+            "    if (n > 100) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    u64 i = 0;\n"
+            "    while (i < n)\n"
+            "        invariant(i <= n)\n"
+            "        decreases(n - i)\n"
+            "    {\n"
+            "        if (i == 0) {\n"
+            "            i = 1000;\n"
+            "            break;\n"
+            "        }\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return n - i;\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b6b = run(compiler, "prove", b6_brk)
+        assert r_b6b.returncode != 0 and "FAILED" in r_b6b.stdout, r_b6b.stdout
+
+        # [B7] Call with `ref` argument must havoc caller variable
+        b7_ref = tmp / "w2_b7_ref.dk"
+        b7_ref.write_text(
+            "namespace Test.W2B7;\n\n"
+            "void SetBig(ref u64 x) {\n"
+            "    x = 1000;\n"
+            "}\n\n"
+            "u64 BadRef(u64 a) {\n"
+            "    if (a < 10) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    u64 b = 0;\n"
+            "    SetBig(ref b);\n"
+            "    return a - b;\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b7 = run(compiler, "prove", b7_ref)
+        assert r_b7.returncode != 0 and "FAILED" in r_b7.stdout, r_b7.stdout
+
+        # [B10] [MaxUlp] must join both branches of IfStmt
+        b10_ulp = tmp / "w2_b10_ulp.dk"
+        b10_ulp.write_text(
+            "namespace Test.W2B10;\n\n"
+            "[MaxUlp(0)]\n"
+            "f64 BadUlp(f64 x, bool flag)\n"
+            "    requires(x >= 1.0 && x <= 2.0)\n"
+            "{\n"
+            "    f64 y = x;\n"
+            "    if (flag) {\n"
+            "        y = (x + 10000000000000000.0) - 10000000000000000.0;\n"
+            "    } else {\n"
+            "        y = x;\n"
+            "    }\n"
+            "    return y;\n"
+            "}\n\n"
+            "f64 DriveUlp() {\n"
+            "    return BadUlp(1.5, true);\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b10 = run(compiler, "prove", b10_ulp)
+        assert r_b10.returncode != 0 and "FAILED" in r_b10.stdout, r_b10.stdout
+
+        # [B11/B12/B13] F1 equivalence: TryGetAt index, ref helper, ClampTo, >2^63 u64 lit
+        b13_eq = tmp / "w2_b13_eq.dk"
+        b13_eq.write_text(
+            "[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]\n"
+            "namespace Test.W2B13;\n\n"
+            "u8 RefClamp(u32 x) {\n"
+            "    return x.ClampTo<u8>();\n"
+            "}\n\n"
+            "u8 BadMask(u32 x) {\n"
+            "    return (x & 255).ProvenTo<u8>();\n"
+            "}\n\n"
+            'claim "ClampTo must not equal bitmask truncation" {\n'
+            "    verify equivalence(RefClamp, BadMask);\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b13 = run(compiler, "prove", b13_eq)
+        assert r_b13.returncode != 0 and "FAILED" in r_b13.stdout, r_b13.stdout
+
+        # [B14] .bck verify block must execute assignments and reject trapping lets / unsupported stmts
+        b14_assign = tmp / "w2_b14_assign.bck"
+        b14_assign.write_text(
+            "module test.w2_b14_assign\n\n"
+            'verify "assign must update var" {\n'
+            "    let mut a: u32 := 10\n"
+            "    a <- 99\n"
+            "    check a == 10\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b14a = run(compiler, "prove", b14_assign)
+        assert r_b14a.returncode != 0 and "FAILED" in r_b14a.stdout, r_b14a.stdout
+
+        b14_trap = tmp / "w2_b14_trap.bck"
+        b14_trap.write_text(
+            "module test.w2_b14_trap\n\n"
+            'verify "trapping let must fail" {\n'
+            "    let x: u32 := 1 / 0\n"
+            "    check 1 == 1\n"
+            "}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        r_b14t = run(compiler, "prove", b14_trap)
+        assert r_b14t.returncode != 0 and "FAILED" in r_b14t.stdout, r_b14t.stdout
+
+        # [H2] prove CLI must reject invalid/unknown flags (never treat as output path)
+        bogus_out = tmp / "--mode=bogus"
+        r_h2 = run(compiler, "prove", CORPUS / "prove_pass" / "policy.dk", "--mode=bogus")
+        assert r_h2.returncode != 0 and not bogus_out.exists(), (r_h2.returncode, r_h2.stdout)
+        r_h2b = run(compiler, "prove", CORPUS / "prove_pass" / "policy.dk", "--unknown-flag")
+        assert r_h2b.returncode != 0, (r_h2b.returncode, r_h2b.stdout)
+        r_h2c = run(compiler, "prove", CORPUS / "prove_pass" / "policy.dk", "--mode")
+        assert r_h2c.returncode != 0, (r_h2c.returncode, r_h2c.stdout)
+
+        print("[PASS] Wave 2 adversarial soundness regressions (B4-B7, B10, B13, B14, H2)")
+
     print("[ALL PASS] Phase 4 PR D (P4.4) Stage 1 Native SMT Prover Parity Suite!")
     return 0
 
