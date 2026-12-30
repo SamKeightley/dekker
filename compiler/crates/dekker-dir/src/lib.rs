@@ -9985,6 +9985,64 @@ fn proof_guard_implies_pred(
     dir: &DirModule,
 ) -> bool {
     let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_proof_grouped(cond, arena)) else {
+        return false;
+    };
+    let left = proof_returned_ident(*lhs, arena, dir, false);
+    let right = proof_returned_ident(*rhs, arena, dir, false);
+    let left_c = proof_const_int(*lhs, arena, dir);
+    let right_c = proof_const_int(*rhs, arena, dir);
+    if truth {
+        if left.as_deref() == Some(name) {
+            if let Some(other) = right.as_deref() {
+                if pred == format!("self < {other}") && *op == BinaryOp::Lt {
+                    return true;
+                }
+                if pred == format!("self <= {other}") && matches!(*op, BinaryOp::Lt | BinaryOp::Le)
+                {
+                    return true;
+                }
+            }
+        } else if right.as_deref() == Some(name) {
+            if let Some(other) = left.as_deref() {
+                if pred == format!("self < {other}") && *op == BinaryOp::Gt {
+                    return true;
+                }
+                if pred == format!("self <= {other}") && matches!(*op, BinaryOp::Gt | BinaryOp::Ge)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    let (konst, cmp_op) = if left.as_deref() == Some(name) {
+        (right_c, *op)
+    } else if right.as_deref() == Some(name) {
+        let flipped = match *op {
+            BinaryOp::Lt => BinaryOp::Gt,
+            BinaryOp::Le => BinaryOp::Ge,
+            BinaryOp::Gt => BinaryOp::Lt,
+            BinaryOp::Ge => BinaryOp::Le,
+            other => other,
+        };
+        (left_c, flipped)
+    } else {
+        return false;
+    };
+    match (pred, truth, cmp_op, konst) {
+        ("self != 0", true, BinaryOp::Ne, Some(0))
+        | ("self != 0", false, BinaryOp::Eq, Some(0))
+        | ("self != 0", true, BinaryOp::Gt, Some(0))
+        | ("self > 0" | "self >= 1", true, BinaryOp::Gt, Some(0))
+        | ("self > 0" | "self >= 1", true, BinaryOp::Ne, Some(0))
+        | ("self > 0" | "self >= 1", false, BinaryOp::Eq, Some(0)) => true,
+        (p, true, BinaryOp::Le, Some(c)) if p == format!("self <= {c}") => true,
+        (p, true, BinaryOp::Lt, Some(c)) if p == format!("self < {c}") => true,
+        (p, false, BinaryOp::Gt, Some(c)) if p == format!("self <= {c}") => true,
+        (p, false, BinaryOp::Ge, Some(c)) if p == format!("self < {c}") => true,
+        (p, true, BinaryOp::Eq, Some(c)) if p == format!("self == {c}") => true,
+        (p, true, BinaryOp::Ge, Some(c)) if p == format!("self >= {c}") => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -11970,5 +12028,274 @@ pub u64 QueryAndReduce(in Nodes n, in Orders o, Channel<OwnedId<Nodes>, ChanCap>
         assert!(skel.contains("reads(n.Key) writes(n.Score)"));
         assert!(skel.contains("lattice(MaxJoin) u64 Score;"));
         assert!(skel.contains("lattice u64 MaxJoin(u64 a, u64 b)"));
+    }
+
+    #[test]
+    fn max_solver_ms_module_policy_parses_and_rejects_malformed_dk_e709() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, MaxSolverMs = 2_500)]
+namespace Policy.SolverMs;
+
+u64 Id(u64 x) {
+    return x;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("solver_ms.dk"));
+        assert_eq!(dir.policy.max_solver_ms, Some(2500));
+
+        let bad_src = r#"
+[ModulePolicy(MaxSolverMs = "invalid")]
+namespace Policy.BadSolverMs;
+
+u64 Id(u64 x) {
+    return x;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        let _ = lower_to_dir(&bad_mod, &mut bad_diags);
+        assert!(
+            bad_diags
+                .items()
+                .iter()
+                .any(|d| d.code == "DK-E709" && d.message.contains("MaxSolverMs")),
+            "expected DK-E709 for malformed ModulePolicy MaxSolverMs, got:\n{}",
+            bad_diags.to_human("bad_solver_ms.dk")
+        );
+    }
+
+    #[test]
+    fn canonical_proof_interface_sha256_preserves_compositional_cache_and_invalidates_dependencies()
+    {
+        fn digest_dk(src: &str) -> String {
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(src, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("proof_iface.dk"));
+            canonical_proof_interface_sha256(&module, &dir)
+        }
+
+        fn digest_bck(src: &str) -> String {
+            let mut diags = DiagnosticBag::new();
+            let module = dekker_front::parse_module_for_path(
+                std::path::Path::new("iface.bck"),
+                src,
+                &mut diags,
+            );
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("iface.bck"));
+            canonical_proof_interface_sha256(&module, &dir)
+        }
+
+        // 1. Compositional stability (C5): editing the body of a contracted (`ensures`) callee
+        //    MUST NOT change `canonical_proof_interface_sha256`.
+        let base_contracted_v1 = r#"
+namespace Proof.Iface;
+
+[Endian(Big), Packed]
+wire struct FrameHdr {
+    u16 Magic;
+    u16 Len;
+}
+
+interface CounterOps {
+    u64 Bump(u64 x)
+        requires(x < 1000)
+        ensures(result > x);
+}
+
+region Items[64] {
+    [PackedBits(10)]
+    u16 Code;
+    u64 Total;
+}
+
+implement CounterOps for Items {
+    u64 Bump(u64 x)
+        requires(x < 1000)
+        ensures(result > x)
+    {
+        return x + 1;
+    }
+}
+
+ghost u64 SpecOffset(u64 x) {
+    return x + 1;
+}
+
+u64 Helper(u64 x)
+    requires(x < 1000)
+    ensures(result > x)
+{
+    return x + 1;
+}
+
+u64 NonZero() {
+    return 1;
+}
+
+f64 Scale(f64 v) {
+    return v * 0.5;
+}
+
+u64 Caller(u64 a)
+    requires(a < 500)
+{
+    return Helper(a);
+}
+"#;
+        let base_contracted_v2 = base_contracted_v1.replace(
+            "u64 Helper(u64 x)\n    requires(x < 1000)\n    ensures(result > x)\n{\n    return x + 1;\n}",
+            "u64 Helper(u64 x)\n    requires(x < 1000)\n    ensures(result > x)\n{\n    return x + 2;\n}",
+        );
+        assert_ne!(base_contracted_v1, base_contracted_v2);
+        let h_base = digest_dk(base_contracted_v1);
+        let h_contracted_body_edit = digest_dk(&base_contracted_v2);
+        assert_eq!(
+            h_base, h_contracted_body_edit,
+            "editing body of contracted (`requires`/`ensures`) callee must NOT change canonical_proof_interface_sha256"
+        );
+
+        // 2. Editing an `interface` contract MUST invalidate `canonical_proof_interface_sha256`.
+        let iface_edit =
+            base_contracted_v1.replace("ensures(result > x);", "ensures(result >= x);");
+        assert_ne!(iface_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&iface_edit),
+            "editing an interface contract must change canonical_proof_interface_sha256"
+        );
+
+        // 3. Editing a `ghost` function body MUST invalidate `canonical_proof_interface_sha256`.
+        let ghost_edit = base_contracted_v1.replace(
+            "ghost u64 SpecOffset(u64 x) {\n    return x + 1;\n}",
+            "ghost u64 SpecOffset(u64 x) {\n    return x + 2;\n}",
+        );
+        assert_ne!(ghost_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&ghost_edit),
+            "editing a ghost function body must change canonical_proof_interface_sha256"
+        );
+
+        // 4. Editing a contract-free helper body (`NonZero() { return 1; }` -> `{ return 0; }`)
+        //    MUST invalidate `canonical_proof_interface_sha256` (both standalone and with callers).
+        let nonzero_edit = base_contracted_v1.replace(
+            "u64 NonZero() {\n    return 1;\n}",
+            "u64 NonZero() {\n    return 0;\n}",
+        );
+        assert_ne!(nonzero_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&nonzero_edit),
+            "editing a contract-free helper body must change canonical_proof_interface_sha256"
+        );
+
+        // 5. Editing an `f64` helper body MUST invalidate `canonical_proof_interface_sha256`.
+        let f64_edit = base_contracted_v1.replace("return v * 0.5;", "return v * 0.25;");
+        assert_ne!(f64_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&f64_edit),
+            "editing an f64 helper body must change canonical_proof_interface_sha256"
+        );
+
+        // 6. Editing `[PackedBits]` column width MUST invalidate `canonical_proof_interface_sha256`.
+        let packed_edit = base_contracted_v1.replace("[PackedBits(10)]", "[PackedBits(12)]");
+        assert_ne!(packed_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&packed_edit),
+            "editing [PackedBits] column width must change canonical_proof_interface_sha256"
+        );
+
+        // 7. Editing `wire struct` endianness (`wire_layouts`) MUST invalidate.
+        let wire_edit =
+            base_contracted_v1.replace("[Endian(Big), Packed]", "[Endian(Little), Packed]");
+        assert_ne!(wire_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&wire_edit),
+            "editing wire_layouts must change canonical_proof_interface_sha256"
+        );
+
+        // 8. Editing `implement` method effects (`impl_method_effects`) MUST invalidate.
+        let impl_eff_edit = base_contracted_v1.replace(
+            "implement CounterOps for Items {\n    u64 Bump(u64 x)\n        requires(x < 1000)\n        ensures(result > x)\n    {\n        return x + 1;\n    }\n}",
+            "implement CounterOps for Items {\n    u64 Bump(u64 x)\n        requires(x < 1000)\n        ensures(result > x)\n    {\n        foreach (var e in self) { e.Total = 0; }\n        return x + 1;\n    }\n}",
+        );
+        assert_ne!(impl_eff_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&impl_eff_edit),
+            "editing implement method effects must change canonical_proof_interface_sha256"
+        );
+
+        // 9. Editing Phase U1 `.bck` `profile`, `state`, `variant`, `effect`, `schema` invariant,
+        //    and parameter/return/function metadata MUST invalidate `canonical_proof_interface_sha256`.
+        let bck_base = r#"@profile(systems)
+module demo.iface exports [EscrowState, ParseErr, Clock, Account, check_bal]
+
+state EscrowState {
+    Created | Funded
+}
+
+variant ParseErr {
+    Truncated(needed : usize)
+    BadMagic
+}
+
+effect Clock {
+    fn now_ms() -> u64
+}
+
+schema Account {
+    balance : u64
+    invariant balance >= 10
+}
+
+fn check_bal(acc : val Account) -> secret u64 using [Clock] {
+    return acc.balance
+}
+"#;
+        let h_bck = digest_bck(bck_base);
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("@profile(systems)", "@profile(app)")),
+            "changing .bck @profile must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("Created | Funded", "Created | Funded | Released")),
+            "changing .bck state set must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("Truncated(needed : usize)", "Truncated(needed : u32)")),
+            "changing .bck variant arm field must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("fn now_ms() -> u64", "fn now_ms() -> u32")),
+            "changing .bck effect signature must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("invariant balance >= 10", "invariant balance >= 20")),
+            "changing .bck schema invariant must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("acc : val Account", "acc : mut Account")),
+            "changing .bck bck_param_meta ownership cap must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("-> secret u64", "-> u64")),
+            "changing .bck bck_ret_meta secret qualifier must change canonical_proof_interface_sha256"
+        );
     }
 }
