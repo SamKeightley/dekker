@@ -16337,3 +16337,383 @@ void C23fEmitBinaryExpr(
 
                 C23hPushStr(outBuf, "), 1, ");
                 C23hPushU64(outBuf, bits.ProvenTo<u64>());
+                C23hPushStr(outBuf, "u))");
+                return;
+            }
+            if (soKind == 2 || soKind == 3) {
+                C23fEmitIntCastPrefix(bits, isSigned, outBuf);
+                C23hPushStr(outBuf, "0)");
+                return;
+            }
+            if (opKind == TokenKind.Slash || opKind == TokenKind.Percent) {
+                u32 divIdx = C23hLookupProvenDiv(provenElide, exprSlot);
+                if (divIdx != u32.MaxValue) {
+                    if (provenElide.TryGetAt(divIdx, out var dp)) {
+                        if (dp.DivPlanKind == 1) {
+                            C23fEmitIntCastPrefix(bits, isSigned, outBuf);
+                            if (isSigned == 1) {
+                                if (opKind == TokenKind.Slash) {
+                                    C23hPushStr(outBuf, "dk_div_pow2_branchless_i((int64_t)(");
+                                } else {
+                                    C23hPushStr(outBuf, "dk_rem_pow2_branchless_i((int64_t)(");
+                                }
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    lhsExpr,
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushStr(outBuf, "), ");
+                                C23hPushU64(outBuf, dp.DivShiftOrPost.ProvenTo<u64>());
+                                C23hPushStr(outBuf, "u, ");
+                                C23hPushU64(outBuf, bits.ProvenTo<u64>());
+                                C23hPushStr(outBuf, "u))");
+                                return;
+                            }
+                            if (opKind == TokenKind.Slash) {
+                                C23hPushStr(outBuf, "(((uint64_t)(");
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    lhsExpr,
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushStr(outBuf, ")) >> ");
+                                C23hPushU64(outBuf, dp.DivShiftOrPost.ProvenTo<u64>());
+                                C23hPushStr(outBuf, "u))");
+                                return;
+                            }
+                            C23hPushStr(outBuf, "(((uint64_t)(");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                lhsExpr,
+                                text,
+                                outBuf,
+                            );
+
+                            C23hPushStr(outBuf, ")) & (");
+                            C23hPushU64(outBuf, dp.DivDivisor);
+                            C23hPushStr(outBuf, "ULL - 1ULL)))");
+                            return;
+                        }
+                        if (dp.DivPlanKind == 2 && isSigned == 0 && bits <= 32) {
+                            C23fEmitIntCastPrefix(bits, 0, outBuf);
+                            bool needAdd = (dp.DivMagic > 4_294_967_295);
+                            if (opKind == TokenKind.Slash) {
+                                if (needAdd) {
+                                    C23hPushStr(outBuf, "dk_div_magic_add_u32((uint32_t)(");
+                                } else {
+                                    C23hPushStr(outBuf, "dk_div_magic_u32((uint32_t)(");
+                                }
+                                C23fEmitExpr(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    attrs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    reachCols,
+                                    monoSpecs,
+                                    provenElide,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    lhsExpr,
+                                    text,
+                                    outBuf,
+                                );
+
+                                C23hPushStr(outBuf, "), ");
+                                C23hPushU64(outBuf, dp.DivMagic);
+                                C23hPushStr(outBuf, "ULL, ");
+                                C23hPushU64(outBuf, dp.DivShiftOrPost.ProvenTo<u64>());
+                                C23hPushStr(outBuf, "u))");
+                                return;
+                            }
+                            if (needAdd) {
+                                C23hPushStr(outBuf, "dk_rem_magic_add_u32((uint32_t)(");
+                            } else {
+                                C23hPushStr(outBuf, "dk_rem_magic_u32((uint32_t)(");
+                            }
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                lhsExpr,
+                                text,
+                                outBuf,
+                            );
+
+                            C23hPushStr(outBuf, "), ");
+                            C23hPushU64(outBuf, dp.DivDivisor);
+                            C23hPushStr(outBuf, "u, ");
+                            C23hPushU64(outBuf, dp.DivMagic);
+                            C23hPushStr(outBuf, "ULL, ");
+                            C23hPushU64(outBuf, dp.DivShiftOrPost.ProvenTo<u64>());
+                            C23hPushStr(outBuf, "u))");
+                            return;
+                        }
+                    }
+                }
+            }
+            u32 trapBit = 0;
+            str unchBase = "dk_unchecked_add";
+            if (opKind == TokenKind.Plus) {
+                trapBit = 1;
+                unchBase = "dk_unchecked_add";
+            } else if (opKind == TokenKind.Minus) {
+                trapBit = 2;
+                unchBase = "dk_unchecked_sub";
+            } else if (opKind == TokenKind.Star) {
+                trapBit = 4;
+                unchBase = "dk_unchecked_mul";
+            } else if (opKind == TokenKind.Slash) {
+                trapBit = 8;
+                unchBase = "dk_unchecked_div";
+            } else if (opKind == TokenKind.Percent) {
+                trapBit = 8;
+                unchBase = "dk_unchecked_rem";
+            } else if (opKind == TokenKind.Shl) {
+                trapBit = 16;
+                unchBase = "dk_unchecked_shl";
+            } else if (opKind == TokenKind.Shr) {
+                trapBit = 16;
+                unchBase = "dk_unchecked_shr";
+            }
+            if (trapBit != 0 && C23hCanElideBinopTrap(provenElide, exprSlot, trapBit)) {
+                C23fEmitArithHelperCall(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    unchBase,
+                    bits,
+                    isSigned,
+                    lhsExpr,
+                    rhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                return;
+            }
+        }
+
+        // Checked arithmetic with trap helpers
+        str trapBase = "dk_add_trap";
+        if (opKind == TokenKind.Minus) {
+            trapBase = "dk_sub_trap";
+        } else if (opKind == TokenKind.Star) {
+            trapBase = "dk_mul_trap";
+        } else if (opKind == TokenKind.Slash) {
+            trapBase = "dk_div_trap";
+        } else if (opKind == TokenKind.Percent) {
+            trapBase = "dk_rem_trap";
+        } else if (opKind == TokenKind.Shl) {
+            trapBase = "dk_shl_trap";
+        } else if (opKind == TokenKind.Shr) {
+            trapBase = "dk_shr_trap";
+        }
+        C23fEmitArithHelperCall(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            trapBase,
+            bits,
+            isSigned,
+            lhsExpr,
+            rhsExpr,
+            text,
+            outBuf,
+        );
+
+        return;
+    }
+
+    // Standard comparison / logical / bitwise ops
+    C23hPushByte(outBuf, 40);
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        lhsExpr,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 32);
+    EmitBinOpStr(opKind, outBuf);
+    C23hPushByte(outBuf, 32);
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        rhsExpr,
+        text,
+        outBuf,
+    );
+
+    C23hPushByte(outBuf, 41);
+}
+
+bool C23fColReferencesTargetRegion(
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in Text text,
+    TextId colTypeSym,
+    u32 colTypeSlot,
+    str ownerRegName,
+    str targetRegName,
+) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, colTypeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            u32 baseSlot = uSlot;
+            if (tn.Kind == 1 && tn.InnerSlot != u32.MaxValue) {
+                baseSlot = C23fUnwrapRefinedNode(typeNodes, tn.InnerSlot);
+            }
+            if (typeNodes.TryGetAt(baseSlot, out var btn)) {
+                if (C23fIsIdLikeName(text.Get(btn.Name)) && btn.ArgFirst != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(btn.ArgFirst, out var argTn)) {
+                        str targetArg = text.Get(argTn.Name);
+                        if (StrEq(targetArg, targetRegName)) {
+                            return true;
+                        }
+                        if (StrEq(targetArg, "Self") && StrEq(ownerRegName, targetRegName)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    using var resBuf = Arena.Scratch(256);
+    C23hResolveAliasToArena(aliases, text, text.Get(colTypeSym), resBuf);
+    str s = resBuf.AsStr();
+    if (!C23fIsIdLikeName(s)) {
+        return false;
+    }
