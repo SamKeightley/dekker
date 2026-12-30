@@ -3780,3 +3780,383 @@ impl<'a> EquivEncoder<'a> {
                         width.smt_expr().unwrap()
                     ),
                     false,
+                    bits,
+                    None,
+                );
+                let all_ones = bv_const(-1, bits);
+                let mask = self.bind_bv(
+                    format!("(bvlshr {all_ones} {})", shift_mask.smt_expr().unwrap()),
+                    false,
+                    bits,
+                    None,
+                );
+                let shifted = self.bind_bv(format!("(bvlshr {b_smt} {lo_s})"), false, bits, None);
+                Ok(self.bind_bv(
+                    format!(
+                        "(bvand {} {})",
+                        shifted.smt_expr().unwrap(),
+                        mask.smt_expr().unwrap()
+                    ),
+                    false,
+                    bits,
+                    None,
+                ))
+            }
+            Expr::NumericConversion {
+                receiver,
+                method,
+                target,
+            } => {
+                let src = self.eval_expr_in_arena(receiver, arena, state, call_stack, depth)?;
+                let mname = arena.text.resolve(method);
+                let tname = arena.text.resolve(target);
+                let Some((dst_signed, dst_bits_u8)) = parse_int_type_name(tname) else {
+                    return Err(EquivEncodeErr::Unsupported(format!(
+                        "unsupported numeric conversion target `{tname}`"
+                    )));
+                };
+                let dst_bits = u32::from(dst_bits_u8);
+                match mname {
+                    "ProvenTo" => {
+                        self.record_proven_to_trap(&src, dst_signed, dst_bits, state)?;
+                        self.coerce_to_int(src, dst_signed, dst_bits)
+                    }
+                    "WrapTo" | "TruncateTo" | "ZeroExtend" | "SignExtend" => {
+                        self.coerce_to_int(src, dst_signed, dst_bits)
+                    }
+                    "ClampTo" => self.eval_clamp_to(src, dst_signed, dst_bits),
+                    _ => Err(EquivEncodeErr::Unsupported(format!(
+                        "unsupported conversion method `{mname}` in equivalence check"
+                    ))),
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                let scr = self.eval_expr_in_arena(scrutinee, arena, state, call_stack, depth)?;
+                let outer_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+                let mut default_expr = None;
+                for arm in &arms {
+                    match arm.pattern {
+                        SwitchPattern::Default => {
+                            default_expr = Some(arm.value);
+                        }
+                        SwitchPattern::Expr(_) => {}
+                        _ => {
+                            return Err(EquivEncodeErr::Unsupported(
+                                "sum-type pattern in `switch` expression".to_string(),
+                            ));
+                        }
+                    }
+                }
+                let def_eid = default_expr.ok_or_else(|| {
+                    EquivEncodeErr::Unsupported(
+                        "`switch` expression without default arm in equivalence check".to_string(),
+                    )
+                })?;
+                let mut cur_st = state.clone();
+                let mut acc =
+                    self.eval_expr_in_arena(def_eid, arena, &mut cur_st, call_stack, depth)?;
+                for arm in arms.iter().rev() {
+                    let SwitchPattern::Expr(pe) = arm.pattern else {
+                        continue;
+                    };
+                    let pv = self.eval_expr_in_arena(pe, arena, state, call_stack, depth)?;
+                    let eq_v = self.eval_binary_vals(BinaryOp::Eq, scr.clone(), pv, state)?;
+                    let SymVal::Bool { smt, const_val } = eq_v else {
+                        return Err(EquivEncodeErr::Unsupported(
+                            "invalid switch expression comparison".to_string(),
+                        ));
+                    };
+                    let mut arm_st = state.clone();
+                    let av =
+                        self.eval_expr_in_arena(arm.value, arena, &mut arm_st, call_stack, depth)?;
+                    acc = self.mk_ite_val(&smt, const_val, &av, &acc)?;
+                    cur_st = self.merge_states(&smt, const_val, &arm_st, &cur_st, &outer_keys)?;
+                }
+                *state = cur_st;
+                Ok(acc)
+            }
+            Expr::Call { callee, args } => {
+                self.eval_call(callee, &args, arena, state, call_stack, depth)
+            }
+            _ => Err(EquivEncodeErr::Unsupported(
+                "unsupported expression in `verify equivalence`".to_string(),
+            )),
+        }
+    }
+
+    fn record_proven_to_trap(
+        &mut self,
+        src: &SymVal,
+        dst_signed: bool,
+        dst_bits: u32,
+        state: &mut SymState,
+    ) -> Result<(), EquivEncodeErr> {
+        let (dst_lo, dst_hi) = if dst_signed {
+            (-(1i128 << (dst_bits - 1)), (1i128 << (dst_bits - 1)) - 1)
+        } else {
+            (0i128, (1i128 << dst_bits) - 1)
+        };
+        if let Some(c) = sym_const_int(src) {
+            if c < dst_lo || c > dst_hi {
+                self.record_trap(state, "true", Some(true));
+            }
+            return Ok(());
+        }
+        let SymVal::Bv {
+            smt,
+            signed: src_signed,
+            bits: src_bits,
+            ..
+        } = src
+        else {
+            return Err(EquivEncodeErr::Unsupported(
+                "ProvenTo requires integer operand".to_string(),
+            ));
+        };
+        let (src_lo, src_hi) = if *src_signed {
+            (-(1i128 << (*src_bits - 1)), (1i128 << (*src_bits - 1)) - 1)
+        } else {
+            (0i128, (1i128 << *src_bits) - 1)
+        };
+        let mut checks = Vec::new();
+        if src_lo < dst_lo {
+            checks.push(format!("(bvslt {smt} {})", bv_const(dst_lo, *src_bits)));
+        }
+        if src_hi > dst_hi {
+            let cmp = if *src_signed { "bvsgt" } else { "bvugt" };
+            checks.push(format!("({cmp} {smt} {})", bv_const(dst_hi, *src_bits)));
+        }
+        if checks.len() == 1 {
+            self.record_trap(state, &checks[0], None);
+        } else if checks.len() == 2 {
+            let trap = format!("(or {} {})", checks[0], checks[1]);
+            self.record_trap(state, &trap, None);
+        }
+        Ok(())
+    }
+
+    fn eval_clamp_to(
+        &mut self,
+        src: SymVal,
+        dst_signed: bool,
+        dst_bits: u32,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        let (dst_lo, dst_hi) = if dst_signed {
+            (-(1i128 << (dst_bits - 1)), (1i128 << (dst_bits - 1)) - 1)
+        } else {
+            (0i128, (1i128 << dst_bits) - 1)
+        };
+        if let Some(c) = sym_const_int(&src) {
+            return Ok(SymVal::bv_const(
+                c.clamp(dst_lo, dst_hi),
+                dst_signed,
+                dst_bits,
+            ));
+        }
+        let SymVal::Bv {
+            smt,
+            signed: src_signed,
+            bits: src_bits,
+            ..
+        } = src
+        else {
+            return Err(EquivEncodeErr::Unsupported(
+                "ClampTo requires integer operand".to_string(),
+            ));
+        };
+        let wide = src_bits.max(dst_bits) + 1;
+        let widened = if src_signed {
+            format!("((_ sign_extend {}) {smt})", wide - src_bits)
+        } else {
+            format!("((_ zero_extend {}) {smt})", wide - src_bits)
+        };
+        let lo_w = bv_const(dst_lo, wide);
+        let hi_w = bv_const(dst_hi, wide);
+        let clamped_w = self.bind_bv(
+            format!(
+                "(ite (bvslt {widened} {lo_w}) {lo_w} (ite (bvsgt {widened} {hi_w}) {hi_w} {widened}))"
+            ),
+            true,
+            wide,
+            None,
+        );
+        self.coerce_to_int(clamped_w, dst_signed, dst_bits)
+    }
+
+    fn eval_call(
+        &mut self,
+        callee: ExprId,
+        args: &[ExprId],
+        arena: &AstArena,
+        state: &mut SymState,
+        call_stack: &BTreeSet<String>,
+        depth: usize,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        // 1. Region single-row cursor lookup: `r.TryGet(id, out var e)` / `r.TryGetAt(idx, out var e)`
+        if let Expr::Field { base, field } = arena.expr(unwrap_grouped(arena, callee)) {
+            let method = arena.text.resolve(*field);
+            if matches!(method, "TryGet" | "TryGetAt") && args.len() == 2 {
+                if let (Expr::Ident(r_sym), Expr::OutVar(out_sym)) = (
+                    arena.expr(unwrap_grouped(arena, *base)),
+                    arena.expr(args[1]),
+                ) {
+                    let rname = arena.text.resolve(*r_sym);
+                    let Some(SymVal::Region(reg_idx)) = state.locals.get(rname) else {
+                        return Err(EquivEncodeErr::Unsupported(format!(
+                            "`{method}` receiver `{rname}` is not a region parameter"
+                        )));
+                    };
+                    let reg_idx = *reg_idx;
+                    let handle_v =
+                        self.eval_expr_in_arena(args[0], arena, state, call_stack, depth)?;
+                    let handle_smt = match &handle_v {
+                        SymVal::Id { smt, .. } | SymVal::Bv { smt, .. } => smt.clone(),
+                        SymVal::IntLit(c) => bv_const(*c, 32),
+                        _ => {
+                            return Err(EquivEncodeErr::Unsupported(format!(
+                                "unsupported handle argument to `{method}`"
+                            )));
+                        }
+                    };
+                    if let Some(prev_handle) = self.region_handles.get(&reg_idx) {
+                        if prev_handle != &handle_smt {
+                            return Err(EquivEncodeErr::Unsupported(
+                                "multiple distinct row handles on the same region in equivalence check"
+                                    .to_string(),
+                            ));
+                        }
+                    } else {
+                        self.region_handles.insert(reg_idx, handle_smt);
+                    }
+                    let ok_var = if let Some(existing) = self.tryget_ok_vars.get(&reg_idx) {
+                        existing.clone()
+                    } else {
+                        let name = format!("tryget_ok_{reg_idx}");
+                        self.declare(&name, "Bool");
+                        self.tryget_ok_vars.insert(reg_idx, name.clone());
+                        name
+                    };
+                    let cursor_name = arena.text.resolve(*out_sym).to_string();
+                    state.cursors.insert(cursor_name, reg_idx);
+                    return Ok(SymVal::Bool {
+                        smt: ok_var,
+                        const_val: None,
+                    });
+                }
+            }
+            return Err(EquivEncodeErr::Unsupported(format!(
+                "method call `.{method}(...)` not supported in equivalence check"
+            )));
+        }
+
+        // 2. Direct function or `.bck` scalar cast call
+        let Expr::Ident(callee_sym) = arena.expr(unwrap_grouped(arena, callee)) else {
+            return Err(EquivEncodeErr::Unsupported(
+                "indirect call not supported in equivalence check".to_string(),
+            ));
+        };
+        let cname = arena.text.resolve(*callee_sym);
+
+        // `.bck` scalar integer conversion calls (`u32(x)`, `i64(x)`, etc.)
+        if args.len() == 1 {
+            if let Some((signed, bits)) = parse_int_type_name(cname) {
+                let arg_v = self.eval_expr_in_arena(args[0], arena, state, call_stack, depth)?;
+                return self.coerce_to_int(arg_v, signed, u32::from(bits));
+            }
+        }
+
+        // Pure in-module helper function call
+        let Some(helper_fn) = self.module.functions.iter().find(|f| f.name == cname) else {
+            return Err(EquivEncodeErr::Unsupported(format!(
+                "call to unknown/external function `{cname}` in equivalence check"
+            )));
+        };
+        if call_stack.contains(cname) {
+            return Err(EquivEncodeErr::Failed(format!(
+                "recursive call to `{cname}` is forbidden in equivalence check"
+            )));
+        }
+        if fn_has_ambient_caps(helper_fn, self.module, self.dir) {
+            return Err(EquivEncodeErr::Failed(format!(
+                "helper `{cname}` requires ambient capabilities"
+            )));
+        }
+        if let Some(&h_idx) = self.dir.fn_index.get(cname) {
+            if self.dir.functions[h_idx]
+                .inferred_effects
+                .iter()
+                .any(|e| e.access.is_structural() || e.access == ColumnAccess::Write)
+            {
+                return Err(EquivEncodeErr::Unsupported(format!(
+                    "stateful helper `{cname}` not supported in equivalence check"
+                )));
+            }
+        }
+        if args.len() != helper_fn.params.len() {
+            return Err(EquivEncodeErr::Failed(format!(
+                "arity mismatch calling helper `{cname}`"
+            )));
+        }
+        let h_ret_ty = EquivTy::from_type_ref(&helper_fn.ret_ty, self.dir).ok_or_else(|| {
+            EquivEncodeErr::Unsupported(format!("unsupported return type on helper `{cname}`"))
+        })?;
+        let mut arg_vals = Vec::with_capacity(args.len());
+        for (&aeid, p) in args.iter().zip(&helper_fn.params) {
+            let pty = EquivTy::from_type_ref(&p.ty, self.dir).ok_or_else(|| {
+                EquivEncodeErr::Unsupported(format!(
+                    "unsupported parameter type on helper `{cname}`"
+                ))
+            })?;
+            if matches!(p.mode, ParamMode::Ref | ParamMode::Out | ParamMode::Move)
+                && !matches!(pty, EquivTy::Region(_))
+            {
+                return Err(EquivEncodeErr::Unsupported(format!(
+                    "helper `{cname}` with `ref`/`out`/`move` parameter `{}` is not supported in equivalence check",
+                    p.name
+                )));
+            }
+            let raw = self.eval_expr_in_arena(aeid, arena, state, call_stack, depth)?;
+            arg_vals.push(self.coerce_to_ty(raw, &pty)?);
+        }
+        let mut next_stack = call_stack.clone();
+        next_stack.insert(cname.to_string());
+        let helper_res = self.eval_fn_body(
+            helper_fn,
+            &arg_vals,
+            &h_ret_ty,
+            &state.col_vals,
+            &next_stack,
+            depth + 1,
+        )?;
+        self.record_trap(state, &helper_res.trapped, helper_res.trapped_const);
+        if helper_res.final_cols != state.col_vals {
+            let (act, ac) = self.active_cond(state);
+            for (k, hv) in helper_res.final_cols {
+                let cur_v = match state.col_vals.get(&k) {
+                    Some(v) => v.clone(),
+                    None => self.get_or_init_col(k.0, &k.1)?,
+                };
+                if hv != cur_v {
+                    let merged = self.mk_ite_val(&act, ac, &hv, &cur_v)?;
+                    state.col_vals.insert(k, merged);
+                }
+            }
+        }
+        Ok(helper_res.ret_val.unwrap_or(SymVal::Unit))
+    }
+
+    fn eval_binary_vals(
+        &mut self,
+        op: BinaryOp,
+        lhs: SymVal,
+        rhs: SymVal,
+        state: &mut SymState,
+    ) -> Result<SymVal, EquivEncodeErr> {
+        // Boolean connectives
+        if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Implies) {
+            let (
+                SymVal::Bool {
+                    smt: ls,
+                    const_val: lc,
+                },
+                SymVal::Bool {
