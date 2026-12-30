@@ -983,3 +983,362 @@ TextId CastInternMark(Arena scratch, u32 mark, Text text) {
     return s1;
 }
 
+// Unescapes a raw StrLit from a str (matching Stage 0 lexer.rs)
+TextId CastUnescapeStrLex(str raw, Arena scratch, Text text) {
+    using var rawBuf = Arena.Scratch(64.KB);
+    rawBuf.AppendStr(raw);
+    u32 sEnd = rawBuf.UsedBytes;
+    u32 mark = scratch.Mark();
+    u32 pos = 0;
+    if (pos < sEnd && rawBuf.ByteAt(pos) == 34) {
+        pos = AddU32(pos, 1);
+    }
+    u32 limit = sEnd;
+    if (limit > pos && rawBuf.ByteAt(SubU32(limit, 1)) == 34) {
+        limit = SubU32(limit, 1);
+    }
+    while (pos < limit) {
+        u8 c = rawBuf.ByteAt(pos);
+        if (c == 92 && AddU32(pos, 1) < limit) {
+            pos = AddU32(pos, 1);
+            u8 esc = rawBuf.ByteAt(pos);
+            if (esc == 110) {
+                scratch.AppendByte(10);
+            } else if (esc == 114) {
+                scratch.AppendByte(13);
+            } else if (esc == 116) {
+                scratch.AppendByte(9);
+            } else if (esc == 34) {
+                scratch.AppendByte(34);
+            } else if (esc == 92) {
+                scratch.AppendByte(92);
+            } else {
+                scratch.AppendByte(esc);
+            }
+            pos = AddU32(pos, 1);
+        } else {
+            scratch.AppendByte(c);
+            pos = AddU32(pos, 1);
+        }
+    }
+    return CastInternMark(scratch, mark, text);
+}
+
+// Exact match to Stage 0 parser.rs::join_token_fragments
+bool CastFragTight(str prev, str curr) {
+    u32 plen = StrLen(prev);
+    bool prevIsIdent = plen > 0 && CastIsAsciiAlnumOrUs(StrByteAt(prev, 0));
+    if (
+        StrEq(prev, ".")
+        || StrEq(curr, ".")
+        || StrEq(prev, "(")
+        || StrEq(curr, ")")
+        || StrEq(prev, "[")
+        || StrEq(curr, "]")
+    ) {
+        return true;
+    }
+    if (StrEq(curr, "(") && prevIsIdent) {
+        return true;
+    }
+    if (
+        StrEq(curr, ",")
+        || StrEq(prev, "<")
+        || StrEq(curr, "?")
+        || StrEq(prev, "!")
+        || StrEq(prev, "~")
+        || StrEq(prev, "::")
+        || StrEq(curr, "::")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+// Appends one token fragment using Stage 0's join_token_fragments spacing
+TextId CastJoinTokAppend(Arena outBuf, bool hasPrev, TextId prevSym, str curr, Text text) {
+    if (hasPrev) {
+        var prev = text.Get(prevSym);
+        if (!CastFragTight(prev, curr)) {
+            outBuf.AppendByte(32);
+        }
+    }
+    outBuf.AppendStr(curr);
+    return text.Intern(curr);
+}
+
+// Parses decimal/hex/bin u32 integer literal (returns u32.MaxValue on overflow/invalid)
+u32 CastParseU32Lit(str raw) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return u32.MaxValue;
+    }
+    u32 pos = 0;
+    u32 base = 10;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p1 = StrByteAt(raw, 1);
+        if (p1 == 120 || p1 == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p1 == 98 || p1 == 66) {
+            base = 2;
+            pos = 2;
+        }
+    }
+    u64 acc = 0;
+    bool sawDigit = false;
+    while (pos < len) {
+        u8 b = StrByteAt(raw, pos);
+        if (b == 95) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        u64 d = 99;
+        if (b >= 48 && b <= 57) {
+            d = (b - 48).ClampTo<u64>();
+        } else if (base == 16 && b >= 65 && b <= 70) {
+            d = (b - 55).ClampTo<u64>();
+        } else if (base == 16 && b >= 97 && b <= 102) {
+            d = (b - 87).ClampTo<u64>();
+        }
+        if (acc > 4_294_967_295) {
+            return u32.MaxValue;
+        }
+        sawDigit = true;
+        if (base == 16) {
+            if (d >= 16) {
+                return u32.MaxValue;
+            }
+            acc = acc * 16 + d;
+        } else if (base == 2) {
+            if (d >= 2) {
+                return u32.MaxValue;
+            }
+            acc = acc * 2 + d;
+        } else {
+            if (d >= 10) {
+                return u32.MaxValue;
+            }
+            acc = acc * 10 + d;
+        }
+        if (acc > 4_294_967_295) {
+            return u32.MaxValue;
+        }
+        pos = AddU32(pos, 1);
+    }
+    if (!sawDigit) {
+        return u32.MaxValue;
+    }
+    return acc.ClampTo<u32>();
+}
+
+// Parses decimal/hex/bin i64 enum discriminant with optional negation
+bool CastParseI64Disc(str raw, bool neg, CastMembers members, u32 nodeIdx) {
+    u32 len = StrLen(raw);
+    if (len == 0) {
+        return false;
+    }
+    u32 pos = 0;
+    u32 base = 10;
+    if (len >= 2 && StrByteAt(raw, 0) == 48) {
+        u8 p1 = StrByteAt(raw, 1);
+        if (p1 == 120 || p1 == 88) {
+            base = 16;
+            pos = 2;
+        } else if (p1 == 98 || p1 == 66) {
+            base = 2;
+            pos = 2;
+        }
+    }
+    u64 acc = 0;
+    bool sawDigit = false;
+    while (pos < len) {
+        u8 b = StrByteAt(raw, pos);
+        if (b == 95) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        u64 d = 99;
+        if (b >= 48 && b <= 57) {
+            d = (b - 48).ClampTo<u64>();
+        } else if (base == 16 && b >= 65 && b <= 70) {
+            d = (b - 55).ClampTo<u64>();
+        } else if (base == 16 && b >= 97 && b <= 102) {
+            d = (b - 87).ClampTo<u64>();
+        }
+        sawDigit = true;
+        if (base == 16) {
+            if (d >= 16 || acc > 576_460_752_303_423_487) {
+                return false;
+            }
+            acc = acc * 16 + d;
+        } else if (base == 2) {
+            if (d >= 2 || acc > 4_611_686_018_427_387_903) {
+                return false;
+            }
+            acc = acc * 2 + d;
+        } else {
+            if (d >= 10 || acc > 922_337_203_685_477_580) {
+                return false;
+            }
+            if (acc == 922_337_203_685_477_580 && d > 7) {
+                return false;
+            }
+            acc = acc * 10 + d;
+        }
+        pos = AddU32(pos, 1);
+    }
+    if (!sawDigit) {
+        return false;
+    }
+    i64 val = acc.ClampTo<i64>();
+    if (val < 0) {
+        return false;
+    }
+    if (neg) {
+        val = -val;
+    }
+    if (members.TryGetAt(nodeIdx, out var m)) {
+        m.I64Val = val;
+        return true;
+    }
+    return false;
+}
+
+// ============================================================================
+// Part 3: Region Allocators (Capacity-Guarded, Fail-Closed)
+// ============================================================================
+u32 CastAllocAttr(CastState st, CastAttrs attrs, TextId name, u32 so, u32 eo, u32 argFirst) {
+    if (attrs.LiveCount >= 32_768) {
+        CastMarkFail(st);
+        return u32.MaxValue;
+    }
+    u32 nodeIdx = attrs.LiveCount;
+    var aid = attrs.Spawn();
+    if (attrs.TryGet(aid, out var a)) {
+        a.Name = name;
+        a.StartOff = so;
+        a.EndOff = eo;
+        a.ArgFirst = argFirst;
+        a.NextAttr = u32.MaxValue;
+        return nodeIdx;
+    }
+    CastMarkFail(st);
+    return u32.MaxValue;
+}
+
+u32 CastAllocAttrArg(CastState st, CastAttrArgs aargs, u32 hasKey, TextId key, TextId val) {
+    if (aargs.LiveCount >= 32_768) {
+        CastMarkFail(st);
+        return u32.MaxValue;
+    }
+    u32 nodeIdx = aargs.LiveCount;
+    var id = aargs.Spawn();
+    if (aargs.TryGet(id, out var a)) {
+        a.HasKey = hasKey;
+        a.Key = key;
+        a.Value = val;
+        a.NextArg = u32.MaxValue;
+        return nodeIdx;
+    }
+    CastMarkFail(st);
+    return u32.MaxValue;
+}
+
+u32 CastAllocType(
+    CastState st,
+    CastTypes types,
+    TextId name,
+    TextId unitSym,
+    u32 hasUnit,
+    u32 optional,
+    TextId refinement,
+    u32 hasRef,
+    u32 errSlot,
+    u32 so,
+    u32 eo,
+) {
+    if (types.LiveCount >= 65_536) {
+        CastMarkFail(st);
+        return u32.MaxValue;
+    }
+    u32 nodeIdx = types.LiveCount;
+    var id = types.Spawn();
+    if (types.TryGet(id, out var t)) {
+        t.Name = name;
+        t.Unit = unitSym;
+        t.HasUnit = hasUnit;
+        t.Optional = optional;
+        t.Refinement = refinement;
+        t.HasRefinement = hasRef;
+        t.ErrTypeSlot = errSlot;
+        t.StartOff = so;
+        t.EndOff = eo;
+        t.NextType = u32.MaxValue;
+        return nodeIdx;
+    }
+    CastMarkFail(st);
+    return u32.MaxValue;
+}
+
+u32 CastAllocMeta(
+    CastState st,
+    CastMeta meta,
+    u32 kind,
+    u32 mode,
+    u32 tySlot,
+    TextId name,
+    TextId auxSym,
+    u32 so,
+    u32 eo,
+) {
+    if (meta.LiveCount >= 65_536) {
+        CastMarkFail(st);
+        return u32.MaxValue;
+    }
+    u32 nodeIdx = meta.LiveCount;
+    var id = meta.Spawn();
+    if (meta.TryGet(id, out var m)) {
+        m.Kind = kind;
+        m.Mode = mode;
+        m.TySlot = tySlot;
+        m.Name = name;
+        m.AuxSym = auxSym;
+        m.StartOff = so;
+        m.EndOff = eo;
+        m.NextNode = u32.MaxValue;
+        return nodeIdx;
+    }
+    CastMarkFail(st);
+    return u32.MaxValue;
+}
+
+u32 CastAllocContract(
+    CastState st,
+    CastContracts contracts,
+    u32 kind,
+    u32 exprSlot,
+    u32 extraFirst,
+    TextId rawText,
+    u32 so,
+    u32 eo,
+) {
+    if (contracts.LiveCount >= 8_192) {
+        CastMarkFail(st);
+        return u32.MaxValue;
+    }
+    u32 nodeIdx = contracts.LiveCount;
+    var id = contracts.Spawn();
+    if (contracts.TryGet(id, out var c)) {
+        c.Kind = kind;
+        c.ExprSlot = exprSlot;
+        c.ExtraFirst = extraFirst;
+        c.RawText = rawText;
+        c.StartOff = so;
+        c.EndOff = eo;
+        c.NextContract = u32.MaxValue;
+        return nodeIdx;
+    }
+    CastMarkFail(st);
+    return u32.MaxValue;
+}
