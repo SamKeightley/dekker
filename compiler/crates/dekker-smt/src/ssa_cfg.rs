@@ -3803,3 +3803,353 @@ impl<'a> Lowerer<'a> {
                                     eid, &key_parts, fname, None, in_old, old_fields,
                                 );
                             }
+                        } else if let Some((aroot, pty)) = arg_roots.get(head) {
+                            let mut key_parts = vec![aroot.clone()];
+                            key_parts.extend(parts.into_iter().skip(1));
+                            return self.subst_receiver_path(
+                                eid,
+                                &key_parts,
+                                fname,
+                                Some(pty),
+                                in_old,
+                                old_fields,
+                            );
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn unknown_call_may_mutate(&self, callee: ExprId) -> bool {
+        match self.module.arena.expr(callee) {
+            Expr::Ident(sym) => {
+                let name = self.module.arena.text.resolve(*sym);
+                if name == "PrintLn"
+                    || name == "Assert"
+                    || name == "secret_eq"
+                    || dekker_dir::check::AGENT_BUILTINS
+                        .iter()
+                        .any(|(b, _, _)| *b == name)
+                    || self.dir.pipeline_index.contains_key(name)
+                    || self.dir.struct_index.contains_key(name)
+                    || self
+                        .module
+                        .variants
+                        .iter()
+                        .any(|v| v.arms.iter().any(|a| a.name == name))
+                {
+                    return false;
+                }
+                !self.module.functions.iter().any(|f| f.name == name)
+            }
+            Expr::Field { field, .. } => {
+                let name = self.module.arena.text.resolve(*field);
+                !matches!(
+                    name,
+                    "TryGet"
+                        | "TryGetAt"
+                        | "Get"
+                        | "get"
+                        | "Len"
+                        | "Length"
+                        | "len"
+                        | "is_empty"
+                        | "as_slice"
+                        | "u8"
+                        | "u16_le"
+                        | "u16_be"
+                        | "u32_le"
+                        | "u32_be"
+                        | "u64_le"
+                        | "u64_be"
+                        | "slice"
+                        | "subslice"
+                        | "Capacity"
+                        | "LiveCount"
+                        | "RetiredCount"
+                        | "DeltaCount"
+                        | "UsedBytes"
+                        | "CapacityBytes"
+                        | "ByteAt"
+                        | "Slice"
+                        | "Sum"
+                        | "Contains"
+                        | "Encode"
+                        | "Find"
+                        | "Freeze"
+                        | "FreezeBase"
+                        | "AdvancePhase"
+                        | "Sync"
+                        | "Commit"
+                        | "AdviseCold"
+                ) && !is_invalidating_method(name)
+            }
+            _ => true,
+        }
+    }
+
+    fn compute_idoms(&mut self) {
+        let n = self.blocks.len();
+        let mut rpo = Vec::new();
+        let mut seen = vec![false; n];
+        fn dfs(b: usize, blocks: &[SsaBlock], seen: &mut [bool], rpo: &mut Vec<usize>) {
+            if seen[b] {
+                return;
+            }
+            seen[b] = true;
+            match &blocks[b].term {
+                SsaTerminator::Goto(d) => dfs(d.0, blocks, seen, rpo),
+                SsaTerminator::Branch {
+                    then_bb, else_bb, ..
+                } => {
+                    dfs(then_bb.0, blocks, seen, rpo);
+                    dfs(else_bb.0, blocks, seen, rpo);
+                }
+                _ => {}
+            }
+            rpo.push(b);
+        }
+        dfs(0, &self.blocks, &mut seen, &mut rpo);
+        rpo.reverse();
+        let mut rpo_index = vec![usize::MAX; n];
+        for (i, &b) in rpo.iter().enumerate() {
+            rpo_index[b] = i;
+        }
+        let mut idom = vec![None; n];
+        idom[0] = Some(0usize);
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in rpo.iter().skip(1) {
+                let mut new_idom: Option<usize> = None;
+                for &p in &self.preds[b] {
+                    if idom[p.0].is_none() {
+                        continue;
+                    }
+                    new_idom = Some(match new_idom {
+                        None => p.0,
+                        Some(cur) => intersect(p.0, cur, &idom, &rpo_index),
+                    });
+                }
+                if new_idom != idom[b] {
+                    idom[b] = new_idom;
+                    changed = true;
+                }
+            }
+        }
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            block.idom = if i == 0 { None } else { idom[i].map(BlockId) };
+        }
+    }
+}
+
+fn intersect(mut a: usize, mut b: usize, idom: &[Option<usize>], rpo_index: &[usize]) -> usize {
+    while a != b {
+        while rpo_index[a] > rpo_index[b] {
+            a = idom[a].unwrap_or(a);
+        }
+        while rpo_index[b] > rpo_index[a] {
+            b = idom[b].unwrap_or(b);
+        }
+    }
+    a
+}
+
+fn is_invalidating_method(name: &str) -> bool {
+    matches!(
+        name,
+        "Reclaim"
+            | "Compact"
+            | "Destroy"
+            | "Release"
+            | "Drop"
+            | "PageFlip"
+            | "PageFlipSwap"
+            | "SweepOrphans"
+            | "Rollback"
+            | "TrySpawn"
+            | "TrySpawnDefault"
+            | "Spawn"
+            | "MigrateTo"
+            | "FlushDeltas"
+            | "DiscardDeltas"
+            | "Intern"
+            | "FlipFrame"
+    )
+}
+
+fn is_span_ty(name: &str) -> bool {
+    name.starts_with("Span")
+        || name.starts_with("ReadOnlySpan")
+        || name == "Slice"
+        || name.starts_with("Slice<")
+        || name.starts_with("Slice[")
+        || name == "Arena"
+}
+
+fn callee_mutated_params(f: &FnDecl, arena: &dekker_front::ast::AstArena) -> BTreeSet<String> {
+    let mut modified = BTreeSet::new();
+    let FnBody::Block(stmts) = &f.body else {
+        return modified;
+    };
+    collect_modified(stmts, arena, &mut modified);
+    collect_ref_out_targets_stmts(stmts, arena, &mut modified);
+    let param_names: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    modified
+        .into_iter()
+        .filter(|n| param_names.contains(n))
+        .collect()
+}
+
+fn collect_ref_out_targets_stmts(
+    stmts: &[StmtId],
+    arena: &dekker_front::ast::AstArena,
+    out: &mut BTreeSet<String>,
+) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => collect_ref_out_targets_expr(*init, arena, out),
+            Stmt::Assign { target, value, .. } => {
+                collect_ref_out_targets_expr(*target, arena, out);
+                collect_ref_out_targets_expr(*value, arena, out);
+            }
+            Stmt::ExprStmt(eid) | Stmt::Return(Some(eid)) => {
+                collect_ref_out_targets_expr(*eid, arena, out)
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_ref_out_targets_expr(*cond, arena, out);
+                collect_ref_out_targets_stmts(then_body, arena, out);
+                collect_ref_out_targets_stmts(else_body, arena, out);
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_ref_out_targets_expr(*init, arena, out);
+                collect_ref_out_targets_stmts(body, arena, out);
+                collect_ref_out_targets_stmts(else_body, arena, out);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_ref_out_targets_expr(*scrutinee, arena, out);
+                for arm in arms {
+                    collect_ref_out_targets_stmts(&arm.body, arena, out);
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_ref_out_targets_expr(*cond, arena, out);
+                collect_ref_out_targets_stmts(body, arena, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_ref_out_targets_stmts(&[*i], arena, out);
+                }
+                if let Some(c) = cond {
+                    collect_ref_out_targets_expr(*c, arena, out);
+                }
+                if let Some(s) = step {
+                    collect_ref_out_targets_stmts(&[*s], arena, out);
+                }
+                collect_ref_out_targets_stmts(body, arena, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_ref_out_targets_expr(*start, arena, out);
+                collect_ref_out_targets_expr(*end, arena, out);
+                collect_ref_out_targets_stmts(body, arena, out);
+            }
+            Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::GhostBlock(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. } => collect_ref_out_targets_stmts(body, arena, out),
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn collect_ref_out_targets_expr(
+    eid: ExprId,
+    arena: &dekker_front::ast::AstArena,
+    out: &mut BTreeSet<String>,
+) {
+    match arena.expr(eid) {
+        Expr::OutVar(sym) => {
+            out.insert(arena.text.resolve(*sym).to_string());
+        }
+        Expr::Ref(inner) | Expr::Move(inner) => {
+            if let Some(name) = ident_name(*inner, arena) {
+                out.insert(name);
+            }
+            collect_ref_out_targets_expr(*inner, arena, out);
+        }
+        Expr::Grouped(inner)
+        | Expr::Field { base: inner, .. }
+        | Expr::OptionalField { base: inner, .. }
+        | Expr::Unary { rhs: inner, .. }
+        | Expr::Try(inner)
+        | Expr::OkVal(Some(inner))
+        | Expr::ErrVal(inner)
+        | Expr::NumericConversion {
+            receiver: inner, ..
+        }
+        | Expr::IsPattern {
+            scrutinee: inner, ..
+        } => collect_ref_out_targets_expr(*inner, arena, out),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            collect_ref_out_targets_expr(*lhs, arena, out);
+            collect_ref_out_targets_expr(*rhs, arena, out);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_ref_out_targets_expr(*base, arena, out);
+            collect_ref_out_targets_expr(*hi, arena, out);
+            collect_ref_out_targets_expr(*lo, arena, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_ref_out_targets_expr(*callee, arena, out);
+            for &a in args {
+                collect_ref_out_targets_expr(a, arena, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, fe) in fields {
+                collect_ref_out_targets_expr(fe, arena, out);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_ref_out_targets_expr(*scrutinee, arena, out);
+            for arm in arms {
+                collect_ref_out_targets_expr(arm.value, arena, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn lower_refinement_pred(pred: &str, var: &SsaVar) -> Option<SsaExpr> {
+    let mut diags = DiagnosticBag::new();
+    let (arena, eid) = parse_standalone_expr(pred, &mut diags)?;
+    if diags.has_errors() {
+        return None;
+    }
+    lower_standalone_expr(&arena, eid, var)
+}
+
