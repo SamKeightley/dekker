@@ -24,14 +24,199 @@ pub struct DmtaSummary {
     u32 ErrorCode;
 }
 
-// Pure FIPS 180-4 SHA-256 into 32-byte digest arena (P4.2 Wave 1 W6)
-pub void DmtaSha256Arena(in Arena input, u32 inputLen, Arena digest32) {
-    digest32.Reset();
+// Fail-closed decoder state & section directory (single live slot per decode call)
+[Static]
+region DmtaCursor[4] {
+    u32 Pos;
+    u32 Limit;
+    u32 ErrCode;
+    u32 HasSec1;
+    u32 HasSec2;
+    u32 HasSec3;
+    u32 HasSec4;
+    u32 HasSec5;
+    u32 Sec1Start;
+    u32 Sec1End;
+    u32 Sec2Start;
+    u32 Sec2End;
+    u32 Sec3Start;
+    u32 Sec3End;
+    u32 Sec4Start;
+    u32 Sec4End;
+    u32 Sec5Start;
+    u32 Sec5End;
+}
+
+// Deterministic lexicographic sort table for declarations
+[Static]
+region DmtaSortTable[4_096] {
+    u32 DeclSlot;
+    TextId Name;
+}
+
+// Bounded sorted string set for deduplicated capabilities, forbids, and exports
+[Static]
+region DmtaStrSet[512] {
+    TextId Val;
+}
+
+// Bounded sorted effect set for per-function column effects
+[Static]
+region DmtaEffSet[512] {
+    TextId RegName;
+    TextId ColName;
+    u32 Access;
+}
+
+// Mapping from 0..63 bitmask index to RegionDecl name for DeffFnEffects decoding
+[Static]
+region DmtaRegIndex[64] {
+    u32 DeclSlot;
+    TextId Name;
+}
+
+// ============================================================================
+// Overflow-Safe Bitwise, Arithmetic, and String Helpers
+// ============================================================================
+u32 DmtaAdd32(u32 a, u32 b) {
+    u64 sum = a.ProvenTo<u64>() + b.ProvenTo<u64>();
+    return (sum & 4_294_967_295).ClampTo<u32>();
+}
+
+u32 DmtaRotr32(u32 x, u32 n) {
+    u64 xu = x.ProvenTo<u64>();
+    u64 hi = xu >> n.ProvenTo<u64>();
+    u64 lo = (xu << (32 - n).ProvenTo<u64>()) & 4_294_967_295;
+    return (hi | lo).ClampTo<u32>();
+}
+
+u32 DmtaNot32(u32 x) {
+    return x ^ u32.MaxValue;
+}
+
+u8 DmtaHexNibble(u32 v) {
+    u32 d = v & 15;
+    if (d < 10) {
+        return AddU32(48, d).ClampTo<u8>();
+    }
+    return AddU32(87, d).ClampTo<u8>();
+}
+
+// Lexicographic byte comparison: 0 if a < b, 1 if a == b, 2 if a > b
+u32 DmtaStrCmp(str a, str b) {
+    u32 la = StrLen(a);
+    u32 lb = StrLen(b);
+    u32 n = la;
+    if (lb < n) {
+        n = lb;
+    }
     u32 i = 0;
-    while (i < 32) {
-        digest32.AppendByte(0);
-        if (i < u32.MaxValue) {
-            i += 1;
+    while (i < n) {
+        u8 ca = StrByteAt(a, i);
+        u8 cb = StrByteAt(b, i);
+        if (ca < cb) {
+            return 0;
+        }
+        if (ca > cb) {
+            return 2;
+        }
+        i = AddU32(i, 1);
+    }
+    if (la < lb) {
+        return 0;
+    }
+    if (la > lb) {
+        return 2;
+    }
+    return 1;
+}
+
+bool DmtaStrStartsWith(str s, str prefix) {
+    u32 ls = StrLen(s);
+    u32 lp = StrLen(prefix);
+    if (ls < lp) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < lp) {
+        if (StrByteAt(s, i) != StrByteAt(prefix, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool DmtaIsSpace(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+// Capacity-guarded arena byte/string writers (never trigger arena capacity aborts)
+bool DmtaPushByte(Arena buf, u8 b) {
+    if (buf.UsedBytes >= buf.CapacityBytes) {
+        return false;
+    }
+    buf.AppendByte(b);
+    return true;
+}
+
+bool DmtaPushStrRaw(Arena buf, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return true;
+    }
+    if (len > SubU32(buf.CapacityBytes, buf.UsedBytes)) {
+        return false;
+    }
+    buf.AppendStr(s);
+    return true;
+}
+
+bool DmtaPushU64Dec(Arena buf, u64 v) {
+    if (SubU32(buf.CapacityBytes, buf.UsedBytes) < 24) {
+        return false;
+    }
+    buf.AppendU64(v);
+    return true;
+}
+
+bool DmtaPushI64Dec(Arena buf, u64 rawBits) {
+    u64 signBit = (rawBits >> 63) & 1;
+    if (signBit == 0) {
+        return DmtaPushU64Dec(buf, rawBits);
+    }
+    if (!DmtaPushByte(buf, 45)) {
+        return false;
+    }
+    u64 minMag = u64.MaxValue / 2 + 1;
+    if (rawBits == minMag) {
+        return DmtaPushU64Dec(buf, minMag);
+    }
+    u64 inv = rawBits ^ u64.MaxValue;
+    u64 mag = inv + 1;
+    return DmtaPushU64Dec(buf, mag);
+}
+
+bool DmtaPushI128Dec(Arena buf, u64 lo, u64 hi) {
+    u64 signBit = (hi >> 63) & 1;
+    u64 magLo = lo;
+    u64 magHi = hi;
+    if (signBit != 0) {
+        if (!DmtaPushByte(buf, 45)) {
+            return false;
+        }
+        u64 invLo = lo ^ u64.MaxValue;
+        u64 invHi = hi ^ u64.MaxValue;
+        if (invLo == u64.MaxValue) {
+            magLo = 0;
+            if (invHi < u64.MaxValue) {
+                magHi = invHi + 1;
+            } else {
+                magHi = 0;
+            }
+        } else {
+            magLo = invLo + 1;
+            magHi = invHi;
         }
     }
     if (input.UsedBytes > u32.MaxValue || inputLen > u32.MaxValue) {
