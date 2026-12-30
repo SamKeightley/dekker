@@ -9510,6 +9510,386 @@ C23bVal C23bEmitReceiverMethodCall(
                 loopBase,
                 capSub,
                 text,
+                a0Expr,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            if (isU8) {
+                C23hPushStr(outE, "dk_bck_slice_u8_get(");
+            } else {
+                C23bEmitTypeC(types, text, recvTy, outE);
+                C23hPushStr(outE, "_get(");
+            }
+            C23hPushStr(outE, text.Get(recvVal));
+            C23hPushStr(outE, ", ");
+            C23hPushStr(outE, text.Get(off));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), inner, recvSec, 0);
+        }
+    }
+
+    // Str methods
+    if (rk == 2) {
+        if (StrEq(mname, "contains") || StrEq(mname, "starts_with")) {
+            u32 strTy = C23bMkStr(types);
+            TextId argSym = text.Intern("dk_bck_str_new(\"\", 0u)");
+            if (a0Expr != u32.MaxValue) {
+                var av = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    a0Expr,
+                    strTy,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                argSym = av.ExprSym;
+            }
+            if (StrEq(mname, "contains")) {
+                C23hPushStr(outE, "dk_bck_str_contains(");
+            } else {
+                C23hPushStr(outE, "dk_bck_str_starts_with(");
+            }
+            C23hPushStr(outE, text.Get(recvVal));
+            C23hPushStr(outE, ", ");
+            C23hPushStr(outE, text.Get(argSym));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), C23bMkScalar(types, 1), recvSec, 0);
+        }
+        if (StrEq(mname, "trim")) {
+            C23hPushStr(outE, "dk_bck_str_trim(");
+            C23hPushStr(outE, text.Get(recvVal));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), C23bMkStr(types), recvSec, 0);
+        }
+    }
+
+    // Columnar methods
+    if (rk == 15) {
+        u32 elemTy = C23bTypeInner(types, recvTy);
+        if (StrEq(mname, "push")) {
+            if (a0Expr != u32.MaxValue) {
+                var iv = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    a0Expr,
+                    elemTy,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                TextId ic = C23bCoerceVal(schemas, variants, types, comps, text, iv, elemTy);
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, recvTy, preBuf);
+                C23hPushStr(preBuf, "_push(");
+                C23hPushStr(preBuf, text.Get(recvPtr));
+                C23hPushStr(preBuf, ", ");
+                C23hPushStr(preBuf, text.Get(ic));
+                C23hEmitLn(preBuf, ");");
+            }
+            return C23bMakeUnitVal(text);
+        }
+        if (StrEq(mname, "as_slice")) {
+            u32 slTy = C23bMkSlice(types, elemTy);
+            C23bVisitCompositeType(schemas, variants, types, comps, text, slTy);
+            C23bEmitTypeC(types, text, recvTy, outE);
+            C23hPushStr(outE, "_as_slice(");
+            C23hPushStr(outE, text.Get(recvPtr));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), slTy, recvSec, 0);
+        }
+    }
+
+    // Topology methods
+    if (rk == 16) {
+        TextId elNm = C23bTypeName(types, recvTy);
+        TextId brNm = C23bTypeBrand(types, recvTy);
+        u32 elTy = C23bInternType(types, 9, 0, elNm, 0, 0, 0, 0, u32.MaxValue);
+        if (StrEq(mname, "mint")) {
+            TextId argC = 0;
+            if (a0Expr != u32.MaxValue) {
+                var iv = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    a0Expr,
+                    elTy,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                argC = C23bCoerceVal(schemas, variants, types, comps, text, iv, elTy);
+            } else {
+                argC = C23bMaterializeZero(
+                    ctx,
+                    types,
+                    schemas,
+                    variants,
+                    comps,
+                    text,
+                    elTy,
+                    indent,
+                    preBuf,
+                );
+            }
+
+            C23bEmitTypeC(types, text, recvTy, outE);
+            C23hPushStr(outE, "_mint(");
+            C23hPushStr(outE, text.Get(recvPtr));
+            C23hPushStr(outE, ", ");
+            C23hPushStr(outE, text.Get(argC));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), C23bMkLink(types, elNm, brNm), 0, 0);
+        }
+        if (StrEq(mname, "destroy")) {
+            if (a0Expr != u32.MaxValue) {
+                var lv2 = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    a0Expr,
+                    u32.MaxValue,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, recvTy, preBuf);
+                C23hPushStr(preBuf, "_destroy(");
+                C23hPushStr(preBuf, text.Get(recvPtr));
+                C23hPushStr(preBuf, ", ");
+                C23hPushStr(preBuf, text.Get(lv2.ExprSym));
+                C23hEmitLn(preBuf, ");");
+            }
+            return C23bMakeUnitVal(text);
+        }
+        if (StrEq(mname, "get")) {
+            TextId lkC = text.Intern("dk_bck_link_make(0u, 0u)");
+            if (a0Expr != u32.MaxValue) {
+                var lv3 = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    consts,
+                    fnSpecs,
+                    ctx,
+                    types,
+                    comps,
+                    locals,
+                    secrets,
+                    defers,
+                    loopBase,
+                    capSub,
+                    text,
+                    a0Expr,
+                    u32.MaxValue,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                lkC = lv3.ExprSym;
+            }
+            u32 optEl = C23bMkOption(types, elTy);
+            C23bVisitCompositeType(schemas, variants, types, comps, text, optEl);
+            C23bEmitTypeC(types, text, recvTy, outE);
+            C23hPushStr(outE, "_get(");
+            C23hPushStr(outE, text.Get(recvPtr));
+            C23hPushStr(outE, ", ");
+            C23hPushStr(outE, text.Get(lkC));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), optEl, recvSec, 0);
+        }
+    }
+
+    // Mmio methods
+    if (rk == 4) {
+        if (StrEq(mname, "read_volatile") || StrEq(mname, "read_u8")) {
+            u32 offE = C23bFindLabeledOrPosArgExpr(args, text, argFirst, "offset", 0);
+            TextId offC = C23bEvalArgAsUsize(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                offE,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            C23hPushStr(outE, "dk_bck_mmio_read_u8(");
+            C23hPushStr(outE, text.Get(recvPtr));
+            C23hPushStr(outE, ", ");
+            C23hPushStr(outE, text.Get(offC));
+            C23hPushByte(outE, 41);
+            return C23bMakeVal(text.Intern(outE.AsStr()), C23bMkScalar(types, 2), 0, 0);
+        }
+        if (StrEq(mname, "write_volatile") || StrEq(mname, "write_u8")) {
+            u32 offE2 = C23bFindLabeledOrPosArgExpr(args, text, argFirst, "offset", 0);
+            u32 valE2 = C23bFindLabeledOrPosArgExpr(args, text, argFirst, "value", 1);
+            TextId offC2 = C23bEvalArgAsUsize(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                schemas,
+                sfields,
+                variants,
+                varms,
+                vpay,
+                consts,
+                fnSpecs,
+                ctx,
+                types,
+                comps,
+                locals,
+                secrets,
+                defers,
+                loopBase,
+                capSub,
+                text,
+                offE2,
+                indent,
+                preBuf,
+                AddU32(depth, 1),
+            );
+
+            u32 u8Ty = C23bMkScalar(types, 2);
+            TextId valC2 = text.Intern("((uint8_t)0u)");
+            if (valE2 != u32.MaxValue) {
+                var vv = C23bEmitExprDepth(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
