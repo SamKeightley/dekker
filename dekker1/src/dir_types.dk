@@ -300,6 +300,28 @@ void DtypEmitErr(
     }
 }
 
+void DtypSafeAppendStr(Arena buf, str s) {
+    u32 cap = buf.CapacityBytes;
+    if (cap <= 1) {
+        return;
+    }
+    u32 limit = SubU32(cap, 1);
+    if (buf.UsedBytes >= limit) {
+        return;
+    }
+    u32 rem = SubU32(limit, buf.UsedBytes);
+    u32 sLen = StrLen(s);
+    if (sLen <= rem) {
+        buf.AppendStr(s);
+        return;
+    }
+    u32 i = 0;
+    while (i < rem) {
+        buf.AppendByte(StrByteAt(s, i));
+        i = AddU32(i, 1);
+    }
+}
+
 void DtypEmitErrSym(
     DtypState st,
     Diagnostics diags,
@@ -318,11 +340,11 @@ void DtypEmitErrSym(
     }
     if (diags.LiveCount < 256) {
         using var msgBuf = Arena.Scratch(1.KB);
-        msgBuf.AppendStr(prefix);
+        DtypSafeAppendStr(msgBuf, prefix);
         if (nameSym != 0) {
-            msgBuf.AppendStr(text.Get(nameSym));
+            DtypSafeAppendStr(msgBuf, text.Get(nameSym));
         }
-        msgBuf.AppendStr(suffix);
+        DtypSafeAppendStr(msgBuf, suffix);
         EmitDiag(
             diags,
             text,
@@ -419,7 +441,7 @@ TextId DtypStripQualSym(Text text, TextId sym) {
     }
     using var buf = Arena.Scratch(1.KB);
     u32 j = segStart;
-    while (j < len) {
+    while (j < len && buf.UsedBytes < 1023) {
         buf.AppendByte(StrByteAt(raw, j));
         j = AddU32(j, 1);
     }
@@ -432,7 +454,7 @@ TextId DtypInternSlice(Text text, str s, u32 startIdx, u32 endIdx) {
     }
     using var buf = Arena.Scratch(1.KB);
     u32 i = startIdx;
-    while (i < endIdx) {
+    while (i < endIdx && buf.UsedBytes < 1023) {
         buf.AppendByte(StrByteAt(s, i));
         i = AddU32(i, 1);
     }
@@ -464,8 +486,8 @@ bool DtypStrEqTag(str candidate, str baseName) {
 
 TextId DtypMakeTagSym(Text text, TextId regionSym) {
     using var buf = Arena.Scratch(1.KB);
-    buf.AppendStr(text.Get(regionSym));
-    buf.AppendStr("Tag");
+    DtypSafeAppendStr(buf, text.Get(regionSym));
+    DtypSafeAppendStr(buf, "Tag");
     return text.Intern(buf.AsStr());
 }
 
@@ -1086,12 +1108,35 @@ bool DtypDimEq(in DtypDimPool dims, u32 aSlot, u32 bSlot) {
     return a.Base3 == b.Base3 && a.Exp3 == b.Exp3;
 }
 
+i32 DtypClampExp(i32 v) {
+    if (v > 10_000) {
+        return 10_000;
+    }
+    if (v < -10_000) {
+        return -10_000;
+    }
+    return v;
+}
+
+i32 DtypSafeAddExp(i32 a, i32 b) {
+    i32 ca = DtypClampExp(a);
+    i32 cb = DtypClampExp(b);
+    return DtypClampExp(ca + cb);
+}
+
+i32 DtypSafeMulExp(i32 a, i32 b) {
+    i32 ca = DtypClampExp(a);
+    i32 cb = DtypClampExp(b);
+    return DtypClampExp(ca * cb);
+}
+
 u32 DtypDimAddTerm(DtypDimPool dims, u32 dimSlot, u32 baseIdx, i32 addExp) {
     if (baseIdx == u32.MaxValue || addExp == 0) {
         return dimSlot;
     }
+    i32 clampedAdd = DtypClampExp(addExp);
     if (dimSlot == u32.MaxValue) {
-        return DtypDimSpawnSingle(dims, baseIdx, addExp);
+        return DtypDimSpawnSingle(dims, baseIdx, clampedAdd);
     }
     u32 b0 = u32.MaxValue;
     i32 e0 = 0;
@@ -1113,31 +1158,31 @@ u32 DtypDimAddTerm(DtypDimPool dims, u32 dimSlot, u32 baseIdx, i32 addExp) {
     }
     bool merged = false;
     if (b0 == baseIdx) {
-        e0 = e0 + addExp;
+        e0 = DtypSafeAddExp(e0, clampedAdd);
         merged = true;
     } else if (b1 == baseIdx) {
-        e1 = e1 + addExp;
+        e1 = DtypSafeAddExp(e1, clampedAdd);
         merged = true;
     } else if (b2 == baseIdx) {
-        e2 = e2 + addExp;
+        e2 = DtypSafeAddExp(e2, clampedAdd);
         merged = true;
     } else if (b3 == baseIdx) {
-        e3 = e3 + addExp;
+        e3 = DtypSafeAddExp(e3, clampedAdd);
         merged = true;
     }
     if (!merged) {
         if (b0 == u32.MaxValue) {
             b0 = baseIdx;
-            e0 = addExp;
+            e0 = clampedAdd;
         } else if (b1 == u32.MaxValue) {
             b1 = baseIdx;
-            e1 = addExp;
+            e1 = clampedAdd;
         } else if (b2 == u32.MaxValue) {
             b2 = baseIdx;
-            e2 = addExp;
+            e2 = clampedAdd;
         } else if (b3 == u32.MaxValue) {
             b3 = baseIdx;
-            e3 = addExp;
+            e3 = clampedAdd;
         }
     }
     if (e0 == 0) {
@@ -1221,16 +1266,16 @@ u32 DtypDimCombine(DtypDimPool dims, u32 aSlot, u32 bSlot, i32 signMul) {
     }
     u32 res = aSlot;
     if (b0 != u32.MaxValue) {
-        res = DtypDimAddTerm(dims, res, b0, e0 * signMul);
+        res = DtypDimAddTerm(dims, res, b0, DtypSafeMulExp(e0, signMul));
     }
     if (b1 != u32.MaxValue) {
-        res = DtypDimAddTerm(dims, res, b1, e1 * signMul);
+        res = DtypDimAddTerm(dims, res, b1, DtypSafeMulExp(e1, signMul));
     }
     if (b2 != u32.MaxValue) {
-        res = DtypDimAddTerm(dims, res, b2, e2 * signMul);
+        res = DtypDimAddTerm(dims, res, b2, DtypSafeMulExp(e2, signMul));
     }
     if (b3 != u32.MaxValue) {
-        res = DtypDimAddTerm(dims, res, b3, e3 * signMul);
+        res = DtypDimAddTerm(dims, res, b3, DtypSafeMulExp(e3, signMul));
     }
     return res;
 }
@@ -1802,23 +1847,49 @@ void DtypResolveAliasByIdx(
     u32 hasRef = 0;
     u32 isOpt = 0;
     TextId innerBaseName = baseName;
-    if (curSlot != u32.MaxValue) {
-        if (typeNodes.TryGetAt(curSlot, out var tn)) {
-            if (tn.Kind == 6) {
-                hasRef = 1;
-                curSlot = tn.InnerSlot;
-                if (curSlot != u32.MaxValue) {
-                    if (typeNodes.TryGetAt(curSlot, out var inTn)) {
-                        innerBaseName = inTn.Name;
-                        if (inTn.Kind == 1) {
-                            isOpt = 1;
-                        }
-                    }
-                }
-            } else if (tn.Kind == 1) {
-                isOpt = 1;
+    u32 unwrapSteps = 0;
+    while (curSlot != u32.MaxValue && unwrapSteps < 16) {
+        if (!typeNodes.TryGetAt(curSlot, out var tn)) {
+            break;
+        }
+        if (tn.Kind == 6) {
+            hasRef = 1;
+            if (tn.InnerSlot == u32.MaxValue) {
+                innerBaseName = tn.Name;
+                break;
+            }
+            curSlot = tn.InnerSlot;
+            if (typeNodes.TryGetAt(curSlot, out var inTn)) {
+                innerBaseName = inTn.Name;
+            }
+        } else if (tn.Kind == 1) {
+            isOpt = 1;
+            if (tn.InnerSlot == u32.MaxValue) {
+                innerBaseName = tn.Name;
+                break;
+            }
+            curSlot = tn.InnerSlot;
+            if (typeNodes.TryGetAt(curSlot, out var inTn)) {
+                innerBaseName = inTn.Name;
+            }
+        } else {
+            if (tn.Kind == 0 && tn.Name != 0) {
                 innerBaseName = tn.Name;
             }
+            break;
+        }
+        unwrapSteps = AddU32(unwrapSteps, 1);
+    }
+    if (innerBaseName != 0) {
+        str ibRaw = text.Get(innerBaseName);
+        u32 ibLen = StrLen(ibRaw);
+        u32 ibTrim = ibLen;
+        while (ibTrim > 0 && StrByteAt(ibRaw, SubU32(ibTrim, 1)) == 63) {
+            ibTrim = SubU32(ibTrim, 1);
+        }
+        if (ibTrim < ibLen && ibTrim > 0) {
+            isOpt = 1;
+            innerBaseName = DtypInternSlice(text, ibRaw, 0, ibTrim);
         }
     }
     u32 parentIdx = DtypFindAliasIdx(aliases, text, innerBaseName);
@@ -1850,11 +1921,13 @@ void DtypResolveAliasByIdx(
     }
 
     if (aliases.TryGetAt(aIdx, out var aDone)) {
-        aDone.BaseTypeSlot = curSlot;
-        aDone.BaseName = innerBaseName;
-        aDone.IsOpt = isOpt;
-        aDone.HasRefinement = hasRef;
-        aDone.EvalState = 2;
+        if (aDone.EvalState != 3) {
+            aDone.BaseTypeSlot = curSlot;
+            aDone.BaseName = innerBaseName;
+            aDone.IsOpt = isOpt;
+            aDone.HasRefinement = hasRef;
+            aDone.EvalState = 2;
+        }
     }
 }
 
@@ -3729,19 +3802,57 @@ DtypEvalRes DtypEvalConstExpr(
             if (lhs.ValKind == 1 && rhs.ValKind == 1) {
                 i64 a = lhs.IntVal;
                 i64 b = rhs.IntVal;
+                i64 maxI64 = 9223372036854775807;
+                i64 minI64 = -9223372036854775807 - 1;
                 if (e.OpKind == TokenKind.Plus) {
+                    if (b > 0 && a > maxI64 - b) {
+                        return DtypEvalNone();
+                    }
+                    if (b < 0 && a < minI64 - b) {
+                        return DtypEvalNone();
+                    }
                     return DtypEvalInt(a + b);
                 }
                 if (e.OpKind == TokenKind.Minus) {
+                    if (b < 0 && a > maxI64 + b) {
+                        return DtypEvalNone();
+                    }
+                    if (b > 0 && a < minI64 + b) {
+                        return DtypEvalNone();
+                    }
                     return DtypEvalInt(a - b);
                 }
                 if (e.OpKind == TokenKind.Star) {
+                    if (a == 0 || b == 0) {
+                        return DtypEvalInt(0);
+                    }
+                    if ((a == -1 && b == minI64) || (b == -1 && a == minI64)) {
+                        return DtypEvalNone();
+                    }
+                    if (a > 0 && b > 0 && a > maxI64 / b) {
+                        return DtypEvalNone();
+                    }
+                    if (a > 0 && b < 0 && b < minI64 / a) {
+                        return DtypEvalNone();
+                    }
+                    if (a < 0 && b > 0 && a < minI64 / b) {
+                        return DtypEvalNone();
+                    }
+                    if (a < 0 && b < 0 && a < maxI64 / b) {
+                        return DtypEvalNone();
+                    }
                     return DtypEvalInt(a * b);
                 }
-                if (e.OpKind == TokenKind.Slash && b != 0) {
+                if (e.OpKind == TokenKind.Slash) {
+                    if (b == 0 || (a == minI64 && b == -1)) {
+                        return DtypEvalNone();
+                    }
                     return DtypEvalInt(a / b);
                 }
-                if (e.OpKind == TokenKind.Percent && b != 0) {
+                if (e.OpKind == TokenKind.Percent) {
+                    if (b == 0 || (a == minI64 && b == -1)) {
+                        return DtypEvalNone();
+                    }
                     return DtypEvalInt(a % b);
                 }
                 if (e.OpKind == TokenKind.Amp) {
@@ -4282,7 +4393,7 @@ DtypTy DtypUnwrapResultOkTy(
 }
 
 // Strict compatibility check emitting DK-E328 (handle forge), DK-E312 (unit), or DK-E303 (type/width/sign/range)
-void DtypCheckAssignCompat(
+void DtypCheckAssignCompatDepth(
     DtypTy want,
     DtypTy got,
     u32 valExprSlot,
@@ -4297,8 +4408,9 @@ void DtypCheckAssignCompat(
     Text text,
     DtypState st,
     Diagnostics diags,
+    u32 depth,
 ) {
-    if (want.Kind == 0 || got.Kind == 0 || want.Kind == 23 || got.Kind == 23) {
+    if (depth >= 32 || want.Kind == 0 || got.Kind == 0 || want.Kind == 23 || got.Kind == 23) {
         return;
     }
 
@@ -4336,7 +4448,7 @@ void DtypCheckAssignCompat(
                 line,
             );
 
-            DtypCheckAssignCompat(
+            DtypCheckAssignCompatDepth(
                 wantInner,
                 gotInner,
                 valExprSlot,
@@ -4351,11 +4463,12 @@ void DtypCheckAssignCompat(
                 text,
                 st,
                 diags,
+                AddU32(depth, 1),
             );
 
             return;
         }
-        DtypCheckAssignCompat(
+        DtypCheckAssignCompatDepth(
             wantInner,
             got,
             valExprSlot,
@@ -4370,6 +4483,7 @@ void DtypCheckAssignCompat(
             text,
             st,
             diags,
+            AddU32(depth, 1),
         );
 
         return;
@@ -4712,6 +4826,41 @@ void DtypCheckAssignCompat(
             "align the expression type with the expected type",
         );
     }
+}
+
+void DtypCheckAssignCompat(
+    DtypTy want,
+    DtypTy got,
+    u32 valExprSlot,
+    u32 line,
+    in Exprs exprs,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    DtypCheckAssignCompatDepth(
+        want,
+        got,
+        valExprSlot,
+        line,
+        exprs,
+        decls,
+        typeNodes,
+        aliases,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        0,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -5383,7 +5532,12 @@ DtypShapeInfo DtypParseShapeAttr(in Attrs attrs, in Text text, u32 regDeclSlot) 
             while (k < end) {
                 u8 bc = StrByteAt(raw, k);
                 if (DtypIsDigitByte(bc)) {
-                    val = val * 10 + (bc - 48).ProvenTo<u32>();
+                    u32 digit = (bc - 48).ProvenTo<u32>();
+                    if (val <= (u32.MaxValue - digit) / 10) {
+                        val = val * 10 + digit;
+                    } else {
+                        val = u32.MaxValue;
+                    }
                 }
                 k = AddU32(k, 1);
             }
@@ -6067,7 +6221,12 @@ DtypTy DtypCheckFieldAccess(
 
     // Arena properties
     if (baseTy.Kind == 8) {
-        if (StrEq(fStr, "UsedBytes") || StrEq(fStr, "Len") || StrEq(fStr, "Capacity")) {
+        if (
+            StrEq(fStr, "UsedBytes")
+            || StrEq(fStr, "CapacityBytes")
+            || StrEq(fStr, "Len")
+            || StrEq(fStr, "Capacity")
+        ) {
             return DtypIntTy(0, 32);
         }
         return DtypUnknownTy();
