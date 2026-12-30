@@ -2942,28 +2942,38 @@ bool DmtaWriteTypeRefFromAst(
                 curSlot = tn.InnerSlot;
             } else {
                 baseBuf.Reset();
-                DmtaPushStrRaw(baseBuf, text.Get(tn.Name));
+                if (!DmtaPushStrRaw(baseBuf, text.Get(tn.Name))) {
+                    return false;
+                }
                 break;
             }
         } else if (tn.Kind == 6) {
             if (tn.RefinementRaw != 0 && StrLen(text.Get(tn.RefinementRaw)) > 0) {
                 refBuf.Reset();
-                DmtaPushStrRaw(refBuf, text.Get(tn.RefinementRaw));
+                if (!DmtaPushStrRaw(refBuf, text.Get(tn.RefinementRaw))) {
+                    return false;
+                }
                 hasRef = true;
             }
             if (tn.InnerSlot != u32.MaxValue) {
                 curSlot = tn.InnerSlot;
             } else {
                 baseBuf.Reset();
-                DmtaPushStrRaw(baseBuf, text.Get(tn.Name));
+                if (!DmtaPushStrRaw(baseBuf, text.Get(tn.Name))) {
+                    return false;
+                }
                 break;
             }
         } else {
             baseBuf.Reset();
-            DmtaPushStrRaw(baseBuf, text.Get(tn.Name));
+            if (!DmtaPushStrRaw(baseBuf, text.Get(tn.Name))) {
+                return false;
+            }
             if (tn.UnitOrBrand != 0 && StrLen(text.Get(tn.UnitOrBrand)) > 0 && !hasUnit) {
                 unitBuf.Reset();
-                DmtaPushStrRaw(unitBuf, text.Get(tn.UnitOrBrand));
+                if (!DmtaPushStrRaw(unitBuf, text.Get(tn.UnitOrBrand))) {
+                    return false;
+                }
                 hasUnit = true;
             }
             break;
@@ -2978,19 +2988,25 @@ bool DmtaWriteTypeRefFromAst(
             isOpt = true;
             u32 k = 0;
             while (k < SubU32(rLen, 1)) {
-                DmtaPushByte(baseBuf, StrByteAt(raw, k));
+                if (!DmtaPushByte(baseBuf, StrByteAt(raw, k))) {
+                    return false;
+                }
                 k = AddU32(k, 1);
             }
-        } else {
-            DmtaPushStrRaw(baseBuf, raw);
+        } else if (!DmtaPushStrRaw(baseBuf, raw)) {
+            return false;
         }
     }
     if (baseBuf.UsedBytes == 0) {
-        DmtaPushStrRaw(baseBuf, fallbackName);
+        if (!DmtaPushStrRaw(baseBuf, fallbackName)) {
+            return false;
+        }
     }
     if (!hasErr && errSym != 0 && StrLen(text.Get(errSym)) > 0) {
         errBuf.Reset();
-        DmtaPushStrRaw(errBuf, text.Get(errSym));
+        if (!DmtaPushStrRaw(errBuf, text.Get(errSym))) {
+            return false;
+        }
         hasErr = true;
     }
 
@@ -3108,7 +3124,9 @@ pub bool DmtaEncodeBinary(
     using var envBuf = Arena.Scratch(4.KB);
     using var tmpVal = Arena.Scratch(4.KB);
 
-    DmtaPushStrRaw(envBuf, "Std.Env.Sys");
+    if (!DmtaPushStrRaw(envBuf, "Std.Env.Sys")) {
+        return false;
+    }
     bool hasExplicitClause = false;
     bool hasAnyPub = false;
     bool hasMaxStack = false;
@@ -3117,6 +3135,7 @@ pub bool DmtaEncodeBinary(
     u64 maxMemVal = 0;
     bool hasMaxSolver = false;
     u32 maxSolverVal = 0;
+    bool callerPolicyExact = (flags & 256) != 0;
     u32 effFlags = flags & 255;
     if (((effFlags >> 4) & 7) > 4) {
         effFlags = effFlags & 143;
@@ -3136,17 +3155,31 @@ pub bool DmtaEncodeBinary(
                     if (!members.TryGetAt(curM, out var em)) {
                         break;
                     }
-                    DmtaStrSetAddSorted(explicitExports, scratchText, text.Get(em.Name));
+                    if (!DmtaStrSetAddSorted(explicitExports, scratchText, text.Get(em.Name))) {
+                        return false;
+                    }
                     curM = em.NextMember;
                     guard = AddU32(guard, 1);
                 }
-                DmtaCollectDeclCaps(decls, attrs, i, moduleCaps, text, scratchText);
+                if (!DmtaCollectDeclCaps(decls, attrs, i, moduleCaps, text, scratchText)) {
+                    return false;
+                }
             } else if (d.Tag == DeclsTag.FnDecl || d.Tag == DeclsTag.PipelineDecl) {
-                DmtaCollectDeclCaps(decls, attrs, i, moduleCaps, text, scratchText);
+                if (!DmtaCollectDeclCaps(decls, attrs, i, moduleCaps, text, scratchText)) {
+                    return false;
+                }
             }
         }
         i = AddU32(i, 1);
     }
+
+    u32 sawPolCount = 0;
+    bool allDetTrue = true;
+    bool allCtTrue = true;
+    bool allNoDynTrue = true;
+    bool anyDetFalse = false;
+    bool anyCtFalse = false;
+    bool anyNoDynFalse = false;
 
     i = 0;
     while (i < attrs.LiveCount) {
@@ -3154,24 +3187,42 @@ pub bool DmtaEncodeBinary(
             str aName = text.Get(a.Name);
             str aRaw = text.Get(a.ArgsRaw);
             if (a.OwnerKind == 0 && StrEq(aName, "ModulePolicy")) {
+                sawPolCount = AddU32(sawPolCount, 1);
                 if (DmtaExtractPolicyValue(aRaw, "Environment", tmpVal)) {
                     envBuf.Reset();
-                    DmtaPushStrRaw(envBuf, tmpVal.AsStr());
+                    if (!DmtaPushStrRaw(envBuf, tmpVal.AsStr())) {
+                        return false;
+                    }
                 }
                 if (DmtaExtractPolicyValue(aRaw, "Deterministic", tmpVal)) {
-                    if (StrEq(tmpVal.AsStr(), "true")) {
-                        effFlags = effFlags | 1;
+                    if (!StrEq(tmpVal.AsStr(), "true")) {
+                        allDetTrue = false;
+                        if (StrEq(tmpVal.AsStr(), "false")) {
+                            anyDetFalse = true;
+                        }
                     }
+                } else {
+                    allDetTrue = false;
                 }
                 if (DmtaExtractPolicyValue(aRaw, "ConstantTime", tmpVal)) {
-                    if (StrEq(tmpVal.AsStr(), "true")) {
-                        effFlags = effFlags | 2;
+                    if (!StrEq(tmpVal.AsStr(), "true")) {
+                        allCtTrue = false;
+                        if (StrEq(tmpVal.AsStr(), "false")) {
+                            anyCtFalse = true;
+                        }
                     }
+                } else {
+                    allCtTrue = false;
                 }
                 if (DmtaExtractPolicyValue(aRaw, "NoDynamicGrowth", tmpVal)) {
-                    if (StrEq(tmpVal.AsStr(), "true")) {
-                        effFlags = effFlags | 4;
+                    if (!StrEq(tmpVal.AsStr(), "true")) {
+                        allNoDynTrue = false;
+                        if (StrEq(tmpVal.AsStr(), "false")) {
+                            anyNoDynFalse = true;
+                        }
                     }
+                } else {
+                    allNoDynTrue = false;
                 }
                 if (DmtaExtractPolicyValue(aRaw, "MaxStackBytes", tmpVal)) {
                     maxStackVal = AstParseU64Lit(tmpVal.AsStr()).ClampTo<u32>();
@@ -3186,10 +3237,14 @@ pub bool DmtaEncodeBinary(
                     hasMaxSolver = true;
                 }
                 if (DmtaExtractPolicyValue(aRaw, "ForbidCapabilities", tmpVal)) {
-                    DmtaStrSetAddCsvCaps(forbidCaps, scratchText, tmpVal.AsStr());
+                    if (!DmtaStrSetAddCsvCaps(forbidCaps, scratchText, tmpVal.AsStr())) {
+                        return false;
+                    }
                 }
             } else if (a.OwnerKind == 0 && StrEq(aName, "using")) {
-                DmtaStrSetAddCsvCaps(moduleCaps, scratchText, aRaw);
+                if (!DmtaStrSetAddCsvCaps(moduleCaps, scratchText, aRaw)) {
+                    return false;
+                }
             } else if (a.OwnerKind == 0 && StrEq(aName, "profile")) {
                 u32 pCode = 0;
                 if (StrEq(aRaw, "freestanding")) {
@@ -3207,6 +3262,22 @@ pub bool DmtaEncodeBinary(
             }
         }
         i = AddU32(i, 1);
+    }
+
+    if (anyDetFalse) {
+        effFlags = effFlags & 254;
+    } else if (!callerPolicyExact && sawPolCount > 0 && allDetTrue) {
+        effFlags = effFlags | 1;
+    }
+    if (anyCtFalse) {
+        effFlags = effFlags & 253;
+    } else if (!callerPolicyExact && sawPolCount > 0 && allCtTrue) {
+        effFlags = effFlags | 2;
+    }
+    if (anyNoDynFalse) {
+        effFlags = effFlags & 251;
+    } else if (!callerPolicyExact && sawPolCount > 0 && allNoDynTrue) {
+        effFlags = effFlags | 4;
     }
 
     // 2. Encode 0x01 SEC_PACKAGE_POLICY
@@ -3917,7 +3988,9 @@ pub bool DmtaEncodeBinary(
 
                 // Capabilities
                 using var fnCaps = DmtaStrSet.Init();
-                DmtaCollectDeclCaps(decls, attrs, si.DeclSlot, fnCaps, text, scratchText);
+                if (!DmtaCollectDeclCaps(decls, attrs, si.DeclSlot, fnCaps, text, scratchText)) {
+                    return false;
+                }
                 if (!DmtaWriteU32Le(sec4, fnCaps.LiveCount)) {
                     return false;
                 }
@@ -3965,16 +4038,26 @@ pub bool DmtaEncodeBinary(
     }
 
     // 6. Compute deterministic header hashes + 0x05 SEC_PROOF_CHAIN
-    using var ifaceInput = Arena.Scratch(256.KB);
-    DmtaPushArenaRange(ifaceInput, sec2, 0, sec2.UsedBytes);
-    DmtaPushArenaRange(ifaceInput, sec3, 0, sec3.UsedBytes);
-    DmtaPushArenaRange(ifaceInput, sec4, 0, sec4.UsedBytes);
+    using var ifaceInput = Arena.Scratch(384.KB);
+    if (
+        !DmtaPushArenaRange(ifaceInput, sec2, 0, sec2.UsedBytes)
+        || !DmtaPushArenaRange(ifaceInput, sec3, 0, sec3.UsedBytes)
+        || !DmtaPushArenaRange(ifaceInput, sec4, 0, sec4.UsedBytes)
+    ) {
+        outBin.Reset();
+        return false;
+    }
     using var ifaceSha32 = Arena.Scratch(4.KB);
     DmtaSha256Arena(ifaceInput, ifaceInput.UsedBytes, ifaceSha32);
 
-    using var astInput = Arena.Scratch(256.KB);
-    DmtaPushArenaRange(astInput, sec1, 0, sec1.UsedBytes);
-    DmtaPushArenaRange(astInput, ifaceInput, 0, ifaceInput.UsedBytes);
+    using var astInput = Arena.Scratch(448.KB);
+    if (
+        !DmtaPushArenaRange(astInput, sec1, 0, sec1.UsedBytes)
+        || !DmtaPushArenaRange(astInput, ifaceInput, 0, ifaceInput.UsedBytes)
+    ) {
+        outBin.Reset();
+        return false;
+    }
     using var astSha32 = Arena.Scratch(4.KB);
     DmtaSha256Arena(astInput, astInput.UsedBytes, astSha32);
 
