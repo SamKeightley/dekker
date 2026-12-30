@@ -6844,6 +6844,342 @@ void C23lScanStmtListForMono(
                 attrs,
                 typeNodes,
                 consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.ScrutineeExpr,
+                workDepth,
+                nextD,
+            );
+
+            u32 curArm = s.ArmFirst;
+            u32 armG = 0;
+            while (curArm != u32.MaxValue && armG < 256) {
+                if (!arms.TryGetAt(curArm, out var arm)) {
+                    break;
+                }
+                u32 am = C23lCurGet(localCur);
+                C23lScanStmtListForMono(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    opts,
+                    monoSpecs,
+                    sizeClasses,
+                    work,
+                    env,
+                    envCur,
+                    locals,
+                    localCur,
+                    sLocals,
+                    sCur,
+                    text,
+                    arm.BodyFirst,
+                    workDepth,
+                    nextD,
+                );
+
+                C23lCurSet(localCur, am);
+                curArm = arm.NextArm;
+                armG = AddU32(armG, 1);
+            }
+        } else if (
+            s.Tag == StmtsTag.WhileStmt
+            || s.Tag == StmtsTag.ForeachStmt
+            || s.Tag == StmtsTag.RangeForStmt
+            || s.Tag == StmtsTag.ParallelStmt
+            || s.Tag == StmtsTag.DeferStmt
+            || s.Tag == StmtsTag.SnapshotStmt
+            || s.Tag == StmtsTag.HandleStmt
+        ) {
+            if (s.Tag == StmtsTag.WhileStmt) {
+                C23lScanExprAndInferType(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    opts,
+                    monoSpecs,
+                    sizeClasses,
+                    work,
+                    env,
+                    envCur,
+                    locals,
+                    localCur,
+                    sLocals,
+                    sCur,
+                    text,
+                    s.CondExpr,
+                    workDepth,
+                    nextD,
+                );
+            }
+
+            u32 lm = C23lCurGet(localCur);
+            C23lScanStmtListForMono(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.BodyFirst,
+                workDepth,
+                nextD,
+            );
+
+            C23lCurSet(localCur, lm);
+        } else if (s.Tag == StmtsTag.ForStmt) {
+            u32 fm = C23lCurGet(localCur);
+            C23lScanStmtListForMono(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.InitStmt,
+                workDepth,
+                nextD,
+            );
+
+            C23lScanExprAndInferType(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.CondExpr,
+                workDepth,
+                nextD,
+            );
+
+            C23lScanStmtListForMono(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.StepStmt,
+                workDepth,
+                nextD,
+            );
+
+            C23lScanStmtListForMono(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.BodyFirst,
+                workDepth,
+                nextD,
+            );
+
+            C23lCurSet(localCur, fm);
+        } else if (s.Tag == StmtsTag.WithStmt || s.Tag == StmtsTag.MustElseStmt) {
+            C23lScanExprAndInferType(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.InitExpr,
+                workDepth,
+                nextD,
+            );
+
+            if (s.Tag == StmtsTag.WithStmt) {
+                u32 wm = C23lCurGet(localCur);
+                C23lScanStmtListForMono(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    opts,
+                    monoSpecs,
+                    sizeClasses,
+                    work,
+                    env,
+                    envCur,
+                    locals,
+                    localCur,
+                    sLocals,
+                    sCur,
+                    text,
+                    s.BodyFirst,
+                    workDepth,
+                    nextD,
+                );
+
+                C23lCurSet(localCur, wm);
+            }
+            u32 em = C23lCurGet(localCur);
+            C23lScanStmtListForMono(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                opts,
+                monoSpecs,
+                sizeClasses,
+                work,
+                env,
+                envCur,
+                locals,
+                localCur,
+                sLocals,
+                sCur,
+                text,
+                s.ElseFirst,
+                workDepth,
+                nextD,
+            );
+
+            C23lCurSet(localCur, em);
+        }
+
+        // Break / Continue
+        curS = s.NextStmt;
+        guard = AddU32(guard, 1);
     }
 }
 
@@ -6864,8 +7200,19 @@ pub void C23lPlanMonoAndSizeClass(
     C23hSizeClass sizeClasses,
     Text text,
 ) {
-    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ consts.LiveCount ^ aliases.LiveCount ^ opts.LiveCount ^ monoSpecs.LiveCount ^ sizeClasses.LiveCount ^ text.Count;
-    if (sink == u32.MaxValue) {
+    // Fast-path exit when module declares zero generic structs, regions, or functions
+    bool hasAnyGeneric = false;
+    u32 scanI = 0;
+    while (scanI < decls.LiveCount) {
+        if (C23lIsGenericDecl(decls, typeNodes, scanI)) {
+            if (!C23lIsHasSchemaOnlyFn(decls, typeNodes, scanI)) {
+                hasAnyGeneric = true;
+                break;
+            }
+        }
+        scanI = AddU32(scanI, 1);
+    }
+    if (!hasAnyGeneric) {
         return;
     }
 }
