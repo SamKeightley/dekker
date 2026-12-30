@@ -9118,6 +9118,386 @@ SspcEqExecState SspcEqExecStmts(
         st.IsUnsupported = 1;
         st.ErrMsg = text.Intern("statement nesting too deep in equivalence check");
         return st;
+    }
+    u32 cur = stmtFirst;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 1_024) {
+        if (st.Valid == 0 || SspcEqIsInactive(st)) {
+            break;
+        }
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            guard = AddU32(guard, 1);
+            continue;
+        }
+        if (s.Tag == StmtsTag.VarDecl) {
+            u32 hBits = 64;
+            u32 hSigned = 1;
+            SspcEqVal declTy = SspcEqValErr(0, 0);
+            if (s.VarType != 0) {
+                declTy = SspcEqClassifyType(decls, typeNodes, text, s.VarType, s.TypeSlot);
+                if (declTy.Valid == 1) {
+                    hBits = declTy.Bits;
+                    hSigned = declTy.IsSigned;
+                }
+            }
+            if (s.InitExpr == u32.MaxValue) {
+                if (declTy.Valid == 1 && declTy.Kind == 0) {
+                    using var vN = Arena.Scratch(128);
+                    SmtcPushStr(vN, "v_");
+                    SmtcPushSanitizedIdent(vN, text.Get(s.VarName));
+                    SmtcPushByte(vN, 95);
+                    SmtcPushU64(vN, SspcEqNextTmp(meta).ClampTo<u64>());
+                    SspcEqDeclareBv(declBuf, vN.AsStr(), declTy.Bits);
+                    SspcEqVal sv = SspcEqVal {
+                        Valid = 1,
+                        IsUnsupported = 0,
+                        Kind = 0,
+                        SmtExpr = text.Intern(vN.AsStr()),
+                        Bits = declTy.Bits,
+                        IsSigned = declTy.IsSigned,
+                        HasConst = 0,
+                        ConstVal = 0,
+                        RegIdx = u32.MaxValue,
+                        ErrMsg = 0,
+                    };
+
+                    SspcEqSetLocal(meta, locals, s.VarName, sv, 0, u32.MaxValue);
+                }
+            } else {
+                SspcEqExprRes ir = SspcEqEvalExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    s.InitExpr,
+                    st,
+                    hBits,
+                    hSigned,
+                    AddU32(depth, 1),
+                );
+
+                st = ir.St;
+                if (ir.Val.Valid == 0) {
+                    st.Valid = 0;
+                    st.IsUnsupported = ir.Val.IsUnsupported;
+                    st.ErrMsg = ir.Val.ErrMsg;
+                    return st;
+                }
+                SspcEqVal vVal = ir.Val;
+                if (declTy.Valid == 1 && declTy.Kind == 0) {
+                    vVal = SspcEqCoerceInt(
+                        meta,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        vVal,
+                        declTy.IsSigned,
+                        declTy.Bits,
+                    );
+                }
+
+                SspcEqVal prev = SspcEqLookupLocal(meta, locals, s.VarName);
+                if (prev.Valid == 1) {
+                    SspcEqBool act = SspcEqActiveCond(meta, declBuf, assertBuf, text, st);
+                    vVal = SspcEqMkIteVal(meta, declBuf, assertBuf, text, act, vVal, prev);
+                }
+                SspcEqSetLocal(meta, locals, s.VarName, vVal, 0, u32.MaxValue);
+            }
+        } else if (s.Tag == StmtsTag.Assign) {
+            if (!exprs.TryGetAt(s.TargetExpr, out var te)) {
+                st.Valid = 0;
+                st.IsUnsupported = 1;
+                st.ErrMsg = text.Intern("missing assignment target");
+                return st;
+            }
+            if (te.Tag == ExprsTag.Ident) {
+                st = SspcEqExecAssignIdent(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    te.Sym,
+                    s.ValueExpr,
+                    s.AssignOp,
+                    st,
+                    depth,
+                );
+
+                if (st.Valid == 0) {
+                    return st;
+                }
+            } else if (te.Tag == ExprsTag.Field) {
+                st = SspcEqExecAssignField(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    te.BaseExpr,
+                    te.FieldName,
+                    s.ValueExpr,
+                    s.AssignOp,
+                    st,
+                    depth,
+                );
+
+                if (st.Valid == 0) {
+                    return st;
+                }
+            } else {
+                st.Valid = 0;
+                st.IsUnsupported = 1;
+                st.ErrMsg = text.Intern("unsupported assignment target in equivalence check");
+                return st;
+            }
+        } else if (s.Tag == StmtsTag.ExprStmt) {
+            SspcEqExprRes er = SspcEqEvalExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                meta,
+                locals,
+                retLocals,
+                cols,
+                cursors,
+                handles,
+                snapLocals,
+                snapCols,
+                snapRets,
+                declBuf,
+                assertBuf,
+                text,
+                s.ExprSlot,
+                st,
+                64,
+                1,
+                AddU32(depth, 1),
+            );
+
+            st = er.St;
+            if (er.Val.Valid == 0) {
+                st.Valid = 0;
+                st.IsUnsupported = er.Val.IsUnsupported;
+                st.ErrMsg = er.Val.ErrMsg;
+                return st;
+            }
+        } else if (s.Tag == StmtsTag.ReturnStmt) {
+            SspcEqBool actR = SspcEqActiveCond(meta, declBuf, assertBuf, text, st);
+            if (s.ValueExpr != u32.MaxValue) {
+                SspcEqExprRes rr = SspcEqEvalExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    meta,
+                    locals,
+                    retLocals,
+                    cols,
+                    cursors,
+                    handles,
+                    snapLocals,
+                    snapCols,
+                    snapRets,
+                    declBuf,
+                    assertBuf,
+                    text,
+                    s.ValueExpr,
+                    st,
+                    retTy.Bits,
+                    retTy.IsSigned,
+                    AddU32(depth, 1),
+                );
+
+                st = rr.St;
+                if (rr.Val.Valid == 0) {
+                    st.Valid = 0;
+                    st.IsUnsupported = rr.Val.IsUnsupported;
+                    st.ErrMsg = rr.Val.ErrMsg;
+                    return st;
+                }
+                SspcEqVal rv = rr.Val;
+                if (retTy.Kind == 0) {
+                    rv = SspcEqCoerceInt(
+                        meta,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        rv,
+                        retTy.IsSigned,
+                        retTy.Bits,
+                    );
+                }
+
+                if (st.HasRetVal == 0) {
+                    st.RetVal = rv;
+                    st.HasRetVal = 1;
+                } else {
+                    st.RetVal = SspcEqMkIteVal(meta, declBuf, assertBuf, text, actR, rv, st.RetVal);
+                }
+            }
+            SspcEqCaptureReturnState(meta, locals, retLocals, cols, declBuf, assertBuf, text, actR);
+            st.Returned = SspcEqMkOr(meta, declBuf, assertBuf, text, st.Returned, actR);
+        } else if (s.Tag == StmtsTag.BreakStmt) {
+            SspcEqBool actB = SspcEqActiveCond(meta, declBuf, assertBuf, text, st);
+            st.Broken = SspcEqMkOr(meta, declBuf, assertBuf, text, st.Broken, actB);
+        } else if (s.Tag == StmtsTag.ContinueStmt) {
+            SspcEqBool actC = SspcEqActiveCond(meta, declBuf, assertBuf, text, st);
+            st.Continued = SspcEqMkOr(meta, declBuf, assertBuf, text, st.Continued, actC);
+        } else if (s.Tag == StmtsTag.IfStmt) {
+            SspcEqExprRes cr = SspcEqEvalExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                meta,
+                locals,
+                retLocals,
+                cols,
+                cursors,
+                handles,
+                snapLocals,
+                snapCols,
+                snapRets,
+                declBuf,
+                assertBuf,
+                text,
+                s.CondExpr,
+                st,
+                1,
+                0,
+                AddU32(depth, 1),
+            );
+
+            st = cr.St;
+            if (cr.Val.Valid == 0 || cr.Val.Kind != 1) {
+                st.Valid = 0;
+                st.IsUnsupported = 1;
+                st.ErrMsg = text.Intern("non-boolean if condition in equivalence check");
+                return st;
+            }
+            SspcEqBool condB = SspcEqBool {
+                Valid = 1,
+                IsUnsupported = 0,
+                SmtExpr = cr.Val.SmtExpr,
+                HasConst = cr.Val.HasConst,
+                ConstVal = cr.Val.ConstVal.ClampTo<u32>(),
+                ErrMsg = 0,
+            };
+
+            u32 outerLocLen = SspcEqGetLocalLen(meta);
+            if (condB.HasConst == 1) {
+                if (condB.ConstVal != 0) {
+                    st = SspcEqExecStmts(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        meta,
+                        locals,
+                        retLocals,
+                        cols,
+                        cursors,
+                        handles,
+                        snapLocals,
+                        snapCols,
+                        snapRets,
+                        declBuf,
+                        assertBuf,
+                        text,
+                        s.ThenFirst,
+                        st,
+                        retTy,
+                        AddU32(depth, 1),
+                    );
+                } else {
+                    st = SspcEqExecStmts(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        meta,
+                        locals,
+                        retLocals,
+                        cols,
+                        cursors,
+                        handles,
+                        snapLocals,
+                        snapCols,
+                        snapRets,
+                        declBuf,
+                        assertBuf,
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
