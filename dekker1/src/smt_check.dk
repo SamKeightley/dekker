@@ -13706,5 +13706,325 @@ pub void SchkVerifyCrdtLattices(
                 break;
             }
         }
+        dIdx = AddU32(dIdx, 1);
+    }
+    if (!anyLatOrRep) {
+        return;
+    }
+
+    using var symNodes = SchkSymNodes.Init();
+    using var latStats = SchkLatStatus.Init();
+
+    // Pass 1: Verify every top-level `LatticeDecl`
+    dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.LatticeDecl) {
+                using var lblB = Arena.Scratch(1.KB);
+                SmtcPushStr(lblB, "custom `lattice` `");
+                SmtcPushStr(lblB, text.Get(d.Name));
+                SmtcPushByte(lblB, 96);
+
+                SchkLatDomain dom = SchkValidateLatticeSig(dIdx, decls, params, typeNodes, text);
+                u32 rootNode = u32.MaxValue;
+                bool passed = false;
+                if (dom.Valid == 1) {
+                    rootNode = SchkLowerLatticeTemplate(
+                        dIdx,
+                        dom,
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        text,
+                        symNodes,
+                        0,
+                    );
+
+                    passed = SchkVerifyTemplateThreeLaws(
+                        dIdx,
+                        d.Name,
+                        lblB.AsStr(),
+                        symNodes,
+                        rootNode,
+                        dom,
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                } else {
+                    passed = SchkEmitFailClosedThreeLaws(
+                        dIdx,
+                        d.Name,
+                        lblB.AsStr(),
+                        "custom `lattice` does not have valid binary scalar signature `(T a, T b) -> T`",
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+
+                u32 allOk = 0;
+                if (passed) {
+                    allOk = 1;
+                }
+                SmtcSetFnProven(fnProven, dIdx, d.Name, allOk, 0, 0);
+
+                if (latStats.LiveCount < 256) {
+                    var lsid = latStats.Spawn();
+                    if (latStats.TryGet(lsid, out var ls)) {
+                        ls.DeclIdx = dIdx;
+                        ls.Name = d.Name;
+                        ls.Passed = allOk;
+                        if (rootNode != u32.MaxValue) {
+                            ls.HasTemplate = 1;
+                        } else {
+                            ls.HasTemplate = 0;
+                        }
+                        ls.RootNode = rootNode;
+                        ls.IsBool = dom.IsBool;
+                        ls.IsSigned = dom.IsSigned;
+                        ls.Bits = dom.Bits;
+                        ls.MinNeg = dom.Min.Neg;
+                        ls.MinHi = dom.Min.Hi;
+                        ls.MinLo = dom.Min.Lo;
+                        ls.MaxNeg = dom.Max.Neg;
+                        ls.MaxHi = dom.Max.Hi;
+                        ls.MaxLo = dom.Max.Lo;
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+
+    // Pass 2: Verify every `[Replicated]` region's `lattice(...)` columns
+    dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var rd)) {
+            if (
+                rd.Tag == DeclsTag.RegionDecl
+                && AstFindDeclAttr(attrs, text, dIdx, "Replicated") != u32.MaxValue
+            ) {
+                bool regionOk = true;
+                u32 mCur = rd.MemberFirst;
+                u32 mGuard = 0;
+                while (mCur != u32.MaxValue && mGuard < 512) {
+                    if (!members.TryGetAt(mCur, out var col)) {
+                        break;
+                    }
+                    if (
+                        col.IsCase == 0
+                        && col.IsInclude == 0
+                        && (col.MemberFlags & 3) == 0
+                        && (col.MemberFlags & 4) != 0
+                    ) {
+                        using var subjB = Arena.Scratch(1.KB);
+                        SmtcPushStr(subjB, text.Get(rd.Name));
+                        SmtcPushByte(subjB, 46);
+                        SmtcPushStr(subjB, text.Get(col.Name));
+                        TextId colSubj = text.Intern(subjB.AsStr());
+
+                        str latKindStr = text.Get(col.ExtraSym);
+                        using var lblB = Arena.Scratch(1.KB);
+                        SmtcPushByte(lblB, 96);
+                        SmtcPushStr(lblB, subjB.AsStr());
+                        SmtcPushStr(lblB, "` (`lattice(");
+                        SmtcPushStr(lblB, latKindStr);
+                        SmtcPushStr(lblB, ")`)");
+
+                        u32 pbBits = 0;
+                        u32 pbAttr = AstFindMemberAttr(attrs, text, mCur, "PackedBits");
+                        if (pbAttr != u32.MaxValue) {
+                            u64 pb64 = AstParseU64Lit(AstAttrRaw(attrs, text, pbAttr));
+                            if (pb64 > 0 && pb64 <= 64) {
+                                pbBits = pb64.ClampTo<u32>();
+                            }
+                        }
+
+                        SchkLatDomain colDom = SchkLatDomainOfType(
+                            decls,
+                            typeNodes,
+                            text,
+                            col.TypeName,
+                            col.TypeSlot,
+                            pbBits,
+                        );
+
+                        SchkLatDomain natColDom = SchkLatDomainOfType(
+                            decls,
+                            typeNodes,
+                            text,
+                            col.TypeName,
+                            col.TypeSlot,
+                            0,
+                        );
+
+                        if (StrEq(latKindStr, "LWW") || StrEq(latKindStr, "Lww")) {
+                            if (!SchkVerifyLwwLaws(
+                                dIdx,
+                                colSubj,
+                                lblB.AsStr(),
+                                mCur,
+                                colDom,
+                                decls,
+                                params,
+                                members,
+                                attrs,
+                                typeNodes,
+                                opts,
+                                text,
+                                obs,
+                                scratchModel,
+                            )) {
+                                regionOk = false;
+                            }
+                        } else if (
+                            StrEq(latKindStr, "Max")
+                            || StrEq(latKindStr, "Min")
+                            || StrEq(latKindStr, "GCounter")
+                            || StrEq(latKindStr, "BitOr")
+                            || StrEq(latKindStr, "BitAnd")
+                            || StrEq(latKindStr, "ORSet")
+                            || StrEq(latKindStr, "OrSet")
+                        ) {
+                            u32 btRoot = u32.MaxValue;
+                            if (colDom.Valid == 1) {
+                                btRoot = SchkBuildBuiltinLatticeTpl(latKindStr, colDom, symNodes);
+                            }
+                            if (!SchkVerifyTemplateThreeLaws(
+                                dIdx,
+                                colSubj,
+                                lblB.AsStr(),
+                                symNodes,
+                                btRoot,
+                                colDom,
+                                decls,
+                                params,
+                                members,
+                                typeNodes,
+                                opts,
+                                text,
+                                obs,
+                                scratchModel,
+                            )) {
+                                regionOk = false;
+                            }
+                        } else {
+                            // Custom `lattice(Name)` column
+                            u32 foundLatIdx = u32.MaxValue;
+                            u32 li = 0;
+                            while (li < latStats.LiveCount) {
+                                if (latStats.TryGetAt(li, out var ls)) {
+                                    if (ls.Name == col.ExtraSym) {
+                                        foundLatIdx = li;
+                                        break;
+                                    }
+                                }
+                                li = AddU32(li, 1);
+                            }
+                            if (foundLatIdx == u32.MaxValue) {
+                                SchkEmitFailClosedThreeLaws(
+                                    dIdx,
+                                    colSubj,
+                                    lblB.AsStr(),
+                                    "unknown custom `lattice` referenced by `[Replicated]` column",
+                                    decls,
+                                    params,
+                                    members,
+                                    typeNodes,
+                                    opts,
+                                    text,
+                                    obs,
+                                    scratchModel,
+                                );
+
+                                regionOk = false;
+                            } else if (latStats.TryGetAt(foundLatIdx, out var ls)) {
+                                if (ls.Passed == 0) {
+                                    regionOk = false;
+                                }
+                                SchkLatDomain latDom = SchkLatDomain {
+                                    Valid = 1,
+                                    IsBool = ls.IsBool,
+                                    IsSigned = ls.IsSigned,
+                                    Bits = ls.Bits,
+                                    Min = SmtcI128 {
+                                        Neg = ls.MinNeg,
+                                        Hi = ls.MinHi,
+                                        Lo = ls.MinLo,
+                                    },
+                                    Max = SmtcI128 {
+                                        Neg = ls.MaxNeg,
+                                        Hi = ls.MaxHi,
+                                        Lo = ls.MaxLo,
+                                    },
+                                };
+                                if (!SchkLatDomainsEqual(natColDom, latDom)) {
+                                    SchkEmitFailClosedThreeLaws(
+                                        dIdx,
+                                        colSubj,
+                                        lblB.AsStr(),
+                                        "column type does not match custom `lattice` signature",
+                                        decls,
+                                        params,
+                                        members,
+                                        typeNodes,
+                                        opts,
+                                        text,
+                                        obs,
+                                        scratchModel,
+                                    );
+
+                                    regionOk = false;
+                                } else if (pbBits > 0 && !SchkLatDomainsEqual(colDom, latDom)) {
+                                    if (!SchkVerifyPackedCustomClosure(
+                                        dIdx,
+                                        colSubj,
+                                        col.ExtraSym,
+                                        symNodes,
+                                        ls.RootNode,
+                                        colDom,
+                                        latDom,
+                                        decls,
+                                        params,
+                                        members,
+                                        typeNodes,
+                                        opts,
+                                        text,
+                                        obs,
+                                        scratchModel,
+                                    )) {
+                                        regionOk = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    mCur = col.NextMember;
+                    mGuard = AddU32(mGuard, 1);
+                }
+
+                u32 regOkFlag = 0;
+                if (regionOk) {
+                    regOkFlag = 1;
+                }
+                SmtcSetFnProven(fnProven, dIdx, rd.Name, regOkFlag, 0, 0);
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
     }
 }
