@@ -11790,6 +11790,386 @@ C23bVal C23bEmitBinaryExpr(
         loopBase,
         capSub,
         text,
+        lhsExpr,
+        opHint,
+        indent,
+        preBuf,
+        AddU32(depth, 1),
+    );
+
+    u32 rvHint = lv2.TyId;
+    if (commonSk != 0) {
+        rvHint = C23bMkScalar(types, commonSk);
+    }
+    var rv2 = C23bEmitExprDepth(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        schemas,
+        sfields,
+        variants,
+        varms,
+        vpay,
+        consts,
+        fnSpecs,
+        ctx,
+        types,
+        comps,
+        locals,
+        secrets,
+        defers,
+        loopBase,
+        capSub,
+        text,
+        rhsExpr,
+        rvHint,
+        indent,
+        preBuf,
+        AddU32(depth, 1),
+    );
+
+    u32 isSec2 = lv2.IsSecret | rv2.IsSecret;
+
+    // Comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`)
+    bool isCmp = op == TokenKind.EqEq || op == TokenKind.NotEq || op == TokenKind.LAngle || op == TokenKind.Le || op == TokenKind.RAngle || op == TokenKind.Ge;
+    if (isCmp) {
+        // Avoid `-Wtype-limits` on `unsigned >= 0`, `unsigned < 0`, `0 <= unsigned`, `0 > unsigned`
+        if (
+            C23bTypeKind(types, lv2.TyId) == 1
+            && C23bScalarIsUnsigned(C23bTypeSubKind(types, lv2.TyId))
+            && C23bIsZeroIntLitExpr(exprs, text, rhsExpr)
+        ) {
+            if (op == TokenKind.Ge || op == TokenKind.LAngle) {
+                C23hEmitIndent(preBuf, indent);
+                C23hPushStr(preBuf, "(void)(");
+                C23hPushStr(preBuf, text.Get(lv2.ExprSym));
+                C23hEmitLn(preBuf, ");");
+                if (op == TokenKind.Ge) {
+                    return C23bMakeVal(text.Intern("true"), boolTy, isSec2, 0);
+                }
+                return C23bMakeVal(text.Intern("false"), boolTy, isSec2, 0);
+            }
+        }
+        if (
+            C23bTypeKind(types, rv2.TyId) == 1
+            && C23bScalarIsUnsigned(C23bTypeSubKind(types, rv2.TyId))
+            && C23bIsZeroIntLitExpr(exprs, text, lhsExpr)
+        ) {
+            if (op == TokenKind.Le || op == TokenKind.RAngle) {
+                C23hEmitIndent(preBuf, indent);
+                C23hPushStr(preBuf, "(void)(");
+                C23hPushStr(preBuf, text.Get(rv2.ExprSym));
+                C23hEmitLn(preBuf, ");");
+                if (op == TokenKind.Le) {
+                    return C23bMakeVal(text.Intern("true"), boolTy, isSec2, 0);
+                }
+                return C23bMakeVal(text.Intern("false"), boolTy, isSec2, 0);
+            }
+        }
+
+        // Option equality `optA == optB` / `optA != optB`
+        if (
+            (op == TokenKind.EqEq || op == TokenKind.NotEq)
+            && C23bTypeKind(types, lv2.TyId) == 13
+            && C23bTypeKind(types, rv2.TyId) == 13
+        ) {
+            TextId ltmp = C23bFreshTmp(ctx, text, "oeql");
+            TextId rtmp = C23bFreshTmp(ctx, text, "oeqr");
+            C23hEmitIndent(preBuf, indent);
+            C23bEmitTypeC(types, text, lv2.TyId, preBuf);
+            C23hPushByte(preBuf, 32);
+            C23hPushStr(preBuf, text.Get(ltmp));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(lv2.ExprSym));
+            C23hEmitLn(preBuf, ";");
+            C23hEmitIndent(preBuf, indent);
+            C23bEmitTypeC(types, text, rv2.TyId, preBuf);
+            C23hPushByte(preBuf, 32);
+            C23hPushStr(preBuf, text.Get(rtmp));
+            C23hPushStr(preBuf, " = ");
+            C23hPushStr(preBuf, text.Get(rv2.ExprSym));
+            C23hEmitLn(preBuf, ";");
+            using var lvValBuf = Arena.Scratch(128);
+            C23hPushStr(lvValBuf, text.Get(ltmp));
+            C23hPushStr(lvValBuf, ".value");
+            using var rvValBuf = Arena.Scratch(128);
+            C23hPushStr(rvValBuf, text.Get(rtmp));
+            C23hPushStr(rvValBuf, ".value");
+            TextId inEq = C23bFormatEqualityCmp(
+                types,
+                text,
+                text.Intern(lvValBuf.AsStr()),
+                C23bTypeInner(types, lv2.TyId),
+                text.Intern(rvValBuf.AsStr()),
+                C23bTypeInner(types, rv2.TyId),
+            );
+
+            using var oeBuf = Arena.Scratch(1.KB);
+            if (op == TokenKind.NotEq) {
+                C23hPushStr(oeBuf, "(!(");
+            }
+            C23hPushStr(oeBuf, "((!");
+            C23hPushStr(oeBuf, text.Get(ltmp));
+            C23hPushStr(oeBuf, ".has_value && !");
+            C23hPushStr(oeBuf, text.Get(rtmp));
+            C23hPushStr(oeBuf, ".has_value) || (");
+            C23hPushStr(oeBuf, text.Get(ltmp));
+            C23hPushStr(oeBuf, ".has_value && ");
+            C23hPushStr(oeBuf, text.Get(rtmp));
+            C23hPushStr(oeBuf, ".has_value && (");
+            C23hPushStr(oeBuf, text.Get(inEq));
+            C23hPushStr(oeBuf, ")))");
+            if (op == TokenKind.NotEq) {
+                C23hPushStr(oeBuf, "))");
+            }
+            return C23bMakeVal(text.Intern(oeBuf.AsStr()), boolTy, isSec2, 0);
+        }
+
+        // Constant-time equality for `secret`-tainted operands (zero secret-dependent branches)
+        if (isSec2 == 1 && (op == TokenKind.EqEq || op == TokenKind.NotEq)) {
+            u32 lkS = C23bTypeKind(types, lv2.TyId);
+            u32 rkS = C23bTypeKind(types, rv2.TyId);
+            using var sEqBuf = Arena.Scratch(1.KB);
+            if (op == TokenKind.NotEq) {
+                C23hPushStr(sEqBuf, "(!(");
+            }
+            if (
+                lkS == 1
+                && rkS == 1
+                && !C23bScalarIsFloat(C23bTypeSubKind(types, lv2.TyId))
+                && !C23bScalarIsFloat(C23bTypeSubKind(types, rv2.TyId))
+            ) {
+                C23hPushStr(sEqBuf, "dk_bck_secret_eq_u64((uint64_t)(");
+                C23hPushStr(sEqBuf, text.Get(lv2.ExprSym));
+                C23hPushStr(sEqBuf, "), (uint64_t)(");
+                C23hPushStr(sEqBuf, text.Get(rv2.ExprSym));
+                C23hPushStr(sEqBuf, "))");
+            } else if (
+                (lkS == 2 && rkS == 2)
+                || (lkS == 12 && rkS == 12 && C23bTypeKind(types, C23bTypeInner(types, lv2.TyId)) == 1 && C23bTypeSubKind(types, C23bTypeInner(types, lv2.TyId)) == 2)
+            ) {
+                TextId ta = C23bFreshTmp(ctx, text, "seqa");
+                TextId tb = C23bFreshTmp(ctx, text, "seqb");
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, lv2.TyId, preBuf);
+                C23hPushByte(preBuf, 32);
+                C23hPushStr(preBuf, text.Get(ta));
+                C23hPushStr(preBuf, " = ");
+                C23hPushStr(preBuf, text.Get(lv2.ExprSym));
+                C23hEmitLn(preBuf, ";");
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, rv2.TyId, preBuf);
+                C23hPushByte(preBuf, 32);
+                C23hPushStr(preBuf, text.Get(tb));
+                C23hPushStr(preBuf, " = ");
+                C23hPushStr(preBuf, text.Get(rv2.ExprSym));
+                C23hEmitLn(preBuf, ";");
+                C23bRegisterSecret(secrets, 0, ta, scopeD);
+                C23bRegisterSecret(secrets, 0, tb, scopeD);
+                C23hPushStr(sEqBuf, "dk_bck_secret_eq_bytes((const uint8_t *)");
+                C23hPushStr(sEqBuf, text.Get(ta));
+                C23hPushStr(sEqBuf, ".data, ");
+                C23hPushStr(sEqBuf, text.Get(ta));
+                C23hPushStr(sEqBuf, ".len, (const uint8_t *)");
+                C23hPushStr(sEqBuf, text.Get(tb));
+                C23hPushStr(sEqBuf, ".data, ");
+                C23hPushStr(sEqBuf, text.Get(tb));
+                C23hPushStr(sEqBuf, ".len)");
+            } else {
+                TextId ta2 = C23bFreshTmp(ctx, text, "seqa");
+                TextId tb2 = C23bFreshTmp(ctx, text, "seqb");
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, lv2.TyId, preBuf);
+                C23hPushByte(preBuf, 32);
+                C23hPushStr(preBuf, text.Get(ta2));
+                C23hPushStr(preBuf, " = ");
+                C23hPushStr(preBuf, text.Get(lv2.ExprSym));
+                C23hEmitLn(preBuf, ";");
+                C23hEmitIndent(preBuf, indent);
+                C23bEmitTypeC(types, text, lv2.TyId, preBuf);
+                C23hPushByte(preBuf, 32);
+                C23hPushStr(preBuf, text.Get(tb2));
+                C23hPushStr(preBuf, " = ");
+                C23hPushStr(
+                    preBuf,
+                    text.Get(C23bCoerceVal(schemas, variants, types, comps, text, rv2, lv2.TyId)),
+                );
+
+                C23hEmitLn(preBuf, ";");
+                C23bRegisterSecret(secrets, 0, ta2, scopeD);
+                C23bRegisterSecret(secrets, 0, tb2, scopeD);
+                C23hPushStr(sEqBuf, "dk_bck_secret_eq(&");
+                C23hPushStr(sEqBuf, text.Get(ta2));
+                C23hPushStr(sEqBuf, ", &");
+                C23hPushStr(sEqBuf, text.Get(tb2));
+                C23hPushStr(sEqBuf, ", sizeof(");
+                C23hPushStr(sEqBuf, text.Get(ta2));
+                C23hPushStr(sEqBuf, "))");
+            }
+            if (op == TokenKind.NotEq) {
+                C23hPushStr(sEqBuf, "))");
+            }
+            return C23bMakeVal(text.Intern(sEqBuf.AsStr()), boolTy, 1, 0);
+        }
+
+        if (op == TokenKind.EqEq) {
+            return C23bMakeVal(
+                C23bFormatEqualityCmp(types, text, lv2.ExprSym, lv2.TyId, rv2.ExprSym, rv2.TyId),
+                boolTy,
+                isSec2,
+                0,
+            );
+        }
+
+        if (op == TokenKind.NotEq) {
+            TextId eqS = C23bFormatEqualityCmp(
+                types,
+                text,
+                lv2.ExprSym,
+                lv2.TyId,
+                rv2.ExprSym,
+                rv2.TyId,
+            );
+
+            using var neBuf = Arena.Scratch(1.KB);
+            C23hPushStr(neBuf, "(!(");
+            C23hPushStr(neBuf, text.Get(eqS));
+            C23hPushStr(neBuf, "))");
+            return C23bMakeVal(text.Intern(neBuf.AsStr()), boolTy, isSec2, 0);
+        }
+
+        // Ordering comparisons `<`, `<=`, `>`, `>=`
+        using var cmpBuf = Arena.Scratch(1.KB);
+        if (C23bTypeKind(types, lv2.TyId) == 1 && C23bTypeKind(types, rv2.TyId) == 1) {
+            u32 s1 = C23bTypeSubKind(types, lv2.TyId);
+            u32 s2 = C23bTypeSubKind(types, rv2.TyId);
+            if (C23bScalarIsInt(s1) && C23bScalarIsInt(s2)) {
+                bool u1 = C23bScalarIsUnsigned(s1);
+                bool u2 = C23bScalarIsUnsigned(s2);
+                str cop = "<";
+                if (op == TokenKind.Le) {
+                    cop = "<=";
+                } else if (op == TokenKind.RAngle) {
+                    cop = ">";
+                } else if (op == TokenKind.Ge) {
+                    cop = ">=";
+                }
+                if (u1 && u2) {
+                    C23hPushStr(cmpBuf, "((uint64_t)(");
+                    C23hPushStr(cmpBuf, text.Get(lv2.ExprSym));
+                    C23hPushStr(cmpBuf, ") ");
+                    C23hPushStr(cmpBuf, cop);
+                    C23hPushStr(cmpBuf, " (uint64_t)(");
+                    C23hPushStr(cmpBuf, text.Get(rv2.ExprSym));
+                    C23hPushStr(cmpBuf, "))");
+                    return C23bMakeVal(text.Intern(cmpBuf.AsStr()), boolTy, isSec2, 0);
+                }
+                if (!u1 && !u2) {
+                    C23hPushStr(cmpBuf, "((int64_t)(");
+                    C23hPushStr(cmpBuf, text.Get(lv2.ExprSym));
+                    C23hPushStr(cmpBuf, ") ");
+                    C23hPushStr(cmpBuf, cop);
+                    C23hPushStr(cmpBuf, " (int64_t)(");
+                    C23hPushStr(cmpBuf, text.Get(rv2.ExprSym));
+                    C23hPushStr(cmpBuf, "))");
+                    return C23bMakeVal(text.Intern(cmpBuf.AsStr()), boolTy, isSec2, 0);
+                }
+                if (!u1 && u2) {
+                    if (op == TokenKind.LAngle) {
+                        C23hPushStr(cmpBuf, "dk_bck_cmp_su_lt");
+                    } else if (op == TokenKind.Le) {
+                        C23hPushStr(cmpBuf, "dk_bck_cmp_su_le");
+                    } else if (op == TokenKind.RAngle) {
+                        C23hPushStr(cmpBuf, "dk_bck_cmp_su_gt");
+                    } else {
+                        C23hPushStr(cmpBuf, "dk_bck_cmp_su_ge");
+                    }
+                    C23hPushStr(cmpBuf, "((int64_t)(");
+                    C23hPushStr(cmpBuf, text.Get(lv2.ExprSym));
+                    C23hPushStr(cmpBuf, "), (uint64_t)(");
+                    C23hPushStr(cmpBuf, text.Get(rv2.ExprSym));
+                    C23hPushStr(cmpBuf, "))");
+                    return C23bMakeVal(text.Intern(cmpBuf.AsStr()), boolTy, isSec2, 0);
+                }
+                if (op == TokenKind.LAngle) {
+                    C23hPushStr(cmpBuf, "dk_bck_cmp_su_gt");
+                } else if (op == TokenKind.Le) {
+                    C23hPushStr(cmpBuf, "dk_bck_cmp_su_ge");
+                } else if (op == TokenKind.RAngle) {
+                    C23hPushStr(cmpBuf, "dk_bck_cmp_su_lt");
+                } else {
+                    C23hPushStr(cmpBuf, "dk_bck_cmp_su_le");
+                }
+                C23hPushStr(cmpBuf, "((int64_t)(");
+                C23hPushStr(cmpBuf, text.Get(rv2.ExprSym));
+                C23hPushStr(cmpBuf, "), (uint64_t)(");
+                C23hPushStr(cmpBuf, text.Get(lv2.ExprSym));
+                C23hPushStr(cmpBuf, "))");
+                return C23bMakeVal(text.Intern(cmpBuf.AsStr()), boolTy, isSec2, 0);
+            }
+        }
+        str fcop = "<";
+        if (op == TokenKind.Le) {
+            fcop = "<=";
+        } else if (op == TokenKind.RAngle) {
+            fcop = ">";
+        } else if (op == TokenKind.Ge) {
+            fcop = ">=";
+        }
+        C23hPushStr(cmpBuf, "((");
+        C23hPushStr(cmpBuf, text.Get(lv2.ExprSym));
+        C23hPushStr(cmpBuf, ") ");
+        C23hPushStr(cmpBuf, fcop);
+        C23hPushStr(cmpBuf, " (");
+        C23hPushStr(cmpBuf, text.Get(rv2.ExprSym));
+        C23hPushStr(cmpBuf, "))");
+        return C23bMakeVal(text.Intern(cmpBuf.AsStr()), boolTy, isSec2, 0);
+    }
+
+    // Arithmetic & Bitwise
+    u32 targetSk = commonSk;
+    if (targetSk == 0) {
+        if (C23bTypeKind(types, lv2.TyId) == 1) {
+            targetSk = C23bTypeSubKind(types, lv2.TyId);
+        } else {
+            targetSk = 10;
+        }
+    }
+    u32 targetTy = C23bMkScalar(types, targetSk);
+    if (C23bScalarIsFloat(targetSk)) {
+        TextId lc = C23bCoerceVal(schemas, variants, types, comps, text, lv2, targetTy);
+        TextId rc = C23bCoerceVal(schemas, variants, types, comps, text, rv2, targetTy);
+        using var flBuf = Arena.Scratch(1.KB);
+        if (op == TokenKind.Percent) {
+            if (targetSk == 12) {
+                C23hPushStr(flBuf, "fmodf(");
+            } else {
+                C23hPushStr(flBuf, "fmod(");
+            }
+            C23hPushStr(flBuf, text.Get(lc));
+            C23hPushStr(flBuf, ", ");
+            C23hPushStr(flBuf, text.Get(rc));
+            C23hPushByte(flBuf, 41);
+            return C23bMakeVal(text.Intern(flBuf.AsStr()), targetTy, isSec2, 0);
+        }
+        str fop = "+";
+        if (op == TokenKind.Minus) {
+            fop = "-";
+        } else if (op == TokenKind.Star) {
+            fop = "*";
+        } else if (op == TokenKind.Slash) {
+            fop = "/";
+        }
+        C23hPushStr(flBuf, "((");
+        C23hPushStr(flBuf, C23bScalarCType(targetSk));
+        C23hPushStr(flBuf, ")((");
+        C23hPushStr(flBuf, text.Get(lc));
+        C23hPushStr(flBuf, ") ");
 pub void C23bEmitModule(
     in Decls decls,
     in Params params,
