@@ -3372,6 +3372,180 @@ fn cmd_prove(args: &[String]) {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct FuzzArgs<'a> {
+    path: &'a str,
+    guided: bool,
+    max_seeds: usize,
+    rng_seed: u64,
+    target_fn: Option<String>,
+    json_mode: bool,
+}
+
+fn parse_u64_flag(raw: &str, flag: &str) -> Result<u64, String> {
+    let clean = raw.trim().replace('_', "");
+    if let Some(hex) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).map_err(|_| format!("invalid integer `{raw}` for `{flag}`"))
+    } else {
+        clean
+            .parse::<u64>()
+            .map_err(|_| format!("invalid integer `{raw}` for `{flag}`"))
+    }
+}
+
+fn parse_fuzz_args(args: &[String]) -> Result<FuzzArgs<'_>, String> {
+    let defaults = GuidedFuzzConfig::default();
+    let mut file: Option<&str> = None;
+    let mut guided = false;
+    let mut max_seeds = defaults.max_seeds;
+    let mut rng_seed = defaults.rng_seed;
+    let mut target_fn: Option<String> = None;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--guided" => guided = true,
+            "--json" => json_mode = true,
+            "--seeds" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or_else(|| "`--seeds` requires a positive integer".to_string())?;
+                max_seeds = val
+                    .replace('_', "")
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid `--seeds` value `{val}`"))?;
+            }
+            s if s.starts_with("--seeds=") => {
+                let val = &s["--seeds=".len()..];
+                max_seeds = val
+                    .replace('_', "")
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid `--seeds` value `{val}`"))?;
+            }
+            "--seed" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or_else(|| "`--seed` requires an unsigned 64-bit integer".to_string())?;
+                rng_seed = parse_u64_flag(val, "--seed")?;
+            }
+            s if s.starts_with("--seed=") => {
+                rng_seed = parse_u64_flag(&s["--seed=".len()..], "--seed")?;
+            }
+            "--fn" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or_else(|| "`--fn` requires a function name".to_string())?;
+                target_fn = Some(val.clone());
+            }
+            s if s.starts_with("--fn=") => {
+                let val = &s["--fn=".len()..];
+                if val.is_empty() {
+                    return Err("`--fn` requires a function name".to_string());
+                }
+                target_fn = Some(val.to_string());
+            }
+            s if s.starts_with('-') => {
+                return Err(format!("unknown fuzz flag `{s}`"));
+            }
+            s => {
+                if file.replace(s).is_some() {
+                    return Err("`fuzz` accepts exactly one input target".to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if !guided {
+        return Err(
+            "`dekker0 fuzz` requires `--guided` (`dekker0 fuzz --guided <file.dk|file.bck|dekker.toml>`)"
+                .to_string(),
+        );
+    }
+    let path = file.ok_or_else(|| {
+        "`dekker0 fuzz --guided` requires a `<file.dk|file.bck|dekker.toml>` target".to_string()
+    })?;
+
+    Ok(FuzzArgs {
+        path,
+        guided,
+        max_seeds,
+        rng_seed,
+        target_fn,
+        json_mode,
+    })
+}
+
+fn run_fuzz_command(args: &[String]) -> (i32, String, String) {
+    let parsed = match parse_fuzz_args(args) {
+        Ok(opts) => opts,
+        Err(err) => return (2, String::new(), format!("error: {err}\n")),
+    };
+
+    let mut diags = DiagnosticBag::new();
+    let Some(target) = load_target(parsed.path, &mut diags) else {
+        if parsed.json_mode {
+            return (1, diags.to_json(parsed.path), String::new());
+        }
+        return (1, String::new(), diags.to_human(parsed.path));
+    };
+    let dir = lower_to_dir(&target.module, &mut diags);
+    if diags.has_errors() {
+        if parsed.json_mode {
+            return (1, diags.to_json(&target.display_label), String::new());
+        }
+        let owned = load_diag_sources(&target.display_label);
+        let stderr = if owned.is_empty() {
+            diags.to_human_with_source(&target.display_label, None)
+        } else {
+            let refs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            diags.to_human_with_sources(&target.display_label, &refs)
+        };
+        return (1, String::new(), stderr);
+    }
+
+    let defaults = GuidedFuzzConfig::default();
+    let cfg = GuidedFuzzConfig {
+        target_fn: parsed.target_fn,
+        max_seeds: parsed.max_seeds,
+        rng_seed: parsed.rng_seed,
+        max_steps: defaults.max_steps,
+        max_solver_ms: dir.policy.max_solver_ms.or(defaults.max_solver_ms),
+    };
+    let report = run_guided_fuzz(&target.module, &dir, &cfg);
+    let stdout = if parsed.json_mode {
+        report.to_json(&target.display_label)
+    } else {
+        report.to_human(&target.display_label)
+    };
+    let code = if report.findings.is_empty() { 0 } else { 1 };
+    (code, stdout, String::new())
+}
+
+fn cmd_fuzz(args: &[String]) {
+    let (code, stdout, stderr) = run_fuzz_command(args);
+    if !stderr.is_empty() {
+        eprint!("{stderr}");
+    }
+    if !stdout.is_empty() {
+        print!("{stdout}");
+    }
+    if code != 0 {
+        process::exit(code);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct FmtArgs<'a> {
     raw_targets: Vec<&'a str>,
     check_only: bool,
@@ -4012,9 +4186,11 @@ fn generate_agent_primer() -> String {
     out.push_str(
         "\n## Tool workflow\n\n\
          - `dekker check <file.dk|dekker.toml>` — parse and type-check.\n\
+         - `dekker build <target> [--release|--prove-elide] [--emit=c23|c-lib|dmeta]` — emit C23 or `.dmeta`.\n\
          - `dekker fmt <file.dk>` / `dekker fmt --check <file.dk>` — format or verify canonical form.\n\
          - `dekker doc <file.dk|dekker.toml>` — generate Markdown or HTML docs from doc comments.\n\
          - `dekker prove <file.dk|dekker.toml> [--mode=dev|release]` — verify proof obligations.\n\
+         - `dekker fuzz --guided <target> [--seeds N] [--fn Name] [--json]` — SMT-guided concolic fuzzing.\n\
          - `dekker0 spec --agent --write [path]` — regenerate this primer.\n\
          - `dekker0 spec --agent --check [path]` — check byte-for-byte drift and token budget.\n",
     );
@@ -5535,6 +5711,204 @@ region Accounts[64] {
             );
             assert_eq!(pkg_code, 1);
             assert!(pkg_json.contains("\"code\": \"DK-E703\""), "{pkg_json}");
+        }
+
+        #[test]
+        fn p35_fuzz_cli_parses_flags_and_exits_nonzero_on_finding_zero_on_clean() {
+            assert!(parse_fuzz_args(&[]).is_err());
+            assert!(parse_fuzz_args(&["demo.dk".into()]).is_err());
+            let fuzz_raw = [
+                "--guided".into(),
+                "demo.dk".into(),
+                "--seeds".into(),
+                "32".into(),
+                "--seed".into(),
+                "0x1234".into(),
+                "--fn".into(),
+                "Parse".into(),
+                "--json".into(),
+            ];
+            let parsed = parse_fuzz_args(&fuzz_raw).expect("parse valid fuzz args");
+            assert!(parsed.guided);
+            assert_eq!(parsed.path, "demo.dk");
+            assert_eq!(parsed.max_seeds, 32);
+            assert_eq!(parsed.rng_seed, 0x1234);
+            assert_eq!(parsed.target_fn.as_deref(), Some("Parse"));
+            assert!(parsed.json_mode);
+
+            let sandbox =
+                RunBuildDir::create_private_in(&env::temp_dir()).expect("fuzz cli sandbox");
+            let buggy_path = sandbox.path().join("magic_bug.dk");
+            fs::write(
+                &buggy_path,
+                "namespace Cli.FuzzBug;\npub u32 Parse(u32 magic, u32 payload) {\n    if (magic == 0xCAFEBABE && payload > 100) {\n        u32 x = payload - 200;\n        return x;\n    }\n    return 0;\n}\n",
+            )
+            .unwrap();
+            let (code_bug, out_json, _) = run_fuzz_command(&[
+                "--guided".into(),
+                buggy_path.to_string_lossy().into_owned(),
+                "--seeds".into(),
+                "32".into(),
+                "--json".into(),
+            ]);
+            assert_eq!(code_bug, 1, "buggy target must exit 1:\n{out_json}");
+            assert!(out_json.contains("\"arith_underflow\""), "{out_json}");
+            assert!(out_json.contains("0xCAFEBABE"), "{out_json}");
+
+            let safe_path = sandbox.path().join("safe_fn.dk");
+            fs::write(
+                &safe_path,
+                "namespace Cli.FuzzSafe;\npub u32 SafeSub(u32 a, u32 b) requires(a >= b) {\n    return a - b;\n}\n",
+            )
+            .unwrap();
+            let (code_safe, out_human, _) = run_fuzz_command(&[
+                "--guided".into(),
+                safe_path.to_string_lossy().into_owned(),
+                "--seeds".into(),
+                "24".into(),
+            ]);
+            assert_eq!(
+                code_safe, 0,
+                "properly guarded fn must exit 0:\n{out_human}"
+            );
+            assert!(out_human.contains("Findings: 0"), "{out_human}");
+        }
+
+        #[test]
+        fn p35_build_and_dmeta_flags_parse_and_fail_closed_on_corrupt_dmeta() {
+            let build_raw = [
+                "app.dk".into(),
+                "--release".into(),
+                "--prove-elide".into(),
+                "--emit=dmeta".into(),
+                "-o".into(),
+                "out.dmeta".into(),
+            ];
+            let b_args = parse_build_args(&build_raw).expect("parse build flags");
+            assert_eq!(b_args.file, "app.dk");
+            assert!(b_args.release_mode);
+            assert!(b_args.prove_elide);
+            assert_eq!(b_args.emit_mode, "dmeta");
+            assert_eq!(b_args.out_path.as_deref(), Some("out.dmeta"));
+            assert!(parse_build_args(&["app.dk".into(), "--emit=wasm".into()]).is_err());
+
+            let sandbox =
+                RunBuildDir::create_private_in(&env::temp_dir()).expect("dmeta cli sandbox");
+            let bad_dmeta = sandbox.path().join("corrupt.dmeta");
+            fs::write(&bad_dmeta, b"NOT_DMETA_MAGIC").unwrap();
+            let res = try_load_dmeta(&bad_dmeta.to_string_lossy())
+                .expect(".dmeta extension must be intercepted");
+            assert!(res.is_err(), "corrupt .dmeta must fail closed");
+
+            let magic_no_ext = sandbox.path().join("artifact_bin");
+            fs::write(&magic_no_ext, DMETA_MAGIC).unwrap();
+            let res_magic = try_load_dmeta(&magic_no_ext.to_string_lossy())
+                .expect("DKMETA01 magic bytes must be intercepted");
+            assert!(res_magic.is_err(), "truncated DKMETA01 must fail closed");
+
+            let normal_dk = sandbox.path().join("normal.dk");
+            fs::write(&normal_dk, "namespace Demo;\nvoid F() { }\n").unwrap();
+            assert!(
+                try_load_dmeta(&normal_dk.to_string_lossy()).is_none(),
+                "ordinary .dk source must not be treated as .dmeta"
+            );
+
+            // `--release` run must fail closed before invoking the C compiler when a proof fails.
+            let fail_run = sandbox.path().join("fail_release.dk");
+            fs::write(
+                &fail_run,
+                "namespace Cli.FailRelease;\nu64 Bad(u64 x) ensures(result > x) { return x; }\ni32 Main() { return 0; }\n",
+            )
+            .unwrap();
+            assert_eq!(
+                cmd_run_inner(&[fail_run.to_string_lossy().into_owned(), "--release".into()]),
+                1,
+                "`dekker0 run --release` must fail closed on failed proof obligations"
+            );
+
+            // Proof Merkle root computation matches `dekker.proofs.json` and round-trips `.dmeta`.
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(
+                "namespace Demo.Merkle;\npub u32 Safe(u32 a, u32 b) requires(a >= b) { return a - b; }\npub u32 GuardedAdd(u32 a, u32 b) { if (a > u32.MaxValue - b) { return 0; } return a + b; }\n",
+                &mut diags,
+            );
+            let dir = lower_to_dir(&module, &mut diags);
+            let report =
+                verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+            let r1 = compute_proof_merkle_roots(&dir, &report, &[]);
+            let r2 = compute_proof_merkle_roots(&dir, &report, &[]);
+            assert_eq!(r1, r2);
+            assert_ne!(r1.0, [0u8; 32]);
+            assert_ne!(r1.2, [0u8; 32]);
+
+            let bytes = encode_dmeta(
+                &module,
+                &dir,
+                "demo_merkle",
+                "0.2.0",
+                r1.0,
+                r1.2,
+                report.obligations.len() as u32,
+                true,
+                &[],
+            );
+            let dmeta_file = sandbox.path().join("demo_merkle.dmeta");
+            fs::write(&dmeta_file, &bytes).unwrap();
+            let decoded = try_load_dmeta(&dmeta_file.to_string_lossy())
+                .expect("valid .dmeta file must be intercepted")
+                .expect("valid .dmeta must decode cleanly");
+            assert_eq!(decoded.proof_merkle_root, r1.2);
+            assert!(emit_bcki_from_dmeta(&decoded).contains("GuardedAdd"));
+            assert!(render_dmeta_inspect(&decoded, true).contains("\"proof_merkle_root\""));
+
+            let proofs_json =
+                emit_verified_proofs_json_with_deps(&module, &dir, &report, "demo_merkle", "", &[]);
+            let expected_hex = dekker_dir::sha256::sha256_to_hex(&r1.2);
+            assert!(
+                proofs_json.contains(&format!("\"proof_merkle_root\": \"{expected_hex}\"")),
+                "`.dmeta` and `dekker.proofs.json` must share the exact same proof_merkle_root"
+            );
+
+            // End-to-end SMT -> ProvenOps -> C23 trap elision check.
+            let elided_c = emit_c23_with_options(
+                &module,
+                &dir,
+                &C23EmitOptions {
+                    proven_ops: Some(report.proven_ops.clone()),
+                    ..C23EmitOptions::default()
+                },
+            );
+            assert!(
+                elided_c.contains("dk_unchecked_add_u("),
+                "release ProvenOps must elide proven guarded addition to dk_unchecked_add_u"
+            );
+            let checked_c = emit_c23_with_options(&module, &dir, &C23EmitOptions::default());
+            assert!(
+                checked_c.contains("dk_add_trap_u("),
+                "default C23 emit without ProvenOps must retain dk_add_trap_u"
+            );
+
+            // Medium #9 regression: source deps (`proof_merkle_root: None`) must keep `""`
+            // in `.dmeta` dep links rather than copying `dmeta_sha256`, matching `proofs.rs`.
+            let links = build_dmeta_dep_links(&[
+                dekker_dir::manifest::DependencyProofRoot {
+                    package: "dep.source".into(),
+                    version: "0.1.0".into(),
+                    dmeta_sha256: "a".repeat(64),
+                    proof_merkle_root: None,
+                    capabilities: vec![],
+                },
+                dekker_dir::manifest::DependencyProofRoot {
+                    package: "dep.precompiled".into(),
+                    version: "0.2.0".into(),
+                    dmeta_sha256: "b".repeat(64),
+                    proof_merkle_root: Some("c".repeat(64)),
+                    capabilities: vec!["Clock".into()],
+                },
+            ]);
+            assert_eq!(links[0].proof_merkle_root, "");
+            assert_eq!(links[0].dmeta_sha256, "a".repeat(64));
+            assert_eq!(links[1].proof_merkle_root, "c".repeat(64));
         }
     }
 }
