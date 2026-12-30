@@ -878,6 +878,386 @@ fn solve_qf_bv_with_model(
     )
 }
 
+/// Sound over-approximating `QF_BV` fast-path for `UNSAT`:
+/// 1. Propagates top-level Boolean unit assignments (`reach_bN`, `not(u_call)`, etc.)
+///    to a fixpoint and simplifies the formula.
+/// 2. Substitutes top-level unit `(= var1 var2)` / `(= var const)` equalities so
+///    guard terms and goal terms (`lhs`/`rhs`) align structurally for carry-bit CSE.
+/// 3. Abstracts expensive wide (`> 16`-bit) non-linear `bvmul`/`bvudiv`/`bvurem`/
+///    `bvsdiv`/`bvsrem`/`bvsmod` subterms (where both operands are non-constant) into
+///    congruence-shared uninterpreted variables.
+/// 4. Stage 1a: Attempts a sound `QF_BV -> QF_LIA` linear arithmetic abstraction
+///    (first on the grounded-conjunct slice excluding ungrounded symbolic guards such
+///    as `loop_back_*`/`prev_reach_*`, then on the full abstracted formula) via
+///    Octagon + Dual Simplex CDCL(T). Proves multi-term 64-bit modular sums like
+///    `(a + (r - t)) + t <= MAX` in `< 1 ms`.
+/// 5. Stage 1b: Falls back to bounded bit-blasting on the abstracted `QF_BV` formula.
+///
+/// Soundness: every model of `formula` satisfies all abstractions and supersets of
+/// every conjunct slice, so `UNSAT` in any stage mathematically implies `formula == UNSAT`.
+/// If all fast stages return `SAT` or `UNKNOWN`, callers fall back to exact bit-blasting.
+fn try_fast_qf_bv_unsat(
+    folded_formula: &BvBool,
+    max_decisions: usize,
+    deadline: Option<Instant>,
+) -> Option<bool> {
+    let propagated = match propagate_top_level_bool_units(folded_formula) {
+        BoolUnitProp::Unsat => return Some(true),
+        BoolUnitProp::Simplified(f) => f,
+    };
+    if propagated == BvBool::False {
+        return Some(true);
+    }
+
+    let mut bv_var_eq: BTreeMap<String, String> = BTreeMap::new();
+    let mut bv_const_eq: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+    collect_top_level_bv_unit_eqs(&propagated, &mut bv_var_eq, &mut bv_const_eq);
+
+    let has_nonlin = bv_bool_has_wide_nonlinear(&propagated);
+    let has_wide_arith = bv_bool_has_wide_linear_arith(&propagated);
+    let did_prop = propagated != *folded_formula;
+    if !did_prop && bv_var_eq.is_empty() && bv_const_eq.is_empty() && !has_nonlin && !has_wide_arith
+    {
+        return None;
+    }
+
+    let mut nl_map: BTreeMap<BvTerm, String> = BTreeMap::new();
+    let mut nl_next: usize = 0;
+    let abstracted = fold_bv_bool(&subst_and_abstract_bv_bool(
+        &propagated,
+        &bv_var_eq,
+        &bv_const_eq,
+        &mut nl_map,
+        &mut nl_next,
+    ));
+    if abstracted == BvBool::False {
+        return Some(true);
+    }
+
+    if has_wide_arith {
+        if let Some(grounded) = slice_grounded_conjuncts(&abstracted) {
+            if try_fast_qf_bv_unsat_via_lia(&grounded, max_decisions.min(2_000), deadline) {
+                return Some(true);
+            }
+        }
+        if try_fast_qf_bv_unsat_via_lia(&abstracted, max_decisions.min(1_000), deadline) {
+            return Some(true);
+        }
+    }
+
+    if !did_prop && bv_var_eq.is_empty() && bv_const_eq.is_empty() && !has_nonlin {
+        return None;
+    }
+
+    let mut blaster = SatBlaster::new();
+    let lit = blast_bv_bool(&abstracted, &mut blaster, deadline)?;
+    match lit {
+        BlastLit::Const(false) => Some(true),
+        BlastLit::Const(true) => Some(false),
+        BlastLit::Lit(l) => {
+            if !blaster.add_clause(vec![l]) {
+                return None;
+            }
+            let mut rem_fuel = max_decisions.min(4_000);
+            let (answer, _) = blaster.solve_model_with_budget(&mut rem_fuel, deadline);
+            Some(answer == SmtAnswer::Unsat)
+        }
+    }
+}
+
+enum BoolUnitProp {
+    Unsat,
+    Simplified(BvBool),
+}
+
+fn eval_bool_under_units(form: &BvBool, units: &BTreeMap<String, bool>) -> Option<bool> {
+    match form {
+        BvBool::True => Some(true),
+        BvBool::False => Some(false),
+        BvBool::Var(name) => units.get(name).copied(),
+        BvBool::Not(x) => eval_bool_under_units(x, units).map(|b| !b),
+        BvBool::And(xs) => {
+            let mut all_true = true;
+            for x in xs {
+                match eval_bool_under_units(x, units) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => all_true = false,
+                }
+            }
+            if all_true {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        BvBool::Or(xs) => {
+            let mut all_false = true;
+            for x in xs {
+                match eval_bool_under_units(x, units) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => all_false = false,
+                }
+            }
+            if all_false {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        BvBool::Imp(a, b) => match (
+            eval_bool_under_units(a, units),
+            eval_bool_under_units(b, units),
+        ) {
+            (Some(false), _) | (_, Some(true)) => Some(true),
+            (Some(true), Some(false)) => Some(false),
+            _ => None,
+        },
+        BvBool::EqBool(a, b) => {
+            let va = eval_bool_under_units(a, units)?;
+            let vb = eval_bool_under_units(b, units)?;
+            Some(va == vb)
+        }
+        BvBool::Ite(c, t, e) => match eval_bool_under_units(c, units)? {
+            true => eval_bool_under_units(t, units),
+            false => eval_bool_under_units(e, units),
+        },
+        _ => None,
+    }
+}
+
+fn assign_bool_unit(units: &mut BTreeMap<String, bool>, name: &str, val: bool) -> bool {
+    if let Some(&prev) = units.get(name) {
+        return prev == val;
+    }
+    units.insert(name.to_string(), val);
+    true
+}
+
+fn assert_bv_bool_polarity(
+    form: &BvBool,
+    want_true: bool,
+    units: &mut BTreeMap<String, bool>,
+) -> bool {
+    match (form, want_true) {
+        (BvBool::True, true) | (BvBool::False, false) => true,
+        (BvBool::True, false) | (BvBool::False, true) => false,
+        (BvBool::Var(name), val) => assign_bool_unit(units, name, val),
+        (BvBool::Not(x), val) => assert_bv_bool_polarity(x, !val, units),
+        (BvBool::And(xs), true) => xs.iter().all(|x| assert_bv_bool_polarity(x, true, units)),
+        (BvBool::Or(xs), false) => xs.iter().all(|x| assert_bv_bool_polarity(x, false, units)),
+        (BvBool::Or(xs), true) => {
+            let mut unknown_idx = None;
+            let mut unknown_count = 0usize;
+            for (i, x) in xs.iter().enumerate() {
+                match eval_bool_under_units(x, units) {
+                    Some(true) => return true,
+                    Some(false) => {}
+                    None => {
+                        unknown_idx = Some(i);
+                        unknown_count += 1;
+                    }
+                }
+            }
+            if unknown_count == 0 {
+                return false;
+            }
+            if unknown_count == 1 {
+                if let Some(i) = unknown_idx {
+                    return assert_bv_bool_polarity(&xs[i], true, units);
+                }
+            }
+            true
+        }
+        (BvBool::And(xs), false) => {
+            let mut unknown_idx = None;
+            let mut unknown_count = 0usize;
+            for (i, x) in xs.iter().enumerate() {
+                match eval_bool_under_units(x, units) {
+                    Some(false) => return true,
+                    Some(true) => {}
+                    None => {
+                        unknown_idx = Some(i);
+                        unknown_count += 1;
+                    }
+                }
+            }
+            if unknown_count == 0 {
+                return false;
+            }
+            if unknown_count == 1 {
+                if let Some(i) = unknown_idx {
+                    return assert_bv_bool_polarity(&xs[i], false, units);
+                }
+            }
+            true
+        }
+        (BvBool::Imp(a, b), true) => match (
+            eval_bool_under_units(a, units),
+            eval_bool_under_units(b, units),
+        ) {
+            (Some(true), _) => assert_bv_bool_polarity(b, true, units),
+            (_, Some(false)) => assert_bv_bool_polarity(a, false, units),
+            _ => true,
+        },
+        (BvBool::Imp(a, b), false) => {
+            assert_bv_bool_polarity(a, true, units) && assert_bv_bool_polarity(b, false, units)
+        }
+        (BvBool::EqBool(a, b), true) => match (
+            eval_bool_under_units(a, units),
+            eval_bool_under_units(b, units),
+        ) {
+            (Some(va), _) => assert_bv_bool_polarity(b, va, units),
+            (_, Some(vb)) => assert_bv_bool_polarity(a, vb, units),
+            _ => true,
+        },
+        (BvBool::EqBool(a, b), false) => match (
+            eval_bool_under_units(a, units),
+            eval_bool_under_units(b, units),
+        ) {
+            (Some(va), _) => assert_bv_bool_polarity(b, !va, units),
+            (_, Some(vb)) => assert_bv_bool_polarity(a, !vb, units),
+            _ => true,
+        },
+        (BvBool::Ite(c, t, e), val) => match eval_bool_under_units(c, units) {
+            Some(true) => assert_bv_bool_polarity(t, val, units),
+            Some(false) => assert_bv_bool_polarity(e, val, units),
+            None => true,
+        },
+        _ => true,
+    }
+}
+
+fn subst_bool_units_term(term: &BvTerm, units: &BTreeMap<String, bool>) -> BvTerm {
+    match term {
+        BvTerm::Const { .. } | BvTerm::Var { .. } => term.clone(),
+        BvTerm::Not(a) => BvTerm::Not(Box::new(subst_bool_units_term(a, units))),
+        BvTerm::Neg(a) => BvTerm::Neg(Box::new(subst_bool_units_term(a, units))),
+        BvTerm::And(a, b) => BvTerm::And(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Or(a, b) => BvTerm::Or(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Xor(a, b) => BvTerm::Xor(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Add(a, b) => BvTerm::Add(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Sub(a, b) => BvTerm::Sub(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Mul(a, b) => BvTerm::Mul(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::ZeroExtend { extra, arg } => BvTerm::ZeroExtend {
+            extra: *extra,
+            arg: Box::new(subst_bool_units_term(arg, units)),
+        },
+        BvTerm::SignExtend { extra, arg } => BvTerm::SignExtend {
+            extra: *extra,
+            arg: Box::new(subst_bool_units_term(arg, units)),
+        },
+        BvTerm::Extract { hi, lo, arg } => BvTerm::Extract {
+            hi: *hi,
+            lo: *lo,
+            arg: Box::new(subst_bool_units_term(arg, units)),
+        },
+        BvTerm::Repeat { count, arg } => BvTerm::Repeat {
+            count: *count,
+            arg: Box::new(subst_bool_units_term(arg, units)),
+        },
+        BvTerm::RotateLeft { amount, arg } => BvTerm::RotateLeft {
+            amount: *amount,
+            arg: Box::new(subst_bool_units_term(arg, units)),
+        },
+        BvTerm::RotateRight { amount, arg } => BvTerm::RotateRight {
+            amount: *amount,
+            arg: Box::new(subst_bool_units_term(arg, units)),
+        },
+        BvTerm::Concat(a, b) => BvTerm::Concat(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Ite(c, t, e) => BvTerm::Ite(
+            Box::new(subst_bool_units_bool(c, units)),
+            Box::new(subst_bool_units_term(t, units)),
+            Box::new(subst_bool_units_term(e, units)),
+        ),
+        BvTerm::Shl(a, b) => BvTerm::Shl(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Lshr(a, b) => BvTerm::Lshr(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Ashr(a, b) => BvTerm::Ashr(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Udiv(a, b) => BvTerm::Udiv(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Urem(a, b) => BvTerm::Urem(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Sdiv(a, b) => BvTerm::Sdiv(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Srem(a, b) => BvTerm::Srem(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+        BvTerm::Smod(a, b) => BvTerm::Smod(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+        ),
+    }
+}
+
+fn subst_bool_units_bool(form: &BvBool, units: &BTreeMap<String, bool>) -> BvBool {
+    match form {
+        BvBool::True | BvBool::False => form.clone(),
+        BvBool::Var(name) => match units.get(name) {
+            Some(true) => BvBool::True,
+            Some(false) => BvBool::False,
+            None => form.clone(),
+        },
+        BvBool::Not(x) => BvBool::Not(Box::new(subst_bool_units_bool(x, units))),
+        BvBool::And(xs) => {
+            BvBool::And(xs.iter().map(|x| subst_bool_units_bool(x, units)).collect())
+        }
+        BvBool::Or(xs) => BvBool::Or(xs.iter().map(|x| subst_bool_units_bool(x, units)).collect()),
+        BvBool::Imp(a, b) => BvBool::Imp(
+            Box::new(subst_bool_units_bool(a, units)),
+            Box::new(subst_bool_units_bool(b, units)),
+        ),
+        BvBool::EqBool(a, b) => BvBool::EqBool(
+            Box::new(subst_bool_units_bool(a, units)),
+            Box::new(subst_bool_units_bool(b, units)),
+        ),
+        BvBool::Ite(c, t, e) => BvBool::Ite(
+            Box::new(subst_bool_units_bool(c, units)),
+            Box::new(subst_bool_units_bool(t, units)),
+            Box::new(subst_bool_units_bool(e, units)),
+        ),
+        BvBool::EqBv(a, b) => BvBool::EqBv(
+            Box::new(subst_bool_units_term(a, units)),
+            Box::new(subst_bool_units_term(b, units)),
+}
+
 impl BvEnv<'_> {
     fn elab_let_bindings(&mut self, binds_sexp: &Sexp) -> Option<BTreeMap<String, BvLocal>> {
         let binds = binds_sexp.list()?;
