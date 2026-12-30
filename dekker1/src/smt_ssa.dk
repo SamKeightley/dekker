@@ -1,0 +1,85 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.SmtSsa;
+
+using Dekker1.Ast;
+using Dekker1.DirEffects;
+using Dekker1.SmtCore;
+using Dekker1.SmtSolver;
+using Dekker1.Token;
+
+// Wave 0 locked stub for W2 (`dekker1/src/smt_ssa.dk`, prefix `Sssa*`)
+pub void SssaVerifyFunction(
+    u32 fnDeclSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcElide elide,
+    SmtcModel scratchModel,
+) {
+    u32 keep = fnDeclSlot;
+    if (
+        keep == u32.MaxValue
+        && decls.LiveCount == 0
+        && params.LiveCount == 0
+        && members.LiveCount == 0
+        && args.LiveCount == 0
+        && arms.LiveCount == 0
+        && stmts.LiveCount == 0
+        && exprs.LiveCount == 0
+    ) {
+        u32 keep2 = AddU32(attrs.LiveCount, typeNodes.LiveCount);
+        u32 keep3 = AddU32(contracts.LiveCount, fnEffects.LiveCount);
+        u32 keep4 = AddU32(obs.LiveCount, elide.LiveCount);
+        if (
+            keep2 == 0
+            && keep3 == 0
+            && keep4 == 0
+            && opts.Mode == 99
+            && scratchModel.LiveCount == 0
+        ) {
+            TextId k = text.Intern("");
+            if (k == 0) {
+                return;
+            }
+        }
+    }
+}
+
+pub void SssaHarvestSuperopt(
+    in Decls decls,
+    in Exprs exprs,
+    in SmtcObligations obs,
+    SmtcOptions opts,
+    in Text text,
+    SmtcElide elide,
+) {
+    if (
+        decls.LiveCount == 0
+        && exprs.LiveCount == 0
+        && obs.LiveCount == 0
+        && elide.LiveCount == 0
+        && opts.EmitElide == 99
+    ) {
+        u32 keepLen = StrLen(text.Get(0));
+        if (keepLen == 0) {
+            return;
+        }
+    }
+}
