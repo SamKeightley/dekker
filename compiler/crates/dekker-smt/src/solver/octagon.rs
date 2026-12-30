@@ -465,3 +465,365 @@ fn best_negative_diagonal(dbm: &[Option<DbmEntry>], num_nodes: usize) -> Option<
     }
     best.map(|p| p.iter().copied().collect())
 }
+
+fn propagate_dbm(
+    all_vars: &[String],
+    norm_constraints: &[NormConstraint],
+    orig_constraints: &[NamedLinConstraint],
+) -> DetailedOctagonCheck {
+    let n = all_vars.len();
+    if n == 0 {
+        let empty = BTreeMap::new();
+        return match verify_int_constraints(orig_constraints, &empty) {
+            Some(true) => DetailedOctagonCheck::Consistent {
+                intervals: BTreeMap::new(),
+                witness: Some(empty),
+            },
+            Some(false) | None => DetailedOctagonCheck::Inconclusive,
+        };
+    }
+
+    let num_nodes = 2 * n;
+    let mut dbm: Vec<Option<DbmEntry>> = vec![None; num_nodes * num_nodes];
+    for u in 0..num_nodes {
+        dbm[u * num_nodes + u] = Some(DbmEntry {
+            weight: 0,
+            prov: BTreeSet::new(),
+        });
+    }
+
+    let mut all_octagon = true;
+    for nc in norm_constraints {
+        match *nc.terms.as_slice() {
+            [(i, s_i)] => {
+                if add_dbm_unary_ineq(&mut dbm, num_nodes, i, s_i, nc.rhs, nc.id).is_none() {
+                    return DetailedOctagonCheck::Inconclusive;
+                }
+                if nc.kind == LinConstraintKind::EqZero {
+                    let (Some(neg_s), Some(neg_rhs)) = (s_i.checked_neg(), nc.rhs.checked_neg())
+                    else {
+                        return DetailedOctagonCheck::Inconclusive;
+                    };
+                    if add_dbm_unary_ineq(&mut dbm, num_nodes, i, neg_s, neg_rhs, nc.id).is_none() {
+                        return DetailedOctagonCheck::Inconclusive;
+                    }
+                }
+            }
+            [(i, a_i), (j, a_j)] if a_i.abs() == 1 && a_j.abs() == 1 => {
+                add_dbm_binary_ineq(&mut dbm, num_nodes, ((i, a_i), (j, a_j)), nc.rhs, nc.id);
+                if nc.kind == LinConstraintKind::EqZero {
+                    let Some(neg_rhs) = nc.rhs.checked_neg() else {
+                        return DetailedOctagonCheck::Inconclusive;
+                    };
+                    add_dbm_binary_ineq(
+                        &mut dbm,
+                        num_nodes,
+                        ((i, -a_i), (j, -a_j)),
+                        neg_rhs,
+                        nc.id,
+                    );
+                }
+            }
+            _ => {
+                all_octagon = false;
+            }
+        }
+    }
+
+    if let Some(core) = best_negative_diagonal(&dbm, num_nodes) {
+        return DetailedOctagonCheck::Unsat(core);
+    }
+
+    // 1. Floyd-Warshall shortest-path closure.
+    for k in 0..num_nodes {
+        for u in 0..num_nodes {
+            let Some((w_uk, prov_uk)) = dbm[u * num_nodes + k]
+                .as_ref()
+                .map(|e| (e.weight, e.prov.clone()))
+            else {
+                continue;
+            };
+            for v in 0..num_nodes {
+                let Some((w_kv, kv_len)) = dbm[k * num_nodes + v]
+                    .as_ref()
+                    .map(|e| (e.weight, e.prov.len()))
+                else {
+                    continue;
+                };
+                let Some(cand_w) = w_uk.checked_add(w_kv) else {
+                    return DetailedOctagonCheck::Inconclusive;
+                };
+                let may_improve = match &dbm[u * num_nodes + v] {
+                    None => true,
+                    Some(cur) => {
+                        cand_w < cur.weight
+                            || (cand_w == cur.weight && prov_uk.len().max(kv_len) < cur.prov.len())
+                    }
+                };
+                if may_improve {
+                    let mut cand_prov = prov_uk.clone();
+                    if let Some(e_kv) = &dbm[k * num_nodes + v] {
+                        cand_prov.extend(e_kv.prov.iter().copied());
+                    }
+                    let replace = match &dbm[u * num_nodes + v] {
+                        None => true,
+                        Some(cur) => {
+                            cand_w < cur.weight
+                                || (cand_w == cur.weight && cand_prov.len() < cur.prov.len())
+                        }
+                    };
+                    if replace {
+                        dbm[u * num_nodes + v] = Some(DbmEntry {
+                            weight: cand_w,
+                            prov: cand_prov,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(core) = best_negative_diagonal(&dbm, num_nodes) {
+            return DetailedOctagonCheck::Unsat(core);
+        }
+    }
+
+    // 2. Unary even integer rounding: `2 * v(u) <= w` => `2 * v(u) <= 2 * floor(w / 2)`.
+    for u in 0..num_nodes {
+        let u_bar = u ^ 1;
+        if let Some(entry) = &mut dbm[u * num_nodes + u_bar] {
+            let Some(half) = entry.weight.checked_div_euclid(2) else {
+                return DetailedOctagonCheck::Inconclusive;
+            };
+            let Some(even_w) = half.checked_mul(2) else {
+                return DetailedOctagonCheck::Inconclusive;
+            };
+            entry.weight = even_w;
+        }
+    }
+
+    // 3. Bagnara-Hill-Zaffanella tight integer strengthening:
+    //    `d[u][v] <= d[u][u_bar] / 2 + d[v_bar][v] / 2`.
+    let half_unary: Vec<Option<(i128, BTreeSet<usize>)>> = (0..num_nodes)
+        .map(|u| {
+            dbm[u * num_nodes + (u ^ 1)]
+                .as_ref()
+                .map(|e| (e.weight / 2, e.prov.clone()))
+        })
+        .collect();
+
+    for (u, hu_opt) in half_unary.iter().enumerate() {
+        let Some((hu, prov_u)) = hu_opt else {
+            continue;
+        };
+        for v in 0..num_nodes {
+            let Some((hv_bar, prov_v)) = &half_unary[v ^ 1] else {
+                continue;
+            };
+            let Some(cand_w) = hu.checked_add(*hv_bar) else {
+                return DetailedOctagonCheck::Inconclusive;
+            };
+            let may_improve = match &dbm[u * num_nodes + v] {
+                None => true,
+                Some(cur) => {
+                    cand_w < cur.weight
+                        || (cand_w == cur.weight && prov_u.len().max(prov_v.len()) < cur.prov.len())
+                }
+            };
+            if may_improve {
+                let mut cand_prov = prov_u.clone();
+                cand_prov.extend(prov_v.iter().copied());
+                let replace = match &dbm[u * num_nodes + v] {
+                    None => true,
+                    Some(cur) => {
+                        cand_w < cur.weight
+                            || (cand_w == cur.weight && cand_prov.len() < cur.prov.len())
+                    }
+                };
+                if replace {
+                    dbm[u * num_nodes + v] = Some(DbmEntry {
+                        weight: cand_w,
+                        prov: cand_prov,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(core) = best_negative_diagonal(&dbm, num_nodes) {
+        return DetailedOctagonCheck::Unsat(core);
+    }
+
+    // 4. Extract tightened intervals `[lo_i, hi_i]`.
+    let mut intervals = BTreeMap::new();
+    for (i, name) in all_vars.iter().enumerate() {
+        let lo_bound = match &dbm[(2 * i) * num_nodes + (2 * i + 1)] {
+            Some(entry) => {
+                let Some(lo_val) = (entry.weight / 2).checked_neg() else {
+                    return DetailedOctagonCheck::Inconclusive;
+                };
+                Some(ProvenancedBound {
+                    val: lo_val,
+                    reasons: entry.prov.clone(),
+                })
+            }
+            None => None,
+        };
+        let hi_bound = dbm[(2 * i + 1) * num_nodes + (2 * i)]
+            .as_ref()
+            .map(|entry| ProvenancedBound {
+                val: entry.weight / 2,
+                reasons: entry.prov.clone(),
+            });
+
+        if let (Some(l), Some(h)) = (&lo_bound, &hi_bound) {
+            if l.val > h.val {
+                let mut core = l.reasons.clone();
+                core.extend(h.reasons.iter().copied());
+                return DetailedOctagonCheck::Unsat(core.into_iter().collect());
+            }
+        }
+        intervals.insert(name.clone(), (lo_bound, hi_bound));
+    }
+
+    // 5. Incremental witness construction when every constraint was unary/octagon.
+    let witness = if all_octagon {
+        let weights: Vec<Option<i128>> = dbm
+            .iter()
+            .map(|cell| cell.as_ref().map(|e| e.weight))
+            .collect();
+        let Some(assignment) = construct_octagon_witness(all_vars, weights) else {
+            return DetailedOctagonCheck::Inconclusive;
+        };
+        match verify_int_constraints(orig_constraints, &assignment) {
+            Some(true) => Some(assignment),
+            Some(false) | None => return DetailedOctagonCheck::Inconclusive,
+        }
+    } else {
+        None
+    };
+
+    DetailedOctagonCheck::Consistent { intervals, witness }
+}
+
+fn tighten_weight_cell(cell: &mut Option<i128>, val: i128) {
+    match cell {
+        None => *cell = Some(val),
+        Some(cur) if val < *cur => *cur = val,
+        Some(_) => {}
+    }
+}
+
+fn construct_octagon_witness(
+    all_vars: &[String],
+    mut weights: Vec<Option<i128>>,
+) -> Option<BTreeMap<String, i128>> {
+    let n = all_vars.len();
+    let num_nodes = 2 * n;
+    let mut assignment = BTreeMap::new();
+
+    for (i, name) in all_vars.iter().enumerate() {
+        let lo_i = match weights[(2 * i) * num_nodes + (2 * i + 1)] {
+            Some(d) => Some(d.checked_div_euclid(2)?.checked_neg()?),
+            None => None,
+        };
+        let hi_i = match weights[(2 * i + 1) * num_nodes + (2 * i)] {
+            Some(d) => Some(d.checked_div_euclid(2)?),
+            None => None,
+        };
+        let val_i = clamp_toward_zero(lo_i, hi_i)?;
+        assignment.insert(name.clone(), val_i);
+
+        if i + 1 < n {
+            let pos_w = val_i.checked_mul(2)?;
+            let neg_w = val_i.checked_neg()?.checked_mul(2)?;
+            tighten_weight_cell(&mut weights[(2 * i + 1) * num_nodes + (2 * i)], pos_w);
+            tighten_weight_cell(&mut weights[(2 * i) * num_nodes + (2 * i + 1)], neg_w);
+
+            for k in [2 * i, 2 * i + 1, 2 * i] {
+                for u in 0..num_nodes {
+                    let Some(w_uk) = weights[u * num_nodes + k] else {
+                        continue;
+                    };
+                    for v in 0..num_nodes {
+                        let Some(w_kv) = weights[k * num_nodes + v] else {
+                            continue;
+                        };
+                        let cand = w_uk.checked_add(w_kv)?;
+                        tighten_weight_cell(&mut weights[u * num_nodes + v], cand);
+                    }
+                }
+            }
+
+            for u in 0..num_nodes {
+                let u_bar = u ^ 1;
+                if let Some(w) = weights[u * num_nodes + u_bar] {
+                    let even_w = w.checked_div_euclid(2)?.checked_mul(2)?;
+                    weights[u * num_nodes + u_bar] = Some(even_w);
+                }
+            }
+
+            let half_u: Vec<Option<i128>> = (0..num_nodes)
+                .map(|u| weights[u * num_nodes + (u ^ 1)].map(|w| w / 2))
+                .collect();
+            for (u, hu_opt) in half_u.iter().enumerate() {
+                let Some(hu) = *hu_opt else {
+                    continue;
+                };
+                for v in 0..num_nodes {
+                    let Some(hv_bar) = half_u[v ^ 1] else {
+                        continue;
+                    };
+                    let cand = hu.checked_add(hv_bar)?;
+                    tighten_weight_cell(&mut weights[u * num_nodes + v], cand);
+                }
+            }
+        }
+    }
+
+    Some(assignment)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lin_le(id: usize, constant: i128, terms: &[(&str, i128)]) -> NamedLinConstraint {
+        let mut coeffs = BTreeMap::new();
+        for &(v, c) in terms {
+            coeffs.insert(v.to_string(), Rat::int(c));
+        }
+        NamedLinConstraint {
+            id,
+            constant: Rat::int(constant),
+            coeffs,
+            kind: LinConstraintKind::LeZero,
+        }
+    }
+
+    #[test]
+    fn tight_integer_closure_catches_parity_conflict_with_minimal_core() {
+        let vars = vec!["x".to_string(), "y".to_string(), "z".to_string()];
+        let constraints = vec![
+            lin_le(10, -5, &[("x", 1), ("y", -1)]), // x - y <= 5
+            lin_le(20, -4, &[("x", 1), ("y", 1)]),  // x + y <= 4  => 2x <= 9 => x <= 4
+            lin_le(30, -100, &[("z", 1)]),          // z <= 100 (irrelevant!)
+            lin_le(40, 5, &[("x", -1)]),            // x >= 5
+        ];
+        assert_eq!(
+            propagate_octagon(&vars, &constraints),
+            OctagonCheck::Unsat(vec![10, 20, 40])
+        );
+    }
+
+    #[test]
+    fn unary_fallback_above_64_variables_detects_direct_interval_conflict() {
+        let vars: Vec<String> = (0..70).map(|i| format!("x{i}")).collect();
+        let constraints = vec![
+            lin_le(1, -5, &[("x68", 2)]), // 2*x68 <= 5 => x68 <= 2
+            lin_le(2, 3, &[("x68", -1)]), // x68 >= 3
+        ];
+        assert_eq!(
+            propagate_octagon(&vars, &constraints),
+            OctagonCheck::Unsat(vec![1, 2])
+        );
+    }
+}
