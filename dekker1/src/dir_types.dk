@@ -6470,6 +6470,386 @@ DtypTy DtypCheckMethodCall(
                     text,
                     st,
                     diags,
+                    AddU32(depth, 1),
+                );
+
+                return DtypBoolTy();
+            }
+            if (StrEq(mStr, "TryDecode")) {
+                TextId sName = DtypStripQualSym(text, baseIdentSym);
+                u32 curA = argFirst;
+                u32 aSteps = 0;
+                while (curA != u32.MaxValue && aSteps < 8) {
+                    if (!args.TryGetAt(curA, out var al)) {
+                        break;
+                    }
+                    bool boundOut = false;
+                    if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                        if (ae.Tag == ExprsTag.OutVar) {
+                            DtypBindLocal(locals, st, ae.Sym, DtypMakeTy(13, 0, 0, sName), 0);
+                            boundOut = true;
+                        }
+                    }
+                    if (!boundOut) {
+                        DtypCheckExpr(
+                            al.ExprSlot,
+                            DtypUnknownTy(),
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            AddU32(depth, 1),
+                        );
+                    }
+
+                    curA = al.NextArg;
+                    aSteps = AddU32(aSteps, 1);
+                }
+                return DtypBoolTy();
+            }
+        }
+    }
+
+    // Qualified module function call (`Conformance.PubQualified.AddOffset(...)`)
+    if (recvTy.Kind == 0) {
+        u32 qFn = DtypFindFnDecl(decls, text, methodSym);
+        if (qFn != u32.MaxValue) {
+            return DtypCheckDirectFnCall(
+                qFn,
+                argFirst,
+                line,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                depth,
+            );
+        }
+    }
+
+    // Arena instance methods
+    if (recvTy.Kind == 8) {
+        if (StrEq(mStr, "Mark")) {
+            return DtypIntTy(0, 32);
+        }
+        if (StrEq(mStr, "Restore")) {
+            if (argFirst != u32.MaxValue) {
+                if (args.TryGetAt(argFirst, out var al)) {
+                    DtypTy aTy = DtypCheckExpr(
+                        al.ExprSlot,
+                        DtypIntTy(0, 32),
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        consts,
+                        aliases,
+                        locals,
+                        lvals,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        AddU32(depth, 1),
+                    );
+
+                    DtypCheckAssignCompat(
+                        DtypIntTy(0, 32),
+                        aTy,
+                        al.ExprSlot,
+                        line,
+                        exprs,
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                    );
+                }
+            }
+
+            return DtypVoidTy();
+        }
+        if (StrEq(mStr, "Append") || StrEq(mStr, "Format")) {
+            u32 prevAllow = u32.MaxValue;
+            if (argFirst != u32.MaxValue) {
+                if (args.TryGetAt(argFirst, out var al)) {
+                    if (st.TryGetAt(0, out var curSt)) {
+                        prevAllow = curSt.AllowInterpSlot;
+                        curSt.AllowInterpSlot = al.ExprSlot;
+                    }
+                    DtypCheckExpr(
+                        al.ExprSlot,
+                        DtypStrTy(),
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        contracts,
+                        consts,
+                        aliases,
+                        locals,
+                        lvals,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        AddU32(depth, 1),
+                    );
+
+                    if (st.TryGetAt(0, out var restSt)) {
+                        restSt.AllowInterpSlot = prevAllow;
+                    }
+                }
+            }
+            if (StrEq(mStr, "Format")) {
+                return DtypStrTy();
+            }
+            return DtypVoidTy();
+        }
+        if (StrEq(mStr, "AppendByte") || StrEq(mStr, "SetByte")) {
+            // Explicitly accept u8 OR u32 (dekker1/src/x64.dk passes `val & 255`)!
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypVoidTy();
+        }
+        if (StrEq(mStr, "AsStr")) {
+            return DtypStrTy();
+        }
+        if (StrEq(mStr, "ByteAt") || StrEq(mStr, "GetU8")) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypIntTy(0, 8);
+        }
+        if (StrEq(mStr, "GetU64")) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypIntTy(0, 64);
+        }
+        if (
+            StrEq(mStr, "PushU64")
+            || StrEq(mStr, "PushU32")
+            || StrEq(mStr, "PushU8")
+            || StrEq(mStr, "GetU32")
+        ) {
+            DtypCheckArgsList(
+                argFirst,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypIntTy(0, 32);
+        }
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        return DtypVoidTy();
+    }
+
+    // Text instance methods
+    if (recvTy.Kind == 7) {
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        if (StrEq(mStr, "Intern")) {
+            return DtypMakeTy(9, 32, 0, 0);
+        }
+        if (StrEq(mStr, "Get")) {
+            return DtypStrTy();
+        }
+        if (StrEq(mStr, "Len")) {
+            return DtypIntTy(0, 32);
+        }
+        return DtypUnknownTy();
+    }
+
+    // Region instance methods
+    if (recvTy.Kind == 14) {
+        if (StrEq(mStr, "TryGet") || StrEq(mStr, "TryGetAt")) {
+            u32 curA = argFirst;
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
