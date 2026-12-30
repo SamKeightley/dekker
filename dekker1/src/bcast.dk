@@ -1714,6 +1714,386 @@ pub u32 BcastBuildDynTables(
     return totalErrs;
 }
 
+void BcstBodyStmtPush(BcstBodyStmtStack stk, u32 sp, u32 stmtSlot) {
+    if (sp >= 512) {
+        return;
+    }
+    if (sp < stk.LiveCount) {
+        if (stk.TryGetAt(sp, out var e)) {
+            e.StmtSlot = stmtSlot;
+        }
+    } else {
+        var id = stk.Spawn();
+        if (stk.TryGet(id, out var ne)) {
+            ne.StmtSlot = stmtSlot;
+        }
+    }
+}
+
+void BcstBodyExprPush(BcstBodyExprStack stk, u32 sp, u32 exprSlot) {
+    if (sp >= 256) {
+        return;
+    }
+    if (sp < stk.LiveCount) {
+        if (stk.TryGetAt(sp, out var e)) {
+            e.ExprSlot = exprSlot;
+        }
+    } else {
+        var id = stk.Spawn();
+        if (stk.TryGet(id, out var ne)) {
+            ne.ExprSlot = exprSlot;
+        }
+    }
+}
+
+u32 BcstScanDynExprTree(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffReachable reachable,
+    u32 syntaxKind,
+    u32 rootExprSlot,
+    BcstIfaceMethods ifaceMeths,
+    BcstDynSeenTarget seenTargets,
+    BcstTypeScanStack tyStk,
+    BcstBodyExprStack exprStk,
+    Text text,
+    Diagnostics diags,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    if (rootExprSlot == u32.MaxValue) {
+        return 0;
+    }
+    u32 totalErrs = 0;
+    BcstBodyExprPush(exprStk, 0, rootExprSlot);
+    u32 esp = 1;
+    u32 guard = 0;
+    while (esp > 0 && guard < 4_096) {
+        guard = AddU32(guard, 1);
+        esp = SubU32(esp, 1);
+        u32 eSlot = u32.MaxValue;
+        if (exprStk.TryGetAt(esp, out var topE)) {
+            eSlot = topE.ExprSlot;
+        }
+        if (eSlot == u32.MaxValue) {
+            continue;
+        }
+        if (!exprs.TryGetAt(eSlot, out var e)) {
+            continue;
+        }
+        if (e.TypeSlot != u32.MaxValue) {
+            totalErrs = AddU32(
+                totalErrs,
+                BcstScanDynTypeSlot(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    reachable,
+                    syntaxKind,
+                    e.TypeSlot,
+                    ifaceMeths,
+                    seenTargets,
+                    tyStk,
+                    text,
+                    diags,
+                    dynTables,
+                    dynImpls,
+                ),
+            );
+        }
+
+        switch (e.Tag) {
+            case ExprsTag.Field: {
+                if (e.BaseExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.BaseExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.OptField: {
+                if (e.BaseExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.BaseExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.Call: {
+                if (e.CalleeExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.CalleeExpr);
+                    esp = AddU32(esp, 1);
+                }
+                u32 curA = e.ArgFirst;
+                u32 ag = 0;
+                while (curA != u32.MaxValue && ag < 128 && esp < 256) {
+                    if (!args.TryGetAt(curA, out var al)) {
+                        break;
+                    }
+                    if (al.ExprSlot != u32.MaxValue) {
+                        BcstBodyExprPush(exprStk, esp, al.ExprSlot);
+                        esp = AddU32(esp, 1);
+                    }
+                    curA = al.NextArg;
+                    ag = AddU32(ag, 1);
+                }
+            }
+            case ExprsTag.NumericConversion: {
+                if (e.ConversionSource != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.ConversionSource);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.Unary: {
+                if (e.RhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.Binary: {
+                if (e.LhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+                if (e.RhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.IndexExpr: {
+                if (e.LhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+                if (e.RhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.TryFallbackExpr: {
+                if (e.LhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+                if (e.RhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.BitSliceExpr: {
+                if (e.LhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.LhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+                if (e.RhsExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.RhsExpr);
+                    esp = AddU32(esp, 1);
+                }
+                if (e.InnerExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.OkVal: {
+                if (e.InnerExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.ErrVal: {
+                if (e.InnerExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.TryOp: {
+                if (e.InnerExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.MoveExpr: {
+                if (e.InnerExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.InnerExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.IsPat: {
+                if (e.ScrutineeExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
+                    esp = AddU32(esp, 1);
+                }
+            }
+            case ExprsTag.StructLit: {
+                u32 curF = e.FieldFirst;
+                u32 fg = 0;
+                while (curF != u32.MaxValue && fg < 128 && esp < 256) {
+                    if (!args.TryGetAt(curF, out var fl)) {
+                        break;
+                    }
+                    if (fl.ExprSlot != u32.MaxValue) {
+                        BcstBodyExprPush(exprStk, esp, fl.ExprSlot);
+                        esp = AddU32(esp, 1);
+                    }
+                    curF = fl.NextArg;
+                    fg = AddU32(fg, 1);
+                }
+            }
+            case ExprsTag.AnonStructLit: {
+                u32 curF2 = e.FieldFirst;
+                u32 fg2 = 0;
+                while (curF2 != u32.MaxValue && fg2 < 128 && esp < 256) {
+                    if (!args.TryGetAt(curF2, out var fl2)) {
+                        break;
+                    }
+                    if (fl2.ExprSlot != u32.MaxValue) {
+                        BcstBodyExprPush(exprStk, esp, fl2.ExprSlot);
+                        esp = AddU32(esp, 1);
+                    }
+                    curF2 = fl2.NextArg;
+                    fg2 = AddU32(fg2, 1);
+                }
+            }
+            case ExprsTag.SwitchExpr: {
+                if (e.ScrutineeExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
+                    esp = AddU32(esp, 1);
+                }
+                u32 curArm = e.ArgFirst;
+                u32 armG = 0;
+                while (curArm != u32.MaxValue && armG < 128 && esp < 256) {
+                    if (!arms.TryGetAt(curArm, out var swa)) {
+                        break;
+                    }
+                    if (swa.PatExpr != u32.MaxValue && esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, swa.PatExpr);
+                        esp = AddU32(esp, 1);
+                    }
+                    if (swa.BodyFirst != u32.MaxValue && esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, swa.BodyFirst);
+                        esp = AddU32(esp, 1);
+                    }
+                    curArm = swa.NextArm;
+                    armG = AddU32(armG, 1);
+                }
+            }
+            case ExprsTag.MatchExpr: {
+                if (e.ScrutineeExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.ScrutineeExpr);
+                    esp = AddU32(esp, 1);
+                }
+                u32 curArm2 = e.ArgFirst;
+                u32 armG2 = 0;
+                while (curArm2 != u32.MaxValue && armG2 < 128 && esp < 256) {
+                    if (!arms.TryGetAt(curArm2, out var ma)) {
+                        break;
+                    }
+                    if (ma.PatExpr != u32.MaxValue && esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, ma.PatExpr);
+                        esp = AddU32(esp, 1);
+                    }
+                    if (ma.BodyFirst != u32.MaxValue && esp < 256) {
+                        BcstBodyExprPush(exprStk, esp, ma.BodyFirst);
+                        esp = AddU32(esp, 1);
+                    }
+                    curArm2 = ma.NextArm;
+                    armG2 = AddU32(armG2, 1);
+                }
+            }
+            case ExprsTag.MorphExpr: {
+                if (e.BaseExpr != u32.MaxValue && esp < 256) {
+                    BcstBodyExprPush(exprStk, esp, e.BaseExpr);
+                    esp = AddU32(esp, 1);
+                }
+                u32 curMa = e.ArgFirst;
+                u32 mag = 0;
+                while (curMa != u32.MaxValue && mag < 128 && esp < 256) {
+                    if (!args.TryGetAt(curMa, out var mal)) {
+                        break;
+                    }
+                    if (mal.ExprSlot != u32.MaxValue) {
+                        BcstBodyExprPush(exprStk, esp, mal.ExprSlot);
+                        esp = AddU32(esp, 1);
+                    }
+                    curMa = mal.NextArg;
+                    mag = AddU32(mag, 1);
+                }
+            }
+            default: {
+            }
+        }
+    }
+
+    return totalErrs;
+}
+
+u32 BcstScanReachableBodiesForDyn(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffReachable reachable,
+    u32 syntaxKind,
+    Text text,
+    Diagnostics diags,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    if (reachable.LiveCount == 0) {
+        return 0;
+    }
+    using var ifaceMeths = BcstIfaceMethods.Init();
+    using var seenTargets = BcstDynSeenTarget.Init();
+    using var tyStk = BcstTypeScanStack.Init();
+    using var stmtStk = BcstBodyStmtStack.Init();
+    using var exprStk = BcstBodyExprStack.Init();
+    u32 totalErrs = 0;
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if ((d.DeclFlags & 2) == 0 && BcstIsDeclInReachable(reachable, di)) {
+                if (d.Tag == DeclsTag.ConstDecl && d.BodyFirst != u32.MaxValue) {
+                    totalErrs = AddU32(
+                        totalErrs,
+                        BcstScanDynExprTree(
+                            decls,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            reachable,
+                            syntaxKind,
+                            d.BodyFirst,
+                            ifaceMeths,
+                            seenTargets,
+                            tyStk,
+                            exprStk,
+                            text,
+                            diags,
+                            dynTables,
+                            dynImpls,
+                        ),
+                    );
+                } else if (
+                    (d.Tag == DeclsTag.FnDecl || d.Tag == DeclsTag.PipelineDecl || d.Tag == DeclsTag.LatticeDecl)
+                    && d.BodyFirst != u32.MaxValue
+                ) {
+                    BcstBodyStmtPush(stmtStk, 0, d.BodyFirst);
+                    u32 ssp = 1;
+                    u32 sGuard = 0;
+                    while (ssp > 0 && sGuard < 8_192) {
+                        sGuard = AddU32(sGuard, 1);
+    return totalErrs;
+}
+
 // ============================================================================
 // Section 3: Type Interning, Constants, Args, Nodes, Dyn Meta & B3/U1 Columns
 // ============================================================================
