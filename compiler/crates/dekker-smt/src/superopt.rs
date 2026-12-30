@@ -3020,3 +3020,383 @@ impl<'a> EquivEncoder<'a> {
                         "non-boolean `if` condition in equivalence check".to_string(),
                     ));
                 };
+                if c_const == Some(true) {
+                    let outer_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+                    self.exec_stmts(&then_body, state, ret_ty, call_stack, depth)?;
+                    state.locals.retain(|k, _| outer_keys.contains(k));
+                    return Ok(());
+                }
+                if c_const == Some(false) {
+                    let outer_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+                    self.exec_stmts(&else_body, state, ret_ty, call_stack, depth)?;
+                    state.locals.retain(|k, _| outer_keys.contains(k));
+                    return Ok(());
+                }
+                let outer_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+                let mut then_st = state.clone();
+                let mut else_st = state.clone();
+                self.exec_stmts(&then_body, &mut then_st, ret_ty, call_stack, depth)?;
+                self.exec_stmts(&else_body, &mut else_st, ret_ty, call_stack, depth)?;
+                *state = self.merge_states(&c_smt, c_const, &then_st, &else_st, &outer_keys)?;
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                let scr = self.eval_expr_in_arena(scrutinee, arena, state, call_stack, depth)?;
+                self.exec_switch_arms(&scr, &arms, state, ret_ty, call_stack, depth)?;
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let start_v = self.eval_expr_in_arena(start, arena, state, call_stack, depth)?;
+                let end_v = self.eval_expr_in_arena(end, arena, state, call_stack, depth)?;
+                let (s_int, e_int) = match (sym_const_int(&start_v), sym_const_int(&end_v)) {
+                    (Some(s), Some(e)) => (s, e),
+                    _ => {
+                        return Err(EquivEncodeErr::Unsupported(
+                            "`for` range loop requires constant bounds in equivalence check"
+                                .to_string(),
+                        ));
+                    }
+                };
+                if e_int > s_int && (e_int - s_int) > MAX_EQUIV_UNROLL as i128 {
+                    return Err(EquivEncodeErr::Unsupported(format!(
+                        "`for` range loop count {} exceeds max unroll bound {}",
+                        e_int - s_int,
+                        MAX_EQUIV_UNROLL
+                    )));
+                }
+                let loop_int_ty = match (&start_v, &end_v) {
+                    (SymVal::Bv { signed, bits, .. }, _) | (_, SymVal::Bv { signed, bits, .. }) => {
+                        (*signed, *bits)
+                    }
+                    _ => self
+                        .dir
+                        .expr_types
+                        .get(&start)
+                        .and_then(|t| parse_int_type_name(&t.name))
+                        .map(|(s, b)| (s, u32::from(b)))
+                        .unwrap_or((true, 64)),
+                };
+                let var_name = arena.text.resolve(var).to_string();
+                let saved_var = state.locals.get(&var_name).cloned();
+                let outer_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+                let saved_broken = (state.broken.clone(), state.broken_const);
+                let saved_cont = (state.continued.clone(), state.continued_const);
+                state.broken = "false".to_string();
+                state.broken_const = Some(false);
+                state.continued = "false".to_string();
+                state.continued_const = Some(false);
+
+                for idx in s_int..e_int {
+                    if state.returned_const == Some(true)
+                        || state.broken_const == Some(true)
+                        || state.trapped_const == Some(true)
+                    {
+                        break;
+                    }
+                    state.continued = "false".to_string();
+                    state.continued_const = Some(false);
+                    state.locals.insert(
+                        var_name.clone(),
+                        SymVal::bv_const(idx, loop_int_ty.0, loop_int_ty.1),
+                    );
+                    self.exec_stmts(&body, state, ret_ty, call_stack, depth)?;
+                    state
+                        .locals
+                        .retain(|k, _| outer_keys.contains(k) || k == &var_name);
+                }
+
+                state.broken = saved_broken.0;
+                state.broken_const = saved_broken.1;
+                state.continued = saved_cont.0;
+                state.continued_const = saved_cont.1;
+                match saved_var {
+                    Some(prev) => {
+                        state.locals.insert(var_name, prev);
+                    }
+                    None => {
+                        state.locals.remove(&var_name);
+                    }
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.exec_bounded_loop(
+                    None,
+                    Some(cond),
+                    None,
+                    &body,
+                    state,
+                    ret_ty,
+                    call_stack,
+                    depth,
+                )?;
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                self.exec_bounded_loop(init, cond, step, &body, state, ret_ty, call_stack, depth)?;
+            }
+            Stmt::GhostBlock(_) => {
+                // Zero-runtime-cost verification-only statements do not affect runtime output.
+            }
+            _ => {
+                return Err(EquivEncodeErr::Unsupported(
+                    "unsupported statement kind in `verify equivalence`".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec_bounded_loop(
+        &mut self,
+        init: Option<StmtId>,
+        cond: Option<ExprId>,
+        step: Option<StmtId>,
+        body: &[StmtId],
+        state: &mut SymState,
+        ret_ty: &EquivTy,
+        call_stack: &BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(), EquivEncodeErr> {
+        let arena = &self.module.arena;
+        let outer_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+        if let Some(init_sid) = init {
+            self.exec_stmt(init_sid, state, ret_ty, call_stack, depth)?;
+        }
+        let loop_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+        let saved_broken = (state.broken.clone(), state.broken_const);
+        let saved_cont = (state.continued.clone(), state.continued_const);
+        state.broken = "false".to_string();
+        state.broken_const = Some(false);
+        state.continued = "false".to_string();
+        state.continued_const = Some(false);
+
+        let mut terminated = false;
+        for _ in 0..=MAX_EQUIV_UNROLL {
+            if state.returned_const == Some(true)
+                || state.broken_const == Some(true)
+                || state.trapped_const == Some(true)
+            {
+                terminated = true;
+                break;
+            }
+            if let Some(cond_eid) = cond {
+                let cval = self.eval_expr_in_arena(cond_eid, arena, state, call_stack, depth)?;
+                let SymVal::Bool {
+                    smt: c_smt,
+                    const_val: c_const,
+                } = cval
+                else {
+                    return Err(EquivEncodeErr::Unsupported(
+                        "non-boolean loop condition in equivalence check".to_string(),
+                    ));
+                };
+                if c_const == Some(false) {
+                    terminated = true;
+                    break;
+                }
+                if c_const.is_none() {
+                    let (not_c, ncc) = self.mk_not(&c_smt, None);
+                    let (nb, nbc) = self.mk_or(&state.broken, state.broken_const, &not_c, ncc);
+                    state.broken = nb;
+                    state.broken_const = nbc;
+                }
+            }
+            state.continued = "false".to_string();
+            state.continued_const = Some(false);
+            self.exec_stmts(body, state, ret_ty, call_stack, depth)?;
+            state.continued = "false".to_string();
+            state.continued_const = Some(false);
+            if let Some(step_sid) = step {
+                self.exec_stmt(step_sid, state, ret_ty, call_stack, depth)?;
+            }
+            state.locals.retain(|k, _| loop_keys.contains(k));
+        }
+
+        if !terminated {
+            return Err(EquivEncodeErr::Unsupported(format!(
+                "loop did not statically terminate within {MAX_EQUIV_UNROLL} iterations in equivalence check"
+            )));
+        }
+
+        state.broken = saved_broken.0;
+        state.broken_const = saved_broken.1;
+        state.continued = saved_cont.0;
+        state.continued_const = saved_cont.1;
+        state.locals.retain(|k, _| outer_keys.contains(k));
+        Ok(())
+    }
+
+    fn exec_switch_arms(
+        &mut self,
+        scr: &SymVal,
+        arms: &[dekker_front::ast::SwitchArm],
+        state: &mut SymState,
+        ret_ty: &EquivTy,
+        call_stack: &BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(), EquivEncodeErr> {
+        if arms.is_empty() {
+            return Ok(());
+        }
+        let arena = &self.module.arena;
+        let outer_keys: BTreeSet<String> = state.locals.keys().cloned().collect();
+        let mut default_idx = None;
+        for (i, arm) in arms.iter().enumerate() {
+            match arm.pattern {
+                SwitchPattern::Default => default_idx = Some(i),
+                SwitchPattern::Expr(_) => {}
+                _ => {
+                    return Err(EquivEncodeErr::Unsupported(
+                        "sum-type pattern in `switch` not supported in equivalence check"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        let mut cur_else = state.clone();
+        if let Some(di) = default_idx {
+            self.exec_stmts(&arms[di].body, &mut cur_else, ret_ty, call_stack, depth)?;
+        }
+        for (i, arm) in arms.iter().enumerate().rev() {
+            if Some(i) == default_idx {
+                continue;
+            }
+            let SwitchPattern::Expr(pe) = arm.pattern else {
+                continue;
+            };
+            let pat_v = self.eval_expr_in_arena(pe, arena, state, call_stack, depth)?;
+            let eq_v = self.eval_binary_vals(BinaryOp::Eq, scr.clone(), pat_v, state)?;
+            let SymVal::Bool {
+                smt: c_smt,
+                const_val: c_const,
+            } = eq_v
+            else {
+                return Err(EquivEncodeErr::Unsupported(
+                    "invalid switch equality".to_string(),
+                ));
+            };
+            let mut arm_st = state.clone();
+            self.exec_stmts(&arm.body, &mut arm_st, ret_ty, call_stack, depth)?;
+            cur_else = self.merge_states(&c_smt, c_const, &arm_st, &cur_else, &outer_keys)?;
+        }
+        *state = cur_else;
+        Ok(())
+    }
+
+    fn merge_states(
+        &mut self,
+        cond: &str,
+        cc: Option<bool>,
+        then_st: &SymState,
+        else_st: &SymState,
+        outer_keys: &BTreeSet<String>,
+    ) -> Result<SymState, EquivEncodeErr> {
+        let mut out = SymState::new();
+        for k in outer_keys {
+            match (then_st.locals.get(k), else_st.locals.get(k)) {
+                (Some(tv), Some(ev)) => {
+                    out.locals
+                        .insert(k.clone(), self.mk_ite_val(cond, cc, tv, ev)?);
+                }
+                (Some(v), None) | (None, Some(v)) => {
+                    out.locals.insert(k.clone(), v.clone());
+                }
+                (None, None) => {}
+            }
+        }
+        for (c, &r) in &then_st.cursors {
+            out.cursors.insert(c.clone(), r);
+        }
+        for (c, &r) in &else_st.cursors {
+            out.cursors.entry(c.clone()).or_insert(r);
+        }
+        let col_keys: BTreeSet<(usize, String)> = then_st
+            .col_vals
+            .keys()
+            .chain(else_st.col_vals.keys())
+            .cloned()
+            .collect();
+        for k in col_keys {
+            let init_v = self.get_or_init_col(k.0, &k.1)?;
+            let tv = then_st
+                .col_vals
+                .get(&k)
+                .cloned()
+                .unwrap_or_else(|| init_v.clone());
+            let ev = else_st.col_vals.get(&k).cloned().unwrap_or(init_v);
+            out.col_vals.insert(k, self.mk_ite_val(cond, cc, &tv, &ev)?);
+        }
+        let ret_col_keys: BTreeSet<(usize, String)> = then_st
+            .ret_cols
+            .keys()
+            .chain(else_st.ret_cols.keys())
+            .cloned()
+            .collect();
+        for k in ret_col_keys {
+            let init_v = self.get_or_init_col(k.0, &k.1)?;
+            let tv = then_st
+                .ret_cols
+                .get(&k)
+                .cloned()
+                .unwrap_or_else(|| init_v.clone());
+            let ev = else_st.ret_cols.get(&k).cloned().unwrap_or(init_v);
+            out.ret_cols.insert(k, self.mk_ite_val(cond, cc, &tv, &ev)?);
+        }
+        let ret_local_keys: BTreeSet<String> = then_st
+            .ret_locals
+            .keys()
+            .chain(else_st.ret_locals.keys())
+            .cloned()
+            .collect();
+        for k in ret_local_keys {
+            match (then_st.ret_locals.get(&k), else_st.ret_locals.get(&k)) {
+                (Some(tv), Some(ev)) => {
+                    out.ret_locals.insert(k, self.mk_ite_val(cond, cc, tv, ev)?);
+                }
+                (Some(v), None) | (None, Some(v)) => {
+                    out.ret_locals.insert(k, v.clone());
+                }
+                (None, None) => {}
+            }
+        }
+        let (ret, rc) = self.mk_ite_bool(
+            cond,
+            cc,
+            &then_st.returned,
+            then_st.returned_const,
+            &else_st.returned,
+            else_st.returned_const,
+        );
+        out.returned = ret;
+        out.returned_const = rc;
+        out.ret_val = match (&then_st.ret_val, &else_st.ret_val) {
+            (Some(tv), Some(ev)) => Some(self.mk_ite_val(cond, cc, tv, ev)?),
+            (Some(tv), None) => Some(tv.clone()),
+            (None, Some(ev)) => Some(ev.clone()),
+            (None, None) => None,
+        };
+        let (brk, bc) = self.mk_ite_bool(
+            cond,
+            cc,
+            &then_st.broken,
+            then_st.broken_const,
+            &else_st.broken,
+            else_st.broken_const,
+        );
+        out.broken = brk;
+        out.broken_const = bc;
+        let (cnt, cnc) = self.mk_ite_bool(
+            cond,
+            cc,
+            &then_st.continued,
+            then_st.continued_const,
+            &else_st.continued,
+            else_st.continued_const,
