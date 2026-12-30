@@ -15700,6 +15700,151 @@ void C23fHoistExpr(
                         );
                     }
 
+                    C23hPushByte(outBuf, 32);
+                    C23hPushStr(outBuf, text.Get(binTmp));
+                    C23hEmitLn(outBuf, ";");
+
+                    if (lhsIsNone) {
+                        C23hEmitIndent(outBuf, indent);
+                        C23hEmitLn(outBuf, "{");
+                        C23hPushStr(outBuf, rhsBuf.AsStr());
+                        C23hEmitIndent(outBuf, indent);
+                        C23hEmitLn(outBuf, "}");
+                    } else {
+                        C23hEmitIndent(outBuf, indent);
+                        C23hPushStr(outBuf, "if ((");
+                        C23fEmitExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            reachCols,
+                            monoSpecs,
+                            provenElide,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            e.LhsExpr,
+                            text,
+                            outBuf,
+                        );
+
+                        if (isOptId) {
+                            C23hEmitLn(outBuf, ") != DK_ID_NONE) {");
+                            C23hEmitIndent(outBuf, innerInd2);
+                            C23hPushStr(outBuf, text.Get(binTmp));
+                            C23hPushStr(outBuf, " = ");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                e.LhsExpr,
+                                text,
+                                outBuf,
+                            );
+
+                            C23hEmitLn(outBuf, ";");
+                        } else {
+                            C23hEmitLn(outBuf, ").is_some) {");
+                            C23hEmitIndent(outBuf, innerInd2);
+                            C23hPushStr(outBuf, text.Get(binTmp));
+                            C23hPushStr(outBuf, " = (");
+                            C23fEmitExpr(
+                                decls,
+                                params,
+                                members,
+                                args,
+                                arms,
+                                exprs,
+                                attrs,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                reachCols,
+                                monoSpecs,
+                                provenElide,
+                                vars,
+                                hoisted,
+                                tenv,
+                                st,
+                                e.LhsExpr,
+                                text,
+                                outBuf,
+                            );
+
+                            C23hEmitLn(outBuf, ").val;");
+                        }
+                        C23hEmitIndent(outBuf, indent);
+                        C23hEmitLn(outBuf, "} else {");
+                        C23hPushStr(outBuf, rhsBuf.AsStr());
+                        C23hEmitIndent(outBuf, indent);
+                        C23hEmitLn(outBuf, "}");
+                    }
+
+                    u32 binTempKind = 0;
+                    if (C23fStrIsOptId(aliases, text, text.Get(resDkTy))) {
+                        binTempKind = 4;
+                    }
+                    C23fPushHoisted(hoisted, exprSlot, binTmp, resDkTy, resTySlot, binTempKind, 0);
+
+                    if (resErrTy != 0) {
+                        C23fSetLastHoistedErrType(hoisted, resErrTy);
+                    }
+                }
+            } else {
+                C23fHoistExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    defers,
+                    loops,
+                    snaps,
+                    hoisted,
+                    tenv,
+                    st,
+                    e.RhsExpr,
+                    expectedDkTy,
+                    expectedTySlot,
+                    depth,
+                    indent,
+                    text,
+                    trampBuf,
+                    outBuf,
+                );
+            }
         }
         case ExprsTag.Unary: {
             C23fHoistExpr(
@@ -17754,6 +17899,16 @@ void C23fEmitPrintArg(
     C23hPushByte(outBuf, 41);
 }
 
+bool C23fIsHandlePtrVarKind(u32 kind) {
+    if (kind >= 2 && kind <= 7) {
+        return true;
+    }
+    if (kind == 10 || kind == 11 || kind == 13 || kind == 14) {
+        return true;
+    }
+    return (kind == 15 || kind == 16);
+}
+
 void C23fEmitUserFnCallArgs(
     in Decls decls,
     in Params params,
@@ -17824,20 +17979,7 @@ void C23fEmitUserFnCallArgs(
                 u32 aSlot = C23fFindActiveVar(vars, ae.Sym);
                 if (aSlot != u32.MaxValue) {
                     if (vars.TryGetAt(aSlot, out var av)) {
-                        if (
-                            av.Kind == 2
-                            || av.Kind == 3
-                            || av.Kind == 4
-                            || av.Kind == 5
-                            || av.Kind == 6
-                            || av.Kind == 7
-                            || av.Kind == 10
-                            || av.Kind == 11
-                            || av.Kind == 13
-                            || av.Kind == 14
-                            || av.Kind == 15
-                            || av.Kind == 16
-                        ) {
+                        if (C23fIsHandlePtrVarKind(av.Kind)) {
                             C23fEmitVarPtr(vars, text, aSlot, outBuf);
                             handled = true;
                         } else if (av.Kind == 20) {
@@ -22927,6 +23069,38 @@ bool C23fExprNeedsHoist(in ArgLinks args, in Exprs exprs, u32 exprSlot, u32 dept
         }
         return C23fExprNeedsHoist(args, exprs, e.RhsExpr, AddU32(depth, 1));
     }
+    if (e.Tag == ExprsTag.NumericConversion) {
+        return C23fExprNeedsHoist(args, exprs, e.ConversionSource, AddU32(depth, 1));
+    }
+    if (e.Tag == ExprsTag.OkVal || e.Tag == ExprsTag.ErrVal || e.Tag == ExprsTag.MoveExpr) {
+        return C23fExprNeedsHoist(args, exprs, e.InnerExpr, AddU32(depth, 1));
+    }
+    if (e.Tag == ExprsTag.IsPat) {
+        return C23fExprNeedsHoist(args, exprs, e.ScrutineeExpr, AddU32(depth, 1));
+    }
+    if (e.Tag == ExprsTag.BitSliceExpr) {
+        if (C23fExprNeedsHoist(args, exprs, e.LhsExpr, AddU32(depth, 1))) {
+            return true;
+        }
+        if (C23fExprNeedsHoist(args, exprs, e.RhsExpr, AddU32(depth, 1))) {
+            return true;
+        }
+        return C23fExprNeedsHoist(args, exprs, e.InnerExpr, AddU32(depth, 1));
+    }
+    if (e.Tag == ExprsTag.StructLit || e.Tag == ExprsTag.AnonStructLit) {
+        u32 curF = e.FieldFirst;
+        while (curF != u32.MaxValue) {
+            if (args.TryGetAt(curF, out var fl)) {
+                if (C23fExprNeedsHoist(args, exprs, fl.ExprSlot, AddU32(depth, 1))) {
+                    return true;
+                }
+                curF = fl.NextArg;
+            } else {
+                break;
+            }
+        }
+        return false;
+    }
     return false;
 }
 
@@ -23512,6 +23686,37 @@ void C23fEmitVarDeclStmt(
 ) {
     if (!stmts.TryGetAt(stmtSlot, out var s)) {
         return;
+    }
+    if (s.InitExpr != u32.MaxValue) {
+        if (exprs.TryGetAt(s.InitExpr, out var curInit)) {
+            if (curInit.Tag == ExprsTag.Ident) {
+                u32 srcSlot = C23fFindActiveVar(vars, curInit.Sym);
+                if (srcSlot != u32.MaxValue) {
+                    if (vars.TryGetAt(srcSlot, out var srcV)) {
+                        if (srcV.Kind == 8) {
+                            C23fPushVarFull(
+                                vars,
+                                s.VarName,
+                                8,
+                                srcV.DkType,
+                                srcV.TypeSlot,
+                                srcV.RegionName,
+                                srcV.RegionVar,
+                                srcV.RegionIsPtr,
+                                srcV.IsConst,
+                                0,
+                                srcV.SlotVar,
+                                srcV.OrigDeclSlot,
+                                srcV.MonoIdx,
+                                depth,
+                            );
+
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
     if (C23fTryEmitSpecialVarInit(
         decls,
@@ -28104,7 +28309,11 @@ void C23fEmitStmt(
             }
 
             u32 loopD2 = AddU32(initD, 1);
-            C23fPushLoopDepth(loops, loopD2);
+            TextId stepLbl = 0;
+            if (s.StepStmt != u32.MaxValue) {
+                stepLbl = C23fMakeTmpSym(st, text, "dk_fstep_");
+            }
+            C23fPushLoopDepthWithStep(loops, loopD2, stepLbl);
             C23hEmitIndent(outBuf, inInd);
             C23hPushStr(outBuf, "for (; ");
             if (s.CondExpr != u32.MaxValue) {
@@ -28165,6 +28374,11 @@ void C23fEmitStmt(
             );
 
             if (s.StepStmt != u32.MaxValue) {
+                if (stepLbl != 0 && C23fCurrentLoopStepUsed(loops)) {
+                    C23hEmitIndent(outBuf, AddU32(inInd, 1));
+                    C23hPushStr(outBuf, text.Get(stepLbl));
+                    C23hEmitLn(outBuf, ": (void)0;");
+                }
                 C23fEmitStmt(
                     decls,
                     params,
@@ -28369,8 +28583,15 @@ void C23fEmitStmt(
                 outBuf,
             );
 
+            TextId stepLblCont = C23fUseCurrentLoopStepLabel(loops);
             C23hEmitIndent(outBuf, indent);
-            C23hEmitLn(outBuf, "continue;");
+            if (stepLblCont != 0) {
+                C23hPushStr(outBuf, "goto ");
+                C23hPushStr(outBuf, text.Get(stepLblCont));
+                C23hEmitLn(outBuf, ";");
+            } else {
+                C23hEmitLn(outBuf, "continue;");
+            }
         }
         case StmtsTag.ExprStmt: {
             // Intercept `<r>.Rollback();` inside `snapshot (r)`
@@ -29312,7 +29533,7 @@ void C23fEmitFnImpl(
 
     bool hasLam = (d.IsTodo == 0 && C23fStmtsHaveLambda(args, arms, stmts, exprs, d.BodyFirst, 0));
     if (hasLam) {
-        using var trampBuf = Arena.Scratch(64.KB);
+        using var trampBuf = Arena.Scratch(256.KB);
         using var fnBuf = Arena.Scratch(256.KB);
         C23fEmitFnSignature(
             decls,
@@ -29400,10 +29621,17 @@ void C23fEmitFnImpl(
 
         C23hEmitLn(fnBuf, "}");
         C23hEmitLn(fnBuf, "");
+        bool trampFull = (trampBuf.CapacityBytes > 32 && trampBuf.UsedBytes >= SubU32(trampBuf.CapacityBytes, 32));
+
+        bool fnFull = (fnBuf.CapacityBytes > 32 && fnBuf.UsedBytes >= SubU32(fnBuf.CapacityBytes, 32));
+
         if (trampBuf.UsedBytes > 0) {
             C23hPushStr(outBuf, trampBuf.AsStr());
         }
         C23hPushStr(outBuf, fnBuf.AsStr());
+        if (trampFull || fnFull) {
+            C23fPropagateOverflow(outBuf, "#error \"closure trampoline buffer overflow\"");
+        }
         return;
     }
 
@@ -29500,6 +29728,123 @@ void C23fEmitFnImpl(
 
     C23hEmitLn(outBuf, "}");
     C23hEmitLn(outBuf, "");
+}
+
+bool C23fTypeNodeDependsOnTypeEnv(
+    in TypeNodes typeNodes,
+    in C23fTypeEnv tenv,
+    u32 typeSlot,
+    u32 depth,
+) {
+    if (typeSlot == u32.MaxValue || depth >= 16) {
+        return false;
+    }
+    if (!typeNodes.TryGetAt(typeSlot, out var tn)) {
+        return false;
+    }
+    if (tn.Name != 0 && C23fFindTypeEnv(tenv, tn.Name) != u32.MaxValue) {
+        return true;
+    }
+    if (tn.InnerSlot != u32.MaxValue) {
+        if (C23fTypeNodeDependsOnTypeEnv(typeNodes, tenv, tn.InnerSlot, AddU32(depth, 1))) {
+            return true;
+        }
+    }
+    if (tn.ErrSlot != u32.MaxValue) {
+        if (C23fTypeNodeDependsOnTypeEnv(typeNodes, tenv, tn.ErrSlot, AddU32(depth, 1))) {
+            return true;
+        }
+    }
+    u32 curArg = tn.ArgFirst;
+    while (curArg != u32.MaxValue) {
+        if (typeNodes.TryGetAt(curArg, out var atn)) {
+            if (C23fTypeNodeDependsOnTypeEnv(typeNodes, tenv, curArg, AddU32(depth, 1))) {
+                return true;
+            }
+            curArg = atn.NextType;
+        } else {
+            break;
+        }
+    }
+    return false;
+}
+
+bool C23fTypeDependsOnTypeEnv(
+    in TypeNodes typeNodes,
+    in C23fTypeEnv tenv,
+    u32 typeSlot,
+    TextId typeSym,
+) {
+    if (typeSym != 0 && C23fFindTypeEnv(tenv, typeSym) != u32.MaxValue) {
+        return true;
+    }
+    return C23fTypeNodeDependsOnTypeEnv(typeNodes, tenv, typeSlot, 0);
+}
+
+bool C23fIsParamHandleOrRegion(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 typeSlot,
+    TextId typeName,
+    Text text,
+) {
+    TextId subSym = C23fSubstSym(tenv, typeName);
+    str tyStr = text.Get(subSym);
+    if (
+        StrEq(tyStr, "Text")
+        || StrEq(tyStr, "Arena")
+        || StrEq(tyStr, "ChunkPool")
+        || StrEq(tyStr, "SliceBuilder")
+        || StrEq(tyStr, "Channel")
+    ) {
+        return true;
+    }
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            if (tn.Kind == 13 || tn.Kind == 14) {
+                return true;
+            }
+            str tnStr = text.Get(tn.Name);
+            if (
+                StrEq(tnStr, "ChunkPool")
+                || StrEq(tnStr, "SliceBuilder")
+                || StrEq(tnStr, "Channel")
+                || StrEq(tnStr, "OwnedRegion")
+            ) {
+                return true;
+            }
+            if (tn.Kind == 4) {
+                TextId gClean = C23fStripName(text, C23fStNsSym(st), tnStr);
+                if (C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, text.Get(gClean)) != u32.MaxValue) {
+                    return true;
+                }
+            }
+        }
+    }
+    TextId cleanReg = C23fStripName(text, C23fStNsSym(st), tyStr);
+    return (C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, text.Get(cleanReg)) != u32.MaxValue);
+}
+
+bool C23fSizeClassParamNeedsBitcast(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 paramMode,
+    u32 typeSlot,
+    TextId typeName,
+    Text text,
+) {
+    if (paramMode != 0 && paramMode != 1) {
+        return false;
+    }
+    if (C23fIsParamHandleOrRegion(decls, typeNodes, tenv, st, typeSlot, typeName, text)) {
+        return false;
+    }
+    return C23fTypeDependsOnTypeEnv(typeNodes, tenv, typeSlot, typeName);
 }
 
 // Zero-cost `static inline` bit-cast adapter when a secondary generic specialization
