@@ -169,6 +169,8 @@ region C23bDefers[1_024] {
 [Static]
 region C23bLoopBase[128] {
     u32 ScopeDepth;
+    TextId ContinueLabel;
+    u32 UsedContinue;
 }
 
 [Static]
@@ -6503,6 +6505,43 @@ void C23bDeactivateScope(C23bLocals locals, C23bSecrets secrets, C23bDefers defe
     }
 }
 
+void C23bPopScope(
+    C23bCtx ctx,
+    C23bLocals locals,
+    C23bSecrets secrets,
+    C23bDefers defers,
+    u32 childDepth,
+    u32 parentDepth,
+) {
+    C23bDeactivateScope(locals, secrets, defers, childDepth);
+    C23bSetScopeDepth(ctx, parentDepth);
+}
+
+void C23bDeactivateSecretsFromDepth(C23bSecrets secrets, u32 minDepth) {
+    u32 j = 0;
+    while (j < secrets.LiveCount) {
+        if (secrets.TryGetAt(j, out var sc)) {
+            if (sc.Active == 1 && sc.ScopeDepth >= minDepth) {
+                sc.Active = 0;
+            }
+        }
+        j = AddU32(j, 1);
+    }
+}
+
+bool C23bHasActiveSecretFromDepth(in C23bSecrets secrets, u32 minDepth) {
+    u32 j = 0;
+    while (j < secrets.LiveCount) {
+        if (secrets.TryGetAt(j, out var sc)) {
+            if (sc.Active == 1 && sc.ScopeDepth >= minDepth) {
+                return true;
+            }
+        }
+        j = AddU32(j, 1);
+    }
+    return false;
+}
+
 void C23bEmitZeroizeFromDepth(
     in C23bSecrets secrets,
     in Text text,
@@ -7496,71 +7535,190 @@ TextId C23bFormatCheckedIntBinop(Text text, TokenKind op, u32 sk, str lhsC, str 
     return text.Intern(buf.AsStr());
 }
 
-TextId C23bFormatSecretEq(in C23bTypes types, Text text, str lhsC, str rhsC, u32 tyId) {
+TextId C23bEmitSecretEqDepth(
+    in C23bSchemas schemas,
+    in C23bSFields sfields,
+    in C23bVariants variants,
+    in C23bVArms varms,
+    in C23bVPay vpay,
+    C23bCtx ctx,
+    in C23bTypes types,
+    C23bSecrets secrets,
+    Text text,
+    str lhsC,
+    str rhsC,
+    u32 tyId,
+    u32 scopeD,
+    u32 indent,
+    Arena preBuf,
+    u32 depth,
+) {
     u32 k = C23bTypeKind(types, tyId);
-    using var buf = Arena.Scratch(1.KB);
-    if (k == 12) {
-        u32 inner = C23bTypeInner(types, tyId);
-        if (C23bTypeKind(types, inner) == 1 && C23bTypeSubKind(types, inner) == 2) {
-            C23hPushStr(buf, "dk_bck_secret_eq_bytes(");
-            C23hPushStr(buf, lhsC);
-            C23hPushStr(buf, ".data, ");
-            C23hPushStr(buf, lhsC);
-            C23hPushStr(buf, ".len, ");
-            C23hPushStr(buf, rhsC);
-            C23hPushStr(buf, ".data, ");
-            C23hPushStr(buf, rhsC);
-            C23hPushStr(buf, ".len)");
-            return text.Intern(buf.AsStr());
-        }
-        C23hPushStr(buf, "dk_bck_secret_eq_bytes((const uint8_t *)(");
-        C23hPushStr(buf, lhsC);
-        C23hPushStr(buf, ".data), ");
-        C23hPushStr(buf, lhsC);
-        C23hPushStr(buf, ".len * sizeof(*");
-        C23hPushStr(buf, lhsC);
-        C23hPushStr(buf, ".data), (const uint8_t *)(");
-        C23hPushStr(buf, rhsC);
-        C23hPushStr(buf, ".data), ");
-        C23hPushStr(buf, rhsC);
-        C23hPushStr(buf, ".len * sizeof(*");
-        C23hPushStr(buf, rhsC);
-        C23hPushStr(buf, ".data))");
-        return text.Intern(buf.AsStr());
-    }
-    if (k == 2) {
-        C23hPushStr(buf, "dk_bck_secret_eq_bytes((const uint8_t *)(");
-        C23hPushStr(buf, lhsC);
-        C23hPushStr(buf, ".data), ");
-        C23hPushStr(buf, lhsC);
-        C23hPushStr(buf, ".len, (const uint8_t *)(");
-        C23hPushStr(buf, rhsC);
-        C23hPushStr(buf, ".data), ");
-        C23hPushStr(buf, rhsC);
-        C23hPushStr(buf, ".len)");
-        return text.Intern(buf.AsStr());
-    }
-    if (k == 3) {
-        C23hPushStr(buf, "(((unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
-        C23hPushStr(buf, lhsC);
-        C23hPushStr(buf, ".slot), (uint64_t)(");
-        C23hPushStr(buf, rhsC);
-        C23hPushStr(buf, ".slot)) & (unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
-        C23hPushStr(buf, lhsC);
-        C23hPushStr(buf, ".gen), (uint64_t)(");
-        C23hPushStr(buf, rhsC);
-        C23hPushStr(buf, ".gen))) != 0u)");
-        return text.Intern(buf.AsStr());
+    if (k == 0) {
+        return text.Intern("true");
     }
     if (k == 1) {
         u32 sk = C23bTypeSubKind(types, tyId);
         if (!C23bScalarIsFloat(sk)) {
-            C23hPushStr(buf, "dk_bck_secret_eq_u64((uint64_t)(");
-            C23hPushStr(buf, lhsC);
-            C23hPushStr(buf, "), (uint64_t)(");
-            C23hPushStr(buf, rhsC);
-            C23hPushStr(buf, "))");
-            return text.Intern(buf.AsStr());
+            using var bufS = Arena.Scratch(1.KB);
+            C23hPushStr(bufS, "dk_bck_secret_eq_u64((uint64_t)(");
+            C23hPushStr(bufS, lhsC);
+            C23hPushStr(bufS, "), (uint64_t)(");
+            C23hPushStr(bufS, rhsC);
+            C23hPushStr(bufS, "))");
+            return text.Intern(bufS.AsStr());
+        }
+        using var bufF = Arena.Scratch(1.KB);
+        C23hPushStr(bufF, "dk_bck_secret_eq(&(");
+        C23hPushStr(bufF, lhsC);
+        C23hPushStr(bufF, "), &(");
+        C23hPushStr(bufF, rhsC);
+        C23hPushStr(bufF, "), sizeof(");
+        C23hPushStr(bufF, lhsC);
+        C23hPushStr(bufF, "))");
+        return text.Intern(bufF.AsStr());
+    }
+    if (k == 11) {
+        using var bufE = Arena.Scratch(1.KB);
+        C23hPushStr(bufE, "dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(bufE, lhsC);
+        C23hPushStr(bufE, "), (uint64_t)(");
+        C23hPushStr(bufE, rhsC);
+        C23hPushStr(bufE, "))");
+        return text.Intern(bufE.AsStr());
+    }
+    if (k == 12) {
+        u32 inner = C23bTypeInner(types, tyId);
+        using var bufSl = Arena.Scratch(1.KB);
+        C23hPushStr(bufSl, "(((unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(bufSl, lhsC);
+        C23hPushStr(bufSl, ".len), (uint64_t)(");
+        C23hPushStr(bufSl, rhsC);
+        C23hPushStr(bufSl, ".len)) & (unsigned int)dk_bck_secret_eq_bytes((const uint8_t *)(");
+        C23hPushStr(bufSl, lhsC);
+        C23hPushStr(bufSl, ".data), ");
+        if (C23bTypeKind(types, inner) == 1 && C23bTypeSubKind(types, inner) == 2) {
+            C23hPushStr(bufSl, lhsC);
+            C23hPushStr(bufSl, ".len, (const uint8_t *)(");
+            C23hPushStr(bufSl, rhsC);
+            C23hPushStr(bufSl, ".data), ");
+            C23hPushStr(bufSl, rhsC);
+            C23hPushStr(bufSl, ".len)) != 0u)");
+        } else {
+            C23hPushStr(bufSl, lhsC);
+            C23hPushStr(bufSl, ".len * sizeof(*");
+            C23hPushStr(bufSl, lhsC);
+            C23hPushStr(bufSl, ".data), (const uint8_t *)(");
+            C23hPushStr(bufSl, rhsC);
+            C23hPushStr(bufSl, ".data), ");
+            C23hPushStr(bufSl, rhsC);
+            C23hPushStr(bufSl, ".len * sizeof(*");
+            C23hPushStr(bufSl, rhsC);
+            C23hPushStr(bufSl, ".data))) != 0u)");
+        }
+        return text.Intern(bufSl.AsStr());
+    }
+    if (k == 2) {
+        using var bufStr = Arena.Scratch(1.KB);
+        C23hPushStr(bufStr, "(((unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(bufStr, lhsC);
+        C23hPushStr(bufStr, ".len), (uint64_t)(");
+        C23hPushStr(bufStr, rhsC);
+        C23hPushStr(bufStr, ".len)) & (unsigned int)dk_bck_secret_eq_bytes((const uint8_t *)(");
+        C23hPushStr(bufStr, lhsC);
+        C23hPushStr(bufStr, ".data), ");
+        C23hPushStr(bufStr, lhsC);
+        C23hPushStr(bufStr, ".len, (const uint8_t *)(");
+        C23hPushStr(bufStr, rhsC);
+        C23hPushStr(bufStr, ".data), ");
+        C23hPushStr(bufStr, rhsC);
+        C23hPushStr(bufStr, ".len)) != 0u)");
+        return text.Intern(bufStr.AsStr());
+    }
+    if (k == 3) {
+        using var bufLnk = Arena.Scratch(1.KB);
+        C23hPushStr(bufLnk, "(((unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(bufLnk, lhsC);
+        C23hPushStr(bufLnk, ".slot), (uint64_t)(");
+        C23hPushStr(bufLnk, rhsC);
+        C23hPushStr(bufLnk, ".slot)) & (unsigned int)dk_bck_secret_eq_u64((uint64_t)(");
+        C23hPushStr(bufLnk, lhsC);
+        C23hPushStr(bufLnk, ".gen), (uint64_t)(");
+        C23hPushStr(bufLnk, rhsC);
+        C23hPushStr(bufLnk, ".gen))) != 0u)");
+        return text.Intern(bufLnk.AsStr());
+    }
+    if (depth < 12 && k == 9) {
+        u32 sIdx = C23bFindSchemaByName(schemas, text, text.Get(C23bTypeName(types, tyId)));
+        if (sIdx != u32.MaxValue) {
+            u32 scFieldFirst = u32.MaxValue;
+            u32 scFieldCount = 0;
+            if (schemas.TryGetAt(sIdx, out var sc)) {
+                scFieldFirst = sc.FieldFirst;
+                scFieldCount = sc.FieldCount;
+            }
+            if (scFieldCount == 0) {
+                return text.Intern("true");
+            }
+            TextId accTmp = C23bFreshTmp(ctx, text, "seq");
+            C23hEmitIndent(preBuf, indent);
+            C23hPushStr(preBuf, "unsigned int ");
+            C23hPushStr(preBuf, text.Get(accTmp));
+            C23hEmitLn(preBuf, " = 1u;");
+            C23bRegisterSecret(secrets, 0, accTmp, scopeD);
+            u32 fCur = scFieldFirst;
+            u32 fGuard = 0;
+            while (fCur != u32.MaxValue && fGuard < 256) {
+                TextId sfName = 0;
+                u32 sfTy = 0;
+                u32 sfNext = u32.MaxValue;
+                if (sfields.TryGetAt(fCur, out var sf)) {
+                    sfName = sf.Name;
+                    sfTy = sf.TyId;
+                    sfNext = sf.NextField;
+                } else {
+                    break;
+                }
+                using var lfBuf = Arena.Scratch(256);
+                C23hPushStr(lfBuf, lhsC);
+                C23hPushByte(lfBuf, 46);
+                C23bSanitizeFieldToBuf(text.Get(sfName), lfBuf);
+                using var rfBuf = Arena.Scratch(256);
+                C23hPushStr(rfBuf, rhsC);
+                C23hPushByte(rfBuf, 46);
+                C23bSanitizeFieldToBuf(text.Get(sfName), rfBuf);
+                TextId fEq = C23bEmitSecretEqDepth(
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    ctx,
+                    types,
+                    secrets,
+                    text,
+                    lfBuf.AsStr(),
+                    rfBuf.AsStr(),
+                    sfTy,
+                    scopeD,
+                    indent,
+                    preBuf,
+                    AddU32(depth, 1),
+                );
+
+                C23hEmitIndent(preBuf, indent);
+                C23hPushStr(preBuf, text.Get(accTmp));
+                C23hPushStr(preBuf, " &= (unsigned int)(");
+                C23hPushStr(preBuf, text.Get(fEq));
+                C23hEmitLn(preBuf, ");");
+                fCur = sfNext;
+                fGuard = AddU32(fGuard, 1);
+            }
+            using var sResBuf = Arena.Scratch(128);
+            C23hPushByte(sResBuf, 40);
+            C23hPushStr(sResBuf, text.Get(accTmp));
+            C23hPushStr(sResBuf, " != 0u)");
+            return text.Intern(sResBuf.AsStr());
         }
     }
     C23hPushStr(buf, "dk_bck_secret_eq(&(");
