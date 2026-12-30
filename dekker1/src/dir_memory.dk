@@ -2670,6 +2670,386 @@ bool DmemMigrateCoversSource(in Members members, u32 clauseFirst, TextId colName
         }
         if (
             (cm.MemberFlags == 8 || cm.MemberFlags == 16 || cm.MemberFlags == 32 || cm.MemberFlags == 128)
+            && cm.Name == colName
+        ) {
+            return true;
+        }
+        cur = cm.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool DmemMigrateProducesTarget(in Members members, u32 clauseFirst, TextId colName) {
+    u32 cur = clauseFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 1_024) {
+        if (!members.TryGetAt(cur, out var cm)) {
+            break;
+        }
+        if ((cm.MemberFlags == 8 || cm.MemberFlags == 64) && cm.Name == colName) {
+            return true;
+        }
+        if ((cm.MemberFlags == 32 || cm.MemberFlags == 128) && cm.ExtraSym == colName) {
+            return true;
+        }
+        cur = cm.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+void DmemCheckMigrateCoverage(
+    in Decls decls,
+    in Members members,
+    in DmemRegInfo regInfo,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 regIdx,
+    u32 clauseFirst,
+    bool isSource,
+    u32 migLine,
+) {
+    u32 mFirst = u32.MaxValue;
+    if (regInfo.TryGetAt(regIdx, out var rRow)) {
+        mFirst = rRow.MemberFirst;
+    }
+    u32 cur = mFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 2_048) {
+        if (!members.TryGetAt(cur, out var m)) {
+            break;
+        }
+        if (m.IsInclude == 1) {
+            u32 cDecl = DmemFindColumnsDecl(decls, m.Name);
+            if (cDecl != u32.MaxValue) {
+                if (decls.TryGetAt(cDecl, out var cd)) {
+                    u32 sCur = cd.MemberFirst;
+                    u32 sSteps = 0;
+                    while (sCur != u32.MaxValue && sSteps < 1_024) {
+                        if (!members.TryGetAt(sCur, out var sm)) {
+                            break;
+                        }
+                        if (sm.IsCase == 0 && sm.IsInclude == 0 && (sm.MemberFlags & 3) == 0) {
+                            if (isSource) {
+                                if (!DmemMigrateCoversSource(members, clauseFirst, sm.Name)) {
+                                    DmemEmitSym(
+                                        ms,
+                                        diags,
+                                        text,
+                                        "DK-E323",
+                                        "migrate",
+                                        migLine,
+                                        "source column `",
+                                        sm.Name,
+                                        "` is not covered by `migrate region`",
+                                        "cover every source column with `keep`, `drop`, `rename`, or `transform`",
+                                        "",
+                                    );
+                                }
+                            } else if (!DmemMigrateProducesTarget(members, clauseFirst, sm.Name)) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E323",
+                                    "migrate",
+                                    migLine,
+                                    "target column `",
+                                    sm.Name,
+                                    "` is not produced by `migrate region`",
+                                    "produce every target column with `keep`, `rename`, `add`, or `transform`",
+                                    "",
+                                );
+                            }
+                        }
+
+                        sCur = sm.NextMember;
+                        sSteps = AddU32(sSteps, 1);
+                    }
+                }
+            }
+        } else if (m.IsCase == 0 && (m.MemberFlags & 3) == 0) {
+            if (isSource) {
+                if (!DmemMigrateCoversSource(members, clauseFirst, m.Name)) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E323",
+                        "migrate",
+                        migLine,
+                        "source column `",
+                        m.Name,
+                        "` is not covered by `migrate region`",
+                        "cover every source column with `keep`, `drop`, `rename`, or `transform`",
+                        "",
+                    );
+                }
+            } else if (!DmemMigrateProducesTarget(members, clauseFirst, m.Name)) {
+                DmemEmitSym(
+                    ms,
+                    diags,
+                    text,
+                    "DK-E323",
+                    "migrate",
+                    migLine,
+                    "target column `",
+                    m.Name,
+                    "` is not produced by `migrate region`",
+                    "produce every target column with `keep`, `rename`, `add`, or `transform`",
+                    "",
+                );
+            }
+        }
+
+        cur = m.NextMember;
+        steps = AddU32(steps, 1);
+    }
+}
+
+void DmemValidateMigrations(
+    in Decls decls,
+    in Members members,
+    in DmemRegInfo regInfo,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.MigrateDecl) {
+                u32 srcIdx = DmemFindRegInfo(regInfo, d.Name);
+                u32 dstIdx = DmemFindRegInfo(regInfo, d.TargetType);
+                if (srcIdx == u32.MaxValue || dstIdx == u32.MaxValue) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E323",
+                        "migrate",
+                        d.Line,
+                        "`migrate region` references unknown region `",
+                        d.Name,
+                        "`",
+                        "declare both source and target `[Persistent]` regions",
+                        "",
+                    );
+                } else {
+                    u32 srcFlags = 0;
+                    u32 dstFlags = 0;
+                    if (regInfo.TryGetAt(srcIdx, out var sr)) {
+                        srcFlags = sr.Flags;
+                    }
+                    if (regInfo.TryGetAt(dstIdx, out var dr)) {
+                        dstFlags = dr.Flags;
+                    }
+                    if ((srcFlags & 256) == 0 || (dstFlags & 256) == 0) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E323",
+                            "migrate",
+                            d.Line,
+                            "`migrate region` requires `[Persistent]` source and target regions for `",
+                            d.Name,
+                            "`",
+                            "annotate both regions with `[Persistent]`",
+                            "",
+                        );
+                    }
+
+                    // Validate each migration clause references real physical columns
+                    u32 cCur = d.MemberFirst;
+                    u32 steps = 0;
+                    while (cCur != u32.MaxValue && steps < 1_024) {
+                        if (!members.TryGetAt(cCur, out var cm)) {
+                            break;
+                        }
+                        if (cm.MemberFlags == 8) {
+                            if (DmemFindRegionColumn(decls, members, regInfo, d.Name, cm.Name) == u32.MaxValue) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E323",
+                                    "migrate",
+                                    cm.Line,
+                                    "`keep ",
+                                    cm.Name,
+                                    "` references unknown source column",
+                                    "use a physical column declared on the source region",
+                                    "",
+                                );
+                            }
+
+                            if (DmemFindRegionColumn(decls, members, regInfo, d.TargetType, cm.Name) == u32.MaxValue) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E323",
+                                    "migrate",
+                                    cm.Line,
+                                    "`keep ",
+                                    cm.Name,
+                                    "` references unknown target column",
+                                    "use a physical column declared on the target region",
+                                    "",
+                                );
+                            }
+                        } else if (cm.MemberFlags == 16) {
+                            if (DmemFindRegionColumn(decls, members, regInfo, d.Name, cm.Name) == u32.MaxValue) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E323",
+                                    "migrate",
+                                    cm.Line,
+                                    "`drop ",
+                                    cm.Name,
+                                    "` references unknown source column",
+                                    "use a physical column declared on the source region",
+                                    "",
+                                );
+                            }
+                        } else if (cm.MemberFlags == 64) {
+                            if (DmemFindRegionColumn(decls, members, regInfo, d.TargetType, cm.Name) == u32.MaxValue) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E323",
+                                    "migrate",
+                                    cm.Line,
+                                    "`add ",
+                                    cm.Name,
+                                    "` references unknown target column",
+                                    "use a physical column declared on the target region",
+                                    "",
+                                );
+                            }
+                        } else if (cm.MemberFlags == 32 || cm.MemberFlags == 128) {
+                            if (DmemFindRegionColumn(decls, members, regInfo, d.Name, cm.Name) == u32.MaxValue) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E323",
+                                    "migrate",
+                                    cm.Line,
+                                    "migration clause references unknown source column `",
+                                    cm.Name,
+                                    "`",
+                                    "use a physical column declared on the source region",
+                                    "",
+                                );
+                            }
+
+                            if (DmemFindRegionColumn(decls, members, regInfo, d.TargetType, cm.ExtraSym) == u32.MaxValue) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E323",
+                                    "migrate",
+                                    cm.Line,
+                                    "migration clause references unknown target column `",
+                                    cm.ExtraSym,
+                                    "`",
+                                    "use a physical column declared on the target region",
+                                    "",
+                                );
+                            }
+                        }
+
+                        cCur = cm.NextMember;
+                        steps = AddU32(steps, 1);
+                    }
+
+                    DmemCheckMigrateCoverage(
+                        decls,
+                        members,
+                        regInfo,
+                        ms,
+                        text,
+                        diags,
+                        srcIdx,
+                        d.MemberFirst,
+                        true,
+                        d.Line,
+                    );
+
+                    DmemCheckMigrateCoverage(
+                        decls,
+                        members,
+                        regInfo,
+                        ms,
+                        text,
+                        diags,
+                        dstIdx,
+                        d.MemberFirst,
+                        false,
+                        d.Line,
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemValidateFnSignatures(
+    in Decls decls,
+    in Params params,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DmemRegInfo regInfo,
+    in DmemProtoState protoStates,
+    in DmemProtoEdge protoEdges,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.FnDecl) {
+                // 1. Law 4: Span cannot escape via return or out/ref param
+                if (DmemTypeContainsSpan(decls, typeNodes, text, d.RetTypeSlot, d.RetType, 0)) {
+                    DmemEmitSym(
+                        ms,
+                        diags,
+                        text,
+                        "DK-E311",
+                        "span",
+                        d.Line,
+                        "function `",
+                        d.Name,
+                        "` cannot return non-escaping `Span<T>` / `ReadOnlySpan<T>`",
+                        "accept a caller-owned buffer or span parameter instead of returning a span",
+                        "",
+                    );
+                }
+
+                u32 pCur = d.ParamFirst;
+                u32 pSteps = 0;
+                while (pCur != u32.MaxValue && pSteps < 256) {
+                    if (!params.TryGetAt(pCur, out var p)) {
+                        break;
+                    }
+                    if (
+                        (p.ParamMode == 2 || p.ParamMode == 3)
+                        && DmemTypeContainsSpan(decls, typeNodes, text, p.TypeSlot, p.TypeName, 0)
+                    ) {
+                        DmemEmitSym(
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
