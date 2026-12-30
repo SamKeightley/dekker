@@ -28877,3 +28877,383 @@ bool C23fExprHasLambda(
     return false;
 }
 
+bool C23fStmtsHaveLambda(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (depth >= 20) {
+        return false;
+    }
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if (s.Tag == StmtsTag.VarDecl) {
+            if (C23fExprHasLambda(args, arms, stmts, exprs, s.InitExpr, 0)) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.Assign) {
+            if (C23fExprHasLambda(args, arms, stmts, exprs, s.ValueExpr, 0)) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.ExprStmt) {
+            if (C23fExprHasLambda(args, arms, stmts, exprs, s.ExprSlot, 0)) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.ReturnStmt) {
+            if (C23fExprHasLambda(args, arms, stmts, exprs, s.ValueExpr, 0)) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.IfStmt) {
+            if (C23fExprHasLambda(args, arms, stmts, exprs, s.CondExpr, 0)) {
+                return true;
+            }
+            if (C23fStmtsHaveLambda(args, arms, stmts, exprs, s.ThenFirst, AddU32(depth, 1))) {
+                return true;
+            }
+            if (C23fStmtsHaveLambda(args, arms, stmts, exprs, s.ElseFirst, AddU32(depth, 1))) {
+                return true;
+            }
+        } else if (
+            s.Tag == StmtsTag.WhileStmt
+            || s.Tag == StmtsTag.RangeForStmt
+            || s.Tag == StmtsTag.ForeachStmt
+            || s.Tag == StmtsTag.DeferStmt
+            || s.Tag == StmtsTag.SnapshotStmt
+        ) {
+            if (C23fExprHasLambda(args, arms, stmts, exprs, s.CondExpr, 0)) {
+                return true;
+            }
+            if (C23fStmtsHaveLambda(args, arms, stmts, exprs, s.BodyFirst, AddU32(depth, 1))) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.WithStmt) {
+            if (C23fStmtsHaveLambda(args, arms, stmts, exprs, s.BodyFirst, AddU32(depth, 1))) {
+                return true;
+            }
+            if (C23fStmtsHaveLambda(args, arms, stmts, exprs, s.ElseFirst, AddU32(depth, 1))) {
+                return true;
+            }
+        } else if (s.Tag == StmtsTag.SwitchStmt) {
+            u32 curArm = s.ArmFirst;
+            while (curArm != u32.MaxValue) {
+                if (arms.TryGetAt(curArm, out var arm)) {
+                    if (C23fStmtsHaveLambda(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        arm.BodyFirst,
+                        AddU32(depth, 1),
+                    )) {
+                        return true;
+                    }
+                    curArm = arm.NextArm;
+                } else {
+                    break;
+                }
+            }
+        }
+        cur = s.NextStmt;
+    }
+    return false;
+}
+
+void C23fEmitConstDecls(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    Text text,
+    Arena outBuf,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ConstDecl && (d.DeclFlags & 2) == 0) {
+                str cName = text.Get(d.Name);
+                u32 cIdx = C23hLookupConst(consts, text, cName);
+                if (cIdx != u32.MaxValue) {
+                    if (consts.TryGetAt(cIdx, out var cv)) {
+                        if (cv.ValKind == 1 || cv.ValKind == 3) {
+                            C23hPushStr(outBuf, "DK_MAYBE_UNUSED static const ");
+                            C23fEmitCTypeSpec(
+                                decls,
+                                typeNodes,
+                                consts,
+                                aliases,
+                                monoSpecs,
+                                tenv,
+                                d.RetTypeSlot,
+                                d.RetType,
+                                text,
+                                outBuf,
+                            );
+
+                            C23hPushByte(outBuf, 32);
+                            C23hPushStr(outBuf, cName);
+                            C23hPushStr(outBuf, " = ");
+                            C23hPushI64(outBuf, cv.IntVal);
+                            C23hEmitLn(outBuf, ";");
+                        } else if (cv.ValKind == 2) {
+                            C23hPushStr(outBuf, "DK_MAYBE_UNUSED static const bool ");
+                            C23hPushStr(outBuf, cName);
+                            if (cv.BoolVal == 1) {
+                                C23hEmitLn(outBuf, " = true;");
+                            } else {
+                                C23hEmitLn(outBuf, " = false;");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    C23hEmitLn(outBuf, "");
+}
+
+void C23fEmitEnumsAndVariantTags(in Decls decls, in Members members, in Text text, Arena outBuf) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && (d.DeclFlags & 2) == 0) {
+                str eName = text.Get(d.Name);
+                C23hPushStr(outBuf, "typedef enum ");
+                C23hPushStr(outBuf, eName);
+                C23hEmitLn(outBuf, " {");
+                u32 curM = d.MemberFirst;
+                u32 mCount = 0;
+                while (curM != u32.MaxValue) {
+                    if (!members.TryGetAt(curM, out var m)) {
+                        break;
+                    }
+                    C23hPushStr(outBuf, "    ");
+                    C23hPushStr(outBuf, eName);
+                    C23hPushByte(outBuf, 95);
+                    C23hPushStr(outBuf, text.Get(m.Name));
+                    if (m.HasVal == 1) {
+                        C23hPushStr(outBuf, " = ");
+                        C23hEmitCleanNum(outBuf, text.Get(m.ValLit));
+                    }
+                    C23hEmitLn(outBuf, ",");
+                    mCount = AddU32(mCount, 1);
+                    curM = m.NextMember;
+                }
+                if (mCount == 0) {
+                    C23hPushStr(outBuf, "    ");
+                    C23hPushStr(outBuf, eName);
+                    C23hEmitLn(outBuf, "_Empty_ = 0");
+                }
+                C23hPushStr(outBuf, "} ");
+                C23hPushStr(outBuf, eName);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitLn(outBuf, "");
+            } else if (
+                d.Tag == DeclsTag.RegionDecl
+                && d.IsVariant == 1
+                && d.GenericFirst == u32.MaxValue
+            ) {
+                str rName = text.Get(d.Name);
+                C23hPushStr(outBuf, "#ifndef DK_");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "_TAG_DEFINED");
+                C23hPushStr(outBuf, "#define DK_");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "_TAG_DEFINED");
+                C23hPushStr(outBuf, "typedef enum ");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "Tag {");
+                u32 curC = d.MemberFirst;
+                u32 cIdx = 0;
+                while (curC != u32.MaxValue) {
+                    if (!members.TryGetAt(curC, out var cm)) {
+                        break;
+                    }
+                    if (cm.IsCase == 1) {
+                        C23hPushStr(outBuf, "    ");
+                        C23hPushStr(outBuf, rName);
+                        C23hPushStr(outBuf, "Tag_");
+                        C23hPushStr(outBuf, text.Get(cm.Name));
+                        C23hPushStr(outBuf, " = ");
+                        C23hPushU64(outBuf, cIdx.ProvenTo<u64>());
+                        C23hEmitLn(outBuf, ",");
+                        cIdx = AddU32(cIdx, 1);
+                    }
+                    curC = cm.NextMember;
+                }
+                if (cIdx == 0) {
+                    C23hPushStr(outBuf, "    ");
+                    C23hPushStr(outBuf, rName);
+                    C23hEmitLn(outBuf, "Tag_Empty_ = 0");
+                }
+                C23hPushStr(outBuf, "} ");
+                C23hPushStr(outBuf, rName);
+                C23hEmitLn(outBuf, "Tag;");
+                C23hEmitLn(outBuf, "#endif");
+                C23hEmitLn(outBuf, "");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void C23fEmitOneStructDef(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    u32 declSlot,
+    str emitName,
+    Text text,
+    Arena outBuf,
+) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return;
+    }
+    C23hPushStr(outBuf, "typedef struct ");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, " {");
+    u32 curM = d.MemberFirst;
+    u32 fCount = 0;
+    while (curM != u32.MaxValue) {
+        if (!members.TryGetAt(curM, out var m)) {
+            break;
+        }
+
+        // Erase ghost fields (`MemberFlags & 2`)
+        if ((m.MemberFlags & 2) == 0) {
+            C23hPushStr(outBuf, "    ");
+            C23fEmitCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                m.TypeSlot,
+                m.TypeName,
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 32);
+            C23hPushStr(outBuf, text.Get(m.Name));
+            C23hEmitLn(outBuf, ";");
+            fCount = AddU32(fCount, 1);
+        }
+        curM = m.NextMember;
+    }
+    if (fCount == 0) {
+        C23hEmitLn(outBuf, "    uint8_t dk_empty_;");
+    }
+    C23hPushStr(outBuf, "} ");
+    C23hPushStr(outBuf, emitName);
+    C23hEmitLn(outBuf, ";");
+    C23hEmitLn(outBuf, "");
+}
+
+void C23fEmitAllStructs(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    Text text,
+    Arena outBuf,
+) {
+    using var emptyEnv = C23fTypeEnv.Init();
+    using var seenStructs = Arena.Scratch(4.KB);
+
+    // 1. Concrete non-generic structs
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.StructDecl
+                && d.GenericFirst == u32.MaxValue
+                && (d.DeclFlags & 2) == 0
+            ) {
+                str sName = text.Get(d.Name);
+                if (!C23fArenaContainsLine(seenStructs, sName)) {
+                    C23fArenaAddLine(seenStructs, sName);
+                    C23fEmitOneStructDef(
+                        decls,
+                        members,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        emptyEnv,
+                        i,
+                        sName,
+                        text,
+                        outBuf,
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+
+    // 2. Monomorphized generic structs (`monoSpecs` Kind == 1) in dependency order:
+    //    emit simpler/leaf structs first, then wrapper structs (e.g. `Pair_u32_i32` before `Wrap_Pair_u32_i32`)
+    u32 passIdx = 0;
+    while (passIdx < 2) {
+        u32 mi = 0;
+        while (mi < monoSpecs.LiveCount) {
+            if (monoSpecs.TryGetAt(mi, out var ms)) {
+                if (ms.Kind == 1 && ms.SpecName != 0) {
+                    str spName = text.Get(ms.SpecName);
+                    bool isNested = false;
+                    u32 k = 0;
+                    while (k < 4) {
+                        TextId taSym = 0;
+                        if (k == 0) {
+                            taSym = ms.TypeArg0;
+                        } else if (k == 1) {
+                            taSym = ms.TypeArg1;
+                        } else if (k == 2) {
+                            taSym = ms.TypeArg2;
+                        } else {
+                            taSym = ms.TypeArg3;
+                        }
+                        if (taSym != 0 && C23fStrContainsByte(text.Get(taSym), 95)) {
+                            isNested = true;
+                        }
+                        k = AddU32(k, 1);
+                    }
+                    bool emitThisPass = ((passIdx == 0 && !isNested) || passIdx == 1);
+                    if (emitThisPass && !C23fArenaContainsLine(seenStructs, spName)) {
+                        C23fArenaAddLine(seenStructs, spName);
+                        using var sEnv = C23fTypeEnv.Init();
+                        C23fBindTypeEnvFromMono(decls, typeNodes, monoSpecs, mi, sEnv);
+                        C23fEmitOneStructDef(
+                            decls,
+                            members,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            sEnv,
+                            ms.DeclSlot,
+                            spName,
+                            text,
+                            outBuf,
+                        );
+                    }
+                }
+            }
+
