@@ -11017,3 +11017,383 @@ void C23fCollectCapsExpr(
                 e.ScrutineeExpr,
                 localsSeen,
                 text,
+                caps,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.StructLit: {
+            u32 curF = e.FieldFirst;
+            while (curF != u32.MaxValue) {
+                if (args.TryGetAt(curF, out var fl)) {
+                    C23fCollectCapsExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        vars,
+                        paramHead,
+                        fl.ExprSlot,
+                        localsSeen,
+                        text,
+                        caps,
+                        AddU32(depth, 1),
+                    );
+
+                    curF = fl.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 curF2 = e.FieldFirst;
+            while (curF2 != u32.MaxValue) {
+                if (args.TryGetAt(curF2, out var fl2)) {
+                    C23fCollectCapsExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        vars,
+                        paramHead,
+                        fl2.ExprSlot,
+                        localsSeen,
+                        text,
+                        caps,
+                        AddU32(depth, 1),
+                    );
+
+                    curF2 = fl2.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.SwitchExpr: {
+            C23fCollectCapsExpr(
+                args,
+                arms,
+                stmts,
+                exprs,
+                vars,
+                paramHead,
+                e.ScrutineeExpr,
+                localsSeen,
+                text,
+                caps,
+                AddU32(depth, 1),
+            );
+
+            u32 curArm = e.ArgFirst;
+            while (curArm != u32.MaxValue) {
+                if (arms.TryGetAt(curArm, out var arm)) {
+                    C23fCollectCapsExpr(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        vars,
+                        paramHead,
+                        arm.BodyFirst,
+                        localsSeen,
+                        text,
+                        caps,
+                        AddU32(depth, 1),
+                    );
+
+                    curArm = arm.NextArm;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.LambdaExpr: {
+            // Nested closure: capture any outer vars used inside nested body (ignoring nested params)
+            u32 curNp = e.ArgFirst;
+            while (curNp != u32.MaxValue) {
+                if (args.TryGetAt(curNp, out var np)) {
+                    C23fArenaAddLine(localsSeen, text.Get(np.FieldName));
+                    curNp = np.NextArg;
+                } else {
+                    break;
+                }
+            }
+            if ((e.ExprFlags & 1) != 0) {
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    e.InnerExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            } else {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    e.InnerExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+        }
+        default: {
+            return;
+        }
+    }
+}
+
+void C23fCollectCapsStmts(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in C23fVars vars,
+    u32 paramHead,
+    u32 firstStmt,
+    Arena localsSeen,
+    in Text text,
+    C23fCaps caps,
+    u32 depth,
+) {
+    if (depth >= 20) {
+        return;
+    }
+    u32 cur = firstStmt;
+    while (cur != u32.MaxValue) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            continue;
+        }
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.InitExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fArenaAddLine(localsSeen, text.Get(s.VarName));
+            }
+            case StmtsTag.Assign: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.TargetExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.ValueExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.ExprStmt: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.ExprSlot,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.IfStmt: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.CondExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.ThenFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.ElseFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.WhileStmt: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.CondExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.BodyFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.RangeForStmt: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.CondExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.ValueExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fArenaAddLine(localsSeen, text.Get(s.LoopVar));
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.BodyFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.ForeachStmt: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.RegionExpr,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+
+                C23fArenaAddLine(localsSeen, text.Get(s.LoopVar));
+                C23fCollectCapsStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.BodyFirst,
+                    localsSeen,
+                    text,
+                    caps,
+                    AddU32(depth, 1),
+                );
+            }
+            case StmtsTag.WithStmt: {
+                C23fCollectCapsExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    vars,
+                    paramHead,
+                    s.InitExpr,
+                    localsSeen,
