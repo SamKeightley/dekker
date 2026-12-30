@@ -3431,6 +3431,386 @@ u32 SsolBoolElab(
                 heap,
                 wh,
                 wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, bCur, 1),
+                AddU32(recDepth, 1),
+            );
+
+            if (rhsLit == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            newEnv = SsolScopeBind(locals, newEnv, bName, 0, rhsLit, 0);
+            if (newEnv == 4_294_967_294) {
+                return 4_294_967_293;
+            }
+            if (sexps.TryGetAt(bCur, out var bcn)) {
+                bCur = bcn.NextSibling;
+            } else {
+                break;
+            }
+        }
+        return SsolBoolElab(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            newEnv,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 2),
+            AddU32(recDepth, 1),
+        );
+    }
+
+    // Check multi-arg define-fun call
+    u32 fnDecl = SsolFindDecl(decls, declStart, opSym);
+    if (fnDecl != u32.MaxValue) {
+        u32 fKind = 0;
+        u32 fRet = 0;
+        u32 fPStart = 0;
+        u32 fPCnt = 0;
+        u32 fBody = u32.MaxValue;
+        if (decls.TryGetAt(fnDecl, out var fd)) {
+            fKind = fd.Kind;
+            fRet = fd.RetSortKind;
+            fPStart = fd.ParamStart;
+            fPCnt = fd.ParamCount;
+            fBody = fd.BodySexp;
+        }
+        if (fKind == 2 && fRet == 0 && fPCnt > 0 && AddU32(fPCnt, 1) == listLen) {
+            if (SsolExpandContains(expSet, expLen, fnDecl)) {
+                return 4_294_967_293;
+            }
+            u32 callEnv = curDepth;
+            u32 pi = 0;
+            while (pi < fPCnt) {
+                TextId pnSym = 0;
+                u32 pSort = 99;
+                if (funParams.TryGetAt(AddU32(fPStart, pi), out var fp)) {
+                    pnSym = fp.ParamName;
+                    pSort = fp.SortKind;
+                }
+                if (pSort != 0) {
+                    return 4_294_967_293;
+                }
+                u32 argLit = SsolBoolElab(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    locals,
+                    expSet,
+                    localLen,
+                    expLen,
+                    curDepth,
+                    SsolSexpChildAt(sexps, sexpIdx, AddU32(pi, 1)),
+                    AddU32(recDepth, 1),
+                );
+
+                if (argLit == 4_294_967_293) {
+                    return 4_294_967_293;
+                }
+                callEnv = SsolScopeBind(locals, callEnv, pnSym, 0, argLit, 0);
+                if (callEnv == 4_294_967_294) {
+                    return 4_294_967_293;
+                }
+                pi = AddU32(pi, 1);
+            }
+            if (!SsolExpandPush(expSet, expLen, fnDecl)) {
+                return 4_294_967_293;
+            }
+            return SsolBoolElab(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                callEnv,
+                AddU32(expLen, 1),
+                curDepth,
+                fBody,
+                AddU32(recDepth, 1),
+            );
+        }
+    }
+
+    if (StrEq(op, "not") && listLen == 2) {
+        u32 x = SsolBoolElab(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        return SsolLitNeg(x);
+    }
+    if (StrEq(op, "and")) {
+        u32 acc = 4_294_967_294;
+        u32 i = 1;
+        while (i < listLen) {
+            u32 rhs = SsolBoolElab(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinAnd(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                acc,
+                rhs,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "or")) {
+        u32 acc = 4_294_967_295;
+        u32 i = 1;
+        while (i < listLen) {
+            u32 rhs = SsolBoolElab(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinOr(st, vars, heap, wh, wn, clauses, lits, trail, units, buf, acc, rhs);
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+            i = AddU32(i, 1);
+        }
+        return acc;
+    }
+    if (StrEq(op, "=>") && listLen >= 3) {
+        u32 acc = SsolBoolElab(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, SubU32(listLen, 1)),
+            AddU32(recDepth, 1),
+        );
+
+        u32 i = SubU32(listLen, 1);
+        while (i > 1) {
+            i = SubU32(i, 1);
+            u32 lhs = SsolBoolElab(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                locals,
+                expSet,
+                localLen,
+                expLen,
+                curDepth,
+                SsolSexpChildAt(sexps, sexpIdx, i),
+                AddU32(recDepth, 1),
+            );
+
+            acc = SsolTseitinOr(
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
+                trail,
+                units,
+                buf,
+                SsolLitNeg(lhs),
+                acc,
+            );
+
+            if (acc == 4_294_967_293) {
+                return 4_294_967_293;
+            }
+        }
+        return acc;
+    }
+    if (StrEq(op, "xor") && listLen >= 3) {
+        u32 acc = SsolBoolElab(
+            sexps,
+            decls,
+            funParams,
+            declStart,
+            text,
+            st,
+            vars,
+            heap,
+            wh,
+            wn,
+            clauses,
+            lits,
+            trail,
+            units,
+            buf,
+            locals,
+            expSet,
+            localLen,
+            expLen,
+            curDepth,
+            SsolSexpChildAt(sexps, sexpIdx, 1),
+            AddU32(recDepth, 1),
+        );
+
+        u32 i = 2;
+        while (i < listLen) {
+            u32 rhs = SsolBoolElab(
+                sexps,
+                decls,
+                funParams,
+                declStart,
+                text,
+                st,
+                vars,
+                heap,
+                wh,
+                wn,
+                clauses,
+                lits,
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
