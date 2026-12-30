@@ -2680,6 +2680,386 @@ void BchkResolveSchemasVariantsConstsFns(
                         } else if (aTail != u32.MaxValue) {
                             if (varms.TryGetAt(aTail, out var prevVa)) {
                                 prevVa.NextArm = vaSlot;
+                            }
+                        }
+                        aTail = vaSlot;
+                        aCnt = AddU32(aCnt, 1);
+                    }
+                    mCur = am.NextMember;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+            if (variants.TryGetAt(vIdx, out var vw)) {
+                vw.ArmFirst = aHead;
+                vw.ArmCount = aCnt;
+            }
+        }
+        vIdx = AddU32(vIdx, 1);
+    }
+
+    // 4. Register Consts and Functions
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.ConstDecl) {
+                u32 cTy = BchkResolveTypeNode(
+                    typeNodes,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    variants,
+                    aliases,
+                    text,
+                    d.RetTypeSlot,
+                    0,
+                );
+
+                if (consts.LiveCount < 1024) {
+                    var cid = consts.Spawn();
+                    if (consts.TryGet(cid, out var c)) {
+                        c.Name = d.Name;
+                        c.TyIdx = cTy;
+                    }
+                }
+            } else if (d.Tag == DeclsTag.FnDecl) {
+                u32 isIsr = 0;
+                if (AstFindDeclAttr(attrs, text, dIdx, "isr") != u32.MaxValue) {
+                    isIsr = 1;
+                }
+                u32 hasModCeil = 0;
+                if (ctx.TryGetAt(0, out var cx)) {
+                    hasModCeil = cx.HasModCeiling;
+                }
+
+                // Collect function `using [...]` capabilities
+                u32 aIdx = 0;
+                while (aIdx < attrs.LiveCount) {
+                    if (attrs.TryGetAt(aIdx, out var a)) {
+                        if (
+                            a.OwnerKind == 1
+                            && a.OwnerSlot == dIdx
+                            && StrEq(text.Get(a.Name), "using")
+                        ) {
+                            str capStr = text.Get(a.ArgsRaw);
+                            if (StrLen(capStr) > 0) {
+                                BchkValidateDeclaredCap(ctx, diags, text, capStr, isIsr, a.Line);
+                                if (
+                                    hasModCeil == 1
+                                    && !BchkHasCapForOwner(fnCaps, text, u32.MaxValue, capStr)
+                                ) {
+                                    BchkEmitDiagSym(
+                                        ctx,
+                                        diags,
+                                        text,
+                                        "DK-E708",
+                                        "E_MISSING_CAP",
+                                        a.Line,
+                                        "function capability `",
+                                        a.ArgsRaw,
+                                        "` exceeds module-level `using` ceiling",
+                                        "add the capability to the module header's `using [...]` ceiling or remove it from the function",
+                                        "add capability to module `using [...]`",
+                                    );
+                                }
+
+                                if (fnCaps.LiveCount < 4096) {
+                                    var fcid = fnCaps.Spawn();
+                                    if (fnCaps.TryGet(fcid, out var fc)) {
+                                        fc.OwnerFnSlot = dIdx;
+                                        fc.CapName = a.ArgsRaw;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    aIdx = AddU32(aIdx, 1);
+                }
+
+                // Resolve return type
+                u32 retOk = BchkAddType(tyPool, 1, 0, text.Intern("unit"), 0, 0, 0, 0, 0, 0, 0);
+                u32 retErr = 0;
+                if (d.RetTypeSlot != u32.MaxValue) {
+                    u32 fullRet = BchkResolveTypeNode(
+                        typeNodes,
+                        uCur,
+                        units,
+                        tyPool,
+                        states,
+                        schemas,
+                        variants,
+                        aliases,
+                        text,
+                        d.RetTypeSlot,
+                        0,
+                    );
+
+                    if (tyPool.TryGetAt(fullRet, out var rt)) {
+                        if (rt.Kind == 20) {
+                            retOk = rt.InnerIdx;
+                            retErr = rt.ErrIdx;
+                        } else {
+                            retOk = fullRet;
+                        }
+                    }
+                }
+                if (retErr == 0 && d.RetErrType != 0 && StrLen(text.Get(d.RetErrType)) > 0) {
+                    retErr = BchkAddType(tyPool, 21, 0, d.RetErrType, 0, 0, 0, 0, 0, 0, 0);
+                }
+
+                // Resolve params
+                u32 pHead = u32.MaxValue;
+                u32 pTail = u32.MaxValue;
+                u32 pCnt = 0;
+                u32 pCur = d.ParamFirst;
+                u32 pGuard = 0;
+                while (pCur != u32.MaxValue && pGuard < 256) {
+                    if (params.TryGetAt(pCur, out var pr)) {
+                        u32 pTy = BchkResolveTypeNode(
+                            typeNodes,
+                            uCur,
+                            units,
+                            tyPool,
+                            states,
+                            schemas,
+                            variants,
+                            aliases,
+                            text,
+                            pr.TypeSlot,
+                            0,
+                        );
+
+                        u32 pMode = pr.ParamMode;
+                        u32 pCap = BchkTyCap(tyPool, pTy);
+                        if (pCap == 1) {
+                            pMode = 4;
+                        } else if (pCap == 2) {
+                            pMode = 2;
+                        }
+                        u32 pSec = BchkTySecret(tyPool, pTy);
+                        u32 pHasDef = 0;
+                        if (AstFindOwnerAttr(attrs, text, 3, pCur, "flag") != u32.MaxValue) {
+                            pHasDef = 1;
+                        }
+                        if (fnParams.LiveCount < 8192) {
+                            var fpId = fnParams.Spawn();
+                            u32 fpSlot = fpId.Slot;
+                            if (fnParams.TryGet(fpId, out var fp)) {
+                                fp.Name = pr.Name;
+                                fp.TyIdx = pTy;
+                                fp.ParamMode = pMode;
+                                fp.IsSecret = pSec;
+                                fp.HasDefault = pHasDef;
+                                fp.NextParam = u32.MaxValue;
+                            }
+                            if (pHead == u32.MaxValue) {
+                                pHead = fpSlot;
+                            } else if (pTail != u32.MaxValue) {
+                                if (fnParams.TryGetAt(pTail, out var prevFp)) {
+                                    prevFp.NextParam = fpSlot;
+                                }
+                            }
+                            pTail = fpSlot;
+                            pCnt = AddU32(pCnt, 1);
+                        }
+                        pCur = pr.NextParam;
+                    } else {
+                        break;
+                    }
+                    pGuard = AddU32(pGuard, 1);
+                }
+
+                if (fns.LiveCount < 2048) {
+                    var fnId = fns.Spawn();
+                    if (fns.TryGet(fnId, out var fnInfo)) {
+                        fnInfo.Name = d.Name;
+                        fnInfo.DeclSlot = dIdx;
+                        fnInfo.RetOkTy = retOk;
+                        fnInfo.RetErrTy = retErr;
+                        fnInfo.ParamFirst = pHead;
+                        fnInfo.ParamCount = pCnt;
+                        fnInfo.IsIsr = isIsr;
+                        fnInfo.HasDirectAlloc = 0;
+                        fnInfo.HasTransAlloc = 0;
+                        fnInfo.Line = d.Line;
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
+    }
+}
+
+// =========================================================================
+// Schema Direct Value Cycle Detection (`DK-E329` / `E_CYCLE_SCHEMA`)
+// =========================================================================
+u32 BchkExtractDirectValueSchemaTarget(
+    in BchkTypePool tyPool,
+    in BchkSchemas schemas,
+    in Text text,
+    u32 tyIdx,
+    u32 depth,
+) {
+    if (tyIdx == 0 || depth >= 16) {
+        return u32.MaxValue;
+    }
+    if (!tyPool.TryGetAt(tyIdx, out var t)) {
+        return u32.MaxValue;
+    }
+
+    // `Link[T @G]` (11), `Slice[T]` (8), `Columnar[T]` (9), `topology[T]` (10), `SpscRing` (13) break value cycles!
+    if (t.Kind == 11 || t.Kind == 8 || t.Kind == 9 || t.Kind == 10 || t.Kind == 13) {
+        return u32.MaxValue;
+    }
+
+    // `T?` (Optional, Kind == 19) wraps by value (`Node?` IS a direct value cycle, `Link[Node @G]?` is NOT).
+    if (t.Kind == 19) {
+        return BchkExtractDirectValueSchemaTarget(
+            tyPool,
+            schemas,
+            text,
+            t.InnerIdx,
+            AddU32(depth, 1),
+        );
+    }
+
+    if (t.Kind == 17) {
+        return BchkFindSchema(schemas, text, text.Get(t.Name));
+    }
+    return u32.MaxValue;
+}
+
+void BchkDfsSchemaCycle(
+    in BchkTypePool tyPool,
+    BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    BchkCtx ctx,
+    Text text,
+    Diagnostics diags,
+    u32 scIdx,
+    u32 depth,
+) {
+    if (scIdx == u32.MaxValue || depth >= 64) {
+        return;
+    }
+    u32 fCur = u32.MaxValue;
+    u32 scLine = 1;
+    TextId scName = 0;
+    if (schemas.TryGetAt(scIdx, out var sc)) {
+        if (sc.VisitColor != 0) {
+            return;
+        }
+        sc.VisitColor = 1;
+        fCur = sc.FieldFirst;
+        scLine = sc.Line;
+        scName = sc.Name;
+    }
+    u32 guard = 0;
+    while (fCur != u32.MaxValue && guard < 256) {
+        u32 fTy = 0;
+        u32 nextF = u32.MaxValue;
+        if (sfields.TryGetAt(fCur, out var sf)) {
+            fTy = sf.TyIdx;
+            nextF = sf.NextField;
+        }
+        u32 targetIdx = BchkExtractDirectValueSchemaTarget(tyPool, schemas, text, fTy, 0);
+        if (targetIdx != u32.MaxValue) {
+            u32 tColor = 0;
+            if (schemas.TryGetAt(targetIdx, out var tsc)) {
+                tColor = tsc.VisitColor;
+            }
+            if (tColor == 1) {
+                bool shouldReport = false;
+                if (schemas.TryGetAt(scIdx, out var scRep)) {
+                    if (scRep.CycleReported == 0) {
+                        scRep.CycleReported = 1;
+                        shouldReport = true;
+                    }
+                }
+                if (shouldReport) {
+                    BchkEmitDiagSym(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E329",
+                        "E_CYCLE_SCHEMA",
+                        scLine,
+                        "recursive value cycle in `schema ",
+                        scName,
+                        "` without `Link[... @G]` indirection",
+                        "break recursive direct value cycles in `schema` declarations using a `topology` pool and `Link[T @G]?`",
+                        "replace direct recursive field with `Link[T @G]?`",
+                    );
+                }
+            } else if (tColor == 0) {
+                BchkDfsSchemaCycle(
+                    tyPool,
+                    schemas,
+                    sfields,
+                    ctx,
+                    text,
+                    diags,
+                    targetIdx,
+                    AddU32(depth, 1),
+                );
+            }
+        }
+
+        fCur = nextF;
+        guard = AddU32(guard, 1);
+    }
+    if (schemas.TryGetAt(scIdx, out var scDone)) {
+        scDone.VisitColor = 2;
+    }
+}
+
+void BchkCheckSchemaCycles(
+    in BchkTypePool tyPool,
+    BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    BchkCtx ctx,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 idx = 0;
+    while (idx < schemas.LiveCount) {
+        u32 col = 0;
+        if (schemas.TryGetAt(idx, out var sc)) {
+            col = sc.VisitColor;
+        }
+        if (col == 0) {
+            BchkDfsSchemaCycle(tyPool, schemas, sfields, ctx, text, diags, idx, 0);
+        }
+        idx = AddU32(idx, 1);
+    }
+}
+
+// =========================================================================
+// Assignability, Type Compatibility, Capabilities, & Local Management
+// =========================================================================
+void BchkVerifyAssignable(
+    in BchkUnits units,
+    in BchkTypePool tyPool,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    BchkCtx ctx,
+    Text text,
+    Diagnostics diags,
+    u32 expTyIdx,
+    BchkVal foundVal,
+    u32 line,
+    u32 depth,
+) {
+    if (expTyIdx == 0 || foundVal.TyIdx == 0 || depth >= 16) {
+        return;
+    }
+    if (!tyPool.TryGetAt(expTyIdx, out var et)) {
+        return;
+    }
+    if (!tyPool.TryGetAt(foundVal.TyIdx, out var ft)) {
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
