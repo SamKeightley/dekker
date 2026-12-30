@@ -22037,3 +22037,383 @@ bool C23fExprNeedsHoist(in ArgLinks args, in Exprs exprs, u32 exprSlot, u32 dept
     }
     if (e.Tag == ExprsTag.Unary) {
         return C23fExprNeedsHoist(args, exprs, e.RhsExpr, AddU32(depth, 1));
+    }
+    if (e.Tag == ExprsTag.Field) {
+        return C23fExprNeedsHoist(args, exprs, e.BaseExpr, AddU32(depth, 1));
+    }
+    if (e.Tag == ExprsTag.Call) {
+        if (C23fExprNeedsHoist(args, exprs, e.CalleeExpr, AddU32(depth, 1))) {
+            return true;
+        }
+        u32 curA = e.ArgFirst;
+        while (curA != u32.MaxValue) {
+            if (args.TryGetAt(curA, out var al)) {
+                if (C23fExprNeedsHoist(args, exprs, al.ExprSlot, AddU32(depth, 1))) {
+                    return true;
+                }
+                curA = al.NextArg;
+            } else {
+                break;
+            }
+        }
+        return false;
+    }
+    if (e.Tag == ExprsTag.IndexExpr) {
+        if (C23fExprNeedsHoist(args, exprs, e.LhsExpr, AddU32(depth, 1))) {
+            return true;
+        }
+        return C23fExprNeedsHoist(args, exprs, e.RhsExpr, AddU32(depth, 1));
+    }
+    return false;
+}
+
+bool C23fTryEmitSpecialVarInit(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    C23fVars vars,
+    C23fDefers defers,
+    C23fLoops loops,
+    C23fSnapshots snaps,
+    C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    C23fState st,
+    TextId vNameSym,
+    TextId vTypeSym,
+    u32 vTypeSlot,
+    u32 initExpr,
+    u32 depth,
+    u32 indent,
+    Text text,
+    Arena trampBuf,
+    Arena outBuf,
+) {
+    if (initExpr == u32.MaxValue) {
+        return false;
+    }
+    if (!exprs.TryGetAt(initExpr, out var ie)) {
+        return false;
+    }
+    if (ie.Tag != ExprsTag.Call) {
+        return false;
+    }
+    if (!exprs.TryGetAt(ie.CalleeExpr, out var ce)) {
+        return false;
+    }
+    if (ce.Tag != ExprsTag.Field) {
+        return false;
+    }
+    str vName = text.Get(vNameSym);
+    str method = text.Get(ce.FieldName);
+
+    // 1. `Arena.Scratch(bytes)`
+    if (StrEq(method, "Scratch")) {
+        if (exprs.TryGetAt(ce.BaseExpr, out var ab)) {
+            if (ab.Tag == ExprsTag.Ident) {
+                if (StrEq(text.Get(ab.Sym), "Arena") && ie.ArgCount == 1) {
+                    u32 capArg = GetArgExprAt(args, ie.ArgFirst, 0);
+                    u32 hMark = hoisted.LiveCount;
+                    C23fHoistExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        defers,
+                        loops,
+                        snaps,
+                        hoisted,
+                        tenv,
+                        st,
+                        capArg,
+                        0,
+                        u32.MaxValue,
+                        depth,
+                        indent,
+                        text,
+                        trampBuf,
+                        outBuf,
+                    );
+
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "DkScratchArena ");
+                    C23hPushStr(outBuf, vName);
+                    C23hEmitLn(outBuf, ";");
+                    C23hEmitIndent(outBuf, indent);
+                    C23hPushStr(outBuf, "dk_assert(dk_arena_init(&");
+                    C23hPushStr(outBuf, vName);
+                    C23hPushStr(outBuf, ", (uint32_t)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        capArg,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hEmitLn(outBuf, ")), \"arena init\");");
+                    C23fEmitEphemArenaCleanup(hoisted, hMark, indent, text, outBuf);
+                    C23fPushVarFull(
+                        vars,
+                        vNameSym,
+                        6,
+                        text.Intern("Arena"),
+                        vTypeSlot,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        depth,
+                    );
+
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (!StrEq(method, "Init")) {
+        return false;
+    }
+
+    // 2. Check `.Init(...)` receiver base
+    if (exprs.TryGetAt(ce.BaseExpr, out var be)) {
+        if (be.Tag == ExprsTag.Ident) {
+            str bStr = text.Get(be.Sym);
+            if (StrEq(bStr, "Text")) {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "DkTextPool ");
+                C23hPushStr(outBuf, vName);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "dk_assert(dk_text_init(&");
+                C23hPushStr(outBuf, vName);
+                C23hPushStr(outBuf, ", ");
+                if (ie.ArgCount >= 1) {
+                    C23hPushStr(outBuf, "(uint32_t)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        GetArgExprAt(args, ie.ArgFirst, 0),
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 41);
+                } else {
+                    C23hPushStr(outBuf, "65536u");
+                }
+                C23hEmitLn(outBuf, "), \"text init\");");
+                C23fPushVarFull(
+                    vars,
+                    vNameSym,
+                    4,
+                    text.Intern("Text"),
+                    vTypeSlot,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    depth,
+                );
+
+                return true;
+            }
+            if (StrEq(bStr, "ChunkPool")) {
+                TextId elemReg = 0;
+                u32 tyS = be.TypeSlot;
+                if (tyS == u32.MaxValue) {
+                    tyS = vTypeSlot;
+                }
+                var cta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, tyS, text);
+                if (cta.Count >= 1) {
+                    elemReg = cta.Arg0;
+                }
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "DkChunkPool ");
+                C23hPushStr(outBuf, vName);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "dk_assert(dk_chunk_pool_init(&");
+                C23hPushStr(outBuf, vName);
+                C23hPushStr(outBuf, ", ");
+                if (ie.ArgCount >= 1) {
+                    C23hPushStr(outBuf, "(uint32_t)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        GetArgExprAt(args, ie.ArgFirst, 0),
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 41);
+                } else {
+                    C23hPushStr(outBuf, "64u");
+                }
+                C23hEmitLn(outBuf, "), \"chunk pool init\");");
+                C23fPushVarFull(
+                    vars,
+                    vNameSym,
+                    10,
+                    text.Intern("ChunkPool"),
+                    tyS,
+                    elemReg,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    depth,
+                );
+
+                return true;
+            }
+            if (StrEq(bStr, "SliceBuilder")) {
+                TextId elemReg2 = 0;
+                u32 tyS2 = be.TypeSlot;
+                if (tyS2 == u32.MaxValue) {
+                    tyS2 = vTypeSlot;
+                }
+                var sta = C23fResolveNodeTypeArgs(typeNodes, consts, aliases, tenv, tyS2, text);
+                if (sta.Count >= 1) {
+                    elemReg2 = sta.Arg0;
+                }
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "DkSliceBuilder ");
+                C23hPushStr(outBuf, vName);
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "dk_assert(dk_slice_builder_init(&");
+                C23hPushStr(outBuf, vName);
+                C23hPushStr(outBuf, ", ");
+                if (ie.ArgCount >= 1) {
+                    C23hPushStr(outBuf, "(uint32_t)(");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        GetArgExprAt(args, ie.ArgFirst, 0),
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 41);
+                } else {
+                    C23hPushStr(outBuf, "64u");
+                }
+                C23hEmitLn(outBuf, "), \"slice builder init\");");
+                C23fPushVarFull(
+                    vars,
+                    vNameSym,
+                    13,
+                    text.Intern("SliceBuilder"),
+                    tyS2,
+                    elemReg2,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    depth,
+                );
+
+                return true;
+            }
+            if (StrEq(bStr, "Channel")) {
+                u32 tyS3 = be.TypeSlot;
+                if (tyS3 == u32.MaxValue) {
+                    tyS3 = vTypeSlot;
+                }
