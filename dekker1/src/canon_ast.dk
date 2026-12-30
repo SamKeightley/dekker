@@ -4257,3 +4257,380 @@ u32 CastParsePrefix(
     CastMarkFail(st);
     return u32.MaxValue;
 }
+
+u32 CastParseExpr(
+    CastState st,
+    in Arena srcBuf,
+    in Tokens tokens,
+    Text text,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+    u32 minPrec,
+    Arena scratch,
+) {
+    if (!CastEnterDepth(st)) {
+        return u32.MaxValue;
+    }
+    u32 lhs = CastParsePrefix(
+        st,
+        srcBuf,
+        tokens,
+        text,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        scratch,
+    );
+
+    if (lhs == u32.MaxValue) {
+        CastLeaveDepth(st);
+        return u32.MaxValue;
+    }
+
+    while (!CastIsEof(st, tokens)) {
+        // Postfix loop
+        while (!CastIsEof(st, tokens)) {
+            var pk = CastPeekKind(st, tokens);
+            u32 pso = CastPeekStart(st, tokens);
+            u32 peo = CastPeekEnd(st, tokens);
+            if (pk == TokenKind.Dot) {
+                CastAdvance(st);
+                var fld = CastExpectIdent(st, tokens, text);
+                if (!fld.Ok) {
+                    CastLeaveDepth(st);
+                    return u32.MaxValue;
+                }
+                if (
+                    CastIsNumericConversion(text.Get(fld.Sym))
+                    && CastPeekKind(st, tokens) == TokenKind.LAngle
+                    && CastIsIdentRel(st, tokens, text, 1)
+                    && CastPeekKindRel(st, tokens, 2) == TokenKind.RAngle
+                    && CastPeekKindRel(st, tokens, 3) == TokenKind.LParen
+                    && CastPeekKindRel(st, tokens, 4) == TokenKind.RParen
+                ) {
+                    u32 recvStart = pso;
+                    if (exprs.TryGetAt(lhs, out var lr)) {
+                        recvStart = lr.StartOff;
+                    }
+                    CastAdvance(st);
+
+                    // `<`
+                    var tgt = CastExpectIdent(st, tokens, text);
+                    CastAdvance(st);
+
+                    // `>`
+                    CastAdvance(st);
+
+                    // `(`
+                    u32 closeEo = CastPeekEnd(st, tokens);
+                    CastAdvance(st);
+
+                    // `)`
+                    u32 nc = CastAllocExpr(st, exprs, 11, recvStart, closeEo);
+                    if (exprs.TryGetAt(nc, out var rnc)) {
+                        rnc.A = lhs;
+                        rnc.Sym = fld.Sym;
+                        rnc.Sym2 = tgt.Sym;
+                    }
+                    lhs = nc;
+                } else {
+                    u32 fe = CastAllocExpr(st, exprs, 9, pso, peo);
+                    if (exprs.TryGetAt(fe, out var rfe)) {
+                        rfe.A = lhs;
+                        rfe.Sym = fld.Sym;
+                    }
+                    lhs = fe;
+                }
+            } else if (pk == TokenKind.LBracket) {
+                CastAdvance(st);
+                u32 firstIdx = CastParseExpr(
+                    st,
+                    srcBuf,
+                    tokens,
+                    text,
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    0,
+                    scratch,
+                );
+
+                if (CastEatKind(st, tokens, TokenKind.DotDot)) {
+                    u32 loIdx = CastParseExpr(
+                        st,
+                        srcBuf,
+                        tokens,
+                        text,
+                        types,
+                        meta,
+                        contracts,
+                        stmts,
+                        exprs,
+                        eaux,
+                        0,
+                        scratch,
+                    );
+
+                    CastExpectKind(st, tokens, TokenKind.RBracket);
+                    u32 bs = CastAllocExpr(st, exprs, 13, pso, peo);
+                    if (exprs.TryGetAt(bs, out var rbs)) {
+                        rbs.A = lhs;
+                        rbs.B = firstIdx;
+                        rbs.C = loIdx;
+                    }
+                    lhs = bs;
+                } else {
+                    CastExpectKind(st, tokens, TokenKind.RBracket);
+                    u32 bi = CastAllocExpr(st, exprs, 12, pso, peo);
+                    if (exprs.TryGetAt(bi, out var rbi)) {
+                        rbi.A = lhs;
+                        rbi.B = firstIdx;
+                    }
+                    lhs = bi;
+                }
+            } else if (pk == TokenKind.LParen) {
+                CastAdvance(st);
+                u32 aHead = u32.MaxValue;
+                u32 aTail = u32.MaxValue;
+                while (CastPeekKind(st, tokens) != TokenKind.RParen && !CastIsEof(st, tokens)) {
+                    u32 argExpr = u32.MaxValue;
+                    if (CastIsKw(st, tokens, text, "ref")) {
+                        u32 rso = CastPeekStart(st, tokens);
+                        CastAdvance(st);
+                        u32 rinner = CastParseExpr(
+                            st,
+                            srcBuf,
+                            tokens,
+                            text,
+                            types,
+                            meta,
+                            contracts,
+                            stmts,
+                            exprs,
+                            eaux,
+                            0,
+                            scratch,
+                        );
+
+                        u32 reo = rso;
+                        if (exprs.TryGetAt(rinner, out var rir)) {
+                            reo = rir.EndOff;
+                        }
+                        argExpr = CastAllocExpr(st, exprs, 22, rso, reo);
+                        if (exprs.TryGetAt(argExpr, out var rr)) {
+                            rr.A = rinner;
+                        }
+                    } else {
+                        argExpr = CastParseExpr(
+                            st,
+                            srcBuf,
+                            tokens,
+                            text,
+                            types,
+                            meta,
+                            contracts,
+                            stmts,
+                            exprs,
+                            eaux,
+                            0,
+                            scratch,
+                        );
+                    }
+
+                    if (argExpr != u32.MaxValue) {
+                        u32 ax = CastAllocAux(st, eaux, 4, pso, peo);
+                        if (ax != u32.MaxValue) {
+                            if (eaux.TryGetAt(ax, out var axr)) {
+                                axr.Expr1 = argExpr;
+                            }
+                            if (aHead == u32.MaxValue) {
+                                aHead = ax;
+                            } else if (eaux.TryGetAt(aTail, out var pa)) {
+                                pa.NextAux = ax;
+                            }
+                            aTail = ax;
+                        }
+                    }
+                    if (!CastEatKind(st, tokens, TokenKind.Comma)) {
+                        break;
+                    }
+                }
+                CastExpectKind(st, tokens, TokenKind.RParen);
+                u32 ce = CastAllocExpr(st, exprs, 17, pso, peo);
+                if (exprs.TryGetAt(ce, out var rce)) {
+                    rce.A = lhs;
+                    rce.B = aHead;
+                }
+                lhs = ce;
+            } else if (
+                pk == TokenKind.Question
+                && CastPeekKindRel(st, tokens, 1) == TokenKind.Dot
+                && CastStartAt(tokens, AddU32(CastGetPos(st), 1)) == peo
+            ) {
+                u32 qdEo = CastEndAt(tokens, AddU32(CastGetPos(st), 1));
+                CastAdvance(st);
+
+                // `?`
+                CastAdvance(st);
+
+                // `.`
+                var ofld = CastExpectIdent(st, tokens, text);
+                u32 ofe = CastAllocExpr(st, exprs, 10, pso, qdEo);
+                if (exprs.TryGetAt(ofe, out var rofe)) {
+                    rofe.A = lhs;
+                    rofe.Sym = ofld.Sym;
+                }
+                lhs = ofe;
+            } else if (pk == TokenKind.Question) {
+                CastAdvance(st);
+                u32 te = CastAllocExpr(st, exprs, 20, pso, peo);
+                if (exprs.TryGetAt(te, out var rte)) {
+                    rte.A = lhs;
+                }
+                lhs = te;
+            } else {
+                break;
+            }
+        }
+
+        // `expr is ok|err|some [var v]`
+        if (minPrec <= 8 && CastIsKw(st, tokens, text, "is")) {
+            u32 iso = CastPeekStart(st, tokens);
+            u32 ieo = CastPeekEnd(st, tokens);
+            CastAdvance(st);
+            u32 pkind = 0;
+            if (CastEatKw(st, tokens, text, "ok")) {
+                pkind = 0;
+            } else if (CastEatKw(st, tokens, text, "err")) {
+                pkind = 1;
+            } else if (CastEatKw(st, tokens, text, "some")) {
+                pkind = 2;
+            } else {
+                CastMarkFail(st);
+            }
+            u32 hasB = 0;
+            TextId bSym = 0;
+            if (CastEatKw(st, tokens, text, "var")) {
+                var bs = CastExpectIdent(st, tokens, text);
+                hasB = 1;
+                bSym = bs.Sym;
+            }
+            u32 ie = CastAllocExpr(st, exprs, 24, iso, ieo);
+            if (exprs.TryGetAt(ie, out var rie)) {
+                rie.A = lhs;
+                rie.Op = pkind;
+                rie.Flags = hasB;
+                rie.Sym = bSym;
+            }
+            lhs = ie;
+            continue;
+        }
+
+        var binfo = CastPeekBinOp(st, tokens);
+        if (!binfo.Found || binfo.Prec < minPrec) {
+            break;
+        }
+        u32 oso = CastPeekStart(st, tokens);
+        u32 oeo = CastPeekEnd(st, tokens);
+        CastAdvance(st);
+        if (binfo.TokCount == 2) {
+            CastAdvance(st);
+        }
+        u32 rhsPrec = AddU32(binfo.Prec, 1);
+        if (binfo.Op == 25) {
+            rhsPrec = binfo.Prec;
+        }
+        u32 rhs = CastParseExpr(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            rhsPrec,
+            scratch,
+        );
+
+        if (rhs == u32.MaxValue) {
+            CastLeaveDepth(st);
+            return u32.MaxValue;
+        }
+        u32 be = CastAllocExpr(st, exprs, 16, oso, oeo);
+        if (exprs.TryGetAt(be, out var rbe)) {
+            rbe.Op = binfo.Op;
+            rbe.A = lhs;
+            rbe.B = rhs;
+        }
+        lhs = be;
+    }
+
+    CastLeaveDepth(st);
+    return lhs;
+}
+
+u32 CastParseBlock(
+    CastState st,
+    in Arena srcBuf,
+    in Tokens tokens,
+    Text text,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+    Arena scratch,
+) {
+    if (!CastEnterDepth(st)) {
+        return u32.MaxValue;
+    }
+    if (!CastExpectKind(st, tokens, TokenKind.LBrace)) {
+        CastLeaveDepth(st);
+        return u32.MaxValue;
+    }
+    u32 head = u32.MaxValue;
+    u32 tail = u32.MaxValue;
+    while (CastPeekKind(st, tokens) != TokenKind.RBrace && !CastIsEof(st, tokens)) {
+        u32 sid = CastParseStmt(
+            st,
+            srcBuf,
+            tokens,
+            text,
+            types,
+            meta,
+            contracts,
+            stmts,
+            exprs,
+            eaux,
+            scratch,
+        );
+
+        if (sid != u32.MaxValue) {
+            if (head == u32.MaxValue) {
+                head = sid;
+            } else if (stmts.TryGetAt(tail, out var ps)) {
+                ps.NextStmt = sid;
+            }
+            tail = sid;
+        } else {
+            break;
+        }
+    }
+    CastExpectKind(st, tokens, TokenKind.RBrace);
+    CastLeaveDepth(st);
+    return head;
+}
