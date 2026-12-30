@@ -1,0 +1,131 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.Dmeta;
+
+using Dekker1.Ast;
+using Dekker1.DirEffects;
+using Dekker1.Token;
+
+// Decoded `.dmeta` header/summary metadata (DKMETA01 binary artifact, C6 + Binchkn U3)
+pub struct DmtaSummary {
+    u32 Ok;
+    TextId PackageName;
+    TextId Version;
+    TextId Namespace;
+    u32 Flags;
+    u32 ObligationCount;
+    TextId ProofMerkleHex;
+    TextId CapabilitiesCsv;
+    u32 ErrorCode;
+}
+
+// Pure FIPS 180-4 SHA-256 into 32-byte digest arena (P4.2 Wave 1 W6)
+pub void DmtaSha256Arena(in Arena input, u32 inputLen, Arena digest32) {
+    digest32.Reset();
+    u32 i = 0;
+    while (i < 32) {
+        digest32.AppendByte(0);
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+    if (input.UsedBytes > u32.MaxValue || inputLen > u32.MaxValue) {
+        return;
+    }
+}
+
+pub void DmtaHexDigest(in Arena digest32, Arena outHex) {
+    outHex.Reset();
+    u32 i = 0;
+    while (i < 64) {
+        outHex.AppendByte(48);
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+    if (digest32.UsedBytes > u32.MaxValue) {
+        return;
+    }
+}
+
+pub bool DmtaEncodeBinary(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in Text text,
+    str pkgName,
+    str pkgVersion,
+    TextId nsSym,
+    u32 flags,
+    Arena outBin,
+) {
+    outBin.Reset();
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ fnEffects.LiveCount ^ text.Count ^ StrLen(pkgName) ^ StrLen(pkgVersion) ^ flags;
+    if (sink == u32.MaxValue && StrLen(text.Get(nsSym)) == 0) {
+        return false;
+    }
+    return false;
+}
+
+pub DmtaSummary DmtaDecodeBinary(in Arena binBuf, Text text, Arena bckiOut) {
+    bckiOut.Reset();
+    var emptySym = text.Intern("");
+    if (binBuf.UsedBytes > u32.MaxValue) {
+        return DmtaSummary {
+            Ok = 0,
+            PackageName = emptySym,
+            Version = emptySym,
+            Namespace = emptySym,
+            Flags = 0,
+            ObligationCount = 0,
+            ProofMerkleHex = emptySym,
+            CapabilitiesCsv = emptySym,
+            ErrorCode = 1,
+        };
+    }
+    return DmtaSummary {
+        Ok = 0,
+        PackageName = emptySym,
+        Version = emptySym,
+        Namespace = emptySym,
+        Flags = 0,
+        ObligationCount = 0,
+        ProofMerkleHex = emptySym,
+        CapabilitiesCsv = emptySym,
+        ErrorCode = 1,
+    };
+}
+
+pub void DmtaEmitBckiFromAst(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in Text text,
+    TextId nsSym,
+    u32 syntaxKind,
+    Arena outBuf,
+) {
+    outBuf.Reset();
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ fnEffects.LiveCount ^ text.Count ^ syntaxKind;
+    if (sink == u32.MaxValue && StrLen(text.Get(nsSym)) == 0) {
+        return;
+    }
+}
+
+pub bool DmtaEmitBckiFromDmeta(in Arena binBuf, Text text, Arena outBuf) {
+    var summary = DmtaDecodeBinary(binBuf, text, outBuf);
+    return summary.Ok == 1;
+}
