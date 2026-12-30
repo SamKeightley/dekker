@@ -1,0 +1,166 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.SmtCheck;
+
+using Dekker1.Ast;
+using Dekker1.DirEffects;
+using Dekker1.SmtCore;
+using Dekker1.SmtSolver;
+using Dekker1.Token;
+
+// Wave 0 locked stub for W3 (`dekker1/src/smt_check.dk`, prefix `Schk*`)
+pub void SchkVerifyConstRefinements(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (
+        decls.LiveCount == 0
+        && members.LiveCount == 0
+        && args.LiveCount == 0
+        && exprs.LiveCount == 0
+        && typeNodes.LiveCount == 0
+        && obs.LiveCount == 0
+        && scratchModel.LiveCount == 0
+        && opts.Mode == 99
+    ) {
+        TextId k = text.Intern("");
+        if (k == 0) {
+            return;
+        }
+    }
+}
+
+pub void SchkVerifyFnRefinementsAndPackedBits(
+    u32 fnDeclSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (
+        fnDeclSlot == u32.MaxValue
+        && decls.LiveCount == 0
+        && params.LiveCount == 0
+        && members.LiveCount == 0
+        && args.LiveCount == 0
+        && arms.LiveCount == 0
+        && stmts.LiveCount == 0
+        && exprs.LiveCount == 0
+    ) {
+        if (
+            attrs.LiveCount == 0
+            && typeNodes.LiveCount == 0
+            && contracts.LiveCount == 0
+            && obs.LiveCount == 0
+            && scratchModel.LiveCount == 0
+            && opts.Mode == 99
+        ) {
+            TextId k = text.Intern("");
+            if (k == 0) {
+                return;
+            }
+        }
+    }
+}
+
+pub void SchkVerifyMigrationsAndOverlays(
+    in Decls decls,
+    in Members members,
+    in ArgLinks args,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffWaves waves,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (
+        decls.LiveCount == 0
+        && members.LiveCount == 0
+        && args.LiveCount == 0
+        && stmts.LiveCount == 0
+        && exprs.LiveCount == 0
+        && attrs.LiveCount == 0
+        && typeNodes.LiveCount == 0
+        && contracts.LiveCount == 0
+    ) {
+        if (
+            waves.LiveCount == 0
+            && obs.LiveCount == 0
+            && scratchModel.LiveCount == 0
+            && opts.Mode == 99
+        ) {
+            TextId k = text.Intern("");
+            if (k == 0) {
+                return;
+            }
+        }
+    }
+}
+
+pub void SchkVerifyCrdtLattices(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcFnProven fnProven,
+    SmtcModel scratchModel,
+) {
+    if (
+        decls.LiveCount == 0
+        && params.LiveCount == 0
+        && members.LiveCount == 0
+        && args.LiveCount == 0
+        && arms.LiveCount == 0
+        && stmts.LiveCount == 0
+        && exprs.LiveCount == 0
+        && attrs.LiveCount == 0
+    ) {
+        if (
+            typeNodes.LiveCount == 0
+            && obs.LiveCount == 0
+            && fnProven.LiveCount == 0
+            && scratchModel.LiveCount == 0
+            && opts.Mode == 99
+        ) {
+            TextId k = text.Intern("");
+            if (k == 0) {
+                return;
+            }
+        }
+    }
+}
