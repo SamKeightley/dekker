@@ -8,6 +8,7 @@
 namespace Dekker1.Parser;
 
 using Dekker1.Ast;
+using Dekker1.Diag;
 using Dekker1.Token;
 
 void InitParseState(ParseState ps, u32 tokenCount, TextId emptySym) {
@@ -16,6 +17,8 @@ void InitParseState(ParseState ps, u32 tokenCount, TextId emptySym) {
         st.Pos = 0;
         st.TokenCount = tokenCount;
         st.Namespace = emptySym;
+        st.SyntaxKind = 0;
+        st.ProfileName = emptySym;
         st.PolicyDeterministic = 0;
         st.PolicyNoDynGrowth = 0;
         st.PolicyConstantTime = 0;
@@ -2081,9 +2084,41 @@ pub ParseSummary ParseTokens(
     Stmts stmts,
     Exprs exprs,
 ) {
+    using var discardDiags = Diagnostics.Init();
+    return ParseTokensWithDiagnostics(
+        tokens,
+        tokenCount,
+        text,
+        params,
+        members,
+        args,
+        arms,
+        decls,
+        stmts,
+        exprs,
+        discardDiags,
+    );
+}
+
+pub ParseSummary ParseTokensWithDiagnostics(
+    in Tokens tokens,
+    u32 tokenCount,
+    Text text,
+    Params params,
+    Members members,
+    ArgLinks args,
+    SwitchArms arms,
+    Decls decls,
+    Stmts stmts,
+    Exprs exprs,
+    Diagnostics diags,
+) {
     using var ps = ParseState.Init();
     var emptySym = text.Intern("");
     InitParseState(ps, tokenCount, emptySym);
+    if (diags.LiveCount > u32.MaxValue) {
+        RecordError(ps, false);
+    }
     while (!IsAtEof(ps, tokens)) {
         u32 beforePos = GetPos(ps);
         ParseTopDecl(ps, tokens, text, params, members, args, arms, decls, stmts, exprs);
@@ -2095,6 +2130,8 @@ pub ParseSummary ParseTokens(
     if (ps.TryGetAt(0, out var st)) {
         return ParseSummary {
             Namespace = st.Namespace,
+            SyntaxKind = st.SyntaxKind,
+            ProfileName = st.ProfileName,
             PolicyDeterministic = st.PolicyDeterministic,
             PolicyNoDynGrowth = st.PolicyNoDynGrowth,
             PolicyConstantTime = st.PolicyConstantTime,
@@ -2121,6 +2158,8 @@ pub ParseSummary ParseTokens(
 
     return ParseSummary {
         Namespace = emptySym,
+        SyntaxKind = 0,
+        ProfileName = emptySym,
         PolicyDeterministic = 0,
         PolicyNoDynGrowth = 0,
         PolicyConstantTime = 0,
