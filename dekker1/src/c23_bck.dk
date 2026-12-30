@@ -12768,6 +12768,44 @@ C23bVal C23bEmitBinaryExpr(
             C23hPushStr(preBuf, " = ");
             C23hPushStr(preBuf, text.Get(rv2.ExprSym));
             C23hEmitLn(preBuf, ";");
+            if (isSec2 == 1) {
+                C23bRegisterSecret(secrets, 0, ltmp, scopeD);
+                C23bRegisterSecret(secrets, 0, rtmp, scopeD);
+                u32 optCmpTy = lv2.TyId;
+                if (
+                    C23bTypeKind(types, C23bTypeInner(types, lv2.TyId)) == 0
+                    && C23bTypeKind(types, C23bTypeInner(types, rv2.TyId)) != 0
+                ) {
+                    optCmpTy = rv2.TyId;
+                }
+                TextId optEqSym = C23bEmitSecretEqDepth(
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    ctx,
+                    types,
+                    secrets,
+                    text,
+                    text.Get(ltmp),
+                    text.Get(rtmp),
+                    optCmpTy,
+                    scopeD,
+                    indent,
+                    preBuf,
+                    0,
+                );
+
+                if (op == TokenKind.NotEq) {
+                    using var oeNotBuf = Arena.Scratch(1.KB);
+                    C23hPushStr(oeNotBuf, "(!(");
+                    C23hPushStr(oeNotBuf, text.Get(optEqSym));
+                    C23hPushStr(oeNotBuf, "))");
+                    return C23bMakeVal(text.Intern(oeNotBuf.AsStr()), boolTy, 1, 0);
+                }
+                return C23bMakeVal(optEqSym, boolTy, 1, 0);
+            }
             using var lvValBuf = Arena.Scratch(128);
             C23hPushStr(lvValBuf, text.Get(ltmp));
             C23hPushStr(lvValBuf, ".value");
@@ -12823,37 +12861,12 @@ C23bVal C23bEmitBinaryExpr(
                 C23hPushStr(sEqBuf, "), (uint64_t)(");
                 C23hPushStr(sEqBuf, text.Get(rv2.ExprSym));
                 C23hPushStr(sEqBuf, "))");
-            } else if (
-                (lkS == 2 && rkS == 2)
-                || (lkS == 12 && rkS == 12 && C23bTypeKind(types, C23bTypeInner(types, lv2.TyId)) == 1 && C23bTypeSubKind(types, C23bTypeInner(types, lv2.TyId)) == 2)
-            ) {
-                TextId ta = C23bFreshTmp(ctx, text, "seqa");
-                TextId tb = C23bFreshTmp(ctx, text, "seqb");
-                C23hEmitIndent(preBuf, indent);
-                C23bEmitTypeC(types, text, lv2.TyId, preBuf);
-                C23hPushByte(preBuf, 32);
-                C23hPushStr(preBuf, text.Get(ta));
-                C23hPushStr(preBuf, " = ");
-                C23hPushStr(preBuf, text.Get(lv2.ExprSym));
-                C23hEmitLn(preBuf, ";");
-                C23hEmitIndent(preBuf, indent);
-                C23bEmitTypeC(types, text, rv2.TyId, preBuf);
-                C23hPushByte(preBuf, 32);
-                C23hPushStr(preBuf, text.Get(tb));
-                C23hPushStr(preBuf, " = ");
-                C23hPushStr(preBuf, text.Get(rv2.ExprSym));
-                C23hEmitLn(preBuf, ";");
-                C23bRegisterSecret(secrets, 0, ta, scopeD);
-                C23bRegisterSecret(secrets, 0, tb, scopeD);
-                C23hPushStr(sEqBuf, "dk_bck_secret_eq_bytes((const uint8_t *)");
-                C23hPushStr(sEqBuf, text.Get(ta));
-                C23hPushStr(sEqBuf, ".data, ");
-                C23hPushStr(sEqBuf, text.Get(ta));
-                C23hPushStr(sEqBuf, ".len, (const uint8_t *)");
-                C23hPushStr(sEqBuf, text.Get(tb));
-                C23hPushStr(sEqBuf, ".data, ");
-                C23hPushStr(sEqBuf, text.Get(tb));
-                C23hPushStr(sEqBuf, ".len)");
+            } else if (lkS == 11 && rkS == 11) {
+                C23hPushStr(sEqBuf, "dk_bck_secret_eq_u64((uint64_t)(");
+                C23hPushStr(sEqBuf, text.Get(lv2.ExprSym));
+                C23hPushStr(sEqBuf, "), (uint64_t)(");
+                C23hPushStr(sEqBuf, text.Get(rv2.ExprSym));
+                C23hPushStr(sEqBuf, "))");
             } else {
                 TextId ta2 = C23bFreshTmp(ctx, text, "seqa");
                 TextId tb2 = C23bFreshTmp(ctx, text, "seqb");
@@ -12877,13 +12890,26 @@ C23bVal C23bEmitBinaryExpr(
                 C23hEmitLn(preBuf, ";");
                 C23bRegisterSecret(secrets, 0, ta2, scopeD);
                 C23bRegisterSecret(secrets, 0, tb2, scopeD);
-                C23hPushStr(sEqBuf, "dk_bck_secret_eq(&");
-                C23hPushStr(sEqBuf, text.Get(ta2));
-                C23hPushStr(sEqBuf, ", &");
-                C23hPushStr(sEqBuf, text.Get(tb2));
-                C23hPushStr(sEqBuf, ", sizeof(");
-                C23hPushStr(sEqBuf, text.Get(ta2));
-                C23hPushStr(sEqBuf, "))");
+                TextId eqSymS = C23bEmitSecretEqDepth(
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    vpay,
+                    ctx,
+                    types,
+                    secrets,
+                    text,
+                    text.Get(ta2),
+                    text.Get(tb2),
+                    lv2.TyId,
+                    scopeD,
+                    indent,
+                    preBuf,
+                    0,
+                );
+
+                C23hPushStr(sEqBuf, text.Get(eqSymS));
             }
             if (op == TokenKind.NotEq) {
                 C23hPushStr(sEqBuf, "))");
@@ -14178,6 +14204,13 @@ C23bVal C23bEmitExprDepth(
                 u32 okTy = C23bTypeInner(types, lhsEv.TyId);
                 TextId srcTmp = C23bFreshTmp(ctx, text, "fbsrc");
                 TextId outTmp = C23bFreshTmp(ctx, text, "fbout");
+                u32 srcSec = lhsEv.IsSecret;
+                if (
+                    C23bTyContainsSecretDepth(types, schemas, variants, text, lhsEv.TyId, 0)
+                    || C23bTyContainsSecretDepth(types, schemas, variants, text, okTy, 0)
+                ) {
+                    srcSec = 1;
+                }
                 C23hEmitIndent(preBuf, indent);
                 C23bEmitTypeC(types, text, lhsEv.TyId, preBuf);
                 C23hPushByte(preBuf, 32);
@@ -14185,6 +14218,9 @@ C23bVal C23bEmitExprDepth(
                 C23hPushStr(preBuf, " = ");
                 C23hPushStr(preBuf, text.Get(lhsEv.ExprSym));
                 C23hEmitLn(preBuf, ";");
+                if (srcSec == 1) {
+                    C23bRegisterSecret(secrets, 0, srcTmp, scopeD);
+                }
                 C23hEmitIndent(preBuf, indent);
                 C23bEmitTypeC(types, text, okTy, preBuf);
                 C23hPushByte(preBuf, 32);
@@ -14210,6 +14246,8 @@ C23bVal C23bEmitExprDepth(
                 }
                 C23hEmitIndent(preBuf, indent);
                 C23hEmitLn(preBuf, "} else {");
+                u32 elseDepthF = AddU32(scopeD, 1);
+                C23bSetScopeDepth(ctx, elseDepthF);
                 var fbv = C23bEmitExprDepth(
                     decls,
                     params,
@@ -14248,9 +14286,18 @@ C23bVal C23bEmitExprDepth(
                 C23hPushStr(preBuf, " = ");
                 C23hPushStr(preBuf, text.Get(fbc));
                 C23hEmitLn(preBuf, ";");
+                C23bEmitZeroizeFromDepth(secrets, text, elseDepthF, AddU32(indent, 1), preBuf);
+                C23bPopScope(ctx, locals, secrets, defers, elseDepthF, scopeD);
                 C23hEmitIndent(preBuf, indent);
                 C23hEmitLn(preBuf, "}");
-                return C23bMakeVal(outTmp, okTy, lhsEv.IsSecret | fbv.IsSecret, 0);
+                u32 fbSec = srcSec | fbv.IsSecret;
+                if (fbSec == 1) {
+                    if (srcSec == 0) {
+                        C23bRegisterSecret(secrets, 0, srcTmp, scopeD);
+                    }
+                    C23bRegisterSecret(secrets, 0, outTmp, scopeD);
+                }
+                return C23bMakeVal(outTmp, okTy, fbSec, 0);
             }
             return lhsEv;
         }
@@ -16908,6 +16955,8 @@ void C23bEmitForeachStmt(
         lbIdx = lbId.Slot;
         if (loopBase.TryGet(lbId, out var lb)) {
             lb.ScopeDepth = loopDepth;
+            lb.ContinueLabel = 0;
+            lb.UsedContinue = 0;
         }
     }
     if (ctx.TryGetAt(0, out var cLp)) {
@@ -17098,27 +17147,39 @@ void C23bEmitForeachStmt(
     if (lbIdx != u32.MaxValue) {
         if (loopBase.TryGetAt(lbIdx, out var lbEnd)) {
             lbEnd.ScopeDepth = 0;
+            lbEnd.ContinueLabel = 0;
+            lbEnd.UsedContinue = 0;
         }
     }
     C23bDeactivateScope(locals, secrets, defers, loopDepth);
     C23bSetScopeDepth(ctx, scopeD);
 }
 
-u32 C23bCurLoopBaseDepth(in C23bCtx ctx, in C23bLoopBase loopBase) {
+u32 C23bCurLoopBaseSlot(in C23bCtx ctx, in C23bLoopBase loopBase) {
     u32 ld = 0;
     if (ctx.TryGetAt(0, out var c)) {
         ld = c.LoopDepth;
     }
     if (ld == 0 || loopBase.LiveCount == 0) {
-        return C23bCurScopeDepth(ctx);
+        return u32.MaxValue;
     }
     u32 i = loopBase.LiveCount;
     while (i > 0) {
         i = SubU32(i, 1);
         if (loopBase.TryGetAt(i, out var lb)) {
             if (lb.ScopeDepth > 0) {
-                return lb.ScopeDepth;
+                return i;
             }
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 C23bCurLoopBaseDepth(in C23bCtx ctx, in C23bLoopBase loopBase) {
+    u32 lbSlot = C23bCurLoopBaseSlot(ctx, loopBase);
+    if (lbSlot != u32.MaxValue) {
+        if (loopBase.TryGetAt(lbSlot, out var lb)) {
+            return lb.ScopeDepth;
         }
     }
     return C23bCurScopeDepth(ctx);
@@ -17825,6 +17886,8 @@ void C23bEmitStmtDepth(
                 lbSlot = lbId.Slot;
                 if (loopBase.TryGet(lbId, out var lb)) {
                     lb.ScopeDepth = lBase;
+                    lb.ContinueLabel = 0;
+                    lb.UsedContinue = 0;
                 }
             }
             if (ctx.TryGetAt(0, out var cW)) {
@@ -17867,6 +17930,7 @@ void C23bEmitStmtDepth(
                 C23hEmitIndent(outBuf, indent);
                 C23hEmitLn(outBuf, "}");
             } else {
+                C23bSetScopeDepth(ctx, lBase);
                 using var condPre = Arena.Scratch(16.KB);
                 var cv = C23bEmitExprDepth(
                     decls,
@@ -17900,7 +17964,8 @@ void C23bEmitStmtDepth(
                     AddU32(depth, 1),
                 );
 
-                if (condPre.UsedBytes == 0) {
+                if (condPre.UsedBytes == 0 && !C23bHasActiveSecretFromDepth(secrets, lBase)) {
+                    C23bPopScope(ctx, locals, secrets, defers, lBase, scopeD);
                     C23hEmitIndent(outBuf, indent);
                     C23hPushStr(outBuf, "while (");
                     C23hPushStr(outBuf, text.Get(cv.ExprSym));
@@ -17945,7 +18010,12 @@ void C23bEmitStmtDepth(
                     C23hEmitIndent(outBuf, AddU32(indent, 1));
                     C23hPushStr(outBuf, "if (!(");
                     C23hPushStr(outBuf, text.Get(cv.ExprSym));
-                    C23hEmitLn(outBuf, ")) { break; }");
+                    C23hEmitLn(outBuf, ")) {");
+                    C23bEmitZeroizeFromDepth(secrets, text, lBase, AddU32(indent, 2), outBuf);
+                    C23hEmitIndent(outBuf, AddU32(indent, 2));
+                    C23hEmitLn(outBuf, "break;");
+                    C23hEmitIndent(outBuf, AddU32(indent, 1));
+                    C23hEmitLn(outBuf, "}");
                     C23bEmitScopedBlock(
                         decls,
                         params,
@@ -17977,6 +18047,18 @@ void C23bEmitStmtDepth(
                         AddU32(depth, 1),
                     );
 
+                    if (!C23bStmtListAlwaysReturnsDepth(
+                        arms,
+                        stmts,
+                        exprs,
+                        consts,
+                        text,
+                        s.BodyFirst,
+                        0,
+                    )) {
+                        C23bEmitZeroizeFromDepth(secrets, text, lBase, AddU32(indent, 1), outBuf);
+                    }
+                    C23bPopScope(ctx, locals, secrets, defers, lBase, scopeD);
                     C23hEmitIndent(outBuf, indent);
                     C23hEmitLn(outBuf, "}");
                 }
@@ -17987,6 +18069,8 @@ void C23bEmitStmtDepth(
             if (lbSlot != u32.MaxValue) {
                 if (loopBase.TryGetAt(lbSlot, out var lbE)) {
                     lbE.ScopeDepth = 0;
+                    lbE.ContinueLabel = 0;
+                    lbE.UsedContinue = 0;
                 }
             }
         }
@@ -18084,6 +18168,10 @@ void C23bEmitStmtDepth(
             TextId rTmp = C23bFreshTmp(ctx, text, "r");
             TextId endTmp = C23bFreshTmp(ctx, text, "rend");
             bool isInc = (s.StmtFlags & 16) != 0;
+            TextId stepLbl = 0;
+            if (isInc) {
+                stepLbl = C23bFreshTmp(ctx, text, "rstep");
+            }
             u32 rDepth = AddU32(scopeD, 1);
             C23bSetScopeDepth(ctx, rDepth);
             u32 lbR = u32.MaxValue;
@@ -18092,51 +18180,74 @@ void C23bEmitStmtDepth(
                 lbR = lbIdR.Slot;
                 if (loopBase.TryGet(lbIdR, out var lb)) {
                     lb.ScopeDepth = rDepth;
+                    lb.ContinueLabel = stepLbl;
+                    lb.UsedContinue = 0;
                 }
             }
             if (ctx.TryGetAt(0, out var cR)) {
                 cR.LoopDepth = AddU32(cR.LoopDepth, 1);
             }
 
-            C23hEmitIndent(outBuf, indent);
-            C23hPushStr(outBuf, "for (");
-            C23bEmitTypeC(types, text, idxTy, outBuf);
-            C23hPushByte(outBuf, 32);
-            C23hPushStr(outBuf, text.Get(rTmp));
-            C23hPushStr(outBuf, " = ");
-            C23hPushStr(
-                outBuf,
-                text.Get(C23bCoerceVal(schemas, variants, types, comps, text, svR, idxTy)),
-            );
-
-            C23hPushStr(outBuf, ", ");
-            C23hPushStr(outBuf, text.Get(endTmp));
-            C23hPushStr(outBuf, " = ");
-            C23hPushStr(
-                outBuf,
-                text.Get(C23bCoerceVal(schemas, variants, types, comps, text, evR, idxTy)),
-            );
-
-            C23hPushStr(outBuf, "; ");
-            C23hPushStr(outBuf, text.Get(rTmp));
+            TextId startC = C23bCoerceVal(schemas, variants, types, comps, text, svR, idxTy);
+            TextId endC = C23bCoerceVal(schemas, variants, types, comps, text, evR, idxTy);
+            u32 bodyIndent = AddU32(indent, 1);
             if (isInc) {
+                bodyIndent = AddU32(indent, 4);
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "{");
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                C23bEmitTypeC(types, text, idxTy, outBuf);
+                C23hPushByte(outBuf, 32);
+                C23hPushStr(outBuf, text.Get(rTmp));
+                C23hPushStr(outBuf, " = ");
+                C23hPushStr(outBuf, text.Get(startC));
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                C23bEmitTypeC(types, text, idxTy, outBuf);
+                C23hPushByte(outBuf, 32);
+                C23hPushStr(outBuf, text.Get(endTmp));
+                C23hPushStr(outBuf, " = ");
+                C23hPushStr(outBuf, text.Get(endC));
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                C23hPushStr(outBuf, "if (");
+                C23hPushStr(outBuf, text.Get(rTmp));
                 C23hPushStr(outBuf, " <= ");
+                C23hPushStr(outBuf, text.Get(endTmp));
+                C23hEmitLn(outBuf, ") {");
+                C23hEmitIndent(outBuf, AddU32(indent, 2));
+                C23hEmitLn(outBuf, "for (;;) {");
+                C23hEmitIndent(outBuf, AddU32(indent, 3));
+                C23hEmitLn(outBuf, "{");
             } else {
+                C23hEmitIndent(outBuf, indent);
+                C23hPushStr(outBuf, "for (");
+                C23bEmitTypeC(types, text, idxTy, outBuf);
+                C23hPushByte(outBuf, 32);
+                C23hPushStr(outBuf, text.Get(rTmp));
+                C23hPushStr(outBuf, " = ");
+                C23hPushStr(outBuf, text.Get(startC));
+                C23hPushStr(outBuf, ", ");
+                C23hPushStr(outBuf, text.Get(endTmp));
+                C23hPushStr(outBuf, " = ");
+                C23hPushStr(outBuf, text.Get(endC));
+                C23hPushStr(outBuf, "; ");
+                C23hPushStr(outBuf, text.Get(rTmp));
                 C23hPushStr(outBuf, " < ");
+                C23hPushStr(outBuf, text.Get(endTmp));
+                C23hPushStr(outBuf, "; ++");
+                C23hPushStr(outBuf, text.Get(rTmp));
+                C23hEmitLn(outBuf, ") {");
             }
-            C23hPushStr(outBuf, text.Get(endTmp));
-            C23hPushStr(outBuf, "; ++");
-            C23hPushStr(outBuf, text.Get(rTmp));
-            C23hEmitLn(outBuf, ") {");
             TextId vName = C23bAllocLocalCName(locals, text, text.Get(s.LoopVar));
-            C23hEmitIndent(outBuf, AddU32(indent, 1));
+            C23hEmitIndent(outBuf, bodyIndent);
             C23bEmitTypeC(types, text, idxTy, outBuf);
             C23hPushByte(outBuf, 32);
             C23hPushStr(outBuf, text.Get(vName));
             C23hPushStr(outBuf, " = ");
             C23hPushStr(outBuf, text.Get(rTmp));
             C23hEmitLn(outBuf, ";");
-            C23hEmitIndent(outBuf, AddU32(indent, 1));
+            C23hEmitIndent(outBuf, bodyIndent);
             C23hPushStr(outBuf, "(void)");
             C23hPushStr(outBuf, text.Get(vName));
             C23hEmitLn(outBuf, ";");
@@ -18167,7 +18278,7 @@ void C23bEmitStmtDepth(
                 capSub,
                 text,
                 s.BodyFirst,
-                AddU32(indent, 1),
+                bodyIndent,
                 outBuf,
                 AddU32(depth, 1),
             );
@@ -18199,23 +18310,56 @@ void C23bEmitStmtDepth(
                     capSub,
                     text,
                     rDepth,
-                    AddU32(indent, 1),
+                    bodyIndent,
                     outBuf,
                 );
             }
 
-            C23hEmitIndent(outBuf, indent);
-            C23hEmitLn(outBuf, "}");
+            if (isInc) {
+                C23hEmitIndent(outBuf, AddU32(indent, 3));
+                C23hEmitLn(outBuf, "}");
+                u32 usedCont = 0;
+                if (lbR != u32.MaxValue) {
+                    if (loopBase.TryGetAt(lbR, out var lbChk)) {
+                        usedCont = lbChk.UsedContinue;
+                    }
+                }
+                if (usedCont == 1 && stepLbl != 0) {
+                    C23hEmitIndent(outBuf, AddU32(indent, 3));
+                    C23hPushStr(outBuf, text.Get(stepLbl));
+                    C23hEmitLn(outBuf, ":");
+                }
+                C23hEmitIndent(outBuf, AddU32(indent, 3));
+                C23hPushStr(outBuf, "if (");
+                C23hPushStr(outBuf, text.Get(rTmp));
+                C23hPushStr(outBuf, " == ");
+                C23hPushStr(outBuf, text.Get(endTmp));
+                C23hEmitLn(outBuf, ") { break; }");
+                C23hEmitIndent(outBuf, AddU32(indent, 3));
+                C23hPushStr(outBuf, "++");
+                C23hPushStr(outBuf, text.Get(rTmp));
+                C23hEmitLn(outBuf, ";");
+                C23hEmitIndent(outBuf, AddU32(indent, 2));
+                C23hEmitLn(outBuf, "}");
+                C23hEmitIndent(outBuf, AddU32(indent, 1));
+                C23hEmitLn(outBuf, "}");
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            } else {
+                C23hEmitIndent(outBuf, indent);
+                C23hEmitLn(outBuf, "}");
+            }
             if (ctx.TryGetAt(0, out var cRe)) {
                 cRe.LoopDepth = SubU32(cRe.LoopDepth, 1);
             }
             if (lbR != u32.MaxValue) {
                 if (loopBase.TryGetAt(lbR, out var lbER)) {
                     lbER.ScopeDepth = 0;
+                    lbER.ContinueLabel = 0;
+                    lbER.UsedContinue = 0;
                 }
             }
-            C23bDeactivateScope(locals, secrets, defers, rDepth);
-            C23bSetScopeDepth(ctx, scopeD);
+            C23bPopScope(ctx, locals, secrets, defers, rDepth, scopeD);
         }
         case StmtsTag.ForeachStmt: {
             C23bEmitForeachStmt(
@@ -18349,7 +18493,15 @@ void C23bEmitStmtDepth(
             C23hEmitLn(outBuf, "break;");
         }
         case StmtsTag.ContinueStmt: {
-            u32 baseDC = C23bCurLoopBaseDepth(ctx, loopBase);
+            u32 lbSlotC = C23bCurLoopBaseSlot(ctx, loopBase);
+            u32 baseDC = C23bCurScopeDepth(ctx);
+            TextId contLbl = 0;
+            if (lbSlotC != u32.MaxValue) {
+                if (loopBase.TryGetAt(lbSlotC, out var lbC)) {
+                    baseDC = lbC.ScopeDepth;
+                    contLbl = lbC.ContinueLabel;
+                }
+            }
             C23bEmitDefersAndZeroize(
                 decls,
                 params,
@@ -18381,7 +18533,16 @@ void C23bEmitStmtDepth(
             );
 
             C23hEmitIndent(outBuf, indent);
-            C23hEmitLn(outBuf, "continue;");
+            if (contLbl != 0) {
+                if (loopBase.TryGetAt(lbSlotC, out var lbCMut)) {
+                    lbCMut.UsedContinue = 1;
+                }
+                C23hPushStr(outBuf, "goto ");
+                C23hPushStr(outBuf, text.Get(contLbl));
+                C23hEmitLn(outBuf, ";");
+            } else {
+                C23hEmitLn(outBuf, "continue;");
+            }
         }
         case StmtsTag.DeferStmt: {
             C23bRegisterDefer(defers, s.BodyFirst, scopeD);
@@ -18501,6 +18662,13 @@ void C23bEmitStmtDepth(
             if (C23bTypeKind(types, iv.TyId) == 13) {
                 u32 inTy = C23bTypeInner(types, iv.TyId);
                 TextId wTmp = C23bFreshTmp(ctx, text, "with");
+                u32 wSec = iv.IsSecret;
+                if (
+                    C23bTyContainsSecretDepth(types, schemas, variants, text, iv.TyId, 0)
+                    || C23bTyContainsSecretDepth(types, schemas, variants, text, inTy, 0)
+                ) {
+                    wSec = 1;
+                }
                 C23hEmitIndent(outBuf, indent);
                 C23bEmitTypeC(types, text, iv.TyId, outBuf);
                 C23hPushByte(outBuf, 32);
@@ -18508,6 +18676,9 @@ void C23bEmitStmtDepth(
                 C23hPushStr(outBuf, " = ");
                 C23hPushStr(outBuf, text.Get(iv.ExprSym));
                 C23hEmitLn(outBuf, ";");
+                if (wSec == 1) {
+                    C23bRegisterSecret(secrets, 0, wTmp, scopeD);
+                }
                 C23hEmitIndent(outBuf, indent);
                 C23hPushStr(outBuf, "if (");
                 C23hPushStr(outBuf, text.Get(wTmp));
@@ -18526,10 +18697,10 @@ void C23bEmitStmtDepth(
                 C23hPushStr(outBuf, "(void)");
                 C23hPushStr(outBuf, text.Get(vc));
                 C23hEmitLn(outBuf, ";");
-                if (iv.IsSecret == 1) {
+                if (wSec == 1) {
                     C23bRegisterSecret(secrets, 0, vc, wDepth);
                 }
-                C23bPushLocal(locals, s.LoopVar, vc, inTy, 0, 0, iv.IsSecret, wDepth);
+                C23bPushLocal(locals, s.LoopVar, vc, inTy, 0, 0, wSec, wDepth);
                 C23bEmitStmtListDepth(
                     decls,
                     params,
