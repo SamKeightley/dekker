@@ -1715,11 +1715,26 @@ u32 ClsParseDynTypeNode(
     EatKind(ps, tokens, TokenKind.Comma);
     TextId brandSym = 0;
     if (EatKind(ps, tokens, TokenKind.At)) {
-        if (!IsAtEof(ps, tokens) && !ClsAtClosingRAngle(ps, tokens, aux)) {
+        if (PeekKind(ps, tokens) == TokenKind.Ident) {
             brandSym = PeekLexeme(ps, tokens);
             Advance(ps);
+        } else {
+            ClsEmitDiagAt(
+                ps,
+                tokens,
+                text,
+                diags,
+                GetPos(ps),
+                false,
+                "DK-E100",
+                "parse",
+                "expected identifier after `@` in `Dyn<Proto, @G>` brand parameter",
+                "use an identifier brand name such as `@G`",
+                "replace with `@G`",
+            );
         }
     }
+
     u32 skipSteps = 0;
     while (!IsAtEof(ps, tokens) && !ClsAtClosingRAngle(ps, tokens, aux) && skipSteps < 16) {
         var sk = PeekKind(ps, tokens);
@@ -1729,7 +1744,22 @@ u32 ClsParseDynTypeNode(
         Advance(ps);
         skipSteps = AddU32(skipSteps, 1);
     }
-    ClsEatClosingRAngle(ps, tokens, aux);
+    if (!ClsEatClosingRAngle(ps, tokens, aux)) {
+        ClsEmitDiagAt(
+            ps,
+            tokens,
+            text,
+            diags,
+            GetPos(ps),
+            false,
+            "DK-E100",
+            "parse",
+            "expected `>` closing `Dyn<...>` type",
+            "close the `Dyn<Proto, @G>` type with `>`",
+            "add `>` to close `Dyn<...>`",
+        );
+    }
+
     ClsLeaveAngle(aux);
     return AstAddTypeNode(
         typeNodes,
