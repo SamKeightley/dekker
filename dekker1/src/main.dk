@@ -8,6 +8,8 @@
 namespace Dekker1.App;
 
 using Dekker1.Ast;
+using Dekker1.BckLexer;
+using Dekker1.BckParser;
 using Dekker1.C23;
 using Dekker1.Diag;
 using Dekker1.Dir;
@@ -106,9 +108,9 @@ i32 BuildPackage(str manifestPath, str outPath) {
     }
     using var dirPrefix = Arena.Scratch(4.KB);
     using var modPathBuf = Arena.Scratch(4.KB);
-    using var srcBuf = Arena.Scratch(256.KB);
+    using var srcBuf = Arena.Scratch(1.MB);
     ExtractDirPrefix(manifestPath, dirPrefix);
-    using var text = Text.Init(524_288);
+    using var text = Text.Init(2_097_152);
     using var params = Params.Init();
     using var members = Members.Init();
     using var args = ArgLinks.Init();
@@ -203,7 +205,7 @@ i32 BuildPackage(str manifestPath, str outPath) {
         PrintU64("DIR errors", dir.ErrorCount);
         return 1;
     }
-    using var c23Buf = Arena.Scratch(2.MB);
+    using var c23Buf = Arena.Scratch(8.MB);
     EmitC23Module(decls, params, members, args, arms, stmts, exprs, text, lastNs, c23Buf);
     if (!WriteOutputFile(outPath, c23Buf.AsStr())) {
         PrintStr("[ERROR] Failed to write C23 package output");
@@ -398,12 +400,12 @@ bool FrontEndFailed(u32 unknownCount, u32 parseErrors) {
 }
 
 i32 RunCliMode(str cmd, str filePath, str outPath) {
-    using var srcBuf = Arena.Scratch(256.KB);
+    using var srcBuf = Arena.Scratch(1.MB);
     if (!ReadSourceFile(filePath, srcBuf)) {
         PrintStr("[ERROR] Failed to read source file");
         return 1;
     }
-    using var text = Text.Init(131_072);
+    using var text = Text.Init(524_288);
     using var tokens = Tokens.Init();
     using var params = Params.Init();
     using var members = Members.Init();
@@ -550,7 +552,7 @@ i32 RunCliMode(str cmd, str filePath, str outPath) {
             PrintU64("DIR errors", dir.ErrorCount);
             return 1;
         }
-        using var c23Buf = Arena.Scratch(256.KB);
+        using var c23Buf = Arena.Scratch(1.MB);
         EmitC23Module(
             decls,
             params,
