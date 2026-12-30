@@ -6910,6 +6910,386 @@ void BcstLowerOneFn(
     using var scope = BcstVarScope.Init();
     using var workQ = BcstRegWork.Init();
     u32 declSlot = u32.MaxValue;
+    u8 fnStratum = BcastStratumS0;
+    u16 retTyId = BcstTyIdVoid;
+    if (fns.TryGetAt(fnIdx, out var bf0)) {
+        declSlot = bf0.DeclSlot;
+        fnStratum = bf0.Stratum;
+        retTyId = bf0.RetTypeId;
+    }
+    if (declSlot >= decls.LiveCount) {
+        return;
+    }
+    u32 bodyFirst = u32.MaxValue;
+    u32 line = 1;
+    u32 rootWorkKind = 0;
+    if (decls.TryGetAt(declSlot, out var d)) {
+        line = d.Line;
+        if (d.Tag == DeclsTag.FnDecl) {
+            bodyFirst = d.BodyFirst;
+        } else if (d.Tag == DeclsTag.PipelineDecl) {
+            bodyFirst = d.BodyFirst;
+            rootWorkKind = 4;
+        }
+    }
+
+    if (st.TryGetAt(0, out var stReset)) {
+        stReset.ScopeTop = 0;
+        stReset.WorkHead = 0;
+        stReset.WorkTail = 0;
+        stReset.CurFnIdx = fnIdx;
+        stReset.CurScopeHead = u32.MaxValue;
+        stReset.CurLastNode = u32.MaxValue;
+        stReset.CurStratum = fnStratum;
+        stReset.CurScratchNode = u32.MaxValue;
+        stReset.CurScratchSym = 0;
+        stReset.ExpectedDynTable = u32.MaxValue;
+        stReset.CurFnRetDynTable = BcstTypeDynTableId(types, retTyId);
+        stReset.CurLambdaNode = u32.MaxValue;
+    }
+
+    u32 bodyRegId = BcstAllocRegion(
+        regions,
+        st,
+        text,
+        diags,
+        fnIdx,
+        u32.MaxValue,
+        BcastRegFnBody,
+        fnStratum,
+        0,
+        line,
+    );
+
+    if (bodyRegId == u32.MaxValue) {
+        return;
+    }
+    BcstEnqueueWork(
+        workQ,
+        st,
+        text,
+        diags,
+        bodyRegId,
+        rootWorkKind,
+        bodyFirst,
+        declSlot,
+        0,
+        u32.MaxValue,
+        0,
+        0,
+        0,
+        0,
+        0,
+        line,
+    );
+
+    u32 wGuard = 0;
+    u32 wHead = 0;
+    u32 regId = u32.MaxValue;
+    u32 wKind = 0;
+    u32 stmtFirst = u32.MaxValue;
+    u32 auxSlot = u32.MaxValue;
+    u32 auxVal = u32.MaxValue;
+    u32 scHead = u32.MaxValue;
+    u32 depth = 0;
+    u32 curS = u32.MaxValue;
+    u32 nodeStart = 0;
+    u32 exprSlotA = u32.MaxValue;
+    u32 exprSlotB = u32.MaxValue;
+    u32 exprNodeA = u32.MaxValue;
+    u32 exprNodeB = u32.MaxValue;
+
+    while (wGuard < BcstMaxWork) {
+        u32 wTail = 0;
+        if (st.TryGetAt(0, out var sw)) {
+            wHead = sw.WorkHead;
+            wTail = sw.WorkTail;
+        }
+        if (wHead >= wTail) {
+            break;
+        }
+        if (st.TryGetAt(0, out var swAdv)) {
+            swAdv.WorkHead = AddU32(wHead, 1);
+        }
+        wGuard = AddU32(wGuard, 1);
+
+        regId = u32.MaxValue;
+        TextId lvSym = 0;
+        TextId lvReg = 0;
+        u32 lvKind = 0;
+        u16 lvTy = BcstTyIdU32;
+        if (workQ.TryGetAt(wHead, out var wi)) {
+            regId = wi.RegionId;
+            wKind = wi.WorkKind;
+            stmtFirst = wi.StmtFirst;
+            auxSlot = wi.AuxSlot;
+            auxVal = wi.AuxVal;
+            scHead = wi.ScopeHead;
+            depth = wi.Depth;
+            lvSym = wi.LoopVarSym;
+            lvReg = wi.LoopVarReg;
+            lvKind = wi.LoopVarKind;
+            lvTy = wi.LoopVarTy;
+        }
+        if (regId >= regions.LiveCount) {
+            continue;
+        }
+
+        nodeStart = nodes.LiveCount;
+        if (st.TryGetAt(0, out var stReg)) {
+            stReg.CurRegId = regId;
+            stReg.CurScopeHead = scHead;
+            stReg.CurLastNode = u32.MaxValue;
+            stReg.CurStratum = BcastStratumS0;
+            stReg.CurScratchNode = u32.MaxValue;
+            stReg.CurScratchSym = 0;
+        }
+        if (lvSym != 0) {
+            BcstScopePush(scope, st, lvSym, auxVal, lvTy, lvReg, u32.MaxValue, lvKind, 0);
+        }
+
+        if (wKind == 0 || wKind == 4) {
+            BcstEmitFnHeaderNodes(
+                decls,
+                params,
+                typeNodes,
+                contracts,
+                fns,
+                types,
+                dynTables,
+                scope,
+                st,
+                text,
+                diags,
+                nodes,
+                consts,
+                fnIdx,
+                auxSlot,
+                regId,
+            );
+        }
+
+        if (wKind == 4) {
+            if (st.TryGetAt(0, out var spSc)) {
+                scHead = spSc.CurScopeHead;
+            }
+            BcstLowerPipelineWaves(
+                stmts,
+                waves,
+                workQ,
+                st,
+                text,
+                diags,
+                nodes,
+                regions,
+                bArgs,
+                auxSlot,
+                stmtFirst,
+                fnIdx,
+                regId,
+                scHead,
+                depth,
+            );
+        } else if (wKind == 0 || wKind == 1 || wKind == 2) {
+            curS = stmtFirst;
+            u32 sGuard = 0;
+            while (curS != u32.MaxValue && sGuard < 4_096) {
+                u32 nextS = u32.MaxValue;
+                bool skipStmt = true;
+                bool isAssign = false;
+                u32 aTgt = u32.MaxValue;
+                TokenKind aOp = TokenKind.Assign;
+                u32 aLine = line;
+                u32 preSc = u32.MaxValue;
+                if (st.TryGetAt(0, out var sPre)) {
+                    preSc = sPre.CurScopeHead;
+                }
+                exprSlotA = u32.MaxValue;
+                exprSlotB = u32.MaxValue;
+                exprNodeA = u32.MaxValue;
+                exprNodeB = u32.MaxValue;
+                if (stmts.TryGetAt(curS, out var sCur)) {
+                    nextS = sCur.NextStmt;
+                    aLine = sCur.Line;
+                    if ((sCur.StmtFlags & 2) == 0 && sCur.Tag != StmtsTag.GhostBlock) {
+                        skipStmt = false;
+                        if (sCur.Tag == StmtsTag.Assign) {
+                            isAssign = true;
+                            aTgt = sCur.TargetExpr;
+                            aOp = sCur.AssignOp;
+                            exprSlotA = sCur.ValueExpr;
+                            if (aTgt != u32.MaxValue) {
+                                if (exprs.TryGetAt(aTgt, out var teChk)) {
+                                    if (
+                                        teChk.Tag == ExprsTag.Field
+                                        && teChk.BaseExpr != u32.MaxValue
+                                    ) {
+                                        if (exprs.TryGetAt(teChk.BaseExpr, out var beChk)) {
+                                            if (beChk.Tag == ExprsTag.IndexExpr) {
+                                                exprSlotB = beChk.RhsExpr;
+                                            }
+                                        }
+                                    } else if (
+                                        teChk.Tag != ExprsTag.Ident
+                                        && teChk.Tag != ExprsTag.Field
+                                    ) {
+                                        exprSlotB = aTgt;
+                                    }
+                                }
+                            }
+                        } else if (sCur.Tag == StmtsTag.VarDecl) {
+                            exprSlotA = sCur.InitExpr;
+                            u16 vdTy = BcstResolveTypeId(
+                                types,
+                                typeNodes,
+                                dynTables,
+                                sCur.VarType,
+                                sCur.TypeSlot,
+                                text,
+                            );
+
+                            if (st.TryGetAt(0, out var sExpV)) {
+                                sExpV.ExpectedDynTable = BcstTypeDynTableId(types, vdTy);
+                            }
+                        } else if (
+                            sCur.Tag == StmtsTag.ExprStmt
+                            || sCur.Tag == StmtsTag.CheckStmt
+                        ) {
+                            exprSlotA = sCur.ExprSlot;
+                        } else if (
+                            sCur.Tag == StmtsTag.IfStmt
+                            || sCur.Tag == StmtsTag.WhenStmt
+                            || sCur.Tag == StmtsTag.WhileStmt
+                        ) {
+                            exprSlotA = sCur.CondExpr;
+                        } else if (sCur.Tag == StmtsTag.ForStmt) {
+                            if (sCur.InitStmt != u32.MaxValue) {
+                                if (stmts.TryGetAt(sCur.InitStmt, out var fInit)) {
+                                    if (fInit.Tag == StmtsTag.VarDecl) {
+                                        u32 fiNode = BcstLowerExpr(
+                                            decls,
+                                            args,
+                                            arms,
+                                            exprs,
+                                            typeNodes,
+                                            provenElide,
+                                            fns,
+                                            types,
+                                            dynTables,
+                                            dynImpls,
+                                            dynMeta,
+                                            scope,
+                                            workQ,
+                                            st,
+                                            text,
+                                            diags,
+                                            nodes,
+                                            regions,
+                                            consts,
+                                            bArgs,
+                                            cols,
+                                            dynCalls,
+                                            fInit.InitExpr,
+                                            depth,
+                                        );
+
+                                        u16 fiTy = BcstResolveTypeId(
+                                            types,
+                                            typeNodes,
+                                            dynTables,
+                                            fInit.VarType,
+                                            fInit.TypeSlot,
+                                            text,
+                                        );
+
+                                        if (fiTy == BcstTyIdVoid) {
+                                            fiTy = BcstNodeTypeId(nodes, fiNode);
+                                        }
+                                        u32 fiBind = BcstPushNodeChecked(
+                                            nodes,
+                                            st,
+                                            text,
+                                            diags,
+                                            BcastOpOp,
+                                            BcastPackFlags(
+                                                BcastStratumS0,
+                                                0,
+                                                false,
+                                                false,
+                                                false,
+                                                false,
+                                            ),
+                                            fiTy,
+                                            fiNode,
+                                            BcstSymKey32(text, fInit.VarName),
+                                            11,
+                                            fInit.Line,
+                                        );
+
+                                        BcstScopePush(
+                                            scope,
+                                            st,
+                                            fInit.VarName,
+                                            fiBind,
+                                            fiTy,
+                                            0,
+                                            u32.MaxValue,
+                                            0,
+                                            0,
+                                        );
+                                    }
+                                }
+                            }
+
+                            exprSlotA = sCur.CondExpr;
+                        } else if (sCur.Tag == StmtsTag.RangeForStmt) {
+                            exprSlotA = sCur.CondExpr;
+                            exprSlotB = sCur.ValueExpr;
+                        } else if (sCur.Tag == StmtsTag.ForeachStmt) {
+                            exprSlotA = sCur.RegionExpr;
+                        } else if (sCur.Tag == StmtsTag.SwitchStmt) {
+                            exprSlotA = sCur.ScrutineeExpr;
+                            if (sCur.ArmFirst != u32.MaxValue) {
+                                if (arms.TryGetAt(sCur.ArmFirst, out var swA0)) {
+                                    if (swA0.PatKind != 0) {
+                                        exprSlotB = swA0.PatExpr;
+                                    }
+                                }
+                            }
+                        } else if (
+                            sCur.Tag == StmtsTag.MustElseStmt
+                            || sCur.Tag == StmtsTag.WithStmt
+                        ) {
+                            exprSlotA = sCur.InitExpr;
+                        } else if (sCur.Tag == StmtsTag.ReturnStmt) {
+                            exprSlotA = sCur.ValueExpr;
+                            if (st.TryGetAt(0, out var sExpR)) {
+                                sExpR.ExpectedDynTable = sExpR.CurFnRetDynTable;
+                            }
+                        } else if (sCur.Tag == StmtsTag.FailStmt) {
+                            exprSlotA = sCur.ValueExpr;
+                        }
+                    }
+                }
+                if (!skipStmt) {
+                    if (exprSlotA != u32.MaxValue) {
+                        exprNodeA = BcstLowerExpr(
+                            decls,
+                            args,
+                            arms,
+                            exprs,
+                            typeNodes,
+                            provenElide,
+                            fns,
+                            types,
+                            dynTables,
+                            dynImpls,
+                            dynMeta,
+                            scope,
+                            workQ,
+                            st,
+                            text,
+                            diags,
 pub BcastSummary BcastLowerModule(
     in Decls decls,
     in Params params,
