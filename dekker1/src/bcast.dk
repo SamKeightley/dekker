@@ -401,6 +401,386 @@ bool BcstSymMatches(in Text text, TextId a, TextId b) {
         u8 ch = StrByteAt(sa, i);
         if (ch == 60 || ch == 91) {
             break;
+        }
+        if (ch == 46 && AddU32(i, 1) < lenA) {
+            offA = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    u32 offB = 0;
+    i = 0;
+    while (i < lenB) {
+        u8 ch2 = StrByteAt(sb, i);
+        if (ch2 == 60 || ch2 == 91) {
+            break;
+        }
+        if (ch2 == 46 && AddU32(i, 1) < lenB) {
+            offB = AddU32(i, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    u32 remA = SubU32(lenA, offA);
+    if (remA != SubU32(lenB, offB)) {
+        return false;
+    }
+    i = 0;
+    while (i < remA) {
+        if (StrByteAt(sa, AddU32(offA, i)) != StrByteAt(sb, AddU32(offB, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool BcstStartsWith(str s, str prefix) {
+    u32 pLen = StrLen(prefix);
+    if (StrLen(s) < pLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < pLen) {
+        if (StrByteAt(s, i) != StrByteAt(prefix, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+// ============================================================================
+// Section 2: Bounded Slab-Backed `Dyn<Proto, @G>` Table Builder
+// ============================================================================
+BcstDynPair BcstExtractDynProtoBrand(in TypeNodes typeNodes, u32 tnSlot, Text text) {
+    if (tnSlot == u32.MaxValue) {
+        return BcstDynPair { ProtoSym = 0, BrandSym = 0, Valid = 0 };
+    }
+    if (!typeNodes.TryGetAt(tnSlot, out var tn)) {
+        return BcstDynPair { ProtoSym = 0, BrandSym = 0, Valid = 0 };
+    }
+    bool isDynNode = tn.Kind == 15;
+    if (!isDynNode && tn.Kind == 4) {
+        if (StrEq(text.Get(tn.Name), "Dyn")) {
+            isDynNode = true;
+        }
+    }
+    if (!isDynNode) {
+        return BcstDynPair { ProtoSym = 0, BrandSym = 0, Valid = 0 };
+    }
+
+    TextId protoSym = 0;
+    TextId brandSym = BcstStripLeadingAt(text, tn.UnitOrBrand);
+    if (tn.ArgFirst != u32.MaxValue) {
+        if (typeNodes.TryGetAt(tn.ArgFirst, out var a0)) {
+            if (a0.Name != 0) {
+                str a0Str = text.Get(a0.Name);
+                if (StrLen(a0Str) > 0 && StrByteAt(a0Str, 0) != 64) {
+                    protoSym = BcstStripTypeSuffix(text, a0.Name);
+                } else if (brandSym == 0) {
+                    brandSym = BcstStripLeadingAt(text, a0.Name);
+                }
+            }
+            if (brandSym == 0 && a0.UnitOrBrand != 0) {
+                brandSym = BcstStripLeadingAt(text, a0.UnitOrBrand);
+            }
+            if (brandSym == 0 && a0.NextType != u32.MaxValue) {
+                if (typeNodes.TryGetAt(a0.NextType, out var a1)) {
+                    if (a1.UnitOrBrand != 0) {
+                        brandSym = BcstStripLeadingAt(text, a1.UnitOrBrand);
+                    } else if (a1.Name != 0) {
+                        brandSym = BcstStripLeadingAt(text, a1.Name);
+                    }
+                }
+            }
+        }
+    }
+    if (protoSym == 0 && tn.InnerSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(tn.InnerSlot, out var inn)) {
+            if (inn.Name != 0 && !StrEq(text.Get(inn.Name), "Dyn")) {
+                protoSym = BcstStripTypeSuffix(text, inn.Name);
+            }
+            if (brandSym == 0 && inn.UnitOrBrand != 0) {
+                brandSym = BcstStripLeadingAt(text, inn.UnitOrBrand);
+            }
+        }
+    }
+    if (protoSym == 0 && tn.Name != 0 && !StrEq(text.Get(tn.Name), "Dyn")) {
+        protoSym = BcstStripTypeSuffix(text, tn.Name);
+    }
+    return BcstDynPair { ProtoSym = protoSym, BrandSym = brandSym, Valid = 1 };
+}
+
+BcstDynPair BcstParseDynFromStr(Text text, str raw) {
+    u32 len = StrLen(raw);
+    if (len < 6) {
+        return BcstDynPair { ProtoSym = 0, BrandSym = 0, Valid = 0 };
+    }
+    bool isClean = BcstStartsWith(raw, "Dyn[");
+    if (!isClean && !BcstStartsWith(raw, "Dyn<")) {
+        return BcstDynPair { ProtoSym = 0, BrandSym = 0, Valid = 0 };
+    }
+    u8 closeCh = 62;
+    if (isClean) {
+        closeCh = 93;
+    }
+    u32 pos = 4;
+    while (pos < len && StrByteAt(raw, pos) == 32) {
+        pos = AddU32(pos, 1);
+    }
+    using var buf = Arena.Scratch(256);
+    while (pos < len) {
+        u8 ch = StrByteAt(raw, pos);
+        if (ch == 44 || ch == 32 || ch == 64 || ch == closeCh) {
+            break;
+        }
+        if (buf.UsedBytes < 255) {
+            buf.AppendByte(ch);
+        }
+        pos = AddU32(pos, 1);
+    }
+    TextId pSym = 0;
+    if (buf.UsedBytes > 0) {
+        pSym = text.Intern(buf.AsStr());
+    }
+    buf.Reset();
+    while (pos < len) {
+        u8 ch2 = StrByteAt(raw, pos);
+        if (ch2 != 44 && ch2 != 32 && ch2 != 64) {
+            break;
+        }
+        pos = AddU32(pos, 1);
+    }
+    while (pos < len) {
+        u8 ch3 = StrByteAt(raw, pos);
+        if (ch3 == closeCh || ch3 == 32 || ch3 == 44) {
+            break;
+        }
+        if (buf.UsedBytes < 255) {
+            buf.AppendByte(ch3);
+        }
+        pos = AddU32(pos, 1);
+    }
+    TextId bSym = 0;
+    if (buf.UsedBytes > 0) {
+        bSym = text.Intern(buf.AsStr());
+    }
+    return BcstDynPair { ProtoSym = pSym, BrandSym = bSym, Valid = 1 };
+}
+
+u32 BcstFindDynTable(in BcastDynTables dynTables, in Text text, TextId protoSym, TextId brandSym) {
+    u32 i = 0;
+    while (i < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(i, out var dt)) {
+            if (
+                BcstSymMatches(text, dt.ProtoName, protoSym)
+                && StrEq(text.Get(dt.BrandSym), text.Get(brandSym))
+            ) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BcstFindInterfaceDecl(in Decls decls, in Text text, TextId protoSym) {
+    if (protoSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.InterfaceDecl && BcstSymMatches(text, d.Name, protoSym)) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BcstFindConcreteDynTarget(
+    in Decls decls,
+    in Attrs attrs,
+    in Text text,
+    TextId targetSym,
+    u32 syntaxKind,
+) {
+    if (targetSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            bool kindOk = d.Tag == DeclsTag.RegionDecl;
+            if (
+                !kindOk
+                && syntaxKind == 1
+                && (d.Tag == DeclsTag.StructDecl || d.Tag == DeclsTag.SchemaDecl)
+            ) {
+                kindOk = true;
+            }
+            if (kindOk && BcstSymMatches(text, d.Name, targetSym)) {
+                if (AstFindDeclAttr(attrs, text, i, "Resizable") == u32.MaxValue) {
+                    return i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 BcstFindImplMethodDecl(
+    in Decls decls,
+    in Text text,
+    TextId protoSym,
+    TextId targetSym,
+    TextId methodSym,
+) {
+    if (targetSym == 0 || methodSym == 0) {
+        return u32.MaxValue;
+    }
+    u32 fallbackSlot = u32.MaxValue;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.FnDecl
+                && BcstSymMatches(text, d.Name, methodSym)
+                && BcstSymMatches(text, d.ImplTarget, targetSym)
+            ) {
+                if (d.ImplInterface != 0 && BcstSymMatches(text, d.ImplInterface, protoSym)) {
+                    return i;
+                }
+                if (d.ImplInterface == 0 && fallbackSlot == u32.MaxValue) {
+                    fallbackSlot = i;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return fallbackSlot;
+}
+
+bool BcstDynSeenHasSlot(in BcstDynSeenTarget seen, u32 seenLen, u32 regSlot) {
+    u32 i = 0;
+    while (i < seenLen && i < seen.LiveCount) {
+        if (seen.TryGetAt(i, out var s)) {
+            if (s.RegSlot == regSlot) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void BcstDynSeenPush(BcstDynSeenTarget seen, u32 seenIdx, u32 regSlot, TextId targetSym) {
+    if (seenIdx >= 256) {
+        return;
+    }
+    if (seenIdx < seen.LiveCount) {
+        if (seen.TryGetAt(seenIdx, out var s)) {
+            s.RegSlot = regSlot;
+            s.TargetSym = targetSym;
+        }
+    } else {
+        var sid = seen.Spawn();
+        if (seen.TryGet(sid, out var ns)) {
+            ns.RegSlot = regSlot;
+            ns.TargetSym = targetSym;
+        }
+    }
+}
+
+void BcstIfaceMethodPush(
+    BcstIfaceMethods meths,
+    u32 mIdx,
+    TextId mName,
+    TextId retTyName,
+    u32 retTySlot,
+) {
+    if (mIdx >= 128) {
+        return;
+    }
+    if (mIdx < meths.LiveCount) {
+        if (meths.TryGetAt(mIdx, out var m)) {
+            m.MethodName = mName;
+            m.RetTypeName = retTyName;
+            m.RetTypeSlot = retTySlot;
+        }
+    } else {
+        var mid = meths.Spawn();
+        if (meths.TryGet(mid, out var nm)) {
+            nm.MethodName = mName;
+            nm.RetTypeName = retTyName;
+            nm.RetTypeSlot = retTySlot;
+        }
+    }
+}
+
+u32 BcstRegisterOneDynTable(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in DeffReachable reachable,
+    u32 syntaxKind,
+    TextId protoSym,
+    TextId brandSym,
+    u32 line,
+    BcstIfaceMethods ifaceMeths,
+    BcstDynSeenTarget seenTargets,
+    Text text,
+    Diagnostics diags,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    if (BcstFindDynTable(dynTables, text, protoSym, brandSym) != u32.MaxValue) {
+        return 0;
+    }
+    u32 ln = line;
+    if (ln == 0) {
+        ln = 1;
+    }
+    u32 errs = 0;
+    if (dynTables.LiveCount >= BcstMaxDynTables) {
+        if (diags.LiveCount < 4_096) {
+            EmitDiag(
+                diags,
+                text,
+                "DK-E140",
+                "bcast",
+                ln,
+                1,
+                0,
+                1,
+                "BCAST Dyn table capacity exceeded (max 256)",
+                "reduce distinct Dyn<Proto, @G> instantiations",
+                "",
+            );
+        }
+
+        return 1;
+    }
+
+    u8 isBck = 0;
+    if (syntaxKind == 1) {
+        isBck = 1;
+    }
+
+    u16 brandId = 0;
+    u8 validFlag = 1;
+    if (StrLen(text.Get(brandSym)) == 0) {
+        if (diags.LiveCount < 4_096) {
+            EmitDiag(
+                diags,
+                text,
+                "DK-E330",
+                "brand",
+                ln,
+                1,
+                0,
 pub u32 BcastBuildDynTables(
     in Decls decls,
     in Params params,
