@@ -770,6 +770,386 @@ bool BckParseLooksLikeBracketTypeArgs(in ParseState ps, in Tokens tokens, in Tex
 bool BckParseLooksLikeAngleGenericCall(
     in ParseState ps,
     in Tokens tokens,
+    in Text text,
+    u32 baseEnd,
+) {
+    u32 pos = BckParseGetPos(ps);
+    if (BckParsePeekKindAt(tokens, pos) != TokenKind.LAngle) {
+        return false;
+    }
+    bool ltAdjacent = BckParsePeekOffAt(tokens, pos) == baseEnd;
+    u32 depth = 1;
+    u32 bracketDepth = 0;
+    u32 idx = AddU32(pos, 1);
+    u32 segTokens = 0;
+    bool segExplicit = false;
+    bool segTypeLike = false;
+    u32 numSegments = 0;
+    bool allExplicit = true;
+    bool allTypeLike = true;
+
+    while (BckParsePeekKindAt(tokens, idx) != TokenKind.Eof) {
+        var k = BckParsePeekKindAt(tokens, idx);
+        if (k == TokenKind.LAngle) {
+            depth = AddU32(depth, 1);
+            segExplicit = true;
+            segTypeLike = true;
+            segTokens = AddU32(segTokens, 1);
+        } else if (k == TokenKind.RAngle) {
+            depth = SubU32(depth, 1);
+            if (depth == 0) {
+                if (bracketDepth != 0 || segTokens == 0) {
+                    return false;
+                }
+                numSegments = AddU32(numSegments, 1);
+                if (!segExplicit) {
+                    allExplicit = false;
+                }
+                if (!segTypeLike) {
+                    allTypeLike = false;
+                }
+                u32 nextIdx = AddU32(idx, 1);
+                if (BckParsePeekKindAt(tokens, nextIdx) != TokenKind.LParen) {
+                    return false;
+                }
+                bool lparenAdj = BckParsePeekOffAt(tokens, nextIdx) == BckParsePeekEndAt(tokens, idx);
+                if (ltAdjacent && lparenAdj) {
+                    return numSegments == 1 || allTypeLike;
+                }
+                return allExplicit && (ltAdjacent || lparenAdj);
+            }
+            segTokens = AddU32(segTokens, 1);
+        } else if (k == TokenKind.LBracket) {
+            bracketDepth = AddU32(bracketDepth, 1);
+            segExplicit = true;
+            segTypeLike = true;
+            segTokens = AddU32(segTokens, 1);
+        } else if (k == TokenKind.RBracket) {
+            if (bracketDepth == 0) {
+                return false;
+            }
+            bracketDepth = SubU32(bracketDepth, 1);
+            segTokens = AddU32(segTokens, 1);
+        } else if (k == TokenKind.Comma && depth == 1 && bracketDepth == 0) {
+            if (segTokens == 0) {
+                return false;
+            }
+            numSegments = AddU32(numSegments, 1);
+            if (!segExplicit) {
+                allExplicit = false;
+            }
+            if (!segTypeLike) {
+                allTypeLike = false;
+            }
+            segTokens = 0;
+            segExplicit = false;
+            segTypeLike = false;
+        } else if (k == TokenKind.Comma || k == TokenKind.Dot) {
+            segTokens = AddU32(segTokens, 1);
+        } else if (
+            k == TokenKind.At
+            || k == TokenKind.Question
+            || BckParseIsCapQualAt(tokens, text, idx)
+            || BckParseIsKwAt(tokens, text, idx, "topology")
+        ) {
+            segExplicit = true;
+            segTypeLike = true;
+            segTokens = AddU32(segTokens, 1);
+        } else if (k == TokenKind.IntLit) {
+            segTypeLike = true;
+            segTokens = AddU32(segTokens, 1);
+        } else if (k == TokenKind.Ident) {
+            var s = text.Get(BckParsePeekLexAt(tokens, idx));
+            if (BckParseIsBuiltinType(s)) {
+                segExplicit = true;
+                segTypeLike = true;
+            } else if (BckParseIsUpperStart(s)) {
+                segTypeLike = true;
+            }
+            segTokens = AddU32(segTokens, 1);
+        } else {
+            return false;
+        }
+        idx = AddU32(idx, 1);
+    }
+    return false;
+}
+
+// =========================================================================
+// Leaf AST / Text / Range Helpers
+// =========================================================================
+TextId BckParseMakeOptType(Text text, TextId baseSym) {
+    using var buf = Arena.Scratch(1.KB);
+    buf.AppendStr(text.Get(baseSym));
+    buf.AppendByte(63);
+    return text.Intern(buf.AsStr());
+}
+
+TextId BckParseDottedPath(
+    ParseState ps,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+    str label,
+) {
+    var first = BckParsePeekLex(ps, tokens);
+    if (!BckParseExpectIdent(ps, tokens, diags, text, label)) {
+        return first;
+    }
+    if (BckParsePeekKind(ps, tokens) != TokenKind.Dot) {
+        return first;
+    }
+    using var buf = Arena.Scratch(1.KB);
+    buf.AppendStr(text.Get(first));
+    while (BckParseEatKind(ps, tokens, TokenKind.Dot)) {
+        buf.AppendByte(46);
+        var part = BckParsePeekLex(ps, tokens);
+        if (BckParseExpectIdent(ps, tokens, diags, text, label)) {
+            buf.AppendStr(text.Get(part));
+        } else {
+            break;
+        }
+    }
+    return text.Intern(buf.AsStr());
+}
+
+u32 BckParseAppendMember(
+    Members members,
+    u32 head,
+    u32 tail,
+    TextId mName,
+    TextId mType,
+    TextId valLit,
+    u32 hasVal,
+    u32 isCase,
+    u32 isInclude,
+    u32 line,
+) {
+    var mId = members.Spawn();
+    u32 memSlot = mId.Slot;
+    if (members.TryGet(mId, out var m)) {
+        m.Name = mName;
+        m.TypeName = mType;
+        m.ValLit = valLit;
+        m.HasVal = hasVal;
+        m.IsCase = isCase;
+        m.IsInclude = isInclude;
+        m.Line = line;
+        m.NextMember = u32.MaxValue;
+    }
+    if (head != u32.MaxValue && tail != u32.MaxValue) {
+        if (members.TryGetAt(tail, out var prev)) {
+            prev.NextMember = memSlot;
+        }
+    }
+    return memSlot;
+}
+
+u32 BckParseAppendArg(ArgLinks args, u32 head, u32 tail, TextId fname, u32 exprSlot) {
+    var aId = args.Spawn();
+    u32 linkSlot = aId.Slot;
+    if (args.TryGet(aId, out var a)) {
+        a.FieldName = fname;
+        a.ExprSlot = exprSlot;
+        a.NextArg = u32.MaxValue;
+    }
+    if (head != u32.MaxValue && tail != u32.MaxValue) {
+        if (args.TryGetAt(tail, out var prev)) {
+            prev.NextArg = linkSlot;
+        }
+    }
+    return linkSlot;
+}
+
+u32 BckParseEmitIdent(Exprs exprs, TextId sym, u32 line) {
+    var id = exprs.Spawn(ExprsTag.Ident);
+    if (exprs.TryGet(id, out var e)) {
+        e.Line = line;
+        e.Sym = sym;
+    }
+    return id.Slot;
+}
+
+void BckParseRecordRange(BckParseRanges ranges, u32 exprSlot, u32 startExpr, u32 endExpr) {
+    if (ranges.LiveCount < 4096) {
+        var rId = ranges.Spawn();
+        if (ranges.TryGet(rId, out var r)) {
+            r.ExprSlot = exprSlot;
+            r.StartExpr = startExpr;
+            r.EndExpr = endExpr;
+        }
+    }
+}
+
+u32 BckParseFindRangeSlot(in BckParseRanges ranges, u32 exprSlot) {
+    u32 i = 0;
+    while (i < ranges.LiveCount) {
+        if (ranges.TryGetAt(i, out var r)) {
+            if (r.ExprSlot == exprSlot) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+// =========================================================================
+// Attributes & `@profile(...)` Management
+// =========================================================================
+void BckParseApplyProfile(
+    ParseState ps,
+    BckParseExtra ex,
+    Diagnostics diags,
+    Text text,
+    TextId profSym,
+    u32 line,
+    u32 col,
+    u32 startOff,
+    u32 endOff,
+) {
+    if (!ex.TryGetAt(0, out var x)) {
+        return;
+    }
+    if (x.HasProfile == 0) {
+        x.HasProfile = 1;
+        x.ProfileSym = profSym;
+        if (ps.TryGetAt(0, out var st)) {
+            st.ProfileName = profSym;
+        }
+        return;
+    }
+    if (x.ProfileSym != profSym) {
+        BckParseEmitDiag(
+            ps,
+            diags,
+            text,
+            "DK-E338",
+            "E_PROFILE",
+            "profile",
+            line,
+            col,
+            startOff,
+            endOff,
+            "conflicting `@profile` declaration cannot override active module profile",
+            "use a single consistent `@profile(...)` declaration at the module header or on `fn main`",
+            "remove conflicting `@profile(...)`",
+        );
+    }
+}
+
+void BckParseRejectPendingProfiles(ParseState ps, BckParseExtra ex, Diagnostics diags, Text text) {
+    if (!ex.TryGetAt(0, out var x)) {
+        return;
+    }
+    if (x.PendingProfCount > 0) {
+        u32 pLine = x.PendingProfLine;
+        u32 pCol = x.PendingProfCol;
+        u32 pStart = x.PendingProfStart;
+        u32 pEnd = x.PendingProfEnd;
+        x.PendingProfCount = 0;
+        BckParseEmitDiag(
+            ps,
+            diags,
+            text,
+            "DK-E338",
+            "E_PROFILE",
+            "profile",
+            pLine,
+            pCol,
+            pStart,
+            pEnd,
+            "`@profile(...)` is only permitted at the module header or on `fn main`",
+            "move `@profile(...)` to the top of the file or onto `fn main`",
+            "remove `@profile(...)` from this declaration",
+        );
+    }
+}
+
+void BckParseClearPendingAttrs(BckParseExtra ex) {
+    if (ex.TryGetAt(0, out var x)) {
+        x.PendingAttrCount = 0;
+        x.PendingProfCount = 0;
+    }
+}
+
+void BckParseExpectIntAttrArg(ParseState ps, in Tokens tokens, Diagnostics diags, Text text) {
+    if (BckParsePeekKind(ps, tokens) == TokenKind.IntLit) {
+        BckParseAdvance(ps);
+        return;
+    }
+    BckParseEmitAtCur(
+        ps,
+        tokens,
+        diags,
+        text,
+        "DK-E100",
+        "E_PARSE",
+        "parse",
+        "expected integer argument in attribute",
+        "provide a non-negative integer literal",
+        "insert integer literal",
+    );
+
+    if (
+        !BckParseIsEof(ps, tokens)
+        && BckParsePeekKind(ps, tokens) != TokenKind.RParen
+        && BckParsePeekKind(ps, tokens) != TokenKind.Comma
+        && BckParsePeekKind(ps, tokens) != TokenKind.Newline
+    ) {
+        BckParseAdvance(ps);
+    }
+}
+
+void BckParseDeclAttrs(
+    ParseState ps,
+    BckParseExtra ex,
+    in Tokens tokens,
+    Diagnostics diags,
+    Text text,
+) {
+    while (BckParsePeekKind(ps, tokens) == TokenKind.At) {
+        u32 atPos = BckParseGetPos(ps);
+        u32 atLine = BckParsePeekLineAt(tokens, atPos);
+        u32 atCol = BckParsePeekColAt(tokens, atPos);
+        u32 atStart = BckParsePeekOffAt(tokens, atPos);
+        BckParseAdvance(ps);
+
+        u32 namePos = BckParseGetPos(ps);
+        var nameSym = BckParsePeekLexAt(tokens, namePos);
+        if (!BckParseExpectIdent(
+            ps,
+            tokens,
+            diags,
+            text,
+            "expected attribute identifier after `@`",
+        )) {
+            BckParseSyncToLineOrBrace(ps, tokens);
+            break;
+        }
+        var nameStr = text.Get(nameSym);
+        if (StrEq(nameStr, "profile")) {
+            if (BckParseExpectKind(
+                ps,
+                tokens,
+                diags,
+                text,
+                TokenKind.LParen,
+                "expected `(` after `@profile`",
+            )) {
+                u32 profPos = BckParseGetPos(ps);
+                var profSym = BckParsePeekLexAt(tokens, profPos);
+                bool validProf = false;
+                if (BckParseExpectIdent(
+                    ps,
+                    tokens,
+                    diags,
+                    text,
+                    "expected execution profile name in `@profile(...)`",
+                )) {
+                    var profStr = text.Get(profSym);
+                    if (
+                        StrEq(profStr, "freestanding")
 pub ParseSummary ParseBckTokens(
     in Tokens tokens,
     u32 tokenCount,
