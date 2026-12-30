@@ -2670,6 +2670,386 @@ DtypWireInfo DtypValidateOneWireStruct(
     if (endianSlot == u32.MaxValue) {
         DtypEmitErrSym(
             st,
+            diags,
+            text,
+            "DK-E314",
+            "wire",
+            d.Line,
+            "`wire struct ",
+            d.Name,
+            "` must declare `[Endian(Big)]` or `[Endian(Little)]`",
+            "annotate every `wire struct` with `[Endian(Big)]` or `[Endian(Little)]`",
+            "add `[Endian(Big)]` or `[Endian(Little)]` before `wire struct`",
+        );
+
+        allValid = false;
+    } else {
+        str endianRaw = AstAttrRaw(attrs, text, endianSlot);
+        if (!DtypStrTrimEq(endianRaw, "Big") && !DtypStrTrimEq(endianRaw, "Little")) {
+            DtypEmitErrSym(
+                st,
+                diags,
+                text,
+                "DK-E314",
+                "wire",
+                d.Line,
+                "`wire struct ",
+                d.Name,
+                "` has invalid `[Endian(...)]` argument (expected `Big` or `Little`)",
+                "use `[Endian(Big)]` or `[Endian(Little)]`",
+                "replace endianness with `Big` or `Little`",
+            );
+
+            allValid = false;
+        }
+    }
+
+    u32 packedSlot = AstFindDeclAttr(attrs, text, declSlot, "Packed");
+    u32 isPacked = 0;
+    if (packedSlot != u32.MaxValue) {
+        isPacked = 1;
+    }
+    if (d.FieldCount == 0) {
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E314",
+            "wire",
+            d.Line,
+            "`wire struct ",
+            d.Name,
+            "` must declare at least one field",
+            "add fixed-width fields to the `wire struct`",
+            "add at least one fixed-width field",
+        );
+
+        allValid = false;
+    }
+
+    u32 offset = 0;
+    u32 maxAlign = 1;
+    u32 curF = d.MemberFirst;
+    u32 steps = 0;
+    while (curF != u32.MaxValue && steps < 256) {
+        if (!members.TryGetAt(curF, out var f)) {
+            break;
+        }
+        u32 fTypeSlot = f.TypeSlot;
+        TextId fTypeName = f.TypeName;
+        bool fieldBad = false;
+
+        // Reject refinements, optionals, results, closures, generics/handles/spans
+        if (fTypeSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(fTypeSlot, out var ftn)) {
+                if (
+                    ftn.Kind == 1
+                    || ftn.Kind == 2
+                    || ftn.Kind == 3
+                    || ftn.Kind == 4
+                    || ftn.Kind == 6
+                    || ftn.Kind == 11
+                    || ftn.Kind == 12
+                ) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E314",
+                        "wire",
+                        f.Line,
+                        "`wire struct` field `",
+                        f.Name,
+                        "` has forbidden non-wire type",
+                        "use only fixed-width pointer-free scalars, backed enums, or nested `wire struct`s",
+                        "replace the field with a fixed-width scalar type",
+                    );
+
+                    fieldBad = true;
+                    allValid = false;
+                }
+            }
+        }
+        if (!fieldBad) {
+            // Unwrap alias if non-refined
+            u32 aIdx = DtypFindAliasIdx(aliases, text, fTypeName);
+            if (aIdx != u32.MaxValue) {
+                if (aliases.TryGetAt(aIdx, out var aa)) {
+                    if (aa.HasRefinement == 1 || aa.IsOpt == 1) {
+                        DtypEmitErrSym(
+                            st,
+                            diags,
+                            text,
+                            "DK-E314",
+                            "wire",
+                            f.Line,
+                            "`wire struct` field `",
+                            f.Name,
+                            "` cannot use refined or optional type alias",
+                            "decode raw fixed-width scalars in `wire struct`",
+                            "replace with a raw fixed-width scalar",
+                        );
+
+                        fieldBad = true;
+                        allValid = false;
+                    } else if (aa.EvalState == 2) {
+                        fTypeName = aa.BaseName;
+                    }
+                }
+            }
+        }
+        if (!fieldBad) {
+            str ts = text.Get(fTypeName);
+            u32 fSize = 0;
+            u32 fAlign = 0;
+            u32 nestedPacked = 0;
+            if (StrEq(ts, "bool") || StrEq(ts, "u8") || StrEq(ts, "byte") || StrEq(ts, "i8")) {
+                fSize = 1;
+                fAlign = 1;
+            } else if (StrEq(ts, "u16") || StrEq(ts, "i16")) {
+                fSize = 2;
+                fAlign = 2;
+            } else if (StrEq(ts, "u32") || StrEq(ts, "i32") || StrEq(ts, "f32")) {
+                fSize = 4;
+                fAlign = 4;
+            } else if (StrEq(ts, "u64") || StrEq(ts, "i64") || StrEq(ts, "f64")) {
+                fSize = 8;
+                fAlign = 8;
+            } else if (DtypFindEnumDecl(decls, text, fTypeName) != u32.MaxValue) {
+                fSize = 1;
+                fAlign = 1;
+            } else {
+                u32 nestedSlot = DtypFindStructDecl(decls, text, fTypeName);
+                if (nestedSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(nestedSlot, out var nsd)) {
+                        if (nsd.IsWire == 1) {
+                            var nInfo = DtypValidateOneWireStruct(
+                                nestedSlot,
+                                decls,
+                                members,
+                                attrs,
+                                typeNodes,
+                                aliases,
+                                wcache,
+                                text,
+                                st,
+                                diags,
+                                AddU32(depth, 1),
+                            );
+
+                            if (nInfo.Valid == 1) {
+                                fSize = nInfo.TotalBytes;
+                                fAlign = nInfo.Align;
+                                nestedPacked = nInfo.IsPacked;
+                            } else {
+                                allValid = false;
+                                fieldBad = true;
+                            }
+                        } else {
+                            DtypEmitErrSym(
+                                st,
+                                diags,
+                                text,
+                                "DK-E314",
+                                "wire",
+                                f.Line,
+                                "`wire struct` field `",
+                                f.Name,
+                                "` embeds non-wire struct",
+                                "nested structs inside a `wire struct` must also be `wire struct`",
+                                "declare the nested struct as `wire struct`",
+                            );
+
+                            allValid = false;
+                            fieldBad = true;
+                        }
+                    }
+                } else {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E314",
+                        "wire",
+                        f.Line,
+                        "`wire struct` field `",
+                        f.Name,
+                        "` has forbidden non-wire type (pointers, handles, regions, and `str` are forbidden)",
+                        "use only fixed-width pointer-free scalars, backed enums, or nested `wire struct`s",
+                        "replace the non-wire field with fixed-width fields",
+                    );
+
+                    allValid = false;
+                    fieldBad = true;
+                }
+            }
+            if (!fieldBad && fSize > 0) {
+                if (isPacked == 0) {
+                    if (nestedPacked == 1) {
+                        DtypEmitErrSym(
+                            st,
+                            diags,
+                            text,
+                            "DK-E314",
+                            "wire",
+                            f.Line,
+                            "`wire struct` embeds `[Packed]` field `",
+                            f.Name,
+                            "` without `[Packed]` on enclosing struct",
+                            "add `[Packed]` to the enclosing `wire struct`",
+                            "add `[Packed]` attribute",
+                        );
+
+                        allValid = false;
+                    }
+                    if (fAlign > 1 && (offset % fAlign) != 0) {
+                        DtypEmitErrSym(
+                            st,
+                            diags,
+                            text,
+                            "DK-E314",
+                            "wire",
+                            f.Line,
+                            "`wire struct` field `",
+                            f.Name,
+                            "` introduces implicit alignment padding (forbidden)",
+                            "reorder fields for natural alignment, add explicit padding, or mark `[Packed]`",
+                            "add `[Packed]` or reorder fields",
+                        );
+
+                        allValid = false;
+                    }
+                }
+                if (fAlign > maxAlign) {
+                    maxAlign = fAlign;
+                }
+                offset = AddU32(offset, fSize);
+            }
+        }
+        curF = f.NextMember;
+        steps = AddU32(steps, 1);
+    }
+
+    if (allValid && isPacked == 0 && maxAlign > 1 && (offset % maxAlign) != 0) {
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E314",
+            "wire",
+            d.Line,
+            "`wire struct ",
+            d.Name,
+            "` has trailing alignment padding (forbidden)",
+            "add an explicit padding field or mark `[Packed]`",
+            "add `[Packed]` or an explicit trailing padding field",
+        );
+
+        allValid = false;
+    }
+
+    if (cIdx != u32.MaxValue) {
+        if (wcache.TryGetAt(cIdx, out var cwDone)) {
+            if (allValid) {
+                cwDone.EvalState = 2;
+                cwDone.TotalBytes = offset;
+                cwDone.Align = maxAlign;
+                cwDone.IsPacked = isPacked;
+            } else {
+                cwDone.EvalState = 3;
+            }
+        }
+    }
+    if (allValid) {
+        return DtypWireInfo {
+            Valid = 1,
+            TotalBytes = offset,
+            Align = maxAlign,
+            IsPacked = isPacked,
+        };
+    }
+    return DtypWireInfo { Valid = 0, TotalBytes = 0, Align = 1, IsPacked = 0 };
+}
+
+void DtypCheckAllWireStructs(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DtypAliases aliases,
+    DtypWireCache wcache,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.StructDecl && d.IsWire == 1 && d.GenericFirst == u32.MaxValue) {
+                DtypValidateOneWireStruct(
+                    i,
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    aliases,
+                    wcache,
+                    text,
+                    st,
+                    diags,
+                    0,
+                );
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+bool DtypCycleVisContains(in DtypCycleVis vis, TextId sym) {
+    u32 i = 0;
+    while (i < vis.LiveCount) {
+        if (vis.TryGetAt(i, out var v)) {
+            if (v.Active == 1 && v.StructName == sym) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void DtypPushCycleVis(DtypCycleVis vis, TextId sym) {
+    u32 i = 0;
+    while (i < vis.LiveCount) {
+        if (vis.TryGetAt(i, out var v)) {
+            if (v.Active == 0) {
+                v.StructName = sym;
+                v.Active = 1;
+                return;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (vis.LiveCount < 250) {
+        var vid = vis.Spawn();
+        if (vis.TryGet(vid, out var nv)) {
+            nv.StructName = sym;
+            nv.Active = 1;
+        }
+    }
+}
+
+void DtypPopCycleVis(DtypCycleVis vis) {
+    u32 i = vis.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (vis.TryGetAt(i, out var v)) {
+            if (v.Active == 1) {
+                v.Active = 0;
+                return;
+            }
+        }
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
