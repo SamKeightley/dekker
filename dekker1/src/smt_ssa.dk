@@ -10273,6 +10273,176 @@ void SssaWalkStmt(
             fnEffects,
             st,
             terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            s.InitExpr,
+            SssaUnknownType(),
+            AddU32(depth, 1),
+        );
+
+        u32 outerVars = SssaGetVarCount(st);
+        u32 outerFacts = SssaGetFactCount(st);
+        if (s.ElseFirst != u32.MaxValue) {
+            SssaWalkStmts(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                st,
+                terms,
+                ssaDecls,
+                vars,
+                facts,
+                snaps,
+                deltas,
+                pureCalls,
+                subst,
+                modVars,
+                loopCtcs,
+                opts,
+                text,
+                obs,
+                scratchModel,
+                s.ElseFirst,
+                AddU32(depth, 1),
+            );
+
+            SssaSetVarCount(st, outerVars);
+            SssaSetFactCount(st, outerFacts);
+            if (st.TryGetAt(0, out var smR)) {
+                smR.Terminated = 0;
+            }
+        }
+        if (s.LoopVar != 0) {
+            SssaPushVar(st, vars, ssaDecls, text, s.LoopVar, 0, SssaUnknownType(), 0, 0, 0, initT);
+        }
+        return;
+    }
+
+    if (s.Tag == StmtsTag.ParallelStmt || s.Tag == StmtsTag.SnapshotStmt) {
+        SssaWalkStmts(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            snaps,
+            deltas,
+            pureCalls,
+            subst,
+            modVars,
+            loopCtcs,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            s.BodyFirst,
+            AddU32(depth, 1),
+        );
+    }
+}
+
+void SssaWalkStmts(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    SssaState st,
+    SssaTerms terms,
+    SssaSsaDecls ssaDecls,
+    SssaVars vars,
+    SssaFacts facts,
+    SssaSnaps snaps,
+    SssaSumDelta deltas,
+    SssaPureCalls pureCalls,
+    SssaSubst subst,
+    SssaModVars modVars,
+    SssaLoopContracts loopCtcs,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+    u32 firstStmt,
+    u32 depth,
+) {
+    u32 cur = firstStmt;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 4_096) {
+        if (SssaGetTerminated(st) != 0) {
+            break;
+        }
+        SssaWalkStmt(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            snaps,
+            deltas,
+            pureCalls,
+            subst,
+            modVars,
+            loopCtcs,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            cur,
+            depth,
+        );
+
+        if (stmts.TryGetAt(cur, out var s)) {
+            cur = s.NextStmt;
+        } else {
+            break;
+        }
+        guard = AddU32(guard, 1);
+    }
+}
+
+// ============================================================================
+// Public Entry Point 1: `SssaVerifyFunction` (Wave 0 Locked Signature)
+// ============================================================================
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
