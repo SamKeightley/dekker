@@ -3050,6 +3050,386 @@ void DmemValidateFnSignatures(
                         && DmemTypeContainsSpan(decls, typeNodes, text, p.TypeSlot, p.TypeName, 0)
                     ) {
                         DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E311",
+                            "span",
+                            p.Line,
+                            "`out`/`ref` parameter `",
+                            p.Name,
+                            "` cannot have non-escaping `Span<T>` / `ReadOnlySpan<T>` type",
+                            "pass spans by value instead of `out`/`ref`",
+                            "",
+                        );
+                    }
+
+                    pCur = p.NextParam;
+                    pSteps = AddU32(pSteps, 1);
+                }
+
+                // 2. [Transition(Proto.Event)] contract validation
+                u32 trAttr = AstFindDeclAttr(attrs, text, i, "Transition");
+                if (trAttr != u32.MaxValue) {
+                    var trRaw = AstAttrRaw(attrs, text, trAttr);
+                    TextId trProto = DmemInternDotPrefix(text, trRaw);
+                    TextId trEv = DmemInternDotSuffix(text, trRaw);
+                    if (trProto == 0 || trEv == 0 || !DmemHasProtoDecl(protoStates, trProto)) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E317",
+                            "protocol",
+                            d.Line,
+                            "invalid `[Transition(...)]` attribute on `",
+                            d.Name,
+                            "`",
+                            "specify `[Transition(Proto.Event)]` for a declared protocol",
+                            "",
+                        );
+                    } else {
+                        // Locate the protocol handle parameter
+                        TextId fromSt = 0;
+                        bool foundParam = false;
+                        u32 qCur = d.ParamFirst;
+                        u32 qSteps = 0;
+                        while (qCur != u32.MaxValue && qSteps < 256) {
+                            if (!params.TryGetAt(qCur, out var qp)) {
+                                break;
+                            }
+                            var pTi = DmemUnpackType(
+                                decls,
+                                typeNodes,
+                                regInfo,
+                                text,
+                                qp.TypeSlot,
+                                qp.TypeName,
+                                0,
+                            );
+
+                            if (pTi.AffineKind == 4 && pTi.ProtoName == trProto) {
+                                fromSt = pTi.ProtoState;
+                                foundParam = true;
+                                break;
+                            }
+                            qCur = qp.NextParam;
+                            qSteps = AddU32(qSteps, 1);
+                        }
+                        if (!foundParam) {
+                            DmemEmitSym(
+                                ms,
+                                diags,
+                                text,
+                                "DK-E317",
+                                "protocol",
+                                d.Line,
+                                "`[Transition]` function `",
+                                d.Name,
+                                "` must take a `move OwnedId<R, Proto.State>` parameter",
+                                "add a `move OwnedId<R, Proto.State>` parameter matching the protocol",
+                                "",
+                            );
+                        } else {
+                            TextId expectedTo = DmemFindProtoEdgeTarget(
+                                protoEdges,
+                                trProto,
+                                fromSt,
+                                trEv,
+                            );
+
+                            if (expectedTo == 0) {
+                                DmemEmitSym(
+                                    ms,
+                                    diags,
+                                    text,
+                                    "DK-E317",
+                                    "protocol",
+                                    d.Line,
+                                    "illegal protocol transition in `",
+                                    d.Name,
+                                    "`: event is not allowed from the parameter's state",
+                                    "match the parameter state with an `on Event -> Target` edge in the protocol",
+                                    "",
+                                );
+                            } else {
+                                var retTi = DmemUnpackType(
+                                    decls,
+                                    typeNodes,
+                                    regInfo,
+                                    text,
+                                    d.RetTypeSlot,
+                                    d.RetType,
+                                    0,
+                                );
+
+                                if (retTi.AffineKind == 4) {
+                                    if (
+                                        retTi.ProtoName != trProto
+                                        || retTi.ProtoState != expectedTo
+                                    ) {
+                                        DmemEmitSym(
+                                            ms,
+                                            diags,
+                                            text,
+                                            "DK-E317",
+                                            "protocol",
+                                            d.Line,
+                                            "`[Transition]` function `",
+                                            d.Name,
+                                            "` returns a protocol state that does not match the declared transition target",
+                                            "update the return type to match the protocol edge target state",
+                                            "",
+                                        );
+                                    }
+                                } else if (StrEq(text.Get(d.RetType), "void")) {
+                                    if (!DmemIsProtoStateTerminal(
+                                        protoStates,
+                                        trProto,
+                                        expectedTo,
+                                    )) {
+                                        DmemEmitSym(
+                                            ms,
+                                            diags,
+                                            text,
+                                            "DK-E317",
+                                            "protocol",
+                                            d.Line,
+                                            "void `[Transition]` function `",
+                                            d.Name,
+                                            "` must transition into a `[Terminal]` state",
+                                            "return the transitioned `OwnedId<R, Proto.Target>` or target a `[Terminal]` state",
+                                            "",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+// ============================================================================
+// Pass B: Per-Function Lexical Environment & Branch Snapshot Helpers
+// ============================================================================
+u32 DmemFindLocal(in DmemLocals locals, TextId varName) {
+    if (varName == 0) {
+        return u32.MaxValue;
+    }
+    u32 n = locals.LiveCount;
+    u32 found = u32.MaxValue;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Active == 1 && loc.Name == varName) {
+                found = i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return found;
+}
+
+u32 DmemBindLocal(
+    DmemLocals locals,
+    TextId varName,
+    u32 scopeDepth,
+    u32 line,
+    u32 varKind,
+    TextId regName,
+    u32 isReadOnly,
+    u32 handleFlags,
+    u32 moveState,
+    u32 affineKind,
+    TextId protoName,
+    TextId protoState,
+    u32 autoDrop,
+    u32 spanOwnerDepth,
+    TextId spanOwnerVar,
+    u32 spanInvalidated,
+    TextId sourceRegVar,
+) {
+    if (varName == 0 || locals.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    var id = locals.Spawn();
+    if (locals.TryGet(id, out var loc)) {
+        loc.Name = varName;
+        loc.ScopeDepth = scopeDepth;
+        loc.Active = 1;
+        loc.Line = line;
+        loc.VarKind = varKind;
+        loc.RegName = regName;
+        loc.IsReadOnly = isReadOnly;
+        loc.HandleFlags = handleFlags;
+        loc.MoveState = moveState;
+        loc.AffineKind = affineKind;
+        loc.ProtoName = protoName;
+        loc.ProtoState = protoState;
+        loc.AutoDrop = autoDrop;
+        loc.SpanOwnerDepth = spanOwnerDepth;
+        loc.SpanOwnerVar = spanOwnerVar;
+        loc.SpanInvalidated = spanInvalidated;
+        loc.PhaseState = 0;
+        loc.SourceRegVar = sourceRegVar;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+u32 DmemSaveBranchSnap(in DmemLocals locals, DmemBranchSnap snaps) {
+    u32 startIdx = snaps.LiveCount;
+    u32 n = locals.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Active == 1 && snaps.LiveCount < 8_192) {
+                var sId = snaps.Spawn();
+                if (snaps.TryGet(sId, out var sn)) {
+                    sn.LocalIdx = i;
+                    sn.MoveState = loc.MoveState;
+                    sn.HandleFlags = loc.HandleFlags;
+                    sn.PhaseState = loc.PhaseState;
+                    sn.SpanOwnerDepth = loc.SpanOwnerDepth;
+                    sn.SpanInvalidated = loc.SpanInvalidated;
+                    sn.ProtoState = loc.ProtoState;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return startIdx;
+}
+
+void DmemRestoreBranchSnap(DmemLocals locals, in DmemBranchSnap snaps, u32 startIdx, u32 endIdx) {
+    u32 i = startIdx;
+    while (i < endIdx) {
+        if (snaps.TryGetAt(i, out var sn)) {
+            if (locals.TryGetAt(sn.LocalIdx, out var loc)) {
+                loc.MoveState = sn.MoveState;
+                loc.HandleFlags = sn.HandleFlags;
+                loc.PhaseState = sn.PhaseState;
+                loc.SpanOwnerDepth = sn.SpanOwnerDepth;
+                loc.SpanInvalidated = sn.SpanInvalidated;
+                loc.ProtoState = sn.ProtoState;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemMergeBranchSnap(DmemLocals locals, in DmemBranchSnap snaps, u32 startIdx, u32 endIdx) {
+    u32 i = startIdx;
+    while (i < endIdx) {
+        if (snaps.TryGetAt(i, out var sn)) {
+            if (locals.TryGetAt(sn.LocalIdx, out var loc)) {
+                // MoveState: consumed only if consumed/empty on both branches
+                if (sn.MoveState == 1 || loc.MoveState == 1) {
+                    loc.MoveState = 1;
+                } else if (sn.MoveState == 2 || loc.MoveState == 2) {
+                    loc.MoveState = 2;
+                } else if (sn.MoveState == 3 && loc.MoveState == 3) {
+                    loc.MoveState = 3;
+                }
+
+                // PhaseState: conservative max (Reclaimed > Frozen > Active)
+                if (sn.PhaseState > loc.PhaseState) {
+                    loc.PhaseState = sn.PhaseState;
+                }
+
+                // HandleFlags: Proven/OptWasProven require both; stale bits OR
+                u32 bothProven = (sn.HandleFlags & loc.HandleFlags) & (1 | 1024);
+                u32 anyStale = (sn.HandleFlags | loc.HandleFlags) & (128 | 256 | 512);
+                u32 baseBits = loc.HandleFlags & (2 | 4 | 8 | 16 | 32 | 64);
+                loc.HandleFlags = baseBits | bothProven | anyStale;
+                if (sn.SpanInvalidated == 1) {
+                    loc.SpanInvalidated = 1;
+                }
+                if (sn.SpanOwnerDepth > loc.SpanOwnerDepth) {
+                    loc.SpanOwnerDepth = sn.SpanOwnerDepth;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemInvalidateSpansForOwner(DmemLocals locals, TextId ownerVar) {
+    if (ownerVar == 0) {
+        return;
+    }
+    u32 n = locals.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Active == 1 && loc.VarKind == 3 && loc.SpanOwnerVar == ownerVar) {
+                loc.SpanInvalidated = 1;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemInvalidateRegionHandles(
+    DmemLocals locals,
+    TextId regName,
+    u32 staleBit,
+    bool preserveOwnedId,
+) {
+    if (regName == 0) {
+        return;
+    }
+    u32 n = locals.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (loc.Active == 1 && loc.VarKind == 2 && loc.RegName == regName) {
+                bool isOwned = loc.AffineKind == 1 || loc.AffineKind == 4;
+                if (!preserveOwnedId || !isOwned) {
+                    // Clear Proven (1) and OptWasProven (1024), set staleBit
+                    u32 keepMask = 4_294_966_270;
+                    loc.HandleFlags = (loc.HandleFlags & keepMask) | staleBit;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DmemCheckLeaksInScope(
+    in DmemLocals locals,
+    in DmemProtoState protoStates,
+    DmemState ms,
+    Text text,
+    Diagnostics diags,
+    u32 targetDepth,
+    u32 exitLine,
+) {
+    u32 n = locals.LiveCount;
+    u32 i = 0;
+    while (i < n) {
+        if (locals.TryGetAt(i, out var loc)) {
+            if (
+                loc.Active == 1
+                && loc.ScopeDepth == targetDepth
+                && loc.MoveState == 1
+                && loc.AutoDrop == 0
+            ) {
+                if (loc.AffineKind == 4) {
+                    if (!DmemIsProtoStateTerminal(protoStates, loc.ProtoName, loc.ProtoState)) {
+                        DmemEmitSym(
+                            ms,
+                            diags,
+                            text,
+                            "DK-E317",
+                            "protocol",
+                            exitLine,
+                            "protocol handle `",
 pub u32 DmemAnalyzeMemory(
     in Decls decls,
     in Params params,
