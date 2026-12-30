@@ -93,7 +93,7 @@ region BchkUnits[4_096] {
 // Kind: 0=Unknown, 1=Unit, 2=Bool, 3=Int, 4=Float, 5=Str, 6=IntLit, 7=FloatLit,
 //       8=Slice, 9=Columnar, 10=Topology, 11=Link, 12=Mmio, 13=SpscRing,
 //       14=ReadFile, 15=WriteDir, 16=Lines, 17=Schema, 18=Variant,
-//       19=Optional, 20=Result, 21=BuiltinErr, 22=TypeParam
+//       19=Optional, 20=Result, 21=BuiltinErr, 22=TypeParam, 23=Dyn
 // Int SubKind: 1=u8, 2=u16, 3=u32, 4=u64, 5=usize, 6=i8, 7=i16, 8=i32, 9=i64, 10=isize
 [Static]
 region BchkTypePool[8_192] {
@@ -173,7 +173,7 @@ region BchkAliases[512] {
     u32 Resolving;
 }
 
-// Registered `fn` declarations + ISR/alloc tracking
+// Registered `fn` declarations + ISR/alloc tracking + effect/implement metadata
 [Static]
 region BchkFns[2_048] {
     TextId Name;
@@ -186,6 +186,8 @@ region BchkFns[2_048] {
     u32 HasDirectAlloc;
     u32 HasTransAlloc;
     u32 Line;
+    TextId ImplInterface;
+    TextId ImplTarget;
 }
 
 // Resolved function parameters
@@ -1482,13 +1484,56 @@ u32 BchkFindFn(in BchkFns fns, in Text text, str nameStr) {
     u32 idx = 0;
     while (idx < fns.LiveCount) {
         if (fns.TryGetAt(idx, out var f)) {
-            if (StrEq(text.Get(f.Name), nameStr)) {
+            if (
+                f.DeclSlot != u32.MaxValue
+                && f.ImplInterface == 0
+                && f.ImplTarget == 0
+                && StrEq(text.Get(f.Name), nameStr)
+            ) {
                 return idx;
             }
         }
         idx = AddU32(idx, 1);
     }
     return u32.MaxValue;
+}
+
+u32 BchkFindEffectMethodSig(in BchkFns fns, in Text text, str protoStr, str methStr) {
+    u32 idx = 0;
+    while (idx < fns.LiveCount) {
+        if (fns.TryGetAt(idx, out var f)) {
+            if (
+                f.DeclSlot == u32.MaxValue
+                && f.ImplTarget == 0
+                && f.ImplInterface != 0
+                && f.Name != 0
+                && StrEq(text.Get(f.ImplInterface), protoStr)
+                && StrEq(text.Get(f.Name), methStr)
+            ) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool BchkTargetImplementsProto(in BchkFns fns, in Text text, str protoStr, str targetStr) {
+    u32 idx = 0;
+    while (idx < fns.LiveCount) {
+        if (fns.TryGetAt(idx, out var f)) {
+            if (
+                f.ImplInterface != 0
+                && f.ImplTarget != 0
+                && StrEq(text.Get(f.ImplInterface), protoStr)
+                && StrEq(text.Get(f.ImplTarget), targetStr)
+            ) {
+                return true;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return false;
 }
 
 bool BchkIsEffectName(in BchkEffects effects, in Text text, str nameStr) {
@@ -1669,6 +1714,14 @@ void BchkFormatTypeStr(
         BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
         BchkSafeAppendStr(outBuf, " ! ", cap);
         BchkFormatTypeStr(tyPool, units, text, t.ErrIdx, outBuf, AddU32(depth, 1));
+    } else if (t.Kind == 23) {
+        BchkSafeAppendStr(outBuf, "Dyn[", cap);
+        BchkSafeAppendStr(outBuf, text.Get(t.Name), cap);
+        if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
+            BchkSafeAppendStr(outBuf, " @", cap);
+            BchkSafeAppendStr(outBuf, text.Get(t.BrandSym), cap);
+        }
+        BchkSafeAppendByte(outBuf, 93, cap);
     } else {
         BchkSafeAppendStr(outBuf, "unknown", cap);
     }
@@ -1761,6 +1814,25 @@ u32 BchkResolveTypeNode(
         );
 
         return BchkAddType(tyPool, 20, 0, tn.Name, 0, 0, 0, okT, errT, capQual, isSec);
+    }
+
+    // Bounded slab-backed `Dyn[Proto @G]` (`Kind = 15` -> `BchkTypePool` Kind 23)
+    if (tn.Kind == 15) {
+        TextId protoSym = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        u32 pSlot = tn.InnerSlot;
+        if (pSlot == u32.MaxValue) {
+            pSlot = tn.ArgFirst;
+        }
+        if (pSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(pSlot, out var ptn)) {
+                protoSym = ptn.Name;
+                if (StrLen(text.Get(brandSym)) == 0 && StrLen(text.Get(ptn.UnitOrBrand)) > 0) {
+                    brandSym = ptn.UnitOrBrand;
+                }
+            }
+        }
+        return BchkAddType(tyPool, 23, 0, protoSym, brandSym, 0, 0, 0, 0, capQual, isSec);
     }
 
     // Link[T @G]
@@ -2952,6 +3024,142 @@ void BchkResolveSchemasVariantsConstsFns(
                         fnInfo.HasDirectAlloc = 0;
                         fnInfo.HasTransAlloc = 0;
                         fnInfo.Line = d.Line;
+                        fnInfo.ImplInterface = d.ImplInterface;
+                        fnInfo.ImplTarget = d.ImplTarget;
+                    }
+                }
+            } else if (d.Tag == DeclsTag.InterfaceDecl) {
+                u32 curM = d.MemberFirst;
+                u32 mGuard = 0;
+                while (curM != u32.MaxValue && mGuard < 128) {
+                    if (!members.TryGetAt(curM, out var mm)) {
+                        break;
+                    }
+                    if ((mm.MemberFlags & 256) != 0) {
+                        u32 mRetOk = BchkAddType(
+                            tyPool,
+                            1,
+                            0,
+                            text.Intern("unit"),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        );
+
+                        u32 mRetErr = 0;
+                        if (mm.TypeSlot != u32.MaxValue) {
+                            u32 fullMRet = BchkResolveTypeNode(
+                                typeNodes,
+                                uCur,
+                                units,
+                                tyPool,
+                                states,
+                                schemas,
+                                variants,
+                                aliases,
+                                text,
+                                mm.TypeSlot,
+                                0,
+                            );
+
+                            if (tyPool.TryGetAt(fullMRet, out var mrt)) {
+                                if (mrt.Kind == 20) {
+                                    mRetOk = mrt.InnerIdx;
+                                    mRetErr = mrt.ErrIdx;
+                                } else {
+                                    mRetOk = fullMRet;
+                                }
+                            }
+                        }
+                        u32 mpHead = u32.MaxValue;
+                        u32 mpTail = u32.MaxValue;
+                        u32 mpCnt = 0;
+                        u32 mpCur = mm.ExprSlot;
+                        u32 mpGuard = 0;
+                        while (mpCur != u32.MaxValue && mpGuard < 64) {
+                            if (!params.TryGetAt(mpCur, out var mpr)) {
+                                break;
+                            }
+                            u32 mpTy = BchkResolveTypeNode(
+                                typeNodes,
+                                uCur,
+                                units,
+                                tyPool,
+                                states,
+                                schemas,
+                                variants,
+                                aliases,
+                                text,
+                                mpr.TypeSlot,
+                                0,
+                            );
+
+                            u32 mpSec = BchkTySecret(tyPool, mpTy);
+                            if (fnParams.LiveCount < 8192) {
+                                var mfpId = fnParams.Spawn();
+                                u32 mfpSlot = mfpId.Slot;
+                                if (fnParams.TryGet(mfpId, out var mfp)) {
+                                    mfp.Name = mpr.Name;
+                                    mfp.TyIdx = mpTy;
+                                    mfp.ParamMode = mpr.ParamMode;
+                                    mfp.IsSecret = mpSec;
+                                    mfp.HasDefault = 0;
+                                    mfp.NextParam = u32.MaxValue;
+                                }
+                                if (mpHead == u32.MaxValue) {
+                                    mpHead = mfpSlot;
+                                } else if (mpTail != u32.MaxValue) {
+                                    if (fnParams.TryGetAt(mpTail, out var prevMfp)) {
+                                        prevMfp.NextParam = mfpSlot;
+                                    }
+                                }
+                                mpTail = mfpSlot;
+                                mpCnt = AddU32(mpCnt, 1);
+                            }
+                            mpCur = mpr.NextParam;
+                            mpGuard = AddU32(mpGuard, 1);
+                        }
+                        if (fns.LiveCount < 2048) {
+                            var sigId = fns.Spawn();
+                            if (fns.TryGet(sigId, out var sigFn)) {
+                                sigFn.Name = mm.Name;
+                                sigFn.DeclSlot = u32.MaxValue;
+                                sigFn.RetOkTy = mRetOk;
+                                sigFn.RetErrTy = mRetErr;
+                                sigFn.ParamFirst = mpHead;
+                                sigFn.ParamCount = mpCnt;
+                                sigFn.IsIsr = 0;
+                                sigFn.HasDirectAlloc = 0;
+                                sigFn.HasTransAlloc = 0;
+                                sigFn.Line = mm.Line;
+                                sigFn.ImplInterface = d.Name;
+                                sigFn.ImplTarget = 0;
+                            }
+                        }
+                    }
+                    curM = mm.NextMember;
+                    mGuard = AddU32(mGuard, 1);
+                }
+            } else if (d.Tag == DeclsTag.ImplementDecl) {
+                if (fns.LiveCount < 2048) {
+                    var impId = fns.Spawn();
+                    if (fns.TryGet(impId, out var impFn)) {
+                        impFn.Name = 0;
+                        impFn.DeclSlot = u32.MaxValue;
+                        impFn.RetOkTy = 0;
+                        impFn.RetErrTy = 0;
+                        impFn.ParamFirst = u32.MaxValue;
+                        impFn.ParamCount = 0;
+                        impFn.IsIsr = 0;
+                        impFn.HasDirectAlloc = 0;
+                        impFn.HasTransAlloc = 0;
+                        impFn.Line = d.Line;
+                        impFn.ImplInterface = d.Name;
+                        impFn.ImplTarget = d.TargetType;
                     }
                 }
             }
