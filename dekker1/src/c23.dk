@@ -32548,6 +32548,23 @@ pub void EmitC23ModuleFull(
         mIdx = AddU32(mIdx, 1);
     }
     C23hEmitLn(outBuf, "");
+    if (dynTables.LiveCount > 0) {
+        C23fEmitDynDispatchers(
+            decls,
+            params,
+            members,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            emptyEnv,
+            st,
+            dynTables,
+            dynImpls,
+            text,
+            outBuf,
+        );
+    }
 
     // 9. Function Bodies (concrete fns, `where P : has Schema`, mono/size-class fns, pipelines)
     dIdx = 0;
@@ -32555,7 +32572,7 @@ pub void EmitC23ModuleFull(
         if (decls.TryGetAt(dIdx, out var d2)) {
             if (d2.Tag == DeclsTag.FnDecl && dIdx != mainSlot && (d2.DeclFlags & 2) == 0) {
                 if (d2.GenericFirst == u32.MaxValue && d2.HasSchema == 0) {
-                    if (C23fIsDeclLive(reachable, dIdx, enablePrune)) {
+                    if (C23fIsDeclLiveOrDyn(reachable, dynImpls, dIdx, enablePrune)) {
                         using var fNameBuf2 = Arena.Scratch(256);
                         C23fEmitFnNameBuf(decls, st, dIdx, text, fNameBuf2);
                         bool isExt2 = (isLib && (d2.DeclFlags & 1) != 0);
