@@ -2653,3 +2653,327 @@ bool CastLooksLikeSnapshotStmt(in CastState st, in Tokens tokens) {
     return false;
 }
 
+// Mini-lexer for `{expr}` chunks inside `$"..."` interpolated string literals
+u32 CastLexSubExpr(
+    in Arena srcBuf,
+    u32 exprStart,
+    u32 exprEnd,
+    CastSubToks subToks,
+    Text text,
+    Arena scratch,
+) {
+    u32 pos = exprStart;
+    u32 count = 0;
+    while (pos < exprEnd && count < 511) {
+        u8 ch = srcBuf.ByteAt(pos);
+        if (ch == 32 || ch == 9 || ch == 13 || ch == 10) {
+            pos = AddU32(pos, 1);
+            continue;
+        }
+        u32 start = pos;
+        TokenKind k = TokenKind.Unknown;
+        if (ch == 34) {
+            pos = CastAdvanceQuoted(srcBuf, exprEnd, pos, 34);
+            k = TokenKind.StrLit;
+        } else if (ch == 39) {
+            pos = CastAdvanceQuoted(srcBuf, exprEnd, pos, 39);
+            k = TokenKind.CharLit;
+        } else if (CastIsAsciiDigit(ch)) {
+            bool isFl = false;
+            if (
+                ch == 48
+                && AddU32(pos, 1) < exprEnd
+                && (srcBuf.ByteAt(AddU32(pos, 1)) == 120 || srcBuf.ByteAt(AddU32(pos, 1)) == 88 || srcBuf.ByteAt(AddU32(pos, 1)) == 98 || srcBuf.ByteAt(AddU32(pos, 1)) == 66)
+            ) {
+                pos = AddU32(pos, 2);
+                while (
+                    pos < exprEnd
+                    && (CastIsAsciiHexDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)
+                ) {
+                    pos = AddU32(pos, 1);
+                }
+            } else {
+                while (
+                    pos < exprEnd
+                    && (CastIsAsciiDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)
+                ) {
+                    pos = AddU32(pos, 1);
+                }
+                if (
+                    AddU32(pos, 1) < exprEnd
+                    && srcBuf.ByteAt(pos) == 46
+                    && CastIsAsciiDigit(srcBuf.ByteAt(AddU32(pos, 1)))
+                ) {
+                    isFl = true;
+                    pos = AddU32(pos, 1);
+                    while (
+                        pos < exprEnd
+                        && (CastIsAsciiDigit(srcBuf.ByteAt(pos)) || srcBuf.ByteAt(pos) == 95)
+                    ) {
+                        pos = AddU32(pos, 1);
+                    }
+                }
+                if (pos < exprEnd) {
+                    u8 sf = srcBuf.ByteAt(pos);
+                    if (sf == 102 || sf == 70 || sf == 109) {
+                        isFl = true;
+                        pos = AddU32(pos, 1);
+                    }
+                }
+            }
+            if (isFl) {
+                k = TokenKind.FloatLit;
+            } else {
+                k = TokenKind.IntLit;
+            }
+        } else if (CastIsAsciiAlphaOrUs(ch)) {
+            pos = AddU32(pos, 1);
+            while (pos < exprEnd && CastIsAsciiAlnumOrUs(srcBuf.ByteAt(pos))) {
+                pos = AddU32(pos, 1);
+            }
+            k = TokenKind.Ident;
+        } else {
+            u8 nx = 0;
+            if (AddU32(pos, 1) < exprEnd) {
+                nx = srcBuf.ByteAt(AddU32(pos, 1));
+            }
+            u32 step = 1;
+            switch (ch) {
+                case 40: {
+                    k = TokenKind.LParen;
+                }
+                case 41: {
+                    k = TokenKind.RParen;
+                }
+                case 123: {
+                    k = TokenKind.LBrace;
+                }
+                case 125: {
+                    k = TokenKind.RBrace;
+                }
+                case 91: {
+                    k = TokenKind.LBracket;
+                }
+                case 93: {
+                    k = TokenKind.RBracket;
+                }
+                case 44: {
+                    k = TokenKind.Comma;
+                }
+                case 59: {
+                    k = TokenKind.Semi;
+                }
+                case 58: {
+                    k = TokenKind.Colon;
+                }
+                case 46: {
+                    if (nx == 46) {
+                        k = TokenKind.DotDot;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Dot;
+                    }
+                }
+                case 63: {
+                    if (nx == 63) {
+                        k = TokenKind.Coalesce;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Question;
+                    }
+                }
+                case 33: {
+                    if (nx == 61) {
+                        k = TokenKind.NotEq;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Bang;
+                    }
+                }
+                case 61: {
+                    if (nx == 61) {
+                        k = TokenKind.EqEq;
+                        step = 2;
+                    } else if (nx == 62) {
+                        k = TokenKind.FatArrow;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Assign;
+                    }
+                }
+                case 60: {
+                    if (nx == 61) {
+                        k = TokenKind.Le;
+                        step = 2;
+                    } else if (nx == 60) {
+                        k = TokenKind.Shl;
+                        step = 2;
+                    } else {
+                        k = TokenKind.LAngle;
+                    }
+                }
+                case 62: {
+                    if (nx == 61) {
+                        k = TokenKind.Ge;
+                        step = 2;
+                    } else if (nx == 62) {
+                        k = TokenKind.Shr;
+                        step = 2;
+                    } else {
+                        k = TokenKind.RAngle;
+                    }
+                }
+                case 43: {
+                    if (nx == 37) {
+                        k = TokenKind.WrapAdd;
+                        step = 2;
+                    } else if (nx == 124) {
+                        k = TokenKind.SatAdd;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Plus;
+                    }
+                }
+                case 45: {
+                    if (nx == 37) {
+                        k = TokenKind.WrapSub;
+                        step = 2;
+                    } else if (nx == 124) {
+                        k = TokenKind.SatSub;
+                        step = 2;
+                    } else if (nx == 62) {
+                        k = TokenKind.Arrow;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Minus;
+                    }
+                }
+                case 42: {
+                    if (nx == 37) {
+                        k = TokenKind.WrapMul;
+                        step = 2;
+                    } else if (nx == 124) {
+                        k = TokenKind.SatMul;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Star;
+                    }
+                }
+                case 47: {
+                    k = TokenKind.Slash;
+                }
+                case 37: {
+                    k = TokenKind.Percent;
+                }
+                case 38: {
+                    if (nx == 38) {
+                        k = TokenKind.AndAnd;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Amp;
+                    }
+                }
+                case 124: {
+                    if (nx == 124) {
+                        k = TokenKind.OrOr;
+                        step = 2;
+                    } else if (nx == 62) {
+                        k = TokenKind.PipeArrow;
+                        step = 2;
+                    } else {
+                        k = TokenKind.Pipe;
+                    }
+                }
+                case 94: {
+                    k = TokenKind.Caret;
+                }
+                default: {
+                    k = TokenKind.Unknown;
+                }
+            }
+            pos = AddU32(pos, step);
+        }
+        u32 mark = scratch.Mark();
+        u32 j = start;
+        while (j < pos) {
+            scratch.AppendByte(srcBuf.ByteAt(j));
+            j = AddU32(j, 1);
+        }
+        var sym = CastInternMark(scratch, mark, text);
+        if (k == TokenKind.Ident && CastIsStage0Kw(text.Get(sym))) {
+            k = TokenKind.Keyword;
+        }
+        if (subToks.LiveCount < 512) {
+            var sid = subToks.Spawn();
+            if (subToks.TryGet(sid, out var stn)) {
+                stn.Kind = k;
+                stn.Lexeme = sym;
+                stn.Offset = start;
+                stn.Len = SubU32(pos, start);
+            }
+            count = AddU32(count, 1);
+        }
+    }
+    if (subToks.LiveCount < 512) {
+        var eid = subToks.Spawn();
+        if (subToks.TryGet(eid, out var eof)) {
+            eof.Kind = TokenKind.Eof;
+            eof.Lexeme = text.Intern("");
+            eof.Offset = exprEnd;
+            eof.Len = 0;
+        }
+    }
+    return count;
+}
+
+// Parses a `{expr}` slice inside an interpolated string in its own tiny frame
+u32 CastParseInterpExprSlice(
+    in Arena srcBuf,
+    u32 exprStart,
+    u32 exprEnd,
+    Text text,
+    CastTypes types,
+    CastMeta meta,
+    CastContracts contracts,
+    CastStmts stmts,
+    CastExprs exprs,
+    CastExprAux eaux,
+    Arena scratch,
+) {
+    using var subToks = CastSubToks.Init();
+    using var tokBridge = Tokens.Init();
+    using var subSt = CastState.Init();
+    u32 n = CastLexSubExpr(srcBuf, exprStart, exprEnd, subToks, text, scratch);
+    u32 i = 0;
+    while (i <= n && i < subToks.LiveCount) {
+        if (subToks.TryGetAt(i, out var stn)) {
+            if (tokBridge.LiveCount < 262_144) {
+                var tid = tokBridge.Spawn();
+                if (tokBridge.TryGet(tid, out var tb)) {
+                    tb.Kind = stn.Kind;
+                    tb.Lexeme = stn.Lexeme;
+                    tb.Offset = stn.Offset;
+                    tb.Len = stn.Len;
+                    tb.Line = 1;
+                    tb.Col = 1;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    CastInitState(subSt, tokBridge.LiveCount);
+    return CastParseExpr(
+        subSt,
+        srcBuf,
+        tokBridge,
+        text,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        0,
+        scratch,
+    );
+}
