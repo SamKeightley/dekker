@@ -378,6 +378,386 @@ u64 SspcSatMulU64(u64 a, u64 b) {
     return a * b;
 }
 
+u64 SspcAlignU64(u64 val, u64 alignTo) {
+    if (alignTo <= 1) {
+        return val;
+    }
+    u64 rem = val % alignTo;
+    if (rem == 0) {
+        return val;
+    }
+    if (alignTo > rem) {
+        return SspcSatAddU64(val, alignTo - rem);
+    }
+    return val;
+}
+
+u64 SspcDivCeilU64(u64 num, u64 den) {
+    if (den == 0) {
+        return 0;
+    }
+    u64 q = num / den;
+    if (num % den != 0 && q < u64.MaxValue) {
+        return q + 1;
+    }
+    return q;
+}
+
+i32 SspcAddI32(i32 a, i32 b) {
+    if (a > 1_000_000 || a < -1_000_000 || b > 1_000_000 || b < -1_000_000) {
+        return 0;
+    }
+    return a + b;
+}
+
+i32 SspcSubI32(i32 a, i32 b) {
+    if (a > 1_000_000 || a < -1_000_000 || b > 1_000_000 || b < -1_000_000) {
+        return 0;
+    }
+    return a - b;
+}
+
+i32 SspcNegI32(i32 a) {
+    if (a > 1_000_000 || a < -1_000_000) {
+        return 0;
+    }
+    return 0 - a;
+}
+
+u64 SspcSubU64(u64 a, u64 b) {
+    if (a >= b) {
+        return a - b;
+    }
+    return 0;
+}
+
+u64 SspcDivU64(u64 a, u64 b) {
+    if (b == 0) {
+        return 0;
+    }
+    return a / b;
+}
+
+u64 SspcModU64(u64 a, u64 b) {
+    if (b == 0) {
+        return 0;
+    }
+    return a % b;
+}
+
+i64 SspcNegI64(i64 a) {
+    i64 minNeg = 0 - 9_223_372_036_854_775_807;
+    if (a < minNeg) {
+        return a;
+    }
+    return 0 - a;
+}
+
+i64 SspcAddBoundedI64(i64 a, i64 b) {
+    if (a < -1_000_000_000 || a > 1_000_000_000 || b < -1_000_000_000 || b > 1_000_000_000) {
+        return 0;
+    }
+    return a + b;
+}
+
+i64 SspcSubBoundedI64(i64 a, i64 b) {
+    if (a < -1_000_000_000 || a > 1_000_000_000 || b < -1_000_000_000 || b > 1_000_000_000) {
+        return 0;
+    }
+    return a - b;
+}
+
+u64 SspcSafeShlU64(u64 v, u32 sh) {
+    if (sh >= 64) {
+        return 0;
+    }
+    u64 s = sh.ClampTo<u64>() & 63;
+    return v << s;
+}
+
+u64 SspcMaskBitsU64(u32 bits) {
+    if (bits == 0) {
+        return 0;
+    }
+    if (bits >= 64) {
+        return u64.MaxValue;
+    }
+    u64 one = 1;
+    u64 p = SspcSafeShlU64(one, bits);
+    if (p > 0) {
+        return p - 1;
+    }
+    return 0;
+}
+
+i64 SspcMinSignedForBits(u32 bits) {
+    if (bits == 0 || bits >= 64) {
+        i64 m = 0 - 9_223_372_036_854_775_807;
+        return m - 1;
+    }
+    u64 one = 1;
+    u64 half = SspcSafeShlU64(one, SubU32(bits, 1));
+    if (half <= 9_223_372_036_854_775_807) {
+        i64 hi = half.ClampTo<i64>();
+        if (hi > 0) {
+            return 0 - hi;
+        }
+    }
+    return 0;
+}
+
+u64 SspcI64BitsU64(i64 val) {
+    if (val >= 0) {
+        return val.ClampTo<u64>();
+    }
+    i64 minNegMax = 0 - 9_223_372_036_854_775_807;
+    if (val < minNegMax) {
+        u64 one = 1;
+        return one << 63;
+    }
+    i64 posI = 0 - val;
+    u64 pos = posI.ClampTo<u64>();
+    if (pos == 0) {
+        return 0;
+    }
+    return (u64.MaxValue - pos) + 1;
+}
+
+bool SspcIsSpace(u8 b) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+bool SspcIsDigit(u8 b) {
+    return b >= 48 && b <= 57;
+}
+
+bool SspcIsIdentChar(u8 b) {
+    if (b >= 48 && b <= 57) {
+        return true;
+    }
+    if (b >= 65 && b <= 90) {
+        return true;
+    }
+    if (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 95;
+}
+
+void SspcPushSanitizedComment(Arena buf, str raw) {
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 10 || b == 13 || b < 32) {
+            SmtcPushByte(buf, 32);
+        } else {
+            SmtcPushByte(buf, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void SspcCopyTrimmedSlice(str raw, u32 startPos, u32 endPos, Arena outBuf) {
+    outBuf.Reset();
+    u32 s = startPos;
+    u32 e = endPos;
+    u32 len = StrLen(raw);
+    if (e > len) {
+        e = len;
+    }
+    while (s < e && SspcIsSpace(StrByteAt(raw, s))) {
+        s = AddU32(s, 1);
+    }
+    while (e > s && SspcIsSpace(StrByteAt(raw, SubU32(e, 1)))) {
+        e = SubU32(e, 1);
+    }
+    u32 i = s;
+    while (i < e) {
+        SmtcPushByte(outBuf, StrByteAt(raw, i));
+        i = AddU32(i, 1);
+    }
+}
+
+void SspcTrimAndCollapseDots(str raw, Arena outBuf) {
+    outBuf.Reset();
+    u32 len = StrLen(raw);
+    u32 i = 0;
+    while (i < len) {
+        u8 b = StrByteAt(raw, i);
+        if (!SspcIsSpace(b)) {
+            SmtcPushByte(outBuf, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+u32 SspcStrBucket(str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return 0;
+    }
+    u32 h = len;
+    u32 lim = len;
+    if (lim > 16) {
+        lim = 16;
+    }
+    u32 i = 0;
+    while (i < lim) {
+        u32 ch = StrByteAt(s, i).ClampTo<u32>();
+        u32 sh = (h & 4_095) << 5;
+        h = (sh ^ h ^ ch) & 4_095;
+        i = AddU32(i, 1);
+    }
+    u32 lastCh = StrByteAt(s, SubU32(len, 1)).ClampTo<u32>();
+    return (h ^ lastCh) & 4_095;
+}
+
+TextId SspcFnSubject(in Decls decls, u32 declIdx, Text text) {
+    if (!decls.TryGetAt(declIdx, out var d)) {
+        return 0;
+    }
+    if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
+        using var sb = Arena.Scratch(512);
+        SmtcPushStr(sb, text.Get(d.ImplTarget));
+        SmtcPushByte(sb, 46);
+        SmtcPushStr(sb, text.Get(d.Name));
+        return text.Intern(sb.AsStr());
+    }
+    return d.Name;
+}
+
+u32 SspcAddDirectObligation(
+    in Arena smt2Buf,
+    TextId subjectSym,
+    str kindStr,
+    str descStr,
+    u32 status,
+    str cexStr,
+    u32 exprIdx,
+    u32 stmtIdx,
+    u32 declIdx,
+    u32 auxIdx,
+    Text text,
+    SmtcObligations obs,
+) {
+    using var hash32 = Arena.Scratch(1.KB);
+    using var hashHex = Arena.Scratch(1.KB);
+    DmtaSha256Arena(smt2Buf, smt2Buf.UsedBytes, hash32);
+    DmtaHexDigest(hash32, hashHex);
+    TextId cexSym = 0;
+    if (StrLen(cexStr) > 0) {
+        cexSym = text.Intern(cexStr);
+    }
+    return SmtcAddObligation(
+        obs,
+        subjectSym,
+        text.Intern(kindStr),
+        text.Intern(descStr),
+        status,
+        text.Intern("dekker1_smt_builtin"),
+        text.Intern(hashHex.AsStr()),
+        cexSym,
+        exprIdx,
+        stmtIdx,
+        declIdx,
+        auxIdx,
+        0,
+        0,
+    );
+}
+
+bool SspcParseStrictU32(str raw, Arena cleanedBuf) {
+    cleanedBuf.Reset();
+    u32 len = StrLen(raw);
+    u32 s = 0;
+    u32 e = len;
+    while (s < e && SspcIsSpace(StrByteAt(raw, s))) {
+        s = AddU32(s, 1);
+    }
+    while (e > s && SspcIsSpace(StrByteAt(raw, SubU32(e, 1)))) {
+        e = SubU32(e, 1);
+    }
+    if (s >= e) {
+        return false;
+    }
+    bool sawDigit = false;
+    u32 i = s;
+    while (i < e) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 95) {
+            i = AddU32(i, 1);
+            continue;
+        }
+        if (!SspcIsDigit(b)) {
+            return false;
+        }
+        sawDigit = true;
+        SmtcPushByte(cleanedBuf, b);
+        i = AddU32(i, 1);
+    }
+    if (!sawDigit) {
+        return false;
+    }
+    u64 v = AstParseU64Lit(cleanedBuf.AsStr());
+    u64 maxU32 = 4_294_967_295;
+    return v <= maxU32;
+}
+
+bool SspcExtractAttrKey(str raw, str key, Arena outVal) {
+    outVal.Reset();
+    u32 rLen = StrLen(raw);
+    u32 kLen = StrLen(key);
+    if (kLen == 0 || rLen < kLen) {
+        return false;
+    }
+    u32 lim = SubU32(rLen, kLen);
+    u32 i = 0;
+    while (i <= lim) {
+        bool prevOk = true;
+        if (i > 0 && SspcIsIdentChar(StrByteAt(raw, SubU32(i, 1)))) {
+            prevOk = false;
+        }
+        bool matched = prevOk;
+        if (matched) {
+            u32 j = 0;
+            while (j < kLen) {
+                if (StrByteAt(raw, AddU32(i, j)) != StrByteAt(key, j)) {
+                    matched = false;
+                    break;
+                }
+                j = AddU32(j, 1);
+            }
+        }
+        if (matched) {
+            u32 after = AddU32(i, kLen);
+            if (after < rLen && SspcIsIdentChar(StrByteAt(raw, after))) {
+                matched = false;
+            }
+            if (matched) {
+                while (after < rLen && SspcIsSpace(StrByteAt(raw, after))) {
+                    after = AddU32(after, 1);
+                }
+                if (after < rLen && StrByteAt(raw, after) == 61) {
+                    after = AddU32(after, 1);
+                    while (after < rLen && SspcIsSpace(StrByteAt(raw, after))) {
+                        after = AddU32(after, 1);
+                    }
+                    u32 valStart = after;
+                    while (after < rLen && StrByteAt(raw, after) != 44) {
+                        after = AddU32(after, 1);
+                    }
+                    SspcCopyTrimmedSlice(raw, valStart, after, outVal);
+                    return true;
+                }
+            }
+        }
+        if (i == lim) {
+            break;
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
 [ModulePolicy(
     Environment = Std.Env.Sys,
     ForbidCapabilities = [Capability.Net, Capability.Ffi],
