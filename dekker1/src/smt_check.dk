@@ -12584,6 +12584,386 @@ bool SchkEmitSymBvNode(
                 lB,
                 tmpState,
                 nextD,
+            )) {
+                return false;
+            }
+            if (kShift == 0) {
+                return SmtcPushStr(termOut, lB.AsStr());
+            }
+            if (n.OpKind == TokenKind.Shl) {
+                u32 hiBit = SubU32(SubU32(width, 1), kShift);
+                SmtcPushStr(termOut, "(concat ((_ extract ");
+                SmtcPushU64(termOut, hiBit.ProvenTo<u64>());
+                SmtcPushStr(termOut, " 0) ");
+                SmtcPushStr(termOut, lB.AsStr());
+                SmtcPushStr(termOut, ") (_ bv0 ");
+                SmtcPushU64(termOut, kShift.ProvenTo<u64>());
+                SmtcPushStr(termOut, "))");
+                return true;
+            }
+            u32 topBit = SubU32(width, 1);
+            if (isSigned != 0) {
+                SmtcPushStr(termOut, "((_ sign_extend ");
+            } else {
+                SmtcPushStr(termOut, "((_ zero_extend ");
+            }
+            SmtcPushU64(termOut, kShift.ProvenTo<u64>());
+            SmtcPushStr(termOut, ") ((_ extract ");
+            SmtcPushU64(termOut, topBit.ProvenTo<u64>());
+            SmtcPushByte(termOut, 32);
+            SmtcPushU64(termOut, kShift.ProvenTo<u64>());
+            SmtcPushStr(termOut, ") ");
+            SmtcPushStr(termOut, lB.AsStr());
+            SmtcPushStr(termOut, "))");
+            return true;
+        }
+        using var lB = Arena.Scratch(2.KB);
+        using var rB = Arena.Scratch(2.KB);
+        if (!SchkEmitSymBvNode(
+            nodes,
+            n.Lhs,
+            p0Name,
+            p1Name,
+            width,
+            isSigned,
+            declsBuf,
+            assertsBuf,
+            lB,
+            tmpState,
+            nextD,
+        )) {
+            return false;
+        }
+        if (!SchkEmitSymBvNode(
+            nodes,
+            n.Rhs,
+            p0Name,
+            p1Name,
+            width,
+            isSigned,
+            declsBuf,
+            assertsBuf,
+            rB,
+            tmpState,
+            nextD,
+        )) {
+            return false;
+        }
+        if (
+            n.OpKind == TokenKind.LAngle
+            || n.OpKind == TokenKind.Le
+            || n.OpKind == TokenKind.RAngle
+            || n.OpKind == TokenKind.Ge
+        ) {
+            if (n.OpKind == TokenKind.LAngle) {
+                SmtcPushStr(termOut, "(bvult ");
+            } else if (n.OpKind == TokenKind.Le) {
+                SmtcPushStr(termOut, "(bvule ");
+            } else if (n.OpKind == TokenKind.RAngle) {
+                SmtcPushStr(termOut, "(bvugt ");
+            } else {
+                SmtcPushStr(termOut, "(bvuge ");
+            }
+            if (isSigned != 0) {
+                SchkPushBvSignedBias(lB.AsStr(), width, termOut);
+                SmtcPushByte(termOut, 32);
+                SchkPushBvSignedBias(rB.AsStr(), width, termOut);
+            } else {
+                SmtcPushStr(termOut, lB.AsStr());
+                SmtcPushByte(termOut, 32);
+                SmtcPushStr(termOut, rB.AsStr());
+            }
+            SmtcPushByte(termOut, 41);
+            return true;
+        }
+        if (n.OpKind == TokenKind.SatAdd && isSigned == 0) {
+            using var sumB = Arena.Scratch(4.KB);
+            SmtcPushStr(sumB, "(bvadd ((_ zero_extend 1) ");
+            SmtcPushStr(sumB, lB.AsStr());
+            SmtcPushStr(sumB, ") ((_ zero_extend 1) ");
+            SmtcPushStr(sumB, rB.AsStr());
+            SmtcPushStr(sumB, "))");
+            u32 loTop = SubU32(width, 1);
+            SmtcPushStr(termOut, "(ite (= ((_ extract ");
+            SmtcPushU64(termOut, width.ProvenTo<u64>());
+            SmtcPushByte(termOut, 32);
+            SmtcPushU64(termOut, width.ProvenTo<u64>());
+            SmtcPushStr(termOut, ") ");
+            SmtcPushStr(termOut, sumB.AsStr());
+            SmtcPushStr(termOut, ") #b1) ");
+            SchkFmtBvConst(SmtcI128FromI64(-1), width, termOut);
+            SmtcPushStr(termOut, " ((_ extract ");
+            SmtcPushU64(termOut, loTop.ProvenTo<u64>());
+            SmtcPushStr(termOut, " 0) ");
+            SmtcPushStr(termOut, sumB.AsStr());
+            SmtcPushStr(termOut, "))");
+            return true;
+        }
+        if (n.OpKind == TokenKind.SatSub && isSigned == 0) {
+            SmtcPushStr(termOut, "(ite (bvuge ");
+            SmtcPushStr(termOut, lB.AsStr());
+            SmtcPushByte(termOut, 32);
+            SmtcPushStr(termOut, rB.AsStr());
+            SmtcPushStr(termOut, ") (bvsub ");
+            SmtcPushStr(termOut, lB.AsStr());
+            SmtcPushByte(termOut, 32);
+            SmtcPushStr(termOut, rB.AsStr());
+            SmtcPushStr(termOut, ") (_ bv0 ");
+            SmtcPushU64(termOut, width.ProvenTo<u64>());
+            SmtcPushStr(termOut, "))");
+            return true;
+        }
+        if (n.OpKind == TokenKind.Plus || n.OpKind == TokenKind.WrapAdd) {
+            SmtcPushStr(termOut, "(bvadd ");
+        } else if (n.OpKind == TokenKind.Minus || n.OpKind == TokenKind.WrapSub) {
+            SmtcPushStr(termOut, "(bvsub ");
+        } else if (n.OpKind == TokenKind.Star || n.OpKind == TokenKind.WrapMul) {
+            SmtcPushStr(termOut, "(bvmul ");
+        } else if (n.OpKind == TokenKind.Amp) {
+            SmtcPushStr(termOut, "(bvand ");
+        } else if (n.OpKind == TokenKind.Pipe) {
+            SmtcPushStr(termOut, "(bvor ");
+        } else if (n.OpKind == TokenKind.Caret) {
+            SmtcPushStr(termOut, "(bvxor ");
+        } else if (n.OpKind == TokenKind.AndAnd) {
+            SmtcPushStr(termOut, "(and ");
+        } else if (n.OpKind == TokenKind.OrOr) {
+            SmtcPushStr(termOut, "(or ");
+        } else if (n.OpKind == TokenKind.EqEq) {
+            SmtcPushStr(termOut, "(= ");
+        } else {
+            return false;
+        }
+        SmtcPushStr(termOut, lB.AsStr());
+        SmtcPushByte(termOut, 32);
+        SmtcPushStr(termOut, rB.AsStr());
+        SmtcPushByte(termOut, 41);
+        return true;
+    }
+    if (n.Kind == 5) {
+        using var cB = Arena.Scratch(2.KB);
+        using var tB = Arena.Scratch(2.KB);
+        using var eB = Arena.Scratch(2.KB);
+        if (!SchkEmitSymBvNode(
+            nodes,
+            n.Cond,
+            p0Name,
+            p1Name,
+            width,
+            isSigned,
+            declsBuf,
+            assertsBuf,
+            cB,
+            tmpState,
+            nextD,
+        )) {
+            return false;
+        }
+        if (!SchkEmitSymBvNode(
+            nodes,
+            n.Lhs,
+            p0Name,
+            p1Name,
+            width,
+            isSigned,
+            declsBuf,
+            assertsBuf,
+            tB,
+            tmpState,
+            nextD,
+        )) {
+            return false;
+        }
+        if (!SchkEmitSymBvNode(
+            nodes,
+            n.Rhs,
+            p0Name,
+            p1Name,
+            width,
+            isSigned,
+            declsBuf,
+            assertsBuf,
+            eB,
+            tmpState,
+            nextD,
+        )) {
+            return false;
+        }
+        if (n.IsBool == 1) {
+            SmtcPushStr(termOut, "(ite ");
+            SmtcPushStr(termOut, cB.AsStr());
+            SmtcPushByte(termOut, 32);
+            SmtcPushStr(termOut, tB.AsStr());
+            SmtcPushByte(termOut, 32);
+            SmtcPushStr(termOut, eB.AsStr());
+            SmtcPushByte(termOut, 41);
+            return true;
+        }
+        u32 tId = SchkNextTmpId(tmpState);
+        using var tmpName = Arena.Scratch(1.KB);
+        SmtcPushStr(tmpName, "__bv_ite_");
+        SmtcPushU64(tmpName, tId.ProvenTo<u64>());
+        SmtcPushStr(declsBuf, "(declare-const ");
+        SmtcPushStr(declsBuf, tmpName.AsStr());
+        SmtcPushStr(declsBuf, " (_ BitVec ");
+        SmtcPushU64(declsBuf, width.ProvenTo<u64>());
+        SmtcPushStr(declsBuf, "))\n");
+        SmtcPushStr(assertsBuf, "(assert (= ");
+        SmtcPushStr(assertsBuf, tmpName.AsStr());
+        SmtcPushStr(assertsBuf, " (ite ");
+        SmtcPushStr(assertsBuf, cB.AsStr());
+        SmtcPushByte(assertsBuf, 32);
+        SmtcPushStr(assertsBuf, tB.AsStr());
+        SmtcPushByte(assertsBuf, 32);
+        SmtcPushStr(assertsBuf, eB.AsStr());
+        SmtcPushStr(assertsBuf, ")))\n");
+        SmtcPushStr(termOut, tmpName.AsStr());
+        return true;
+    }
+    return false;
+}
+
+void SchkDeclLiaBoundedInput(
+    str varName,
+    SmtcI128 loVal,
+    SmtcI128 hiVal,
+    Arena declsBuf,
+    Arena assertsBuf,
+) {
+    SmtcPushStr(declsBuf, "(declare-const ");
+    SmtcPushStr(declsBuf, varName);
+    SmtcPushStr(declsBuf, " Int)\n");
+    SmtcPushStr(assertsBuf, "(assert (and (<= ");
+    SmtcFmtSmtInt(loVal, assertsBuf);
+    SmtcPushByte(assertsBuf, 32);
+    SmtcPushStr(assertsBuf, varName);
+    SmtcPushStr(assertsBuf, ") (<= ");
+    SmtcPushStr(assertsBuf, varName);
+    SmtcPushByte(assertsBuf, 32);
+    SmtcFmtSmtInt(hiVal, assertsBuf);
+    SmtcPushStr(assertsBuf, ")))\n");
+}
+
+bool SchkEmitLiaJoinApp(
+    in SchkSymNodes nodes,
+    u32 rootNode,
+    str aVar,
+    str bVar,
+    str outVar,
+    SmtcI128 satLo,
+    SmtcI128 satHi,
+    Arena declsBuf,
+    Arena assertsBuf,
+    SchkEmitTmp tmpState,
+) {
+    using var termB = Arena.Scratch(4.KB);
+    if (!SchkEmitSymLiaNode(
+        nodes,
+        rootNode,
+        aVar,
+        bVar,
+        satLo,
+        satHi,
+        declsBuf,
+        assertsBuf,
+        termB,
+        tmpState,
+        0,
+    )) {
+        return false;
+    }
+    SmtcPushStr(declsBuf, "(declare-const ");
+    SmtcPushStr(declsBuf, outVar);
+    SmtcPushStr(declsBuf, " Int)\n");
+    SmtcPushStr(assertsBuf, "(assert (= ");
+    SmtcPushStr(assertsBuf, outVar);
+    SmtcPushByte(assertsBuf, 32);
+    SmtcPushStr(assertsBuf, termB.AsStr());
+    SmtcPushStr(assertsBuf, "))\n");
+    return true;
+}
+
+bool SchkEmitBvJoinApp(
+    in SchkSymNodes nodes,
+    u32 rootNode,
+    str aVar,
+    str bVar,
+    str outVar,
+    u32 width,
+    u32 isSigned,
+    Arena declsBuf,
+    Arena assertsBuf,
+    SchkEmitTmp tmpState,
+) {
+    using var termB = Arena.Scratch(4.KB);
+    if (!SchkEmitSymBvNode(
+        nodes,
+        rootNode,
+        aVar,
+        bVar,
+        width,
+        isSigned,
+        declsBuf,
+        assertsBuf,
+        termB,
+        tmpState,
+        0,
+    )) {
+        return false;
+    }
+    SmtcPushStr(declsBuf, "(declare-const ");
+    SmtcPushStr(declsBuf, outVar);
+    SmtcPushStr(declsBuf, " (_ BitVec ");
+    SmtcPushU64(declsBuf, width.ProvenTo<u64>());
+    SmtcPushStr(declsBuf, "))\n");
+    SmtcPushStr(assertsBuf, "(assert (= ");
+    SmtcPushStr(assertsBuf, outVar);
+    SmtcPushByte(assertsBuf, 32);
+    SmtcPushStr(assertsBuf, termB.AsStr());
+    SmtcPushStr(assertsBuf, "))\n");
+    return true;
+}
+
+bool SchkCheckSingleLawSmt(
+    in Arena smtBuf,
+    u32 declIdx,
+    TextId subjectSym,
+    str kindStr,
+    str descStr,
+    str cexStr,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    u32 obIdx = SsolCheckVc(
+        smtBuf,
+        decls,
+        params,
+        members,
+        typeNodes,
+        declIdx,
+        subjectSym,
+        kindStr,
+        descStr,
+        u32.MaxValue,
+        u32.MaxValue,
+        u32.MaxValue,
+        0,
+        0,
+        cexStr,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    if (obIdx != u32.MaxValue) {
+        if (obs.TryGetAt(obIdx, out var ob)) {
 }
 
 pub void SchkVerifyCrdtLattices(
