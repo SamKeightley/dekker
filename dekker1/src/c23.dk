@@ -15957,3 +15957,383 @@ void C23fEmitBinaryExpr(
         C23hPushStr(outBuf, ").is_some) ? ((");
         C23fEmitExpr(
             decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            lhsExpr,
+            text,
+            outBuf,
+        );
+
+        C23hPushStr(outBuf, ").val) : (");
+        C23fEmitExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            attrs,
+            typeNodes,
+            consts,
+            aliases,
+            reachCols,
+            monoSpecs,
+            provenElide,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            rhsExpr,
+            text,
+            outBuf,
+        );
+
+        C23hPushStr(outBuf, ")))");
+        return;
+    }
+
+    bool isArith = (opKind == TokenKind.Plus || opKind == TokenKind.Minus || opKind == TokenKind.Star || opKind == TokenKind.Slash || opKind == TokenKind.Percent || opKind == TokenKind.Shl || opKind == TokenKind.Shr);
+
+    bool isWrapSat = (opKind == TokenKind.WrapAdd || opKind == TokenKind.WrapSub || opKind == TokenKind.WrapMul || opKind == TokenKind.SatAdd || opKind == TokenKind.SatSub || opKind == TokenKind.SatMul);
+
+    if (isArith || isWrapSat) {
+        var lInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            lhsExpr,
+            text,
+        );
+
+        var rInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            rhsExpr,
+            text,
+        );
+
+        var lw = C23fScalarWidthOf(aliases, text, text.Get(lInf.DkType));
+        var rw = C23fScalarWidthOf(aliases, text, text.Get(rInf.DkType));
+        if (lw.IsFloat == 1 || rw.IsFloat == 1) {
+            C23hPushByte(outBuf, 40);
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                lhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 32);
+            EmitBinOpStr(opKind, outBuf);
+            C23hPushByte(outBuf, 32);
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushByte(outBuf, 41);
+            return;
+        }
+        u32 bits = 64;
+        u32 isSigned = 0;
+        if (lw.Bits > 0 && lInf.Kind != 8) {
+            bits = lw.Bits;
+            isSigned = lw.IsSigned;
+            if (rw.Bits > bits && rInf.Kind != 8) {
+                bits = rw.Bits;
+            }
+        } else if (rw.Bits > 0 && rInf.Kind != 8) {
+            bits = rw.Bits;
+            isSigned = rw.IsSigned;
+        } else if (lInf.Kind == 8 || rInf.Kind == 8) {
+            bits = 64;
+            isSigned = 1;
+        }
+        if (opKind == TokenKind.WrapAdd) {
+            C23fEmitArithHelperCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                "dk_wrap_add",
+                bits,
+                isSigned,
+                lhsExpr,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+        if (opKind == TokenKind.WrapSub) {
+            C23fEmitArithHelperCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                "dk_wrap_sub",
+                bits,
+                isSigned,
+                lhsExpr,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+        if (opKind == TokenKind.WrapMul) {
+            C23fEmitArithHelperCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                "dk_wrap_mul",
+                bits,
+                isSigned,
+                lhsExpr,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+        if (opKind == TokenKind.SatAdd) {
+            C23fEmitArithHelperCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                "dk_sat_add",
+                bits,
+                isSigned,
+                lhsExpr,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+        if (opKind == TokenKind.SatSub) {
+            C23fEmitArithHelperCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                "dk_sat_sub",
+                bits,
+                isSigned,
+                lhsExpr,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+        if (opKind == TokenKind.SatMul) {
+            C23fEmitArithHelperCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                "dk_sat_mul",
+                bits,
+                isSigned,
+                lhsExpr,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
+
+        // R036 Proof-Driven Trap Elision, Division Strength Reduction & Superopt
+        if (C23fStProveElide(st)) {
+            u32 soKind = C23hLookupSuperopt(provenElide, exprSlot);
+            if (soKind == 1) {
+                C23fEmitIntCastPrefix(bits, isSigned, outBuf);
+                C23hPushStr(outBuf, "dk_unchecked_shl_");
+                if (isSigned == 1) {
+                    C23hPushStr(outBuf, "i((int64_t)(");
+                } else {
+                    C23hPushStr(outBuf, "u((uint64_t)(");
+                }
+                C23fEmitExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    reachCols,
+                    monoSpecs,
+                    provenElide,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    lhsExpr,
+                    text,
+                    outBuf,
+                );
+
+                C23hPushStr(outBuf, "), 1, ");
+                C23hPushU64(outBuf, bits.ProvenTo<u64>());
