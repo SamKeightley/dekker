@@ -3780,6 +3780,47 @@ fn le_atom_constraint(lin: &Lin, truth: bool, id: usize) -> Option<NamedLinConst
         lin_to_named(&flipped, id, LinConstraintKind::LeZero)
     }
 }
+
+fn lin_to_named(lin: &Lin, id: usize, kind: LinConstraintKind) -> Option<NamedLinConstraint> {
+    let mut coeffs = BTreeMap::new();
+    for (k, v) in &lin.coeffs {
+        coeffs.insert(k.clone(), Rat::new(v.n, v.d)?);
+    }
+    Some(NamedLinConstraint {
+        id,
+        constant: Rat::new(lin.constant.n, lin.constant.d)?,
+        coeffs,
+        kind,
+    })
+}
+
+fn eval_lia_form(
+    formula: &LiaForm,
+    integers: &BTreeMap<String, Rat>,
+    booleans: &BTreeMap<String, bool>,
+) -> bool {
+    match formula {
+        LiaForm::True => true,
+        LiaForm::False => false,
+        LiaForm::AtomLe(expression) => expression
+            .eval(integers)
+            .and_then(|value| value.cmp_rat(Rat::zero()))
+            .is_some_and(|ordering| ordering != Ordering::Greater),
+        LiaForm::AtomEq(expression) => expression
+            .eval(integers)
+            .and_then(|value| value.cmp_rat(Rat::zero()))
+            .is_some_and(|ordering| ordering == Ordering::Equal),
+        LiaForm::BoolVar(name) => booleans.get(name).copied().unwrap_or(false),
+        LiaForm::Not(value) => !eval_lia_form(value, integers, booleans),
+        LiaForm::And(values) => values
+            .iter()
+            .all(|value| eval_lia_form(value, integers, booleans)),
+        LiaForm::Or(values) => values
+            .iter()
+            .any(|value| eval_lia_form(value, integers, booleans)),
+    }
+}
+
 fn simplify_lia(form: LiaForm) -> LiaForm {
     match form {
         LiaForm::Not(x) => {
@@ -3802,25 +3843,22 @@ fn simplify_lia(form: LiaForm) -> LiaForm {
                         .checked_scale(Rat::int(-1))
                         .and_then(|t| t.checked_add(&Lin::constant(1)))
                     {
-                        Some(t) => LiaForm::AtomLe(t),
+                        Some(t) => simplify_lia(LiaForm::AtomLe(t)),
                         None => LiaForm::Not(Box::new(LiaForm::AtomLe(l))),
                     }
                 }
-                LiaForm::AtomEq(l) => LiaForm::Or(vec![
-                    LiaForm::AtomLe(match l.checked_add(&Lin::constant(1)) {
-                        Some(t) => t,
-                        None => return LiaForm::Not(Box::new(LiaForm::AtomEq(l))),
-                    }),
-                    LiaForm::AtomLe(
-                        match l
-                            .checked_scale(Rat::int(-1))
-                            .and_then(|t| t.checked_add(&Lin::constant(1)))
-                        {
-                            Some(t) => t,
-                            None => return LiaForm::Not(Box::new(LiaForm::AtomEq(l))),
-                        },
-                    ),
-                ]),
+                LiaForm::AtomEq(l) => {
+                    let Some(gt) = l.checked_add(&Lin::constant(1)) else {
+                        return LiaForm::Not(Box::new(LiaForm::AtomEq(l)));
+                    };
+                    let Some(lt) = l
+                        .checked_scale(Rat::int(-1))
+                        .and_then(|t| t.checked_add(&Lin::constant(1)))
+                    else {
+                        return LiaForm::Not(Box::new(LiaForm::AtomEq(l)));
+                    };
+                    simplify_lia(LiaForm::Or(vec![LiaForm::AtomLe(gt), LiaForm::AtomLe(lt)]))
+                }
                 other => LiaForm::Not(Box::new(other)),
             }
         }
@@ -3864,7 +3902,7 @@ fn simplify_lia(form: LiaForm) -> LiaForm {
             l.cleanup();
             if l.is_constant() {
                 match l.constant.cmp_rat(Rat::zero()) {
-                    Some(std::cmp::Ordering::Greater) => LiaForm::False,
+                    Some(Ordering::Greater) => LiaForm::False,
                     Some(_) => LiaForm::True,
                     None => LiaForm::AtomLe(l),
                 }
