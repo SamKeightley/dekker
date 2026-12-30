@@ -622,3 +622,363 @@ fn unwrap_grouped(mut id: ExprId, arena: &AstArena) -> ExprId {
     }
     id
 }
+
+fn eval_block(
+    cx: &mut CertCx<'_>,
+    stmts: &[StmtId],
+    state: &mut CertState,
+    body_prec: FpPrecision,
+    ret_target_prec: FpPrecision,
+) -> Result<BlockOutcome, String> {
+    let mut out = BlockOutcome::default();
+    for &sid in stmts {
+        cx.check_deadline()?;
+        if cx.module.arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
+        match cx.module.arena.stmt(sid) {
+            Stmt::GhostBlock(_) => {}
+            Stmt::Return(Some(expr)) => {
+                let (raw_bound, expr_prec) = eval_expr(cx, *expr, state, body_prec)?;
+                let collapsed = collapse_precision(raw_bound, expr_prec, ret_target_prec)?;
+                out.joined_return = Some(join_bound(out.joined_return, collapsed));
+                out.return_sites.push(collapsed);
+                out.always_returns = true;
+                break;
+            }
+            Stmt::Return(None) => {
+                return Err("cannot certify `[MaxUlp]` across a void `return;`".into());
+            }
+            Stmt::VarDecl { ty, name, init, .. } => {
+                let target_prec = ty
+                    .as_ref()
+                    .and_then(|tr| {
+                        let base = unwrap_alias_type_ref(tr, &cx.dir.type_aliases);
+                        match base.name.as_str() {
+                            "f32" => Some(FpPrecision::F32),
+                            "f64" => Some(if body_prec == FpPrecision::F64x2 {
+                                FpPrecision::F64x2
+                            } else {
+                                FpPrecision::F64
+                            }),
+                            _ => None,
+                        }
+                    })
+                    .unwrap_or(body_prec);
+                let (raw_bound, expr_prec) = eval_expr(cx, *init, state, target_prec)?;
+                let stored = collapse_precision(raw_bound, expr_prec, target_prec)?;
+                let vname = cx.module.arena.text.resolve(*name).to_string();
+                state.locals.insert(vname.clone(), stored);
+                state.local_precisions.insert(vname, target_prec);
+            }
+            Stmt::Assign { target, op, value } => {
+                assign_place(cx, *target, *op, *value, state, body_prec)?;
+            }
+            Stmt::ExprStmt(expr) => {
+                let _ = eval_expr(cx, *expr, state, body_prec)?;
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let mut then_state = state.clone();
+                let mut else_state = state.clone();
+                let then_out =
+                    eval_block(cx, then_body, &mut then_state, body_prec, ret_target_prec)?;
+                let else_out =
+                    eval_block(cx, else_body, &mut else_state, body_prec, ret_target_prec)?;
+                merge_outcome(&mut out, then_out.joined_return, &then_out.return_sites);
+                merge_outcome(&mut out, else_out.joined_return, &else_out.return_sites);
+                match (then_out.always_returns, else_out.always_returns) {
+                    (true, true) => {
+                        out.always_returns = true;
+                        break;
+                    }
+                    (true, false) => *state = else_state,
+                    (false, true) => *state = then_state,
+                    (false, false) => join_state(state, &then_state, &else_state),
+                }
+            }
+            Stmt::While { cond, body } => {
+                let loop_out = eval_while(cx, *cond, body, state, body_prec, ret_target_prec)?;
+                merge_outcome(&mut out, loop_out.joined_return, &loop_out.return_sites);
+                if loop_out.always_returns {
+                    out.always_returns = true;
+                    break;
+                }
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                let loop_out = eval_foreach(
+                    cx,
+                    *var,
+                    *region_expr,
+                    body,
+                    state,
+                    body_prec,
+                    ret_target_prec,
+                )?;
+                merge_outcome(&mut out, loop_out.joined_return, &loop_out.return_sites);
+                if loop_out.always_returns {
+                    out.always_returns = true;
+                    break;
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(init_stmt) = init {
+                    let init_out =
+                        eval_block(cx, &[*init_stmt], state, body_prec, ret_target_prec)?;
+                    merge_outcome(&mut out, init_out.joined_return, &init_out.return_sites);
+                }
+                let Some(cond_expr) = cond else {
+                    return Err("cannot certify `[MaxUlp]` through an unbounded `for` loop".into());
+                };
+                let mut trips = 0u32;
+                loop {
+                    cx.check_deadline()?;
+                    match eval_cond(cx, *cond_expr, state)? {
+                        Some(false) => break,
+                        Some(true) => {}
+                        None => {
+                            return Err(
+                                "cannot certify `[MaxUlp]` through a `for` loop whose trip count is not constant"
+                                    .into(),
+                            );
+                        }
+                    }
+                    trips += 1;
+                    if trips > MAX_LOOP_TRIPS {
+                        return Err(format!(
+                            "cannot certify `[MaxUlp]` through a loop longer than {MAX_LOOP_TRIPS} trips"
+                        ));
+                    }
+                    let body_out = eval_block(cx, body, state, body_prec, ret_target_prec)?;
+                    merge_outcome(&mut out, body_out.joined_return, &body_out.return_sites);
+                    if body_out.always_returns {
+                        out.always_returns = true;
+                        break;
+                    }
+                    if let Some(step_stmt) = step {
+                        let _ = eval_block(cx, &[*step_stmt], state, body_prec, ret_target_prec)?;
+                    }
+                }
+                if out.always_returns {
+                    break;
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let start_v = const_number(cx, *start, state)?;
+                let end_v = const_number(cx, *end, state)?;
+                if start_v.fract() != 0.0 || end_v.fract() != 0.0 || end_v < start_v {
+                    return Err(
+                        "cannot certify `[MaxUlp]` through a non-constant range-for loop".into(),
+                    );
+                }
+                let diff = end_v - start_v;
+                if diff > MAX_LOOP_TRIPS as f64 {
+                    return Err(format!(
+                        "cannot certify `[MaxUlp]` through a loop longer than {MAX_LOOP_TRIPS} trips"
+                    ));
+                }
+                let name = cx.module.arena.text.resolve(*var).to_string();
+                let mut i = start_v;
+                while i < end_v {
+                    cx.check_deadline()?;
+                    state.locals.insert(
+                        name.clone(),
+                        ErrInterval {
+                            lo: i,
+                            hi: i,
+                            abs_err: 0.0,
+                        },
+                    );
+                    state
+                        .local_precisions
+                        .insert(name.clone(), FpPrecision::F64);
+                    let body_out = eval_block(cx, body, state, body_prec, ret_target_prec)?;
+                    merge_outcome(&mut out, body_out.joined_return, &body_out.return_sites);
+                    if body_out.always_returns {
+                        out.always_returns = true;
+                        break;
+                    }
+                    i += 1.0;
+                }
+                if out.always_returns {
+                    break;
+                }
+            }
+            _ => {
+                return Err("cannot certify `[MaxUlp]` through this statement".into());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn merge_outcome(dst: &mut BlockOutcome, joined: Option<ErrInterval>, sites: &[ErrInterval]) {
+    if let Some(b) = joined {
+        dst.joined_return = Some(join_bound(dst.joined_return, b));
+    }
+    dst.return_sites.extend_from_slice(sites);
+}
+
+fn eval_while(
+    cx: &mut CertCx<'_>,
+    cond: ExprId,
+    body: &[StmtId],
+    state: &mut CertState,
+    body_prec: FpPrecision,
+    ret_target_prec: FpPrecision,
+) -> Result<BlockOutcome, String> {
+    let mut out = BlockOutcome::default();
+    let mut trips = 0u32;
+    loop {
+        cx.check_deadline()?;
+        match eval_cond(cx, cond, state)? {
+            Some(false) => break,
+            Some(true) => {}
+            None => {
+                return Err(
+                    "cannot certify `[MaxUlp]` through a `while` loop whose trip count is not constant"
+                        .into(),
+                );
+            }
+        }
+        trips += 1;
+        if trips > MAX_LOOP_TRIPS {
+            return Err(format!(
+                "cannot certify `[MaxUlp]` through a loop longer than {MAX_LOOP_TRIPS} trips"
+            ));
+        }
+        let body_out = eval_block(cx, body, state, body_prec, ret_target_prec)?;
+        merge_outcome(&mut out, body_out.joined_return, &body_out.return_sites);
+        if body_out.always_returns {
+            out.always_returns = true;
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn eval_expr(
+    cx: &mut CertCx<'_>,
+    expr: ExprId,
+    state: &mut CertState,
+    ambient_prec: FpPrecision,
+) -> Result<(ErrInterval, FpPrecision), String> {
+    match cx.module.arena.expr(expr).clone() {
+        Expr::FloatLit(text) => eval_float_literal(&text, ambient_prec),
+        Expr::IntLit(text) => eval_int_literal(&text, ambient_prec),
+        Expr::Ident(sym) => {
+            let name = cx.module.arena.text.resolve(sym);
+            let bound = state
+                .locals
+                .get(name)
+                .copied()
+                .ok_or_else(|| format!("cannot certify `[MaxUlp]` for unbounded `{name}`"))?;
+            let prec = state
+                .local_precisions
+                .get(name)
+                .copied()
+                .unwrap_or(ambient_prec);
+            Ok((bound, prec))
+        }
+        Expr::Grouped(inner) => eval_expr(cx, inner, state, ambient_prec),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            rhs,
+        } => {
+            let (value, prec) = eval_expr(cx, rhs, state, ambient_prec)?;
+            Ok((
+                ErrInterval {
+                    lo: -value.hi,
+                    hi: -value.lo,
+                    abs_err: value.abs_err,
+                },
+                prec,
+            ))
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let (left, lprec) = eval_expr(cx, lhs, state, ambient_prec)?;
+            let (right, rprec) = eval_expr(cx, rhs, state, ambient_prec)?;
+            let op_prec = join_op_precision(lprec, rprec, ambient_prec);
+            let bound = combine(op, left, right, op_prec)?;
+            Ok((bound, op_prec))
+        }
+        Expr::Call { callee, args } => eval_call(cx, callee, &args, state, ambient_prec),
+        Expr::Field { .. } | Expr::BitIndex { .. } => read_column(cx, expr, state, ambient_prec),
+        _ => Err("cannot certify `[MaxUlp]` for this expression".into()),
+    }
+}
+
+fn join_op_precision(a: FpPrecision, b: FpPrecision, ambient: FpPrecision) -> FpPrecision {
+    if a == FpPrecision::F64x2 || b == FpPrecision::F64x2 || ambient == FpPrecision::F64x2 {
+        if a == FpPrecision::F32 && b == FpPrecision::F32 {
+            FpPrecision::F32
+        } else {
+            FpPrecision::F64x2
+        }
+    } else if a == FpPrecision::F64 || b == FpPrecision::F64 {
+        FpPrecision::F64
+    } else {
+        FpPrecision::F32
+    }
+}
+
+fn collapse_precision(
+    bound: ErrInterval,
+    from: FpPrecision,
+    to: FpPrecision,
+) -> Result<ErrInterval, String> {
+    if !bound.lo.is_finite() || !bound.hi.is_finite() || !bound.abs_err.is_finite() {
+        return Err("cannot certify `[MaxUlp]` because the value interval is not finite".into());
+    }
+    let round_is_f32 = match (from, to) {
+        (FpPrecision::F64x2, FpPrecision::F64) => Some(false),
+        (FpPrecision::F64x2 | FpPrecision::F64, FpPrecision::F32) => Some(true),
+        _ => None,
+    };
+    let Some(is_f32) = round_is_f32 else {
+        return Ok(bound);
+    };
+    let max_mag = bound.lo.abs().max(bound.hi.abs());
+    let perturbed = add_up(max_mag, bound.abs_err);
+    let round = 0.5 * ulp_upper(perturbed, is_f32);
+    let abs_err = add_up(bound.abs_err, round);
+    if !abs_err.is_finite() {
+        return Err("cannot certify `[MaxUlp]` because rounding error overflowed".into());
+    }
+    Ok(ErrInterval {
+        lo: bound.lo,
+        hi: bound.hi,
+        abs_err,
+    })
+}
+
+fn strip_float_lit_decorations(raw: &str) -> (String, bool) {
+    let base = raw.split('<').next().unwrap_or(raw).replace('_', "");
+    let trimmed = base.trim();
+    if let Some(stripped) = trimmed
+        .strip_suffix('f')
+        .or_else(|| trimmed.strip_suffix('F'))
+    {
+        (stripped.to_string(), true)
+    } else {
+        (trimmed.to_string(), false)
+    }
+}
