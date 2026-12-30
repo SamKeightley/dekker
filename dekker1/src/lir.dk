@@ -3440,6 +3440,123 @@ void LirlLowerLeafMemCall(
         }
         return;
     }
+    if (op == BcastOpEffCall) {
+        u8 effStrat = strat;
+        if (effStrat < BcastStratumS1) {
+            effStrat = BcastStratumS1;
+        }
+        u32 calleeV = u32.MaxValue;
+        if (n16.InA != u32.MaxValue && n16.InA < nodes.LiveCount && n16.InA < nodeMap.LiveCount) {
+            u32 genE = 0;
+            if (st.TryGetAt(0, out var sGenE)) {
+                genE = sGenE.CurFnGen;
+            }
+            if (nodeMap.TryGetAt(n16.InA, out var cnm)) {
+                if (cnm.FnGen == genE && cnm.LocalVReg != u32.MaxValue) {
+                    if (
+                        cnm.LocalBlk == curBlk
+                        || LirlStructDominates(stBlks, cnm.LocalBlk, curBlk)
+                    ) {
+                        calleeV = cnm.LocalVReg;
+                    }
+                }
+            }
+        }
+        if (calleeV == u32.MaxValue) {
+            calleeV = LirlEmitIntConstInBlk(
+                st,
+                stBlks,
+                stInsts,
+                lConsts,
+                curBlk,
+                LirTyPtr,
+                n16.InA.ProvenTo<u64>(),
+                effStrat,
+                0,
+            );
+
+            if (calleeV == u32.MaxValue) {
+                return;
+            }
+        }
+        u32 opStartE = 0;
+        if (st.TryGetAt(0, out var sOpE)) {
+            opStartE = sOpE.StOpCount;
+        }
+        u32 pushedE = 0;
+        u32 aCurE = n16.InB;
+        u32 aLimE = n16.InC;
+        if (aLimE > 64) {
+            aLimE = 64;
+        }
+        while (aCurE != u32.MaxValue && pushedE < aLimE && aCurE < bArgs.LiveCount) {
+            if (bArgs.TryGetAt(aCurE, out var baE)) {
+                u32 vArgE = LirlGetNodeVReg(
+                    nodes,
+                    bTypes,
+                    bConsts,
+                    st,
+                    nodeMap,
+                    stBlks,
+                    stInsts,
+                    aux,
+                    lConsts,
+                    baE.NodeId,
+                    LirTyI32,
+                );
+
+                if (vArgE == u32.MaxValue) {
+                    return;
+                }
+
+                if (LirlPushStOp(st, stInsts, vArgE, 0, 0) == u32.MaxValue) {
+                    return;
+                }
+                pushedE = AddU32(pushedE, 1);
+                aCurE = baE.NextArg;
+            } else {
+                break;
+            }
+        }
+        if (rawTy == LirTyVoid) {
+            LirlEmitVoidInst(
+                st,
+                stBlks,
+                stInsts,
+                curBlk,
+                LirOpCallReg,
+                LirTyVoid,
+                calleeV,
+                u32.MaxValue,
+                u32.MaxValue,
+                opStartE,
+                pushedE,
+                effStrat,
+                baseFl,
+                0,
+            );
+        } else {
+            u32 dCallE = LirlEmitValInst(
+                st,
+                stBlks,
+                stInsts,
+                curBlk,
+                LirOpCallReg,
+                rawTy,
+                calleeV,
+                u32.MaxValue,
+                u32.MaxValue,
+                opStartE,
+                pushedE,
+                effStrat,
+                baseFl,
+                0,
+            );
+
+            LirlBindNodeVReg(st, nodeMap, nid, dCallE, curBlk);
+        }
+        return;
+    }
     if (op == BcastOpDynDispatch) {
         u32 bTabId = n16.InB;
         u32 mIdx = n16.InC;
@@ -3447,15 +3564,30 @@ void LirlLowerLeafMemCall(
         u32 dArgFirst = u32.MaxValue;
         u32 dArgCount = 0;
         u32 dLine = 0;
-        if (n16.InA < bDynCalls.LiveCount) {
-            if (bDynCalls.TryGetAt(n16.InA, out var dc)) {
-                bTabId = dc.TableId;
-                mIdx = dc.MethodIdx;
-                hNid = dc.HandleNode;
-                dArgFirst = dc.ArgFirst;
-                dArgCount = dc.ArgCount;
-                dLine = dc.Line;
-            }
+        if (n16.InA >= bDynCalls.LiveCount) {
+            LirlMarkFail(st, 10, 0);
+            return;
+        }
+        if (bDynCalls.TryGetAt(n16.InA, out var dc)) {
+            bTabId = dc.TableId;
+            mIdx = dc.MethodIdx;
+            hNid = dc.HandleNode;
+            dArgFirst = dc.ArgFirst;
+            dArgCount = dc.ArgCount;
+            dLine = dc.Line;
+        }
+        u32 lirTab = LirlLookupMappedDyn(maps, bTabId);
+        if (lirTab == u32.MaxValue || lirTab >= lDynTables.LiveCount) {
+            LirlMarkFail(st, 10, dLine);
+            return;
+        }
+        u32 tabMethodCnt = 0;
+        if (lDynTables.TryGetAt(lirTab, out var ldt)) {
+            tabMethodCnt = ldt.MethodCount;
+        }
+        if (tabMethodCnt == 0 || mIdx >= tabMethodCnt) {
+            LirlMarkFail(st, 10, dLine);
+            return;
         }
         u32 vH = LirlGetNodeVReg(
             nodes,
@@ -3470,6 +3602,27 @@ void LirlLowerLeafMemCall(
             hNid,
             LirTyDynHandle,
         );
+
+        if (vH == u32.MaxValue) {
+            LirlMarkFail(st, 10, dLine);
+            return;
+        }
+        if (LirlGetVRegTy(stInsts, vH) != LirTyDynHandle) {
+            vH = LirlCoerceVRegTy(
+                st,
+                stBlks,
+                stInsts,
+                curBlk,
+                vH,
+                LirTyDynHandle,
+                BcastStratumS3,
+                dLine,
+            );
+
+            if (vH == u32.MaxValue) {
+                return;
+            }
+        }
 
         u32 dOpStart = 0;
         if (st.TryGetAt(0, out var sDO)) {
@@ -3496,6 +3649,10 @@ void LirlLowerLeafMemCall(
                     LirTyI32,
                 );
 
+                if (vArgD == u32.MaxValue) {
+                    return;
+                }
+
                 if (LirlPushStOp(st, stInsts, vArgD, 0, 0) == u32.MaxValue) {
                     return;
                 }
@@ -3503,29 +3660,6 @@ void LirlLowerLeafMemCall(
                 dCur = baD.NextArg;
             } else {
                 break;
-            }
-        }
-        u32 lirTab = LirlLookupMappedDyn(maps, bTabId);
-        if (lirTab == u32.MaxValue || lirTab >= lDynTables.LiveCount) {
-            if (rawTy != LirTyVoid) {
-                u32 fbD = LirlEmitZeroInBlk(
-                    st,
-                    stBlks,
-                    stInsts,
-                    lConsts,
-                    curBlk,
-                    rawTy,
-                    strat,
-                    dLine,
-                );
-
-                LirlBindNodeVReg(st, nodeMap, nid, fbD, curBlk);
-            }
-            return;
-        }
-        if (lDynTables.TryGetAt(lirTab, out var ldt)) {
-            if (ldt.MethodCount > 0 && mIdx >= ldt.MethodCount) {
-                mIdx = SubU32(ldt.MethodCount, 1);
             }
         }
         if (rawTy == LirTyVoid) {
@@ -3541,7 +3675,7 @@ void LirlLowerLeafMemCall(
                 vH,
                 dOpStart,
                 dPushed,
-                strat,
+                BcastStratumS3,
                 baseFl,
                 dLine,
             );
@@ -3558,7 +3692,7 @@ void LirlLowerLeafMemCall(
                 vH,
                 dOpStart,
                 dPushed,
-                strat,
+                BcastStratumS3,
                 baseFl,
                 dLine,
             );
