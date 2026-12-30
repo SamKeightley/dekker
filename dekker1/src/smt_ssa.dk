@@ -8373,6 +8373,386 @@ void SssaWalkLoop(
             SssaBumpVar(st, vars, ssaDecls, text, mv.VarIdx, u32.MaxValue);
         }
         mi = AddU32(mi, 1);
+    }
+
+    // 4. Assume loop invariants at header
+    li = savedLtc;
+    while (li < curLtc) {
+        if (loopCtcs.TryGetAt(li, out var lc)) {
+            if (lc.Kind == 2 && lc.ExprSlot != u32.MaxValue) {
+                u32 prevInC = 0;
+                if (st.TryGetAt(0, out var sc1)) {
+                    prevInC = sc1.InContract;
+                    sc1.InContract = 1;
+                }
+                SssaIncGhostDepth(st);
+                u32 invHdr = SssaLowerExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    st,
+                    terms,
+                    ssaDecls,
+                    vars,
+                    facts,
+                    deltas,
+                    pureCalls,
+                    subst,
+                    opts,
+                    text,
+                    obs,
+                    scratchModel,
+                    lc.ExprSlot,
+                    SssaBoolType(text),
+                    AddU32(depth, 1),
+                );
+
+                SssaDecGhostDepth(st);
+                if (st.TryGetAt(0, out var sc2)) {
+                    sc2.InContract = prevInC;
+                }
+                SssaPushFactFlattened(terms, st, vars, facts, invHdr, 1, 0);
+            }
+        }
+        li = AddU32(li, 1);
+    }
+
+    // 5. Lower loop condition and assume it holds on body entry
+    if (condExpr != u32.MaxValue) {
+        u32 condHdr = SssaLowerExpr(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            deltas,
+            pureCalls,
+            subst,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            condExpr,
+            SssaBoolType(text),
+            AddU32(depth, 1),
+        );
+
+        SssaPushFactFlattened(terms, st, vars, facts, condHdr, 1, 0);
+    }
+
+    // 6. Evaluate pre-body decreases tuple & verify non-negativity (`loop_decreases_nonneg`)
+    if (decCount > 0) {
+        u32 nonnegNeg = SssaMkBool(terms, false);
+        TextId decRaw = 0;
+        u32 decFirstExpr = u32.MaxValue;
+        li = savedLtc;
+        while (li < curLtc) {
+            if (loopCtcs.TryGetAt(li, out var lc)) {
+                if ((lc.Kind == 3 || lc.Kind == 7) && lc.ExprSlot != u32.MaxValue) {
+                    if (lc.Kind == 3 && decRaw == 0) {
+                        decRaw = lc.RawText;
+                        decFirstExpr = lc.ExprSlot;
+                    }
+                    u32 prevInC = 0;
+                    if (st.TryGetAt(0, out var sc1)) {
+                        prevInC = sc1.InContract;
+                        sc1.InContract = 1;
+                    }
+                    SssaIncGhostDepth(st);
+                    u32 mPre = SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        lc.ExprSlot,
+                        SssaUnknownType(),
+                        AddU32(depth, 1),
+                    );
+
+                    SssaDecGhostDepth(st);
+                    if (st.TryGetAt(0, out var sc2)) {
+                        sc2.InContract = prevInC;
+                    }
+                    if (loopCtcs.TryGetAt(li, out var lcSet)) {
+                        lcSet.PreTerm = mPre;
+                    }
+                    u32 ltZero = SssaMkBin(terms, 8, mPre, SssaMkIntU64(terms, 0));
+                    nonnegNeg = SssaMkBin(terms, 13, nonnegNeg, ltZero);
+                }
+            }
+            li = AddU32(li, 1);
+        }
+
+        using var nnDesc = Arena.Scratch(1.KB);
+        SmtcPushStr(nnDesc, "loop measure `decreases(");
+        SmtcPushStr(nnDesc, text.Get(decRaw));
+        SmtcPushStr(nnDesc, ")` is non-negative");
+
+        SssaEmitLiaVc(
+            decls,
+            params,
+            members,
+            typeNodes,
+            st,
+            terms,
+            ssaDecls,
+            facts,
+            nonnegNeg,
+            false,
+            u32.MaxValue,
+            "loop_decreases_nonneg",
+            nnDesc.AsStr(),
+            decFirstExpr,
+            stmtSlot,
+            u32.MaxValue,
+            0,
+            0,
+            "loop decreases measure may be negative",
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+    }
+
+    // 7. Execute loop body (and ForStmt step)
+    SssaWalkStmts(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        st,
+        terms,
+        ssaDecls,
+        vars,
+        facts,
+        snaps,
+        deltas,
+        pureCalls,
+        subst,
+        modVars,
+        loopCtcs,
+        opts,
+        text,
+        obs,
+        scratchModel,
+        bodyFirst,
+        AddU32(depth, 1),
+    );
+
+    if (stepStmt != u32.MaxValue && SssaGetTerminated(st) == 0) {
+        SssaWalkStmt(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            st,
+            terms,
+            ssaDecls,
+            vars,
+            facts,
+            snaps,
+            deltas,
+            pureCalls,
+            subst,
+            modVars,
+            loopCtcs,
+            opts,
+            text,
+            obs,
+            scratchModel,
+            stepStmt,
+            AddU32(depth, 1),
+        );
+    }
+
+    // 8. Verify latch invariants & strict lexicographic decrease when body can reach back-edge
+    u32 bodyTerm = SssaGetTerminated(st);
+    u32 bodyCont = 0;
+    if (st.TryGetAt(0, out var scChk)) {
+        bodyCont = scChk.ContHit;
+    }
+    if (bodyTerm == 0 || bodyCont == 1) {
+        li = savedLtc;
+        while (li < curLtc) {
+            if (loopCtcs.TryGetAt(li, out var lc)) {
+                if (lc.Kind == 2 && lc.ExprSlot != u32.MaxValue) {
+                    u32 prevInC = 0;
+                    if (st.TryGetAt(0, out var sc1)) {
+                        prevInC = sc1.InContract;
+                        sc1.InContract = 1;
+                    }
+                    SssaIncGhostDepth(st);
+                    u32 invStep = SssaLowerExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        contracts,
+                        fnEffects,
+                        st,
+                        terms,
+                        ssaDecls,
+                        vars,
+                        facts,
+                        deltas,
+                        pureCalls,
+                        subst,
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                        lc.ExprSlot,
+                        SssaBoolType(text),
+                        AddU32(depth, 1),
+                    );
+
+                    SssaDecGhostDepth(st);
+                    if (st.TryGetAt(0, out var sc2)) {
+                        sc2.InContract = prevInC;
+                    }
+
+                    using var stDesc = Arena.Scratch(1.KB);
+                    SmtcPushStr(stDesc, "loop invariant `");
+                    SmtcPushStr(stDesc, text.Get(lc.RawText));
+                    SmtcPushStr(stDesc, "` is preserved by loop body");
+
+                    u32 fCount = SssaGetFactCount(st);
+                    bool fastOk = SssaFactsEntailExactBool(terms, facts, fCount, invStep);
+                    SssaEmitLiaVc(
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        st,
+                        terms,
+                        ssaDecls,
+                        facts,
+                        SssaMkNot(terms, invStep),
+                        fastOk,
+                        u32.MaxValue,
+                        "loop_invariant_step",
+                        stDesc.AsStr(),
+                        lc.ExprSlot,
+                        stmtSlot,
+                        u32.MaxValue,
+                        0,
+                        0,
+                        "loop invariant is not preserved by loop body",
+                        opts,
+                        text,
+                        obs,
+                        scratchModel,
+                    );
+                }
+            }
+
+            li = AddU32(li, 1);
+        }
+
+        if (decCount > 0) {
+            u32 lexDecrease = SssaMkBool(terms, false);
+            u32 eqPrefix = SssaMkBool(terms, true);
+            TextId decRaw2 = 0;
+            u32 decFirstExpr2 = u32.MaxValue;
+            li = savedLtc;
+            while (li < curLtc) {
+                if (loopCtcs.TryGetAt(li, out var lc)) {
+                    if ((lc.Kind == 3 || lc.Kind == 7) && lc.ExprSlot != u32.MaxValue) {
+                        if (lc.Kind == 3 && decRaw2 == 0) {
+                            decRaw2 = lc.RawText;
+                            decFirstExpr2 = lc.ExprSlot;
+                        }
+                        u32 preT = lc.PreTerm;
+                        u32 prevInC = 0;
+                        if (st.TryGetAt(0, out var sc1)) {
+                            prevInC = sc1.InContract;
+                            sc1.InContract = 1;
+                        }
+                        SssaIncGhostDepth(st);
+                        u32 postT = SssaLowerExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            contracts,
+                            fnEffects,
+                            st,
+                            terms,
+                            ssaDecls,
+                            vars,
+                            facts,
+                            deltas,
+                            pureCalls,
+                            subst,
+                            opts,
+                            text,
+                            obs,
+                            scratchModel,
+                            lc.ExprSlot,
+                            SssaUnknownType(),
+                            AddU32(depth, 1),
+                        );
+
+                        SssaDecGhostDepth(st);
+                        if (st.TryGetAt(0, out var sc2)) {
+                            sc2.InContract = prevInC;
+                        }
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
