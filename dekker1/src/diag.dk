@@ -1245,10 +1245,32 @@ pub void RenderDiagsJson(in Diagnostics diags, in Text text, str fileName, Arena
     u32 emitted = 0;
     while (i < diags.LiveCount) {
         if (diags.TryGetAt(i, out var d)) {
+            str code = text.Get(d.Code);
+            str explicitBck = "";
+            if (d.BckCodeSet == 1) {
+                explicitBck = text.Get(d.BckCode);
+            }
+            str bck = DiagResolveBckCode(code, explicitBck, d.BckCodeSet);
+            str help = "";
+            if (d.HelpSet == 1) {
+                help = text.Get(d.Help);
+            }
+            str repairPatch = "";
+            if (d.RepairPatchSet == 1) {
+                repairPatch = text.Get(d.RepairPatch);
+            }
+            str ebnf = "";
+            if (d.EbnfHintSet == 1) {
+                ebnf = text.Get(d.EbnfHint);
+            }
+
             outBuf.AppendStr("    {\n");
             outBuf.AppendStr("      \"code\": \"");
-            DiagAppendJsonEscaped(outBuf, text.Get(d.Code));
+            DiagAppendJsonEscaped(outBuf, code);
             outBuf.AppendStr("\",\n");
+            outBuf.AppendStr("      \"bck_code\": ");
+            DiagAppendJsonOptStr(outBuf, bck);
+            outBuf.AppendStr(",\n");
             outBuf.AppendStr("      \"severity\": ");
             if (d.Severity == 2) {
                 outBuf.AppendStr("\"warning\"");
@@ -1271,13 +1293,9 @@ pub void RenderDiagsJson(in Diagnostics diags, in Text text, str fileName, Arena
             outBuf.AppendStr(", \"col\": ");
             outBuf.AppendU64(d.Col);
             outBuf.AppendStr(" },\n");
-            if (d.HelpSet == 1) {
-                outBuf.AppendStr("      \"hint\": \"");
-                DiagAppendJsonEscaped(outBuf, text.Get(d.Help));
-                outBuf.AppendStr("\",\n");
-            } else {
-                outBuf.AppendStr("      \"hint\": null,\n");
-            }
+            outBuf.AppendStr("      \"hint\": ");
+            DiagAppendJsonOptStr(outBuf, help);
+            outBuf.AppendStr(",\n");
             outBuf.AppendStr("      \"repair_options\": [");
             if (d.RepairSet == 1) {
                 outBuf.AppendByte(34);
@@ -1285,13 +1303,12 @@ pub void RenderDiagsJson(in Diagnostics diags, in Text text, str fileName, Arena
                 outBuf.AppendByte(34);
             }
             outBuf.AppendStr("],\n");
-            if (d.EbnfHintSet == 1) {
-                outBuf.AppendStr("      \"ebnf_hint\": \"");
-                DiagAppendJsonEscaped(outBuf, text.Get(d.EbnfHint));
-                outBuf.AppendStr("\"\n");
-            } else {
-                outBuf.AppendStr("      \"ebnf_hint\": null\n");
-            }
+            outBuf.AppendStr("      \"repair_patch\": ");
+            DiagAppendJsonOptStr(outBuf, repairPatch);
+            outBuf.AppendStr(",\n");
+            outBuf.AppendStr("      \"ebnf_hint\": ");
+            DiagAppendJsonOptStr(outBuf, ebnf);
+            outBuf.AppendByte(10);
             if (emitted < u32.MaxValue) {
                 emitted += 1;
             }
