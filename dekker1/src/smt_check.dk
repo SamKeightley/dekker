@@ -13344,6 +13344,334 @@ bool SchkVerifyTemplateThreeLaws(
     return p1 && p2 && p3;
 }
 
+u32 SchkBuildBuiltinLatticeTpl(str kindStr, SchkLatDomain dom, SchkSymNodes nodes) {
+    u32 p0 = SchkSymNewParam(nodes, 0, dom.IsBool);
+    u32 p1 = SchkSymNewParam(nodes, 1, dom.IsBool);
+    if (StrEq(kindStr, "Max")) {
+        if (dom.IsBool == 1) {
+            return u32.MaxValue;
+        }
+        u32 cmp = SchkSymNewBin(nodes, TokenKind.Ge, p0, p1, 1);
+        return SchkSymNewIte(nodes, cmp, p0, p1, 0);
+    }
+    if (StrEq(kindStr, "GCounter")) {
+        if (dom.IsBool == 1 || dom.IsSigned != 0) {
+            return u32.MaxValue;
+        }
+        u32 cmp = SchkSymNewBin(nodes, TokenKind.Ge, p0, p1, 1);
+        return SchkSymNewIte(nodes, cmp, p0, p1, 0);
+    }
+    if (StrEq(kindStr, "Min")) {
+        if (dom.IsBool == 1) {
+            return u32.MaxValue;
+        }
+        u32 cmp = SchkSymNewBin(nodes, TokenKind.Le, p0, p1, 1);
+        return SchkSymNewIte(nodes, cmp, p0, p1, 0);
+    }
+    if (StrEq(kindStr, "BitOr") || StrEq(kindStr, "ORSet") || StrEq(kindStr, "OrSet")) {
+        if (dom.IsBool == 1) {
+            return SchkSymNewBin(nodes, TokenKind.OrOr, p0, p1, 1);
+        }
+        if (dom.IsSigned == 0) {
+            return SchkSymNewBin(nodes, TokenKind.Pipe, p0, p1, 0);
+        }
+        return u32.MaxValue;
+    }
+    if (StrEq(kindStr, "BitAnd")) {
+        if (dom.IsBool == 1) {
+            return SchkSymNewBin(nodes, TokenKind.AndAnd, p0, p1, 1);
+        }
+        if (dom.IsSigned == 0) {
+            return SchkSymNewBin(nodes, TokenKind.Amp, p0, p1, 0);
+        }
+        return u32.MaxValue;
+    }
+    return u32.MaxValue;
+}
+
+bool SchkVerifyPackedCustomClosure(
+    u32 regDeclIdx,
+    TextId subjectSym,
+    TextId latNameSym,
+    in SchkSymNodes nodes,
+    u32 rootNode,
+    SchkLatDomain colDom,
+    SchkLatDomain latDom,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (colDom.IsBool == 1 || latDom.IsBool == 1) {
+        return true;
+    }
+    using var descB = Arena.Scratch(1.KB);
+    SmtcPushStr(descB, "`");
+    SmtcPushStr(descB, text.Get(subjectSym));
+    SmtcPushStr(descB, "` `[PackedBits]` custom `lattice(");
+    SmtcPushStr(descB, text.Get(latNameSym));
+    SmtcPushStr(descB, ")` range closure");
+
+    if (rootNode == u32.MaxValue || !SchkSymIsLiaCompat(nodes, rootNode, 0)) {
+        using var badSmt = Arena.Scratch(2.KB);
+        SmtcPushStr(
+            badSmt,
+            "; Fail-closed PackedBits CRDT closure\n(set-logic QF_BOOL)\n(declare-const unsupported Bool)\n(assert unsupported)\n(check-sat)\n",
+        );
+
+        return SchkCheckSingleLawSmt(
+            badSmt,
+            regDeclIdx,
+            subjectSym,
+            "crdt_packed_range",
+            descB.AsStr(),
+            "cannot prove `[PackedBits]` range closure for custom lattice",
+            decls,
+            params,
+            members,
+            typeNodes,
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+    }
+
+    using var dB = Arena.Scratch(4.KB);
+    using var aB = Arena.Scratch(8.KB);
+    using var tSt = SchkEmitTmp.Init();
+    SchkDeclLiaBoundedInput("x", colDom.Min, colDom.Max, dB, aB);
+    SchkDeclLiaBoundedInput("y", colDom.Min, colDom.Max, dB, aB);
+    if (!SchkEmitLiaJoinApp(
+        nodes,
+        rootNode,
+        "x",
+        "y",
+        "j_xy",
+        latDom.Min,
+        latDom.Max,
+        dB,
+        aB,
+        tSt,
+    )) {
+        return false;
+    }
+    using var smtBuf = Arena.Scratch(16.KB);
+    SmtcPushStr(smtBuf, "; CRDT PackedBits Range Closure\n(set-logic QF_LIA)\n");
+    SmtcPushStr(smtBuf, dB.AsStr());
+    SmtcPushStr(smtBuf, aB.AsStr());
+    SmtcPushStr(smtBuf, "(assert (or (< j_xy ");
+    SmtcFmtSmtInt(colDom.Min, smtBuf);
+    SmtcPushStr(smtBuf, ") (> j_xy ");
+    SmtcFmtSmtInt(colDom.Max, smtBuf);
+    SmtcPushStr(smtBuf, ")))\n(check-sat)\n");
+
+    return SchkCheckSingleLawSmt(
+        smtBuf,
+        regDeclIdx,
+        subjectSym,
+        "crdt_packed_range",
+        descB.AsStr(),
+        "custom lattice can produce value outside `[PackedBits]` range",
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+bool SchkVerifyLwwLaws(
+    u32 regDeclIdx,
+    TextId subjectSym,
+    str labelStr,
+    u32 colMemIdx,
+    SchkLatDomain colDom,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    // Locate an unsigned integer sibling column to act as LWW clock domain
+    bool foundClk = false;
+    SmtcI128 clkHi = SmtcI128Zero();
+    if (decls.TryGetAt(regDeclIdx, out var rd)) {
+        u32 mCur = rd.MemberFirst;
+        u32 mGuard = 0;
+        while (mCur != u32.MaxValue && mGuard < 512) {
+            if (!members.TryGetAt(mCur, out var m)) {
+                break;
+            }
+            if (
+                mCur != colMemIdx
+                && m.IsCase == 0
+                && m.IsInclude == 0
+                && (m.MemberFlags & 3) == 0
+            ) {
+                SchkBitRange cr = SchkColEffectiveRange(
+                    decls,
+                    members,
+                    attrs,
+                    typeNodes,
+                    text,
+                    mCur,
+                );
+
+                if (cr.Valid == 1 && cr.IsSigned == 0) {
+                    foundClk = true;
+                    clkHi = cr.Max;
+                    break;
+                }
+            }
+            mCur = m.NextMember;
+            mGuard = AddU32(mGuard, 1);
+        }
+    }
+    if (!foundClk) {
+        return SchkEmitFailClosedThreeLaws(
+            regDeclIdx,
+            subjectSym,
+            labelStr,
+            "invalid `LWW` configuration: no unsigned integer clock column in region",
+            decls,
+            params,
+            members,
+            typeNodes,
+            opts,
+            text,
+            obs,
+            scratchModel,
+        );
+    }
+
+    // Standard deterministic LWW total-order merge on `(clock, value)`:
+    // merge(a, b) = if (c_b > c_a || (c_b == c_a && v_b > v_a)) then b else a
+    using var idemBuf = Arena.Scratch(4.KB);
+    SmtcPushStr(
+        idemBuf,
+        "; CRDT LWW Idempotence\n(set-logic QF_LIA)\n(declare-const c_x Int)\n(assert (and (<= 0 c_x) (<= c_x ",
+    );
+
+    SmtcFmtSmtInt(clkHi, idemBuf);
+    SmtcPushStr(idemBuf, ")))\n(declare-const v_x Int)\n");
+    if (colDom.Valid == 1) {
+        SmtcPushStr(idemBuf, "(assert (and (<= ");
+        SmtcFmtSmtInt(colDom.Min, idemBuf);
+        SmtcPushStr(idemBuf, " v_x) (<= v_x ");
+        SmtcFmtSmtInt(colDom.Max, idemBuf);
+        SmtcPushStr(idemBuf, ")))\n");
+    }
+    SmtcPushStr(
+        idemBuf,
+        "(declare-const c_xx Int)\n(declare-const v_xx Int)\n(assert (ite (or (> c_x c_x) (and (= c_x c_x) (> v_x v_x))) (and (= c_xx c_x) (= v_xx v_x)) (and (= c_xx c_x) (= v_xx v_x))))\n(assert (not (and (= c_xx c_x) (= v_xx v_x))))\n(check-sat)\n",
+    );
+
+    using var commBuf = Arena.Scratch(4.KB);
+    SmtcPushStr(
+        commBuf,
+        "; CRDT LWW Commutativity\n(set-logic QF_LIA)\n(declare-const c_x Int)\n(assert (and (<= 0 c_x) (<= c_x ",
+    );
+
+    SmtcFmtSmtInt(clkHi, commBuf);
+    SmtcPushStr(
+        commBuf,
+        ")))\n(declare-const v_x Int)\n(declare-const c_y Int)\n(assert (and (<= 0 c_y) (<= c_y ",
+    );
+
+    SmtcFmtSmtInt(clkHi, commBuf);
+    SmtcPushStr(
+        commBuf,
+        ")))\n(declare-const v_y Int)\n(declare-const c_xy Int)\n(declare-const v_xy Int)\n(assert (ite (or (> c_y c_x) (and (= c_y c_x) (> v_y v_x))) (and (= c_xy c_y) (= v_xy v_y)) (and (= c_xy c_x) (= v_xy v_x))))\n(declare-const c_yx Int)\n(declare-const v_yx Int)\n(assert (ite (or (> c_x c_y) (and (= c_x c_y) (> v_x v_y))) (and (= c_yx c_x) (= v_yx v_x)) (and (= c_yx c_y) (= v_yx v_y))))\n(assert (not (and (= c_xy c_yx) (= v_xy v_yx))))\n(check-sat)\n",
+    );
+
+    using var assocBuf = Arena.Scratch(8.KB);
+    SmtcPushStr(
+        assocBuf,
+        "; CRDT LWW Associativity\n(set-logic QF_LIA)\n(declare-const c_x Int)\n(assert (and (<= 0 c_x) (<= c_x ",
+    );
+
+    SmtcFmtSmtInt(clkHi, assocBuf);
+    SmtcPushStr(
+        assocBuf,
+        ")))\n(declare-const v_x Int)\n(declare-const c_y Int)\n(assert (and (<= 0 c_y) (<= c_y ",
+    );
+
+    SmtcFmtSmtInt(clkHi, assocBuf);
+    SmtcPushStr(
+        assocBuf,
+        ")))\n(declare-const v_y Int)\n(declare-const c_z Int)\n(assert (and (<= 0 c_z) (<= c_z ",
+    );
+
+    SmtcFmtSmtInt(clkHi, assocBuf);
+    SmtcPushStr(
+        assocBuf,
+        ")))\n(declare-const v_z Int)\n(declare-const c_xy Int)\n(declare-const v_xy Int)\n(assert (ite (or (> c_y c_x) (and (= c_y c_x) (> v_y v_x))) (and (= c_xy c_y) (= v_xy v_y)) (and (= c_xy c_x) (= v_xy v_x))))\n(declare-const c_lhs Int)\n(declare-const v_lhs Int)\n(assert (ite (or (> c_z c_xy) (and (= c_z c_xy) (> v_z v_xy))) (and (= c_lhs c_z) (= v_lhs v_z)) (and (= c_lhs c_xy) (= v_lhs v_xy))))\n(declare-const c_yz Int)\n(declare-const v_yz Int)\n(assert (ite (or (> c_z c_y) (and (= c_z c_y) (> v_z v_y))) (and (= c_yz c_z) (= v_yz v_z)) (and (= c_yz c_y) (= v_yz v_y))))\n(declare-const c_rhs Int)\n(declare-const v_rhs Int)\n(assert (ite (or (> c_yz c_x) (and (= c_yz c_x) (> v_yz v_x))) (and (= c_rhs c_yz) (= v_rhs v_yz)) (and (= c_rhs c_x) (= v_rhs v_x))))\n(assert (not (and (= c_lhs c_rhs) (= v_lhs v_rhs))))\n(check-sat)\n",
+    );
+
+    bool p1 = SchkCheckSingleLawSmt(
+        idemBuf,
+        regDeclIdx,
+        subjectSym,
+        "crdt_idempotence",
+        "LWW join-semilattice idempotence",
+        "LWW violates idempotence",
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    bool p2 = SchkCheckSingleLawSmt(
+        commBuf,
+        regDeclIdx,
+        subjectSym,
+        "crdt_commutativity",
+        "LWW join-semilattice commutativity",
+        "LWW violates commutativity",
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    bool p3 = SchkCheckSingleLawSmt(
+        assocBuf,
+        regDeclIdx,
+        subjectSym,
+        "crdt_associativity",
+        "LWW join-semilattice associativity",
+        "LWW violates associativity",
+        decls,
+        params,
+        members,
+        typeNodes,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+
+    return p1 && p2 && p3;
 }
 
 pub void SchkVerifyCrdtLattices(
@@ -13362,26 +13690,20 @@ pub void SchkVerifyCrdtLattices(
     SmtcFnProven fnProven,
     SmtcModel scratchModel,
 ) {
-    if (
-        decls.LiveCount == 0
-        && params.LiveCount == 0
-        && members.LiveCount == 0
-        && args.LiveCount == 0
-        && arms.LiveCount == 0
-        && stmts.LiveCount == 0
-        && exprs.LiveCount == 0
-        && attrs.LiveCount == 0
-    ) {
-        if (
-            typeNodes.LiveCount == 0
-            && obs.LiveCount == 0
-            && fnProven.LiveCount == 0
-            && scratchModel.LiveCount == 0
-            && opts.Mode == 99
-        ) {
-            TextId k = text.Intern("");
-            if (k == 0) {
-                return;
+    bool anyLatOrRep = false;
+    u32 dIdx = 0;
+    while (dIdx < decls.LiveCount) {
+        if (decls.TryGetAt(dIdx, out var d)) {
+            if (d.Tag == DeclsTag.LatticeDecl) {
+                anyLatOrRep = true;
+                break;
+            }
+            if (
+                d.Tag == DeclsTag.RegionDecl
+                && AstFindDeclAttr(attrs, text, dIdx, "Replicated") != u32.MaxValue
+            ) {
+                anyLatOrRep = true;
+                break;
             }
         }
     }
