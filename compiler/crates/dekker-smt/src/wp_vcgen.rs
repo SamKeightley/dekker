@@ -1259,3 +1259,373 @@ fn declare_one(smt: &mut String, name: &str, sort: &SsaSort, lia: bool) {
         let _ = writeln!(smt, "(declare-const {name} (_ BitVec {bits}))");
     }
 }
+
+fn encode_cfg(
+    cfg: &SsaFnCfg,
+    index: &CfgIndex,
+    target: BlockId,
+    target_idx: usize,
+    enc: &mut ScriptEncoder,
+    smt: &mut String,
+) {
+    let ancestors = ancestors(cfg, target);
+    let _ = writeln!(smt, "(assert reach_b{})", cfg.entry.0);
+    for &b in &ancestors {
+        if b == cfg.entry {
+            continue;
+        }
+        let mut disj = Vec::new();
+        for pred in preds_of(cfg, b) {
+            if is_back_edge(cfg, pred, b) {
+                continue;
+            }
+            if ancestors.contains(&pred) {
+                disj.push(format!(
+                    "(and reach_b{} {})",
+                    pred.0,
+                    edge_cond(cfg, pred, b, enc)
+                ));
+            }
+        }
+        let entered = disj.clone();
+        if index.is_header(b) && index.region(b).contains(&target) {
+            disj.push(format!("loop_back_b{}", b.0));
+        }
+        if disj.is_empty() {
+            let _ = writeln!(smt, "(assert (not reach_b{}))", b.0);
+        } else {
+            let _ = writeln!(smt, "(assert (= reach_b{} (or {})))", b.0, disj.join(" "));
+        }
+        if index.is_header(b) && index.region(b).contains(&target) && !entered.is_empty() {
+            let _ = writeln!(
+                smt,
+                "(assert (=> loop_back_b{} (or {})))",
+                b.0,
+                entered.join(" ")
+            );
+        }
+    }
+    for &b in &ancestors {
+        let Some(block) = cfg.blocks.get(b.0) else {
+            continue;
+        };
+        for phi in &block.phis {
+            for (pred, expr) in &phi.incoming {
+                if index.is_header(b)
+                    && is_back_edge(cfg, *pred, b)
+                    && index.region(b).contains(&target)
+                {
+                    let prev_names = index.prev_names(b);
+                    let aux_start = enc.aux_asserts.len();
+                    let incoming = enc.encode_val_for_sort(expr, &phi.dst.sort);
+                    prevify_aux_slice(&mut enc.aux_asserts[aux_start..], prev_names);
+                    let prev_cond = prev_edge_cond(cfg, *pred, b, prev_names, enc);
+                    let prev_reach = index.prev_reach_name(b, *pred);
+                    let _ = writeln!(
+                        smt,
+                        "(assert (=> (and loop_back_b{} {prev_reach} {prev_cond}) (= {} {})))",
+                        b.0,
+                        phi.dst.smt_name(),
+                        prevify(&incoming, prev_names)
+                    );
+                } else if ancestors.contains(pred) {
+                    let visit = if index.is_header(b) && index.region(b).contains(&target) {
+                        format!("(not loop_back_b{})", b.0)
+                    } else {
+                        "true".into()
+                    };
+                    let e_cond = edge_cond(cfg, *pred, b, enc);
+                    let val_enc = enc.encode_val_for_sort(expr, &phi.dst.sort);
+                    let _ = writeln!(
+                        smt,
+                        "(assert (=> (and reach_b{} {e_cond} {visit}) (= {} {val_enc})))",
+                        pred.0,
+                        phi.dst.smt_name(),
+                    );
+                }
+            }
+        }
+        let limit = if b == target {
+            target_idx
+        } else {
+            block.insts.len()
+        };
+        for inst in block.insts.iter().take(limit) {
+            match inst {
+                SsaInst::Assign { dst, val } => {
+                    let val_enc = enc.encode_val_for_sort(val, &dst.sort);
+                    let _ = writeln!(
+                        smt,
+                        "(assert (=> reach_b{} (= {} {val_enc})))",
+                        b.0,
+                        dst.smt_name(),
+                    );
+                }
+                SsaInst::Assume { pred, .. } => {
+                    let pred_enc = enc.encode_bool(pred);
+                    let _ = writeln!(smt, "(assert (=> reach_b{} {pred_enc}))", b.0);
+                }
+                SsaInst::Check(_) => {}
+            }
+        }
+    }
+    for &b in &ancestors {
+        if index.is_header(b) && index.region(b).contains(&target) {
+            encode_prev_loop(cfg, index, b, enc, smt);
+        }
+    }
+    let _ = writeln!(smt, "(assert reach_b{})", target.0);
+}
+
+fn prevify_aux_slice(aux: &mut [String], prev_names: &BTreeSet<String>) {
+    for item in aux {
+        *item = prevify(item, prev_names);
+    }
+}
+
+fn encode_prev_loop(
+    cfg: &SsaFnCfg,
+    index: &CfgIndex,
+    header: BlockId,
+    enc: &mut ScriptEncoder,
+    smt: &mut String,
+) {
+    let region = index.region(header);
+    let prev_names = index.prev_names(header);
+    let header_pr = index.prev_reach_name(header, header);
+    let _ = writeln!(smt, "(assert (= {header_pr} loop_back_b{}))", header.0);
+
+    // 1. Per-block previous-iteration DAG reachability inside `loop_region(header)`.
+    for &b in region {
+        if b == header {
+            continue;
+        }
+        let pr_b = index.prev_reach_name(header, b);
+        let mut disj = Vec::new();
+        for pred in preds_of(cfg, b) {
+            if !region.contains(&pred) || is_back_edge(cfg, pred, b) {
+                continue;
+            }
+            let pr_pred = index.prev_reach_name(header, pred);
+            let cond_prev = prev_edge_cond(cfg, pred, b, prev_names, enc);
+            disj.push(format!("(and {pr_pred} {cond_prev})"));
+        }
+        if disj.is_empty() {
+            let _ = writeln!(smt, "(assert (not {pr_b}))");
+        } else {
+            let _ = writeln!(smt, "(assert (= {pr_b} (or {})))", disj.join(" "));
+        }
+    }
+
+    // 2. Connect `loop_back_b{header}` to the disjunction of back-edge latches reaching `header`.
+    let mut latch_disj = Vec::new();
+    for latch in preds_of(cfg, header) {
+        if region.contains(&latch) && is_back_edge(cfg, latch, header) {
+            let pr_latch = index.prev_reach_name(header, latch);
+            let cond_prev = prev_edge_cond(cfg, latch, header, prev_names, enc);
+            latch_disj.push(format!("(and {pr_latch} {cond_prev})"));
+        }
+    }
+    if latch_disj.is_empty() {
+        let _ = writeln!(smt, "(assert (not loop_back_b{}))", header.0);
+    } else {
+        let _ = writeln!(
+            smt,
+            "(assert (=> loop_back_b{} (or {})))",
+            header.0,
+            latch_disj.join(" ")
+        );
+    }
+
+    // 3. Inner join phis, assignments, and block-guarded `Assume`s in `region`.
+    for &b in region {
+        let Some(block) = cfg.blocks.get(b.0) else {
+            continue;
+        };
+        let pr_b = index.prev_reach_name(header, b);
+        if b != header {
+            for phi in &block.phis {
+                for (pred, expr) in &phi.incoming {
+                    if !region.contains(pred) || is_back_edge(cfg, *pred, b) {
+                        continue;
+                    }
+                    let pr_pred = index.prev_reach_name(header, *pred);
+                    let cond_prev = prev_edge_cond(cfg, *pred, b, prev_names, enc);
+                    let aux_start = enc.aux_asserts.len();
+                    let val_enc = enc.encode_val_for_sort(expr, &phi.dst.sort);
+                    prevify_aux_slice(&mut enc.aux_asserts[aux_start..], prev_names);
+                    let _ = writeln!(
+                        smt,
+                        "(assert (=> (and loop_back_b{} {pr_pred} {cond_prev}) (= prev_{} {})))",
+                        header.0,
+                        phi.dst.smt_name(),
+                        prevify(&val_enc, prev_names)
+                    );
+                }
+            }
+        }
+        for inst in &block.insts {
+            match inst {
+                SsaInst::Assign { dst, val } => {
+                    let aux_start = enc.aux_asserts.len();
+                    let rhs = enc.encode_val_for_sort(val, &dst.sort);
+                    prevify_aux_slice(&mut enc.aux_asserts[aux_start..], prev_names);
+                    let _ = writeln!(
+                        smt,
+                        "(assert (=> (and loop_back_b{} {pr_b}) (= prev_{} {})))",
+                        header.0,
+                        dst.smt_name(),
+                        prevify(&rhs, prev_names)
+                    );
+                }
+                SsaInst::Assume { pred, .. } => {
+                    let aux_start = enc.aux_asserts.len();
+                    let encoded = enc.encode_bool(pred);
+                    prevify_aux_slice(&mut enc.aux_asserts[aux_start..], prev_names);
+                    let _ = writeln!(
+                        smt,
+                        "(assert (=> (and loop_back_b{} {pr_b}) {}))",
+                        header.0,
+                        prevify(&encoded, prev_names)
+                    );
+                }
+                SsaInst::Check(_) => {}
+            }
+        }
+    }
+}
+
+fn loop_region(cfg: &SsaFnCfg, header: BlockId) -> BTreeSet<BlockId> {
+    let mut region = BTreeSet::new();
+    for block in &cfg.blocks {
+        if dominates(cfg, header, block.id) && can_reach(cfg, block.id, header) {
+            region.insert(block.id);
+        }
+    }
+    region.insert(header);
+    region
+}
+
+fn dominates(cfg: &SsaFnCfg, a: BlockId, mut b: BlockId) -> bool {
+    let mut guard = 0;
+    loop {
+        if a == b {
+            return true;
+        }
+        let Some(idom) = cfg.blocks.get(b.0).and_then(|block| block.idom) else {
+            return false;
+        };
+        if idom == b {
+            return a == b;
+        }
+        b = idom;
+        guard += 1;
+        if guard > cfg.blocks.len() + 2 {
+            return false;
+        }
+    }
+}
+
+fn can_reach(cfg: &SsaFnCfg, from: BlockId, to: BlockId) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![from];
+    while let Some(b) = stack.pop() {
+        if !seen.insert(b) {
+            continue;
+        }
+        if b == to {
+            return true;
+        }
+        let Some(block) = cfg.blocks.get(b.0) else {
+            continue;
+        };
+        match &block.term {
+            SsaTerminator::Goto(d) => stack.push(*d),
+            SsaTerminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                stack.push(*then_bb);
+                stack.push(*else_bb);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn prevify(encoded: &str, names: &BTreeSet<String>) -> String {
+    let mut out = String::new();
+    let bytes = encoded.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_smt_ident_byte(bytes[i]) {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && is_smt_ident_byte(bytes[i]) {
+                i += 1;
+            }
+            let tok = &encoded[start..i];
+            if names.contains(tok) {
+                out.push_str("prev_");
+            }
+            out.push_str(tok);
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn ancestors(cfg: &SsaFnCfg, target: BlockId) -> BTreeSet<BlockId> {
+    let mut set = BTreeSet::new();
+    let mut stack = vec![target];
+    while let Some(b) = stack.pop() {
+        if !set.insert(b) {
+            continue;
+        }
+        for p in preds_of(cfg, b) {
+            if is_back_edge(cfg, p, b) {
+                continue;
+            }
+            stack.push(p);
+        }
+    }
+    set
+}
+
+fn is_loop_header(cfg: &SsaFnCfg, b: BlockId) -> bool {
+    preds_of(cfg, b)
+        .into_iter()
+        .any(|pred| is_back_edge(cfg, pred, b))
+}
+
+fn is_back_edge(cfg: &SsaFnCfg, pred: BlockId, dest: BlockId) -> bool {
+    let mut cur = Some(pred);
+    let mut guard = 0;
+    while let Some(b) = cur {
+        if b == dest {
+            return true;
+        }
+        guard += 1;
+        if guard > cfg.blocks.len() + 2 {
+            break;
+        }
+        cur = cfg.blocks.get(b.0).and_then(|block| block.idom);
+    }
+    false
+}
+
+fn preds_of(cfg: &SsaFnCfg, b: BlockId) -> Vec<BlockId> {
+    let mut preds = Vec::new();
+    for block in &cfg.blocks {
+        match &block.term {
+            SsaTerminator::Goto(d) if *d == b => preds.push(block.id),
+            SsaTerminator::Branch {
+                then_bb, else_bb, ..
+            } if *then_bb == b || *else_bb == b => preds.push(block.id),
+            _ => {}
+        }
+    }
+    preds
+}
