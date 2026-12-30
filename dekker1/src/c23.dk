@@ -8,11 +8,14 @@
 namespace Dekker1.C23;
 
 using Dekker1.Ast;
+using Dekker1.Bcast;
+using Dekker1.BcastIr;
 using Dekker1.C23Bck;
 using Dekker1.C23Clib;
 using Dekker1.C23Helpers;
 using Dekker1.C23Mem;
 using Dekker1.C23Par;
+using Dekker1.Diag;
 using Dekker1.DirEffects;
 using Dekker1.Token;
 
@@ -102,7 +105,7 @@ region C23fTypeEnv[64] {
 }
 
 [Static]
-region C23fState[64] {
+region C23fState[2_048] {
     u32 TmpSeq;
     u32 RetTypeSlot;
     TextId RetType;
@@ -117,6 +120,16 @@ region C23fState[64] {
     u32 ClosureDepth;
     u32 DeferRunning;
     u32 DeferEphemDecl;
+    u32 DynTabCount;
+    u32 DynImplCount;
+    TextId DynProtoName;
+    TextId DynBrandSym;
+    u16 DynBrandId;
+    u32 DynImplTableId;
+    u16 DynImplTag;
+    TextId DynImplRegName;
+    TextId DynImplMethodName;
+    u32 DynImplTargetDecl;
 }
 
 [Static]
@@ -618,6 +631,13 @@ void EmitCType(in Decls decls, in Text text, TextId tySym, Arena outBuf) {
     }
     if (StrEq(s, "Id") || StrEq(s, "OwnedId")) {
         outBuf.AppendStr("DkId");
+        return;
+    }
+    if (
+        StrEq(s, "Dyn")
+        || (StrLen(s) >= 4 && StrByteAt(s, 0) == 68 && StrByteAt(s, 1) == 121 && StrByteAt(s, 2) == 110 && StrByteAt(s, 3) == 60)
+    ) {
+        outBuf.AppendStr("DkDynHandle");
         return;
     }
     if (StrEq(s, "SliceRange")) {
@@ -5738,8 +5758,238 @@ void C23fInitState(C23fState st, in C23hOpts opts, TextId nsSym, u32 detectedMai
             s.ClosureDepth = 0;
             s.DeferRunning = 0;
             s.DeferEphemDecl = 0;
+            s.DynTabCount = 0;
+            s.DynImplCount = 0;
+            s.DynProtoName = 0;
+            s.DynBrandSym = 0;
+            s.DynBrandId = 0;
+            s.DynImplTableId = 0;
+            s.DynImplTag = 0;
+            s.DynImplRegName = 0;
+            s.DynImplMethodName = 0;
+            s.DynImplTargetDecl = u32.MaxValue;
         }
     }
+}
+
+void C23fBuildAndLoadDynTables(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffReachable reachable,
+    Text text,
+    C23fState st,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    using var dynDiags = Diagnostics.Init();
+    BcastBuildDynTables(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        reachable,
+        0,
+        text,
+        dynDiags,
+        dynTables,
+        dynImpls,
+    );
+
+    u32 tCnt = dynTables.LiveCount;
+    u32 iCnt = dynImpls.LiveCount;
+    if (st.TryGetAt(0, out var s0)) {
+        s0.DynTabCount = tCnt;
+        s0.DynImplCount = iCnt;
+    }
+    if (tCnt == 0 && iCnt == 0) {
+        return;
+    }
+    u32 maxRows = tCnt;
+    if (iCnt > maxRows) {
+        maxRows = iCnt;
+    }
+    if (maxRows > 2_048) {
+        maxRows = 2_048;
+    }
+    while (st.LiveCount < maxRows) {
+        var sid = st.Spawn();
+        if (st.TryGet(sid, out var ns)) {
+            ns.DynTabCount = 0;
+            ns.DynImplCount = 0;
+            ns.DynProtoName = 0;
+            ns.DynBrandSym = 0;
+            ns.DynBrandId = 0;
+            ns.DynImplTableId = 0;
+            ns.DynImplTag = 0;
+            ns.DynImplRegName = 0;
+            ns.DynImplMethodName = 0;
+            ns.DynImplTargetDecl = u32.MaxValue;
+        }
+    }
+    u32 ti = 0;
+    while (ti < tCnt && ti < 2_048) {
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            if (st.TryGetAt(ti, out var dst)) {
+                dst.DynProtoName = dt.ProtoName;
+                dst.DynBrandSym = dt.BrandSym;
+                dst.DynBrandId = dt.BrandId;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    u32 ii = 0;
+    while (ii < iCnt && ii < 2_048) {
+        if (dynImpls.TryGetAt(ii, out var imp)) {
+            if (st.TryGetAt(ii, out var dstI)) {
+                dstI.DynImplTableId = imp.TableId;
+                dstI.DynImplTag = imp.ImplTag;
+                dstI.DynImplRegName = imp.ImplRegName;
+                dstI.DynImplMethodName = imp.MethodName;
+                dstI.DynImplTargetDecl = imp.TargetDeclSlot;
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+}
+
+u32 C23fStDynTabCount(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.DynTabCount;
+    }
+    return 0;
+}
+
+u32 C23fStDynImplCount(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.DynImplCount;
+    }
+    return 0;
+}
+
+bool C23fIsDynTypeNode(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            return tn.Kind == 15;
+        }
+    }
+    return false;
+}
+
+TextId C23fDynProtoSym(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            if (tn.Kind == 15 && tn.InnerSlot != u32.MaxValue) {
+                if (typeNodes.TryGetAt(tn.InnerSlot, out var ptn)) {
+                    return ptn.Name;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+TextId C23fDynBrandSym(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            if (tn.Kind == 15) {
+                return tn.UnitOrBrand;
+            }
+        }
+    }
+    return 0;
+}
+
+bool C23fNamesMatchStripped(Text text, TextId nsSym, str a, str b) {
+    if (StrEq(a, b)) {
+        return true;
+    }
+    str ca = text.Get(C23fStripName(text, nsSym, a));
+    str cb = text.Get(C23fStripName(text, nsSym, b));
+    return StrEq(ca, cb);
+}
+
+bool C23fBrandEq(str a, str b) {
+    u32 aLen = StrLen(a);
+    u32 bLen = StrLen(b);
+    u32 ai = 0;
+    u32 bi = 0;
+    if (aLen > 0 && StrByteAt(a, 0) == 64) {
+        ai = 1;
+    }
+    if (bLen > 0 && StrByteAt(b, 0) == 64) {
+        bi = 1;
+    }
+    if (SubU32(aLen, ai) != SubU32(bLen, bi)) {
+        return false;
+    }
+    while (ai < aLen && bi < bLen) {
+        if (StrByteAt(a, ai) != StrByteAt(b, bi)) {
+            return false;
+        }
+        ai = AddU32(ai, 1);
+        bi = AddU32(bi, 1);
+    }
+    return true;
+}
+
+u32 C23fFindDynTableId(in C23fState st, Text text, str protoStr, str brandStr) {
+    u32 tCnt = C23fStDynTabCount(st);
+    TextId nsSym = C23fStNsSym(st);
+    u32 ti = 0;
+    while (ti < tCnt) {
+        if (st.TryGetAt(ti, out var row)) {
+            if (
+                C23fNamesMatchStripped(text, nsSym, text.Get(row.DynProtoName), protoStr)
+                && (StrLen(brandStr) == 0 || C23fBrandEq(text.Get(row.DynBrandSym), brandStr))
+            ) {
+                return ti;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    ti = 0;
+    while (ti < tCnt) {
+        if (st.TryGetAt(ti, out var row2)) {
+            if (C23fNamesMatchStripped(text, nsSym, text.Get(row2.DynProtoName), protoStr)) {
+                return ti;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23fFindActiveRegionVarByName(in C23fVars vars, in C23fState st, Text text, str targetRegName) {
+    TextId nsSym = C23fStNsSym(st);
+    u32 i = vars.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (vars.TryGetAt(i, out var v)) {
+            if (
+                v.Active == 1
+                && (v.Kind == 2 || v.Kind == 3 || v.Kind == 20)
+                && v.RegionName != 0
+                && C23fNamesMatchStripped(text, nsSym, text.Get(v.RegionName), targetRegName)
+            ) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+bool C23fStrStartsWithDyn(str s) {
+    if (StrEq(s, "Dyn")) {
+        return true;
+    }
+    return StrLen(s) >= 4 && StrByteAt(s, 0) == 68 && StrByteAt(s, 1) == 121 && StrByteAt(s, 2) == 110 && StrByteAt(s, 3) == 60;
 }
 
 u32 C23fNextSeq(C23fState st) {
@@ -6990,6 +7240,10 @@ void C23fEmitCTypeSpec(
                 C23hPushStr(outBuf, "DkIdChannel");
                 return;
             }
+            if (tn.Kind == 15) {
+                C23hPushStr(outBuf, "DkDynHandle");
+                return;
+            }
             if (tn.Kind == 4) {
                 str baseStr = text.Get(C23fStripName(text, 0, text.Get(tn.Name)));
                 if (C23fIsIdLikeName(baseStr)) {
@@ -7064,6 +7318,10 @@ void C23fEmitCTypeSpec(
             if (tn.Kind == 1 && tn.InnerSlot != u32.MaxValue) {
                 u32 inSlot = C23fUnwrapRefinedNode(typeNodes, tn.InnerSlot);
                 if (typeNodes.TryGetAt(inSlot, out var inTn)) {
+                    if (inTn.Kind == 15) {
+                        C23hPushStr(outBuf, "DkOpt_DkDynHandle");
+                        return;
+                    }
                     TextId inSub = C23fSubstSym(tenv, inTn.Name);
                     str inStr = text.Get(inSub);
                     using var resIn = Arena.Scratch(256);
@@ -7091,6 +7349,10 @@ void C23fEmitCTypeSpec(
     }
     TextId fbSub = C23fSubstSym(tenv, fallbackSym);
     str fbStr = text.Get(fbSub);
+    if (C23fStrStartsWithDyn(fbStr)) {
+        C23hPushStr(outBuf, "DkDynHandle");
+        return;
+    }
     if (C23fFindMonoBySpecName(monoSpecs, text, 1, fbStr) != u32.MaxValue) {
         C23hPushStr(outBuf, fbStr);
         return;
@@ -8449,6 +8711,55 @@ C23fExprInfo C23fInferCallInfo(
     }
     if (ce.Tag == ExprsTag.Field) {
         str mStr = text.Get(ce.FieldName);
+        if (C23fStDynTabCount(st) > 0) {
+            var dynRecvInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            if (C23fIsDynTypeNode(typeNodes, dynRecvInf.TypeSlot)) {
+                TextId pSym = C23fDynProtoSym(typeNodes, dynRecvInf.TypeSlot);
+                str pName = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(pSym)));
+                u32 ifSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.InterfaceDecl, pName);
+
+                if (ifSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(ifSlot, out var ifd)) {
+                        u32 curM = ifd.MemberFirst;
+                        u32 mSteps = 0;
+                        while (curM != u32.MaxValue && mSteps < 256) {
+                            if (!members.TryGetAt(curM, out var mm)) {
+                                break;
+                            }
+                            if ((mm.MemberFlags & 256) != 0 && StrEq(text.Get(mm.Name), mStr)) {
+                                var rInf = C23fEmptyInfo();
+                                rInf.DkType = mm.TypeName;
+                                rInf.TypeSlot = mm.TypeSlot;
+                                rInf.Kind = 1;
+                                return rInf;
+                            }
+                            curM = mm.NextMember;
+                            mSteps = AddU32(mSteps, 1);
+                        }
+                    }
+                }
+                return C23fEmptyInfo();
+            }
+        }
         if (StrEq(mStr, "AsBytes")) {
             var bInf = C23fInferExprInfoDepth(
                 decls,
@@ -8839,6 +9150,15 @@ C23fExprInfo C23fInferCallInfo(
     }
     if (ce.Tag == ExprsTag.Ident) {
         str fnStr = text.Get(ce.Sym);
+        if (StrEq(fnStr, "DynPack") && ce.TypeSlot != u32.MaxValue) {
+            var dInf = C23fEmptyInfo();
+            dInf.DkType = text.Intern("Dyn");
+            dInf.TypeSlot = ce.TypeSlot;
+            dInf.RegionName = C23fDynProtoSym(typeNodes, ce.TypeSlot);
+            dInf.RegionVar = C23fDynBrandSym(typeNodes, ce.TypeSlot);
+            dInf.Kind = 1;
+            return dInf;
+        }
         if (StrEq(fnStr, "StrLen") || StrEq(fnStr, "CliArgCount")) {
             var inf = C23fEmptyInfo();
             inf.DkType = text.Intern("u32");
