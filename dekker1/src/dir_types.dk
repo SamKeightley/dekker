@@ -7990,6 +7990,386 @@ DtypTy DtypCheckExpr(
         case ExprsTag.Ident: {
             str nm = text.Get(e.Sym);
             if (StrEq(nm, "none")) {
+                return DtypMakeTy(21, 0, 0, 0);
+            }
+            if (DtypIsActiveGenericConstParam(gparams, e.Sym)) {
+                return DtypIntLitTy(0);
+            }
+            u32 locIdx = DtypFindLocalIdx(locals, e.Sym);
+            if (locIdx != u32.MaxValue) {
+                DtypTy lt = DtypLocalToTy(locals, locIdx);
+                u32 gDepth = 0;
+                if (st.TryGetAt(0, out var curSt)) {
+                    gDepth = curSt.GhostDepth;
+                }
+                if (gDepth == 0 && (lt.Flags & 2) != 0) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E326",
+                        "contract",
+                        e.Line,
+                        "cannot read `ghost` variable `",
+                        e.Sym,
+                        "` in runtime code",
+                        "restrict reads of `ghost` bindings to `ghost { ... }` blocks and contracts",
+                        "remove the `ghost` variable read from runtime code",
+                    );
+                }
+
+                return lt;
+            }
+            u32 cIdx = DtypFindConstIdx(consts, text, e.Sym);
+            if (cIdx != u32.MaxValue) {
+                if (consts.TryGetAt(cIdx, out var cv)) {
+                    return DtypResolveTypeNode(
+                        decls,
+                        typeNodes,
+                        aliases,
+                        gparams,
+                        udecls,
+                        dims,
+                        text,
+                        st,
+                        diags,
+                        cv.TypeSlot,
+                        cv.TypeName,
+                        e.Line,
+                        0,
+                    );
+                }
+            }
+
+            if (DtypFindRegionDecl(decls, text, e.Sym) != u32.MaxValue) {
+                return DtypMakeTy(14, 0, 0, e.Sym);
+            }
+            if (DtypFindEnumDecl(decls, text, e.Sym) != u32.MaxValue) {
+                return DtypMakeTy(12, 0, 0, e.Sym);
+            }
+            if (DtypFindStructDecl(decls, text, e.Sym) != u32.MaxValue) {
+                return DtypMakeTy(13, 0, 0, e.Sym);
+            }
+            if (StrEq(nm, "ok")) {
+                u32 inC = 0;
+                if (st.TryGetAt(0, out var curStC)) {
+                    inC = curStC.InContract;
+                }
+                if (inC == 1) {
+                    return DtypBoolTy();
+                }
+            }
+            return DtypUnknownTy();
+        }
+        case ExprsTag.OutVar: {
+            return DtypUnknownTy();
+        }
+        case ExprsTag.MoveExpr: {
+            return DtypCheckExpr(
+                e.InnerExpr,
+                expected,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+        }
+        case ExprsTag.Field: {
+            DtypTy baseTy = DtypCheckExpr(
+                e.BaseExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            return DtypCheckFieldAccess(
+                baseTy,
+                e.BaseExpr,
+                e.FieldName,
+                e.Line,
+                decls,
+                members,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+            );
+        }
+        case ExprsTag.OptField: {
+            DtypTy baseTy = DtypCheckExpr(
+                e.BaseExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypTy innerBase = baseTy;
+            if (baseTy.Kind == 16) {
+                innerBase = DtypUnwrapOptionalTy(
+                    baseTy,
+                    decls,
+                    typeNodes,
+                    aliases,
+                    gparams,
+                    udecls,
+                    dims,
+                    text,
+                    st,
+                    diags,
+                    e.Line,
+                );
+            }
+
+            DtypTy fieldTy = DtypCheckFieldAccess(
+                innerBase,
+                e.BaseExpr,
+                e.FieldName,
+                e.Line,
+                decls,
+                members,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+            );
+
+            if (fieldTy.Kind == 16) {
+                return fieldTy;
+            }
+            return DtypTy {
+                Kind = 16,
+                Bits = fieldTy.Bits,
+                Signed = fieldTy.Signed,
+                Name = fieldTy.Name,
+                ErrName = 0,
+                TypeSlot = fieldTy.TypeSlot,
+                UnitDimSlot = fieldTy.UnitDimSlot,
+                InnerKind = fieldTy.Kind,
+                Flags = 0,
+            };
+        }
+        case ExprsTag.IndexExpr: {
+            DtypTy lhsTy = DtypCheckExpr(
+                e.LhsExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypTy rhsTy = DtypCheckExpr(
+                e.RhsExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            if (lhsTy.Kind == 14) {
+                if (rhsTy.Kind == 3 || rhsTy.Kind == 19) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E328",
+                        "handle",
+                        e.Line,
+                        "cannot index region with raw integer; use an unforgeable `Id<R>` handle",
+                        "handles cannot be forged from integers",
+                        "index the region with a valid `Id<R>` handle",
+                    );
+                }
+
+                return DtypMakeTy(15, 0, 0, lhsTy.Name);
+            }
+            return DtypUnknownTy();
+        }
+        case ExprsTag.NumericConversion: {
+            DtypTy srcTy = DtypCheckExpr(
+                e.ConversionSource,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            DtypTy tgtTy = DtypResolveBaseScalarOrDecl(
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                e.ConversionTarget,
+                e.Line,
+                0,
+            );
+
+            if (srcTy.Kind == 10 || tgtTy.Kind == 10) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "handle",
+                    e.Line,
+                    "cannot convert unforgeable handle via numeric conversion",
+                    "handles are unforgeable and cannot be converted to or from numeric types",
+                    "remove the numeric conversion on the handle",
+                );
+            }
+
+            if (e.ConversionKind == 2) {
+                return DtypTy {
+                    Kind = 16,
+                    Bits = tgtTy.Bits,
+                    Signed = tgtTy.Signed,
+                    Name = tgtTy.Name,
+                    ErrName = 0,
+                    TypeSlot = u32.MaxValue,
+                    UnitDimSlot = tgtTy.UnitDimSlot,
+                    InnerKind = tgtTy.Kind,
+                    Flags = 0,
+                };
+            }
+            return tgtTy;
+        }
+        case ExprsTag.Unary: {
+            DtypTy rhsTy = DtypCheckExpr(
+                e.RhsExpr,
+                DtypUnknownTy(),
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
 pub u32 DtypAnalyzeTypes(
     in Decls decls,
     in Params params,
