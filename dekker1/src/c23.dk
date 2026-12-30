@@ -8357,3 +8357,383 @@ C23fExprInfo C23fInferCallInfo(
                                 var infT = C23fEmptyInfo();
                                 infT.DkType = text.Intern("TextId");
                                 infT.Kind = 1;
+                                return infT;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (StrEq(mStr, "InternSlice")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("TextId");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (StrEq(mStr, "AsSliceRange") || StrEq(mStr, "New")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("SliceRange");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (StrEq(mStr, "Empty")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("ChunkRange");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (StrEq(mStr, "Encode") || StrEq(mStr, "TryDecode") || StrEq(mStr, "Destroy")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("bool");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (StrEq(mStr, "SweepOrphans") || StrEq(mStr, "FlushDeltas")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("u32");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (
+            StrEq(mStr, "Spawn")
+            || StrEq(mStr, "SpawnDefault")
+            || StrEq(mStr, "AcquireOwned")
+            || StrEq(mStr, "Intern")
+        ) {
+            var rInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("Id");
+            inf.RegionName = rInf.RegionName;
+            if (exprs.TryGetAt(ce.BaseExpr, out var rb)) {
+                if (rb.Tag == ExprsTag.Ident) {
+                    inf.RegionVar = rb.Sym;
+                }
+            }
+            inf.Kind = 6;
+            return inf;
+        }
+        if (
+            StrEq(mStr, "TrySpawn")
+            || StrEq(mStr, "TrySpawnDefault")
+            || StrEq(mStr, "TryAcquireOwned")
+            || StrEq(mStr, "TryIntern")
+            || StrEq(mStr, "Find")
+            || StrEq(mStr, "TryRecv")
+            || StrEq(mStr, "TrySend")
+        ) {
+            var rInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("Id?");
+            inf.RegionName = rInf.RegionName;
+            if (exprs.TryGetAt(ce.BaseExpr, out var rb2)) {
+                if (rb2.Tag == ExprsTag.Ident) {
+                    inf.RegionVar = rb2.Sym;
+                }
+            }
+            inf.Kind = 7;
+            return inf;
+        }
+        if (StrEq(mStr, "Get")) {
+            if (exprs.TryGetAt(ce.BaseExpr, out var bGet)) {
+                if (bGet.Tag == ExprsTag.Ident) {
+                    u32 vSlot = C23fFindActiveVar(vars, bGet.Sym);
+                    if (vSlot != u32.MaxValue) {
+                        if (vars.TryGetAt(vSlot, out var v)) {
+                            if (v.Kind == 4 || v.Kind == 5) {
+                                var infS = C23fEmptyInfo();
+                                infS.DkType = text.Intern("str");
+                                infS.Kind = 1;
+                                return infS;
+                            }
+                            if (v.Kind == 10 || v.Kind == 11 || v.Kind == 13 || v.Kind == 14) {
+                                var infO = C23fEmptyInfo();
+                                infO.DkType = text.Intern("Id?");
+                                infO.RegionName = v.RegionName;
+                                infO.Kind = 7;
+                                return infO;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (StrEq(mStr, "Sum") && argCount == 1) {
+            var rInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            u32 colArg = GetArgExprAt(args, argFirst, 0);
+            if (rInf.RegionName != 0) {
+                if (exprs.TryGetAt(colArg, out var colE)) {
+                    if (colE.Tag == ExprsTag.Ident) {
+                        return C23fLookupColInfo(
+                            decls,
+                            members,
+                            typeNodes,
+                            monoSpecs,
+                            text,
+                            text.Get(rInf.RegionName),
+                            text.Get(colE.Sym),
+                        );
+                    }
+                }
+            }
+        }
+
+        if (StrEq(mStr, "ColumnSpan") && argCount == 1) {
+            var rInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            u32 colArg = GetArgExprAt(args, argFirst, 0);
+            if (rInf.RegionName != 0) {
+                if (exprs.TryGetAt(colArg, out var colE)) {
+                    if (colE.Tag == ExprsTag.Ident) {
+                        var cInf = C23fLookupColInfo(
+                            decls,
+                            members,
+                            typeNodes,
+                            monoSpecs,
+                            text,
+                            text.Get(rInf.RegionName),
+                            text.Get(colE.Sym),
+                        );
+
+                        var spInf = C23fEmptyInfo();
+                        spInf.RegionName = cInf.DkType;
+                        spInf.Kind = 3;
+                        using var sb = Arena.Scratch(128);
+                        C23hPushStr(sb, "Span<");
+                        C23hPushStr(sb, text.Get(cInf.DkType));
+                        C23hPushByte(sb, 62);
+                        spInf.DkType = text.Intern(sb.AsStr());
+                        return spInf;
+                    }
+                }
+            }
+        }
+
+        // Qualified function call `Ns.Mod.Fn(...)`
+        using var qPref = Arena.Scratch(256);
+        if (C23fFlattenFieldChain(exprs, text, ce.BaseExpr, qPref)) {
+            if (C23fIsNsSuffixMatch(text, C23fStNsSym(st), qPref.AsStr())) {
+                u32 qFn = C23fFindFnDeclSlot(decls, text, mStr);
+                if (qFn != u32.MaxValue) {
+                    return C23fInferDeclaredFnRet(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        qFn,
+                        calleeSlot,
+                        argFirst,
+                        text,
+                    );
+                }
+            }
+        }
+
+        // Region `implement` method
+        if (exprs.TryGetAt(ce.BaseExpr, out var beImpl)) {
+            if (beImpl.Tag == ExprsTag.Ident) {
+                u32 vSlot = C23fFindActiveVar(vars, beImpl.Sym);
+                if (vSlot != u32.MaxValue) {
+                    if (vars.TryGetAt(vSlot, out var v)) {
+                        if ((v.Kind == 2 || v.Kind == 3 || v.Kind == 20) && v.RegionName != 0) {
+                            u32 implFn = C23fFindImplFnSlot(
+                                decls,
+                                text,
+                                text.Get(v.RegionName),
+                                mStr,
+                            );
+
+                            if (implFn != u32.MaxValue) {
+                                return C23fInferDeclaredFnRet(
+                                    decls,
+                                    params,
+                                    members,
+                                    args,
+                                    arms,
+                                    exprs,
+                                    typeNodes,
+                                    consts,
+                                    aliases,
+                                    monoSpecs,
+                                    vars,
+                                    hoisted,
+                                    tenv,
+                                    st,
+                                    implFn,
+                                    calleeSlot,
+                                    argFirst,
+                                    text,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return C23fEmptyInfo();
+    }
+    if (ce.Tag == ExprsTag.Ident) {
+        str fnStr = text.Get(ce.Sym);
+        if (StrEq(fnStr, "StrLen") || StrEq(fnStr, "CliArgCount")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("u32");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (StrEq(fnStr, "StrByteAt")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("u8");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (
+            StrEq(fnStr, "StrEq")
+            || StrEq(fnStr, "FsReadFile")
+            || StrEq(fnStr, "FsWriteFile")
+            || StrEq(fnStr, "FsWriteArena")
+        ) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("bool");
+            inf.Kind = 1;
+            return inf;
+        }
+        if (StrEq(fnStr, "CliArgAt")) {
+            var inf = C23fEmptyInfo();
+            inf.DkType = text.Intern("str");
+            inf.Kind = 1;
+            return inf;
+        }
+
+        // Closure call `f(...)`
+        u32 cvSlot = C23fFindActiveVar(vars, ce.Sym);
+        if (cvSlot != u32.MaxValue) {
+            if (vars.TryGetAt(cvSlot, out var cv)) {
+                if (cv.Kind == 19) {
+                    var inf = C23fEmptyInfo();
+                    inf.DkType = cv.SlotVar;
+                    inf.Kind = 1;
+                    return inf;
+                }
+            }
+        }
+        u32 fnSlot = C23fFindFnDeclSlot(decls, text, fnStr);
+        if (fnSlot != u32.MaxValue) {
+            return C23fInferDeclaredFnRet(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                fnSlot,
+                calleeSlot,
+                argFirst,
+                text,
+            );
+        }
+    }
+
+    return C23fEmptyInfo();
+}
+
+C23fExprInfo C23fInferDeclaredFnRet(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
