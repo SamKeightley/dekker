@@ -1500,6 +1500,386 @@ void C23mEmitOneWireDef(
         using var resBuf = Arena.Scratch(256);
         C23hResolveAliasToArena(aliases, text, text.Get(f.TypeName), resBuf);
         str ts = resBuf.AsStr();
+        if (StrEq(ts, "bool")) {
+            C23hPushStr(outBuf, "    buf[");
+            C23mPushU32(outBuf, off);
+            C23hPushStr(outBuf, "u] = s->");
+            C23hPushStr(outBuf, fName);
+            C23hEmitLn(outBuf, " ? (uint8_t)1u : (uint8_t)0u;");
+            off = AddU32(off, 1);
+        } else if (C23mIntBitWidth(ts) > 0 && !StrEq(ts, "usize") && !StrEq(ts, "isize")) {
+            u32 bits = C23mIntBitWidth(ts);
+            C23hEmitLn(outBuf, "    {");
+            if (C23mIsSignedIntStr(ts)) {
+                C23hPushStr(outBuf, "        uint");
+                C23mPushU32(outBuf, bits);
+                C23hEmitLn(outBuf, "_t bits = 0u;");
+                C23hPushStr(outBuf, "        memcpy(&bits, &s->");
+                C23hPushStr(outBuf, fName);
+                C23hEmitLn(outBuf, ", sizeof(bits));");
+            } else {
+                C23hPushStr(outBuf, "        uint");
+                C23mPushU32(outBuf, bits);
+                C23hPushStr(outBuf, "_t bits = (uint");
+                C23mPushU32(outBuf, bits);
+                C23hPushStr(outBuf, "_t)s->");
+                C23hPushStr(outBuf, fName);
+                C23hEmitLn(outBuf, ";");
+            }
+            C23mEmitWireWriteUintStmts(bits, layout.IsBigEndian, off, "bits", outBuf);
+            C23hEmitLn(outBuf, "    }");
+            off = AddU32(off, bits / 8);
+        } else if (StrEq(ts, "f32") || StrEq(ts, "f64")) {
+            u32 fbits = 32;
+            if (StrEq(ts, "f64")) {
+                fbits = 64;
+            }
+            C23hEmitLn(outBuf, "    {");
+            C23hPushStr(outBuf, "        uint");
+            C23mPushU32(outBuf, fbits);
+            C23hEmitLn(outBuf, "_t bits = 0u;");
+            C23hPushStr(outBuf, "        memcpy(&bits, &s->");
+            C23hPushStr(outBuf, fName);
+            C23hEmitLn(outBuf, ", sizeof(bits));");
+            C23mEmitWireWriteUintStmts(fbits, layout.IsBigEndian, off, "bits", outBuf);
+            C23hEmitLn(outBuf, "    }");
+            off = AddU32(off, fbits / 8);
+        } else {
+            u32 eSlot = C23mFindEnumDecl(decls, text, ts);
+            if (eSlot != u32.MaxValue) {
+                u32 eBytes = C23mEnumWireByteSize(decls, members, text, eSlot);
+                u32 eBits = eBytes * 8;
+                C23hEmitLn(outBuf, "    {");
+                C23hPushStr(outBuf, "        uint");
+                C23mPushU32(outBuf, eBits);
+                C23hPushStr(outBuf, "_t bits = (uint");
+                C23mPushU32(outBuf, eBits);
+                C23hPushStr(outBuf, "_t)s->");
+                C23hPushStr(outBuf, fName);
+                C23hEmitLn(outBuf, ";");
+                C23mEmitWireWriteUintStmts(eBits, layout.IsBigEndian, off, "bits", outBuf);
+                C23hEmitLn(outBuf, "    }");
+                off = AddU32(off, eBytes);
+            } else {
+                u32 subSlot = C23mFindStructDecl(decls, text, ts);
+                if (subSlot != u32.MaxValue) {
+                    var subL = C23mComputeWireLayout(
+                        subSlot,
+                        decls,
+                        members,
+                        attrs,
+                        aliases,
+                        text,
+                        cache,
+                        1,
+                    );
+
+                    using var subNameBuf = Arena.Scratch(256);
+                    C23hStripLastDotSegment(ts, subNameBuf);
+                    str subName = subNameBuf.AsStr();
+                    C23hPushStr(outBuf, "    if (!dk_");
+                    C23hPushStr(outBuf, subName);
+                    C23hPushStr(outBuf, "_encode(&s->");
+                    C23hPushStr(outBuf, fName);
+                    C23hPushStr(outBuf, ", buf + ");
+                    C23mPushU32(outBuf, off);
+                    C23hPushStr(outBuf, "u, (size_t)DK_");
+                    C23hPushStr(outBuf, subName);
+                    C23hEmitLn(outBuf, "_WIRE_SIZE)) { return false; }");
+                    off = AddU32(off, subL.TotalBytes);
+                }
+            }
+        }
+        curF = f.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    C23hEmitLn(outBuf, "    return true;");
+    C23hEmitLn(outBuf, "}");
+
+    // 2. dk_<S>_try_decode
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_");
+    C23hPushStr(outBuf, sName);
+    C23hPushStr(outBuf, "_try_decode(const uint8_t * restrict buf, size_t buf_len, ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " * restrict out) {");
+    C23hPushStr(outBuf, "    if (!buf || !out || buf_len < (size_t)DK_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "_WIRE_SIZE) { return false; }");
+    C23hEmitLn(outBuf, "    (void)buf;");
+    C23hPushStr(outBuf, "    ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " tmp;");
+    C23hEmitLn(outBuf, "    memset(&tmp, 0, sizeof(tmp));");
+
+    off = 0;
+    curF = d.MemberFirst;
+    steps = 0;
+    while (curF != u32.MaxValue && steps < 256) {
+        if (!members.TryGetAt(curF, out var f2)) {
+            break;
+        }
+        str fName2 = text.Get(f2.Name);
+        using var resBuf2 = Arena.Scratch(256);
+        C23hResolveAliasToArena(aliases, text, text.Get(f2.TypeName), resBuf2);
+        str ts2 = resBuf2.AsStr();
+        if (StrEq(ts2, "bool")) {
+            C23hEmitLn(outBuf, "    {");
+            C23hPushStr(outBuf, "        uint8_t b = buf[");
+            C23mPushU32(outBuf, off);
+            C23hEmitLn(outBuf, "u];");
+            C23hEmitLn(outBuf, "        if (b > 1u) { return false; }");
+            C23hPushStr(outBuf, "        tmp.");
+            C23hPushStr(outBuf, fName2);
+            C23hEmitLn(outBuf, " = (b != 0u);");
+            C23hEmitLn(outBuf, "    }");
+            off = AddU32(off, 1);
+        } else if (C23mIntBitWidth(ts2) > 0 && !StrEq(ts2, "usize") && !StrEq(ts2, "isize")) {
+            u32 bits2 = C23mIntBitWidth(ts2);
+            if (C23mIsSignedIntStr(ts2)) {
+                C23hEmitLn(outBuf, "    {");
+                C23hPushStr(outBuf, "        uint");
+                C23mPushU32(outBuf, bits2);
+                C23hPushStr(outBuf, "_t bits = ");
+                C23mEmitWireReadUintExpr(bits2, layout.IsBigEndian, off, outBuf);
+                C23hEmitLn(outBuf, ";");
+                C23hPushStr(outBuf, "        memcpy(&tmp.");
+                C23hPushStr(outBuf, fName2);
+                C23hPushStr(outBuf, ", &bits, sizeof(tmp.");
+                C23hPushStr(outBuf, fName2);
+                C23hEmitLn(outBuf, "));");
+                C23hEmitLn(outBuf, "    }");
+            } else {
+                C23hPushStr(outBuf, "    tmp.");
+                C23hPushStr(outBuf, fName2);
+                C23hPushStr(outBuf, " = ");
+                C23mEmitWireReadUintExpr(bits2, layout.IsBigEndian, off, outBuf);
+                C23hEmitLn(outBuf, ";");
+            }
+            off = AddU32(off, bits2 / 8);
+        } else if (StrEq(ts2, "f32") || StrEq(ts2, "f64")) {
+            u32 fbits2 = 32;
+            if (StrEq(ts2, "f64")) {
+                fbits2 = 64;
+            }
+            C23hEmitLn(outBuf, "    {");
+            C23hPushStr(outBuf, "        uint");
+            C23mPushU32(outBuf, fbits2);
+            C23hPushStr(outBuf, "_t bits = ");
+            C23mEmitWireReadUintExpr(fbits2, layout.IsBigEndian, off, outBuf);
+            C23hEmitLn(outBuf, ";");
+            C23hPushStr(outBuf, "        memcpy(&tmp.");
+            C23hPushStr(outBuf, fName2);
+            C23hPushStr(outBuf, ", &bits, sizeof(tmp.");
+            C23hPushStr(outBuf, fName2);
+            C23hEmitLn(outBuf, "));");
+            C23hEmitLn(outBuf, "    }");
+            off = AddU32(off, fbits2 / 8);
+        } else {
+            u32 eSlot2 = C23mFindEnumDecl(decls, text, ts2);
+            if (eSlot2 != u32.MaxValue) {
+                u32 eBytes2 = C23mEnumWireByteSize(decls, members, text, eSlot2);
+                u32 eBits2 = eBytes2 * 8;
+                using var eNameBuf = Arena.Scratch(256);
+                C23hStripLastDotSegment(ts2, eNameBuf);
+                C23hEmitLn(outBuf, "    {");
+                C23hPushStr(outBuf, "        uint");
+                C23mPushU32(outBuf, eBits2);
+                C23hPushStr(outBuf, "_t bits = ");
+                C23mEmitWireReadUintExpr(eBits2, layout.IsBigEndian, off, outBuf);
+                C23hEmitLn(outBuf, ";");
+                C23mEmitWireEnumSwitch(
+                    decls,
+                    members,
+                    text,
+                    eSlot2,
+                    eNameBuf.AsStr(),
+                    fName2,
+                    outBuf,
+                );
+
+                C23hEmitLn(outBuf, "    }");
+                off = AddU32(off, eBytes2);
+            } else {
+                u32 subSlot2 = C23mFindStructDecl(decls, text, ts2);
+                if (subSlot2 != u32.MaxValue) {
+                    var subL2 = C23mComputeWireLayout(
+                        subSlot2,
+                        decls,
+                        members,
+                        attrs,
+                        aliases,
+                        text,
+                        cache,
+                        1,
+                    );
+
+                    using var subNameBuf2 = Arena.Scratch(256);
+                    C23hStripLastDotSegment(ts2, subNameBuf2);
+                    str subName2 = subNameBuf2.AsStr();
+                    C23hPushStr(outBuf, "    if (!dk_");
+                    C23hPushStr(outBuf, subName2);
+                    C23hPushStr(outBuf, "_try_decode(buf + ");
+                    C23mPushU32(outBuf, off);
+                    C23hPushStr(outBuf, "u, (size_t)DK_");
+                    C23hPushStr(outBuf, subName2);
+                    C23hPushStr(outBuf, "_WIRE_SIZE, &tmp.");
+                    C23hPushStr(outBuf, fName2);
+                    C23hEmitLn(outBuf, ")) { return false; }");
+                    off = AddU32(off, subL2.TotalBytes);
+                }
+            }
+        }
+        curF = f2.NextMember;
+        steps = AddU32(steps, 1);
+    }
+    C23hEmitLn(outBuf, "    *out = tmp;");
+    C23hEmitLn(outBuf, "    return true;");
+    C23hEmitLn(outBuf, "}");
+
+    // 3. Arena adapters (`dk_wire_encode_<S>`, `dk_wire_try_decode_<S>`)
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_wire_encode_");
+    C23hPushStr(outBuf, sName);
+    C23hPushStr(outBuf, "(DkScratchArena *buf, ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " val) {");
+    C23hPushStr(
+        outBuf,
+        "    if (!buf || !buf->data || buf->used > buf->capacity || (buf->capacity - buf->used) < (uint32_t)DK_",
+    );
+
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "_WIRE_SIZE) { return false; }");
+    C23hPushStr(outBuf, "    if (!dk_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(
+        outBuf,
+        "_encode(&val, buf->data + (size_t)buf->used, (size_t)(buf->capacity - buf->used))) { return false; }",
+    );
+
+    C23hPushStr(outBuf, "    buf->used += (uint32_t)DK_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "_WIRE_SIZE;");
+    C23hEmitLn(outBuf, "    return true;");
+    C23hEmitLn(outBuf, "}");
+
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_wire_try_decode_");
+    C23hPushStr(outBuf, sName);
+    C23hPushStr(outBuf, "(const DkScratchArena *buf, uint32_t offset, ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " *out) {");
+    C23hEmitLn(
+        outBuf,
+        "    if (!buf || !buf->data || !out || offset > buf->used) { return false; }",
+    );
+
+    C23hPushStr(outBuf, "    return dk_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(
+        outBuf,
+        "_try_decode(buf->data + (size_t)offset, (size_t)(buf->used - offset), out);",
+    );
+
+    C23hEmitLn(outBuf, "}");
+
+    // 4. Span adapters (guarded so they compile with or without DkSpan_u8)
+    C23hEmitLn(outBuf, "#ifdef DK_SPAN_u8_DEFINED");
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_");
+    C23hPushStr(outBuf, sName);
+    C23hPushStr(outBuf, "_encode_span(const ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " * restrict s, DkSpan_u8 dst) {");
+    C23hPushStr(outBuf, "    return dk_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "_encode(s, dst.ptr, (size_t)dst.len);");
+    C23hEmitLn(outBuf, "}");
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_wire_encode_span_");
+    C23hPushStr(outBuf, sName);
+    C23hPushStr(outBuf, "(DkSpan_u8 dst, ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " val) {");
+    C23hPushStr(outBuf, "    return dk_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "_encode(&val, dst.ptr, (size_t)dst.len);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif");
+
+    C23hEmitLn(outBuf, "#ifdef DK_ROSPAN_u8_DEFINED");
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_");
+    C23hPushStr(outBuf, sName);
+    C23hPushStr(outBuf, "_try_decode_span(DkRoSpan_u8 src, ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " * restrict out) {");
+    C23hPushStr(outBuf, "    return dk_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "_try_decode(src.ptr, (size_t)src.len, out);");
+    C23hEmitLn(outBuf, "}");
+    C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline bool dk_wire_try_decode_span_");
+    C23hPushStr(outBuf, sName);
+    C23hPushStr(outBuf, "(DkRoSpan_u8 src, uint32_t offset, ");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, " *out) {");
+    C23hEmitLn(outBuf, "    if (!src.ptr || !out || offset > src.len) { return false; }");
+    C23hPushStr(outBuf, "    return dk_");
+    C23hPushStr(outBuf, sName);
+    C23hEmitLn(outBuf, "_try_decode(src.ptr + (size_t)offset, (size_t)(src.len - offset), out);");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+pub void C23mEmitWireCodecs(
+    in Decls decls,
+    in Members members,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hAliases aliases,
+    in C23hOpts opts,
+    Text text,
+    Arena outBuf,
+) {
+    u32 sink = typeNodes.LiveCount ^ opts.LiveCount;
+    if (sink == u32.MaxValue && text.Count == u32.MaxValue) {
+        return;
+    }
+
+    // Check if any wire struct exists first
+    u32 wireCount = 0;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (C23mIsWireStructDecl(decls, attrs, text, i)) {
+            wireCount = AddU32(wireCount, 1);
+        }
+        i = AddU32(i, 1);
+    }
+    if (wireCount == 0) {
+        return;
+    }
+
+    using var cache = C23mWireCache.Init();
+    C23hEmitLn(outBuf, "/* Wire struct static layout assertions & endian-safe codecs */");
+    C23hEmitLn(
+        outBuf,
+        "_Static_assert(sizeof(uint8_t) == 1u && sizeof(uint16_t) == 2u && sizeof(uint32_t) == 4u && sizeof(uint64_t) == 8u, \"wire fixed-width integer sizes\");",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "_Static_assert(sizeof(float) == 4u && sizeof(double) == 8u, \"wire IEEE-754 float sizes\");",
+    );
+
+    C23hEmitLn(outBuf, "");
+
+    // Pass 1: emit sizes, static asserts, and forward prototypes
+    i = 0;
+    while (i < decls.LiveCount) {
+        if (C23mIsWireStructDecl(decls, attrs, text, i)) {
+            var lay = C23mComputeWireLayout(i, decls, members, attrs, aliases, text, cache, 0);
+            if (lay.Valid == 1) {
+                if (decls.TryGetAt(i, out var d)) {
+                    C23mEmitWireProto(
+                        text.Get(d.Name),
+                        lay.TotalBytes,
+                        lay.IsPacked,
     }
 }
 
