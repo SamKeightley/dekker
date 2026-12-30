@@ -3674,6 +3674,386 @@ void DocApplySiliconAndDiffToRegion(
                                 && w <= 64
                                 && tb > 0
                                 && w <= tb
+                                && !colIsTmr
+                                && (cFl & 4) == 0
+                                && aosoaW == 0
+                                && !isAppDelta
+                            ) {
+                                cFl = cFl | 8;
+                                pbVal = w;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // [Compressed] / [Compressed(Auto|FoR|Delta)]
+            u32 cmVal = 0;
+            u32 cmAttr = DocFindAttr(attrs, text, cAttrFirst, "Compressed");
+            if (cmAttr != u32.MaxValue && !isVirtual && plainTy) {
+                bool validCmTy = StrEq(uTyName, "u32") || StrEq(uTyName, "i32") || StrEq(uTyName, "u64") || StrEq(uTyName, "i64");
+                if (
+                    validCmTy
+                    && !colIsTmr
+                    && (cFl & 4) == 0
+                    && (cFl & 8) == 0
+                    && aosoaW == 0
+                    && !isAppDelta
+                ) {
+                    if (attrs.TryGetAt(cmAttr, out var cma)) {
+                        u32 cmc = DocAttrArgCount(aargs, cma.ArgFirst);
+                        if (cmc == 0) {
+                            cmVal = 1;
+                        } else if (cmc == 1) {
+                            if (aargs.TryGetAt(cma.ArgFirst, out var cm0)) {
+                                var ms = text.Get(cm0.Value);
+                                if (StrEq(ms, "Auto")) {
+                                    cmVal = 1;
+                                } else if (StrEq(ms, "FoR")) {
+                                    cmVal = 2;
+                                } else if (StrEq(ms, "Delta")) {
+                                    cmVal = 3;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (cmVal > 0) {
+                    cFl = cFl | 16;
+                }
+            }
+
+            // [AoSoA] propagation to physical columns
+            u32 colAo = 0;
+            if (
+                !isVirtual
+                && aosoaW > 0
+                && !colIsTmr
+                && (cFl & 4) == 0
+                && (cFl & 8) == 0
+                && (cFl & 16) == 0
+            ) {
+                cFl = cFl | 32;
+                colAo = aosoaW;
+            }
+
+            if (cols.TryGetAt(absIdx, out var cUp)) {
+                cUp.ColFlags = cFl;
+                cUp.PackedBits = pbVal;
+                cUp.CompressMode = cmVal;
+                cUp.AoSoATile = colAo;
+            }
+
+            // M24 [FuseBits(GroupName)]
+            u32 fbAttr = DocFindAttr(attrs, text, cAttrFirst, "FuseBits");
+            if (
+                fbAttr != u32.MaxValue
+                && !isVirtual
+                && !colIsTmr
+                && (cFl & 16) == 0
+                && aosoaW == 0
+                && !isAppDelta
+                && plainTy
+            ) {
+                if (attrs.TryGetAt(fbAttr, out var fba)) {
+                    if (DocAttrArgCount(aargs, fba.ArgFirst) == 1) {
+                        if (aargs.TryGetAt(fba.ArgFirst, out var fb0)) {
+                            u32 bits = 0;
+                            if (pbVal > 0) {
+                                bits = pbVal;
+                            } else if (StrEq(uTyName, "bool")) {
+                                bits = 1;
+                            } else {
+                                bits = DocIntBitWidth(uTyName);
+                                if (bits == 0) {
+                                    u32 evCnt = DocEnumVariantCount(
+                                        decls,
+                                        members,
+                                        regs,
+                                        regExtra,
+                                        text,
+                                        uTyNameSym,
+                                    );
+
+                                    if (evCnt != u32.MaxValue) {
+                                        bits = DocCeilLog2Variants(evCnt);
+                                    }
+                                }
+                            }
+                            if (bits > 0 && StrLen(text.Get(fb0.Value)) > 0) {
+                                // Insert unique group name sorted lexicographically
+                                u32 gi = 0;
+                                bool foundG = false;
+                                while (gi < fuseGroups.LiveCount) {
+                                    if (fuseGroups.TryGetAt(gi, out var fg)) {
+                                        u32 gc = DocStrCmp(text.Get(fg.Val), text.Get(fb0.Value));
+                                        if (gc == 1) {
+                                            foundG = true;
+                                            break;
+                                        }
+                                        if (gc == 2) {
+                                            break;
+                                        }
+                                    }
+                                    gi = AddU32(gi, 1);
+                                }
+                                if (!foundG && fuseGroups.LiveCount < 512) {
+                                    var fgid = fuseGroups.Spawn();
+                                    if (fuseGroups.TryGet(fgid, out var fnr)) {
+                                        fnr.Val = fb0.Value;
+                                    }
+                                    u32 fj = SubU32(fuseGroups.LiveCount, 1);
+                                    while (fj > gi) {
+                                        u32 fp = SubU32(fj, 1);
+                                        TextId pv = 0;
+                                        if (fuseGroups.TryGetAt(fp, out var fpr)) {
+                                            pv = fpr.Val;
+                                        }
+                                        if (fuseGroups.TryGetAt(fj, out var fjr)) {
+                                            fjr.Val = pv;
+                                        }
+                                        fj = fp;
+                                    }
+                                    if (fuseGroups.TryGetAt(gi, out var fins)) {
+                                        fins.Val = fb0.Value;
+                                    }
+                                }
+                                if (fuseWork.LiveCount < 512) {
+                                    var fwid = fuseWork.Spawn();
+                                    if (fuseWork.TryGet(fwid, out var fwr)) {
+                                        fwr.GroupSym = fb0.Value;
+                                        fwr.ColIdx = ci;
+                                        fwr.BitWidth = bits;
+                                        fwr.BitOff = 0;
+                                        fwr.GroupIdx = u32.MaxValue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    // M24: Finalize valid fused groups (sum <= 64 bits) and compact physical column indices
+    if (fuseWork.LiveCount > 0) {
+        u32 validCount = 0;
+        u32 gi = 0;
+        while (gi < fuseGroups.LiveCount) {
+            TextId gSym = 0;
+            if (fuseGroups.TryGetAt(gi, out var fg)) {
+                gSym = fg.Val;
+            }
+            u32 totBits = 0;
+            u32 wi = 0;
+            while (wi < fuseWork.LiveCount) {
+                if (fuseWork.TryGetAt(wi, out var fw)) {
+                    if (fw.GroupSym == gSym) {
+                        totBits = AddU32(totBits, fw.BitWidth);
+                    }
+                }
+                wi = AddU32(wi, 1);
+            }
+            if (totBits > 0 && totBits <= 64) {
+                u32 off = 0;
+                u32 wi2 = 0;
+                while (wi2 < fuseWork.LiveCount) {
+                    if (fuseWork.TryGetAt(wi2, out var fw2)) {
+                        if (fw2.GroupSym == gSym) {
+                            fw2.BitOff = off;
+                            fw2.GroupIdx = gi;
+                            off = AddU32(off, fw2.BitWidth);
+                        }
+                    }
+                    wi2 = AddU32(wi2, 1);
+                }
+                validCount = AddU32(validCount, 1);
+            }
+            gi = AddU32(gi, 1);
+        }
+        if (validCount > 0) {
+            // Re-index physical columns densely
+            u32 nextPhys = 0;
+            u32 c2 = 0;
+            while (c2 < colCount) {
+                u32 abs2 = AddU32(colStart, c2);
+                bool isVirt2 = false;
+                if (cols.TryGetAt(abs2, out var cr2)) {
+                    isVirt2 = (cr2.ColFlags & 12288) != 0;
+                }
+                if (isVirt2) {
+                    if (cols.TryGetAt(abs2, out var cv2)) {
+                        cv2.PhysIdx = u32.MaxValue;
+                    }
+                } else {
+                    u32 matchFw = u32.MaxValue;
+                    u32 wi3 = 0;
+                    while (wi3 < fuseWork.LiveCount) {
+                        if (fuseWork.TryGetAt(wi3, out var fw3)) {
+                            if (fw3.ColIdx == c2 && fw3.GroupIdx != u32.MaxValue) {
+                                matchFw = wi3;
+                                break;
+                            }
+                        }
+                        wi3 = AddU32(wi3, 1);
+                    }
+                    if (matchFw != u32.MaxValue) {
+                        TextId gSym2 = 0;
+                        u32 bOff = 0;
+                        u32 bWid = 0;
+                        if (fuseWork.TryGetAt(matchFw, out var fm)) {
+                            gSym2 = fm.GroupSym;
+                            bOff = fm.BitOff;
+                            bWid = fm.BitWidth;
+                        }
+
+                        // Check if this fused group already has a physical slot
+                        u32 wPhys = u32.MaxValue;
+                        u32 ei = 0;
+                        while (ei < regExtra.LiveCount) {
+                            if (regExtra.TryGetAt(ei, out var ex)) {
+                                if (ex.Kind == 2 && ex.RegIdx == regIdx && ex.Name == gSym2) {
+                                    wPhys = ex.PhysIdx;
+                                    break;
+                                }
+                            }
+                            ei = AddU32(ei, 1);
+                        }
+                        if (wPhys == u32.MaxValue) {
+                            wPhys = nextPhys;
+                            nextPhys = AddU32(nextPhys, 1);
+                            u32 gTot = 0;
+                            u32 wi4 = 0;
+                            while (wi4 < fuseWork.LiveCount) {
+                                if (fuseWork.TryGetAt(wi4, out var fw4)) {
+                                    if (fw4.GroupSym == gSym2 && fw4.GroupIdx != u32.MaxValue) {
+                                        gTot = AddU32(gTot, fw4.BitWidth);
+                                    }
+                                }
+                                wi4 = AddU32(wi4, 1);
+                            }
+                            DocAddRegExtra(regExtra, 2, regIdx, gSym2, wPhys, gTot);
+                        }
+                        if (cols.TryGetAt(abs2, out var cf)) {
+                            cf.PhysIdx = wPhys;
+                            cf.ColFlags = cf.ColFlags | 64;
+                            cf.FuseGroup = gSym2;
+                            cf.FuseWordPhys = wPhys;
+                            cf.FuseBitOff = bOff;
+                            cf.FuseBitWidth = bWid;
+                        }
+                    } else {
+                        if (cols.TryGetAt(abs2, out var cp)) {
+                            cp.PhysIdx = nextPhys;
+                        }
+                        nextPhys = AddU32(nextPhys, 1);
+                    }
+                }
+                c2 = AddU32(c2, 1);
+            }
+        }
+    }
+
+    // Exclude silicon/phased/persistent/isolation regions from auto-[Resizable]
+    if (!DocHasAttr(attrs, text, rd.AttrFirst, "Resizable")) {
+        bool excl = isPers || isShMem || isShCap || (fl & 65536) != 0 || (fl & 2_147_483_648) != 0 || guardMode == 1;
+        if (excl && (fl & 4_194_304) != 0) {
+            fl = fl ^ 4_194_304;
+        }
+    }
+
+    if (regs.TryGetAt(regIdx, out var rOut)) {
+        rOut.Flags1 = fl;
+        rOut.GuardMode = guardMode;
+        rOut.AoSoATile = aosoaW;
+        rOut.CacheColorStride = ccStride;
+        rOut.PhaseDecl = phDecl;
+        rOut.PhaseStage = phStage;
+        rOut.PhaseOrder = phOrder;
+    }
+
+    // Compute FNV-1a schema hash BEFORE synthesizing [Diff] shadow adjoint columns
+    u64 shash = DocComputeRegionSchemaHash(decls, members, types, regs, cols, text, regIdx);
+    if (regs.TryGetAt(regIdx, out var rHash)) {
+        rHash.SchemaHash = shash;
+    }
+
+    // F14: Synthesize `Grad<Col>` shadow adjoint columns for valid `[Diff]` float columns
+    u32 origCount = colCount;
+    u32 dcIdx = 0;
+    while (dcIdx < origCount) {
+        u32 absD = AddU32(colStart, dcIdx);
+        u32 dFl = 0;
+        u32 dTySlot = u32.MaxValue;
+        u32 dAlign = 64;
+        TextId dName = 0;
+        if (cols.TryGetAt(absD, out var dc)) {
+            dFl = dc.ColFlags;
+            dTySlot = dc.TySlot;
+            dAlign = dc.Align;
+            dName = dc.Name;
+        }
+        if ((dFl & 2048) != 0) {
+            bool badLayout = (dFl & 12288) != 0 || (dFl & 4) != 0 || (dFl & 8) != 0 || (dFl & 16) != 0 || (dFl & 64) != 0;
+            u32 fBits = 0;
+            if (!badLayout && dTySlot != u32.MaxValue) {
+                bool isOptD = DocTypeIsOptionalUnwrapped(decls, types, dTySlot);
+                u32 errSD = DocTypeErrSlotUnwrapped(decls, types, dTySlot);
+                u32 baseSD = DocUnwrapAliasTypeSlot(decls, types, dTySlot);
+                if (!isOptD && errSD == u32.MaxValue) {
+                    if (types.TryGetAt(baseSD, out var btd)) {
+                        var fnm = text.Get(btd.Name);
+                        if (StrEq(fnm, "f32")) {
+                            fBits = 32;
+                        } else if (StrEq(fnm, "f64")) {
+                            fBits = 64;
+                        }
+                    }
+                }
+            }
+            bool attrHasArgs = false;
+            if (colAux.TryGetAt(absD, out var dca)) {
+                u32 daIdx = DocFindAttr(attrs, text, dca.AttrFirst, "Diff");
+                if (daIdx != u32.MaxValue) {
+                    if (attrs.TryGetAt(daIdx, out var dattr)) {
+                        if (dattr.ArgFirst != u32.MaxValue) {
+                            attrHasArgs = true;
+                        }
+                    }
+                }
+            }
+            if (fBits == 0 || attrHasArgs) {
+                if (cols.TryGetAt(absD, out var clr)) {
+                    clr.ColFlags = clr.ColFlags ^ 2048;
+                }
+            } else {
+                using var gb = Arena.Scratch(1.KB);
+                DocBufPushStr(gb, "Grad");
+                DocBufPushStr(gb, text.Get(dName));
+                TextId gradSym = text.Intern(gb.AsStr());
+                if (DocRegionHasColName(cols, colStart, colCount, gradSym)) {
+                    if (cols.TryGetAt(absD, out var clr2)) {
+                        clr2.ColFlags = clr2.ColFlags ^ 2048;
+                    }
+                } else {
+                    u32 maxPhys = 0;
+                    u32 pk = 0;
+                    while (pk < colCount) {
+                        if (cols.TryGetAt(AddU32(colStart, pk), out var pc)) {
+                            if (pc.PhysIdx != u32.MaxValue && AddU32(pc.PhysIdx, 1) > maxPhys) {
+                                maxPhys = AddU32(pc.PhysIdx, 1);
+                            }
+                        }
+                        pk = AddU32(pk, 1);
+                    }
+                    if (maxPhys < 64 && cols.LiveCount < 8_192 && colAux.LiveCount < 8_192) {
+                        u32 gFl = 131072;
+                        if ((fl & 8_388_608) != 0) {
+                            gFl = gFl | 1;
+                        }
+                        if (aosoaW > 0) {
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
