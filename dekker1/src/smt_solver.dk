@@ -15591,6 +15591,386 @@ bool SsolBvAssertTop(
                         funParams,
                         declStart,
                         text,
+                        bvVars,
+                        bvBools,
+                        bits,
+                        st,
+                        vars,
+                        heap,
+                        wh,
+                        wn,
+                        clauses,
+                        lits,
+                        trail,
+                        units,
+                        buf,
+                        locals,
+                        expSet,
+                        SsolSexpChildAt(sexps, sexpIdx, i),
+                        AddU32(recDepth, 1),
+                    )) {
+                        return false;
+                    }
+                    i = AddU32(i, 1);
+                }
+                return true;
+            }
+            if (StrEq(op, "=") && listLen == 3) {
+                SsolBvVec ta = SsolBvElabTerm(
+                    sexps,
+                    decls,
+                    funParams,
+                    declStart,
+                    text,
+                    bvVars,
+                    bvBools,
+                    bits,
+                    st,
+                    vars,
+                    heap,
+                    wh,
+                    wn,
+                    clauses,
+                    lits,
+                    trail,
+                    units,
+                    buf,
+                    locals,
+                    expSet,
+                    0,
+                    u32.MaxValue,
+                    0,
+                    0,
+                    SsolSexpChildAt(sexps, sexpIdx, 1),
+                    0,
+                );
+
+                if (ta.Valid == 1) {
+                    SsolBvVec tb = SsolBvElabTerm(
+                        sexps,
+                        decls,
+                        funParams,
+                        declStart,
+                        text,
+                        bvVars,
+                        bvBools,
+                        bits,
+                        st,
+                        vars,
+                        heap,
+                        wh,
+                        wn,
+                        clauses,
+                        lits,
+                        trail,
+                        units,
+                        buf,
+                        locals,
+                        expSet,
+                        0,
+                        u32.MaxValue,
+                        0,
+                        0,
+                        SsolSexpChildAt(sexps, sexpIdx, 2),
+                        0,
+                    );
+
+                    if (tb.Valid == 0 || ta.Width != tb.Width) {
+                        return false;
+                    }
+                    u32 bi = 0;
+                    while (bi < ta.Width) {
+                        u32 la = SsolBvBitAt(bits, ta, bi);
+                        u32 lb = SsolBvBitAt(bits, tb, bi);
+                        if (!SsolCdclAdd2(
+                            st,
+                            wh,
+                            wn,
+                            clauses,
+                            lits,
+                            units,
+                            buf,
+                            SsolLitNeg(la),
+                            lb,
+                        )) {
+                            return false;
+                        }
+                        if (!SsolCdclAdd2(
+                            st,
+                            wh,
+                            wn,
+                            clauses,
+                            lits,
+                            units,
+                            buf,
+                            la,
+                            SsolLitNeg(lb),
+                        )) {
+                            return false;
+                        }
+                        bi = AddU32(bi, 1);
+                    }
+                    return true;
+                }
+            }
+            if (StrEq(op, "not") && listLen == 2) {
+                u32 inner = SsolSexpChildAt(sexps, sexpIdx, 1);
+                if (SsolSexpListLen(sexps, inner) == 3) {
+                    TextId iOp = SsolSexpAtom(sexps, SsolSexpChildAt(sexps, inner, 0));
+                    if (iOp != 0 && StrEq(text.Get(iOp), "=")) {
+                        SsolBvVec ta2 = SsolBvElabTerm(
+                            sexps,
+                            decls,
+                            funParams,
+                            declStart,
+                            text,
+                            bvVars,
+                            bvBools,
+                            bits,
+                            st,
+                            vars,
+                            heap,
+                            wh,
+                            wn,
+                            clauses,
+                            lits,
+                            trail,
+                            units,
+                            buf,
+                            locals,
+                            expSet,
+                            0,
+                            u32.MaxValue,
+                            0,
+                            0,
+                            SsolSexpChildAt(sexps, inner, 1),
+                            0,
+                        );
+
+                        if (ta2.Valid == 1) {
+                            SsolBvVec tb2 = SsolBvElabTerm(
+                                sexps,
+                                decls,
+                                funParams,
+                                declStart,
+                                text,
+                                bvVars,
+                                bvBools,
+                                bits,
+                                st,
+                                vars,
+                                heap,
+                                wh,
+                                wn,
+                                clauses,
+                                lits,
+                                trail,
+                                units,
+                                buf,
+                                locals,
+                                expSet,
+                                0,
+                                u32.MaxValue,
+                                0,
+                                0,
+                                SsolSexpChildAt(sexps, inner, 2),
+                                0,
+                            );
+
+                            if (tb2.Valid == 0 || ta2.Width != tb2.Width) {
+                                return false;
+                            }
+                            if (SsolBvSameSlice(bits, ta2, tb2)) {
+                                if (st.TryGetAt(0, out var su)) {
+                                    su.UnsatAtRoot = 1;
+                                }
+                                return true;
+                            }
+                            u32 w = ta2.Width;
+                            u32 diffStart = bits.LiveCount;
+                            if (w > SubU32(131_072, bits.LiveCount)) {
+                                return false;
+                            }
+                            u32 bi2 = 0;
+                            while (bi2 < w) {
+                                u32 dLit = SsolTseitinXor(
+                                    st,
+                                    vars,
+                                    heap,
+                                    wh,
+                                    wn,
+                                    clauses,
+                                    lits,
+                                    trail,
+                                    units,
+                                    buf,
+                                    SsolBvBitAt(bits, ta2, bi2),
+                                    SsolBvBitAt(bits, tb2, bi2),
+                                );
+
+                                if (dLit == 4_294_967_293) {
+                                    return false;
+                                }
+                                var did = bits.Spawn();
+                                if (bits.TryGet(did, out var de)) {
+                                    de.Lit = dLit;
+                                }
+                                bi2 = AddU32(bi2, 1);
+                            }
+                            bi2 = 0;
+                            while (bi2 < w) {
+                                u32 dl = 0;
+                                if (bits.TryGetAt(AddU32(diffStart, bi2), out var de2)) {
+                                    dl = de2.Lit;
+                                }
+                                SsolSetLearnLit(buf, bi2, dl);
+                                bi2 = AddU32(bi2, 1);
+                            }
+                            return SsolCdclAddClauseFromBuf(
+                                st,
+                                wh,
+                                wn,
+                                clauses,
+                                lits,
+                                units,
+                                buf,
+                                w,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    u32 lit = SsolBvElabBool(
+        sexps,
+        decls,
+        funParams,
+        declStart,
+        text,
+        bvVars,
+        bvBools,
+        bits,
+        st,
+        vars,
+        heap,
+        wh,
+        wn,
+        clauses,
+        lits,
+        trail,
+        units,
+        buf,
+        locals,
+        expSet,
+        0,
+        u32.MaxValue,
+        0,
+        0,
+        sexpIdx,
+        0,
+    );
+
+    if (lit == 4_294_967_293) {
+        return false;
+    }
+    return SsolCdclAdd1(st, wh, wn, clauses, lits, units, buf, lit);
+}
+
+// ============================================================================
+// Independent Concrete 128-Bit BV Evaluator (Mandatory SAT Soundness Gate)
+// ============================================================================
+SsolBvVal SsolBvValMask(u32 width, u64 hi, u64 lo) {
+    if (width == 0 || width > 128) {
+        return SsolBvVal { Valid = 0, Width = 0, Lo = 0, Hi = 0 };
+    }
+    u64 one = 1;
+    if (width < 64) {
+        u64 m = (one << (width.ClampTo<u64>() & 63)) -% 1;
+        return SsolBvVal { Valid = 1, Width = width, Lo = lo & m, Hi = 0 };
+    }
+    if (width == 64) {
+        return SsolBvVal { Valid = 1, Width = 64, Lo = lo, Hi = 0 };
+    }
+    if (width < 128) {
+        u64 sh = (width -% 64).ClampTo<u64>() & 63;
+        u64 mh = (one << sh) -% 1;
+        return SsolBvVal { Valid = 1, Width = width, Lo = lo, Hi = hi & mh };
+    }
+    return SsolBvVal { Valid = 1, Width = 128, Lo = lo, Hi = hi };
+}
+
+bool SsolBvValSignBit(SsolBvVal v) {
+    u32 msb = SubU32(v.Width, 1);
+    if (msb < 64) {
+        return ((v.Lo >> (msb.ClampTo<u64>() & 63)) & 1) != 0;
+    }
+    if (msb < 128) {
+        u64 sh = (msb -% 64).ClampTo<u64>() & 63;
+        return ((v.Hi >> sh) & 1) != 0;
+    }
+    return false;
+}
+
+SsolBvVal SsolBvValAdd(SsolBvVal a, SsolBvVal b) {
+    u64 carry = 0;
+    if (a.Lo > u64.MaxValue - b.Lo) {
+        carry = 1;
+    }
+    u64 lo = a.Lo +% b.Lo;
+    u64 hi = a.Hi +% b.Hi +% carry;
+    return SsolBvValMask(a.Width, hi, lo);
+}
+
+SsolBvVal SsolBvValNeg(SsolBvVal a) {
+    u64 nLo = a.Lo ^ u64.MaxValue;
+    u64 nHi = a.Hi ^ u64.MaxValue;
+    return SsolBvValAdd(SsolBvValMask(a.Width, nHi, nLo), SsolBvValMask(a.Width, 0, 1));
+}
+
+SsolBvVal SsolBvValSub(SsolBvVal a, SsolBvVal b) {
+    return SsolBvValAdd(a, SsolBvValNeg(b));
+}
+
+SsolBvVal SsolBvValShlU(SsolBvVal a, u32 sh) {
+    if (sh == 0) {
+        return a;
+    }
+    if (sh >= a.Width) {
+        return SsolBvValMask(a.Width, 0, 0);
+    }
+    if (sh < 64) {
+        u64 s64 = sh.ClampTo<u64>() & 63;
+        u64 comp = (64 -% sh).ClampTo<u64>() & 63;
+        u64 lo = a.Lo << s64;
+        u64 hi = (a.Hi << s64) | (a.Lo >> comp);
+        return SsolBvValMask(a.Width, hi, lo);
+    }
+    if (sh < 128) {
+        u64 sh2 = (sh -% 64).ClampTo<u64>() & 63;
+        return SsolBvValMask(a.Width, a.Lo << sh2, 0);
+    }
+    return SsolBvValMask(a.Width, 0, 0);
+}
+
+SsolBvVal SsolBvValLshrU(SsolBvVal a, u32 sh) {
+    if (sh == 0) {
+        return a;
+    }
+    if (sh >= a.Width) {
+        return SsolBvValMask(a.Width, 0, 0);
+    }
+    if (sh < 64) {
+        u64 s64 = sh.ClampTo<u64>() & 63;
+        u64 comp = (64 -% sh).ClampTo<u64>() & 63;
+        u64 lo = (a.Lo >> s64) | (a.Hi << comp);
+        u64 hi = a.Hi >> s64;
+        return SsolBvValMask(a.Width, hi, lo);
+    }
+    if (sh < 128) {
+        u64 sh2 = (sh -% 64).ClampTo<u64>() & 63;
+        return SsolBvValMask(a.Width, 0, a.Hi >> sh2);
 pub SmtcSolveRes SsolSolveSmt2(
     in Arena smt2Buf,
     u32 smt2Len,
