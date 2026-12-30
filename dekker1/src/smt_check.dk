@@ -4035,6 +4035,386 @@ void SchkCheckTypedValueRefinements(
     if (tw.IsOpt == 1) {
         if (exprs.TryGetAt(uExpr, out var oe)) {
             if (oe.Tag == ExprsTag.Ident) {
+                if (StrEq(text.Get(oe.Sym), "none")) {
+                    return;
+                }
+                u32 vIdx = SchkFindVar(vars, oe.Sym);
+                if (vIdx != u32.MaxValue) {
+                    if (vars.TryGetAt(vIdx, out var vr)) {
+                        if (vr.IsOpt == 1) {
+                            using var varPreds = SmtcRefPreds.Init();
+                            u32 vpCount = SchkCollectEffectiveRefPreds(
+                                decls,
+                                typeNodes,
+                                text,
+                                vr.DeclType,
+                                vr.DeclTypeSlot,
+                                varPreds,
+                            );
+
+                            if (SchkRefPredListsEqual(
+                                refPreds,
+                                0,
+                                predCount,
+                                varPreds,
+                                0,
+                                vpCount,
+                                text,
+                            )) {
+                                return;
+                            }
+                            using var emptySubst2 = SchkSubst.Init();
+                            using var emptyMent2 = SchkMentioned.Init();
+                            SchkEmitRefPredsVc(
+                                fnDeclSlot,
+                                subjectSym,
+                                kindStr,
+                                labelStr,
+                                valExpr,
+                                stmtSlot,
+                                refPreds,
+                                0,
+                                predCount,
+                                false,
+                                emptySubst2,
+                                emptyMent2,
+                                vars,
+                                prems,
+                                premVars,
+                                decls,
+                                params,
+                                members,
+                                exprs,
+                                typeNodes,
+                                opts,
+                                text,
+                                obs,
+                                scratchModel,
+                            );
+
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SchkCheckValueRefinements(
+        fnDeclSlot,
+        subjectSym,
+        kindStr,
+        labelStr,
+        uExpr,
+        stmtSlot,
+        targetIsBool,
+        refPreds,
+        0,
+        predCount,
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        contracts,
+        vars,
+        prems,
+        premVars,
+        undoLog,
+        tmpState,
+        opts,
+        text,
+        obs,
+        scratchModel,
+    );
+}
+
+void SchkCheckCallArgRefinements(
+    u32 fnDeclSlot,
+    TextId subjectSym,
+    u32 calleeSlot,
+    u32 callExprSlot,
+    u32 argFirst,
+    u32 stmtSlot,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    SchkVars vars,
+    SchkPremises prems,
+    SchkPremVars premVars,
+    SchkUndoLog undoLog,
+    SchkEmitTmp tmpState,
+    SmtcOptions opts,
+    Text text,
+    SmtcObligations obs,
+    SmtcModel scratchModel,
+) {
+    if (calleeSlot == u32.MaxValue) {
+        return;
+    }
+    if (!decls.TryGetAt(calleeSlot, out var callee)) {
+        return;
+    }
+    if (callee.Tag != DeclsTag.FnDecl) {
+        return;
+    }
+
+    // Fast skip if no parameter of `callee` has any refinements
+    bool anyParamRef = false;
+    u32 pCheck = callee.ParamFirst;
+    u32 pcGuard = 0;
+    while (pCheck != u32.MaxValue && pcGuard < 64) {
+        if (params.TryGetAt(pCheck, out var prc)) {
+            if (prc.ParamMode != 3) {
+                using var chkPreds = SmtcRefPreds.Init();
+                if (SchkCollectEffectiveRefPreds(decls, typeNodes, text, prc.TypeName, prc.TypeSlot, chkPreds) > 0) {
+                    anyParamRef = true;
+                    break;
+                }
+            }
+            pCheck = prc.NextParam;
+            pcGuard = AddU32(pcGuard, 1);
+        } else {
+            break;
+        }
+    }
+    if (!anyParamRef) {
+        return;
+    }
+
+    // Pre-lower every call argument into `argSubst` (handling nested calls via F6 temp vars)
+    u32 vMark = vars.LiveCount;
+    u32 pMark = prems.LiveCount;
+    u32 uMark = undoLog.LiveCount;
+
+    using var argSubst = SchkSubst.Init();
+    using var argMent = SchkMentioned.Init();
+    using var emptySubst = SchkSubst.Init();
+
+    u32 pCur = callee.ParamFirst;
+    u32 aCur = argFirst;
+    u32 pIdx = 0;
+    while (pCur != u32.MaxValue && pIdx < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        u32 argExpr = u32.MaxValue;
+        if (aCur != u32.MaxValue) {
+            if (args.TryGetAt(aCur, out var al)) {
+                argExpr = al.ExprSlot;
+                aCur = al.NextArg;
+            }
+        }
+        SchkTypeWrap ptw = SchkInspectTypeWrap(decls, typeNodes, text, pr.TypeName, pr.TypeSlot);
+        if (pr.ParamMode != 3 && ptw.IsOpt == 0 && ptw.IsRes == 0 && argExpr != u32.MaxValue) {
+            bool pIsBool = StrEq(text.Get(ptw.BaseName), "bool");
+            u32 boolFlag = 0;
+            if (pIsBool) {
+                boolFlag = 1;
+            }
+            using var aBuf = Arena.Scratch(2.KB);
+            bool lowered = false;
+            if (pIsBool) {
+                lowered = SchkLowerBoolExpr(
+                    argExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    emptySubst,
+                    text,
+                    argMent,
+                    aBuf,
+                    0,
+                );
+            } else {
+                lowered = SchkLowerIntExpr(
+                    argExpr,
+                    decls,
+                    exprs,
+                    vars,
+                    emptySubst,
+                    text,
+                    argMent,
+                    aBuf,
+                    0,
+                );
+            }
+
+            if (lowered) {
+                SchkPushSubst(argSubst, pr.Name, text.Intern(aBuf.AsStr()), boolFlag);
+            } else {
+                // Check if arg is a call to an in-module FnDecl for F6 liquid inference
+                u32 uArg = SchkUnwrapMoveExpr(exprs, argExpr);
+                bool boundNested = false;
+                if (exprs.TryGetAt(uArg, out var nce)) {
+                    if (nce.Tag == ExprsTag.Call) {
+                        u32 nCalleeE = SchkUnwrapMoveExpr(exprs, nce.CalleeExpr);
+                        if (exprs.TryGetAt(nCalleeE, out var nidE)) {
+                            if (nidE.Tag == ExprsTag.Ident) {
+                                u32 ncDecl = SchkFindFreeFnDecl(decls, nidE.Sym);
+                                if (ncDecl != u32.MaxValue) {
+                                    if (decls.TryGetAt(ncDecl, out var ncFn)) {
+                                        SchkTypeWrap nrtw = SchkInspectTypeWrap(
+                                            decls,
+                                            typeNodes,
+                                            text,
+                                            ncFn.RetType,
+                                            ncFn.RetTypeSlot,
+                                        );
+
+                                        u32 nIsInt = 0;
+                                        if (
+                                            nrtw.IsOpt == 0
+                                            && nrtw.IsRes == 0
+                                            && SmtcIntTypeRange(text.Get(nrtw.BaseName)).Valid == 1
+                                        ) {
+                                            nIsInt = 1;
+                                        }
+                                        u32 nIsBool = 0;
+                                        if (
+                                            nrtw.IsOpt == 0
+                                            && nrtw.IsRes == 0
+                                            && StrEq(text.Get(nrtw.BaseName), "bool")
+                                        ) {
+                                            nIsBool = 1;
+                                        }
+                                        if (nIsInt == 1 || nIsBool == 1) {
+                                            u32 tId = SchkNextTmpId(tmpState);
+                                            using var tNameBuf = Arena.Scratch(1.KB);
+                                            SmtcPushStr(tNameBuf, "__dk_call_arg_");
+                                            SmtcPushU64(tNameBuf, tId.ProvenTo<u64>());
+                                            TextId tmpSym = text.Intern(tNameBuf.AsStr());
+                                            SchkPushVar(
+                                                vars,
+                                                tmpSym,
+                                                nrtw.BaseName,
+                                                ncFn.RetType,
+                                                ncFn.RetTypeSlot,
+                                                nIsBool,
+                                                nIsInt,
+                                                0,
+                                                0,
+                                                0,
+                                                0,
+                                                0,
+                                            );
+
+                                            SchkAssumeCalleeReturnInfo(
+                                                tmpSym,
+                                                ncDecl,
+                                                nce.ArgFirst,
+                                                decls,
+                                                params,
+                                                args,
+                                                arms,
+                                                stmts,
+                                                exprs,
+                                                typeNodes,
+                                                contracts,
+                                                vars,
+                                                prems,
+                                                premVars,
+                                                tmpState,
+                                                text,
+                                            );
+
+                                            SchkAddMentioned(
+                                                argMent,
+                                                tmpSym,
+                                                nIsBool,
+                                                nrtw.BaseName,
+                                                0,
+                                            );
+
+                                            using var tSmtBuf = Arena.Scratch(1.KB);
+                                            SchkPushSmtVarName(tSmtBuf, text.Get(tmpSym));
+                                            SchkPushSubst(
+                                                argSubst,
+                                                pr.Name,
+                                                text.Intern(tSmtBuf.AsStr()),
+                                                nIsBool,
+                                            );
+
+                                            boundNested = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!boundNested) {
+                    // Bind to fresh unconstrained symbol so caller locals are never captured
+                    u32 uId = SchkNextTmpId(tmpState);
+                    using var uNameBuf = Arena.Scratch(1.KB);
+                    SmtcPushStr(uNameBuf, "__dk_unlowered_arg_");
+                    SmtcPushU64(uNameBuf, uId.ProvenTo<u64>());
+                    TextId uSym = text.Intern(uNameBuf.AsStr());
+                    SchkAddMentioned(argMent, uSym, boolFlag, 0, 1);
+                    using var uSmtBuf = Arena.Scratch(1.KB);
+                    SchkPushSmtVarName(uSmtBuf, text.Get(uSym));
+                    SchkPushSubst(argSubst, pr.Name, text.Intern(uSmtBuf.AsStr()), boolFlag);
+                }
+            }
+        }
+        pCur = pr.NextParam;
+        pIdx = AddU32(pIdx, 1);
+    }
+
+    // Now verify each refined parameter of `callee`
+    TextId selfSym = text.Intern("self");
+    pCur = callee.ParamFirst;
+    aCur = argFirst;
+    pIdx = 0;
+    while (pCur != u32.MaxValue && pIdx < 64) {
+        if (!params.TryGetAt(pCur, out var pr)) {
+            break;
+        }
+        u32 argExpr = u32.MaxValue;
+        if (aCur != u32.MaxValue) {
+            if (args.TryGetAt(aCur, out var al)) {
+                argExpr = al.ExprSlot;
+                aCur = al.NextArg;
+            }
+        }
+        if (pr.ParamMode != 3) {
+            using var lblBuf = Arena.Scratch(1.KB);
+            SmtcPushStr(lblBuf, "call `");
+            SmtcPushStr(lblBuf, text.Get(callee.Name));
+            SmtcPushStr(lblBuf, "` argument `");
+            SmtcPushStr(lblBuf, text.Get(pr.Name));
+            SmtcPushByte(lblBuf, 96);
+
+            SchkTypeWrap ptw = SchkInspectTypeWrap(
+                decls,
+                typeNodes,
+                text,
+                pr.TypeName,
+                pr.TypeSlot,
+            );
+
+            if (ptw.IsOpt == 1 || ptw.IsRes == 1) {
+                if (argExpr != u32.MaxValue) {
+                    SchkCheckTypedValueRefinements(
+                        fnDeclSlot,
+                        subjectSym,
+                        "refinement_arg",
+                        lblBuf.AsStr(),
+                        pr.TypeName,
+                        pr.TypeSlot,
+                        argExpr,
+                        stmtSlot,
+                        decls,
+                        params,
     }
 }
 
