@@ -1920,6 +1920,386 @@ u32 BchkResolveTypeNode(
         if (StrLen(uobStr) > 0) {
             uId = BchkParseUnitStr(uCur, units, text, uobStr);
         }
+        return BchkAddType(tyPool, 4, bits, tn.Name, 0, 0, uId, 0, 0, capQual, isSec);
+    }
+
+    if (StrEq(nameStr, "unit") || StrEq(nameStr, "void")) {
+        return BchkAddType(tyPool, 1, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+    if (StrEq(nameStr, "bool")) {
+        return BchkAddType(tyPool, 2, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+    if (StrEq(nameStr, "Text") || StrEq(nameStr, "Str") || StrEq(nameStr, "str")) {
+        return BchkAddType(tyPool, 5, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+    if (StrEq(nameStr, "ReadFile")) {
+        return BchkAddType(tyPool, 14, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+    if (StrEq(nameStr, "WriteDir")) {
+        return BchkAddType(tyPool, 15, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+    if (StrEq(nameStr, "Lines")) {
+        return BchkAddType(tyPool, 16, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+
+    // Schema
+    if (BchkFindSchema(schemas, text, nameStr) != u32.MaxValue) {
+        TextId stSym = 0;
+        TextId brSym = 0;
+        if (StrLen(uobStr) > 0) {
+            if (BchkFindState(states, text, uobStr) != u32.MaxValue) {
+                stSym = tn.UnitOrBrand;
+            } else {
+                brSym = tn.UnitOrBrand;
+            }
+        }
+        if (brSym == 0 && tn.ArgFirst != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.ArgFirst, out var ba)) {
+                if (StrLen(text.Get(ba.UnitOrBrand)) > 0) {
+                    brSym = ba.UnitOrBrand;
+                }
+            }
+        }
+        return BchkAddType(tyPool, 17, 0, tn.Name, brSym, stSym, 0, 0, 0, capQual, isSec);
+    }
+
+    // Variant
+    if (BchkFindVariant(variants, text, nameStr) != u32.MaxValue) {
+        return BchkAddType(tyPool, 18, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+
+    // Builtin error types
+    if (StrEq(nameStr, "IoErr") || StrEq(nameStr, "Stale")) {
+        return BchkAddType(tyPool, 21, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+
+    if (StrLen(nameStr) > 0) {
+        return BchkAddType(tyPool, 22, 0, tn.Name, 0, 0, 0, 0, 0, capQual, isSec);
+    }
+    return 0;
+}
+
+// =========================================================================
+// Type Properties (Slice-Carrying, Secret-Carrying, Affine/Non-Copy, Brand)
+// =========================================================================
+bool BchkTypeCarriesSlice(
+    in BchkTypePool tyPool,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in Text text,
+    u32 tyIdx,
+    u32 depth,
+) {
+    if (tyIdx == 0 || depth >= 16) {
+        return false;
+    }
+    if (!tyPool.TryGetAt(tyIdx, out var t)) {
+        return false;
+    }
+    if (t.Kind == 8) {
+        return true;
+    }
+    if (t.Kind == 19 || t.Kind == 20 || t.Kind == 9 || t.Kind == 13) {
+        return BchkTypeCarriesSlice(tyPool, schemas, sfields, text, t.InnerIdx, AddU32(depth, 1));
+    }
+    if (t.Kind == 17) {
+        u32 scIdx = BchkFindSchema(schemas, text, text.Get(t.Name));
+        if (scIdx != u32.MaxValue) {
+            u32 fCur = u32.MaxValue;
+            if (schemas.TryGetAt(scIdx, out var sc)) {
+                fCur = sc.FieldFirst;
+            }
+            u32 guard = 0;
+            while (fCur != u32.MaxValue && guard < 256) {
+                if (sfields.TryGetAt(fCur, out var sf)) {
+                    if (BchkTypeCarriesSlice(
+                        tyPool,
+                        schemas,
+                        sfields,
+                        text,
+                        sf.TyIdx,
+                        AddU32(depth, 1),
+                    )) {
+                        return true;
+                    }
+                    fCur = sf.NextField;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+        }
+    }
+    return false;
+}
+
+bool BchkTypeContainsSecret(
+    in BchkTypePool tyPool,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in Text text,
+    u32 tyIdx,
+    u32 depth,
+) {
+    if (tyIdx == 0 || depth >= 16) {
+        return false;
+    }
+    if (!tyPool.TryGetAt(tyIdx, out var t)) {
+        return false;
+    }
+    if (t.IsSecret == 1) {
+        return true;
+    }
+    if (t.Kind == 8 || t.Kind == 9 || t.Kind == 13 || t.Kind == 19 || t.Kind == 20) {
+        return BchkTypeContainsSecret(tyPool, schemas, sfields, text, t.InnerIdx, AddU32(depth, 1));
+    }
+    if (t.Kind == 17) {
+        u32 scIdx = BchkFindSchema(schemas, text, text.Get(t.Name));
+        if (scIdx != u32.MaxValue) {
+            u32 fCur = u32.MaxValue;
+            if (schemas.TryGetAt(scIdx, out var sc)) {
+                fCur = sc.FieldFirst;
+            }
+            u32 guard = 0;
+            while (fCur != u32.MaxValue && guard < 256) {
+                if (sfields.TryGetAt(fCur, out var sf)) {
+                    if (BchkTypeContainsSecret(
+                        tyPool,
+                        schemas,
+                        sfields,
+                        text,
+                        sf.TyIdx,
+                        AddU32(depth, 1),
+                    )) {
+                        return true;
+                    }
+                    fCur = sf.NextField;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+        }
+    }
+    return false;
+}
+
+bool BchkTypeIsNonCopy(
+    in BchkTypePool tyPool,
+    in BchkSchemas schemas,
+    in BchkSchemaFields sfields,
+    in Text text,
+    u32 tyIdx,
+    u32 depth,
+) {
+    if (tyIdx == 0 || depth >= 16) {
+        return false;
+    }
+    if (!tyPool.TryGetAt(tyIdx, out var t)) {
+        return false;
+    }
+    if (t.CapQual == 1) {
+        return true;
+    }
+    if (t.Kind == 9 || t.Kind == 10 || t.Kind == 13 || t.Kind == 14 || t.Kind == 15) {
+        return true;
+    }
+    if (t.Kind == 19 || t.Kind == 20) {
+        return BchkTypeIsNonCopy(tyPool, schemas, sfields, text, t.InnerIdx, AddU32(depth, 1));
+    }
+    if (t.Kind == 17) {
+        if (t.StateSym != 0 && StrLen(text.Get(t.StateSym)) > 0) {
+            return true;
+        }
+        u32 scIdx = BchkFindSchema(schemas, text, text.Get(t.Name));
+        if (scIdx != u32.MaxValue) {
+            u32 fCur = u32.MaxValue;
+            if (schemas.TryGetAt(scIdx, out var sc)) {
+                fCur = sc.FieldFirst;
+            }
+            u32 guard = 0;
+            while (fCur != u32.MaxValue && guard < 256) {
+                if (sfields.TryGetAt(fCur, out var sf)) {
+                    if (BchkTypeIsNonCopy(
+                        tyPool,
+                        schemas,
+                        sfields,
+                        text,
+                        sf.TyIdx,
+                        AddU32(depth, 1),
+                    )) {
+                        return true;
+                    }
+                    fCur = sf.NextField;
+                } else {
+                    break;
+                }
+                guard = AddU32(guard, 1);
+            }
+        }
+    }
+    return false;
+}
+
+bool BchkTypeMentionsBrand(
+    in BchkTypePool tyPool,
+    in Text text,
+    u32 tyIdx,
+    str brandStr,
+    u32 depth,
+) {
+    if (tyIdx == 0 || depth >= 16 || StrLen(brandStr) == 0) {
+        return false;
+    }
+    if (!tyPool.TryGetAt(tyIdx, out var t)) {
+        return false;
+    }
+    if (t.BrandSym != 0 && StrEq(text.Get(t.BrandSym), brandStr)) {
+        return true;
+    }
+    if (t.Kind == 8 || t.Kind == 9 || t.Kind == 13 || t.Kind == 19) {
+        return BchkTypeMentionsBrand(tyPool, text, t.InnerIdx, brandStr, AddU32(depth, 1));
+    }
+    if (t.Kind == 20) {
+        if (BchkTypeMentionsBrand(tyPool, text, t.InnerIdx, brandStr, AddU32(depth, 1))) {
+            return true;
+        }
+        return BchkTypeMentionsBrand(tyPool, text, t.ErrIdx, brandStr, AddU32(depth, 1));
+    }
+    return false;
+}
+
+u32 BchkSubstBrand(
+    BchkTypePool tyPool,
+    in Text text,
+    u32 tyIdx,
+    str fromB,
+    TextId toSym,
+    u32 depth,
+) {
+    if (
+        tyIdx == 0
+        || depth >= 16
+        || StrLen(fromB) == 0
+        || toSym == 0
+        || StrLen(text.Get(toSym)) == 0
+    ) {
+        return tyIdx;
+    }
+    if (StrEq(fromB, text.Get(toSym))) {
+        return tyIdx;
+    }
+    if (!tyPool.TryGetAt(tyIdx, out var t)) {
+        return tyIdx;
+    }
+    u32 kind = t.Kind;
+    u32 subK = t.SubKind;
+    TextId nameSym = t.Name;
+    TextId brSym = t.BrandSym;
+    TextId stSym = t.StateSym;
+    u32 uId = t.UnitId;
+    u32 inIdx = t.InnerIdx;
+    u32 erIdx = t.ErrIdx;
+    u32 capQ = t.CapQual;
+    u32 isSec = t.IsSecret;
+
+    u32 newIn = inIdx;
+    if (kind == 19 || kind == 8 || kind == 9 || kind == 13 || kind == 20) {
+        newIn = BchkSubstBrand(tyPool, text, inIdx, fromB, toSym, AddU32(depth, 1));
+    }
+    u32 newErr = erIdx;
+    if (kind == 20) {
+        newErr = BchkSubstBrand(tyPool, text, erIdx, fromB, toSym, AddU32(depth, 1));
+    }
+    TextId newBr = brSym;
+    if (brSym != 0 && StrEq(text.Get(brSym), fromB)) {
+        newBr = toSym;
+    }
+    if (newIn == inIdx && newErr == erIdx && newBr == brSym) {
+        return tyIdx;
+    }
+    return BchkAddType(tyPool, kind, subK, nameSym, newBr, stSym, uId, newIn, newErr, capQ, isSec);
+}
+
+// =========================================================================
+// Pass 1 & 2: Registration, Exports, Capabilities, Schema Cycle DFS
+// =========================================================================
+bool BchkIsExportableDecl(in Decls decls, u32 dIdx) {
+    if (decls.TryGetAt(dIdx, out var d)) {
+        if (
+            d.Tag == DeclsTag.FnDecl
+            || d.Tag == DeclsTag.SchemaDecl
+            || d.Tag == DeclsTag.VariantDecl
+            || d.Tag == DeclsTag.StateDecl
+            || d.Tag == DeclsTag.ConstDecl
+        ) {
+            return true;
+        }
+        if (
+            d.Tag == DeclsTag.TypeAliasDecl
+            || d.Tag == DeclsTag.InterfaceDecl
+            || d.Tag == DeclsTag.UnitDecl
+            || d.Tag == DeclsTag.EnumDecl
+            || d.Tag == DeclsTag.StructDecl
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool BchkIsSymbolDeclared(in Decls decls, in Text text, str targetName) {
+    u32 idx = 0;
+    while (idx < decls.LiveCount) {
+        if (BchkIsExportableDecl(decls, idx)) {
+            if (decls.TryGetAt(idx, out var d)) {
+                if (StrEq(text.Get(d.Name), targetName)) {
+                    return true;
+                }
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return false;
+}
+
+void BchkValidateDeclaredCap(
+    BchkCtx ctx,
+    Diagnostics diags,
+    Text text,
+    str capStr,
+    u32 isIsr,
+    u32 line,
+) {
+    u32 profKind = 0;
+    if (ctx.TryGetAt(0, out var c)) {
+        profKind = c.ProfileKind;
+    }
+    if (profKind == 1 && BchkIsScriptForbiddenCap(capStr)) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E715",
+            "E_AMBIENT_IO",
+            line,
+            "`@profile(script)` forbids ambient Fs/Net/Clock authority in `using [...]`; pass attenuated capability handles instead",
+            "pass attenuated capability handles (such as `ReadFile` or `WriteDir`) instead of ambient `Fs`/`Net`/`Clock`",
+            "remove ambient capability from `using [...]`",
+        );
+    } else if (isIsr == 1 && BchkIsHostedCap(capStr)) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E339",
+            "E_ISR_ALLOC",
+            line,
+            "`@isr` interrupt handler cannot declare hosted OS capability",
+            "remove hosted OS capability from `@isr` handler",
+            "use only `@isr`-safe capabilities such as `UnsafeHw`",
+        );
+    } else if (profKind == 3 && BchkIsHostedCap(capStr)) {
 // Stage 1 Clean C-Brace (.bck) Freeze 0.2 semantic checker (P4.2 Wave 1 W5)
 pub u32 BchkCheckModule(
     in Decls decls,
