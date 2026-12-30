@@ -6440,6 +6440,26 @@ void C23mEmitMigrationExprHelpers(
                                     consts,
                                     aliases,
                                     srcCols,
+                                    srcName,
+                                    text,
+                                    cl.ExprSlot,
+                                    0,
+                                    outBuf,
+                                );
+
+                                C23hEmitLn(outBuf, ");");
+                                C23hEmitLn(outBuf, "}");
+                                C23hEmitLn(outBuf, "#endif");
+                                C23hEmitLn(outBuf, "");
+                            }
+                        }
+                        curC = cl.NextMember;
+                        steps = AddU32(steps, 1);
+                    }
+                }
+            }
+        }
+        dIdx = AddU32(dIdx, 1);
     }
 }
 
