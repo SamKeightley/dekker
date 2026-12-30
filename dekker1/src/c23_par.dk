@@ -2161,6 +2161,332 @@ void C23pEmitExpr(
                                     C23hPushStr(outBuf, ", ");
                                     C23hPushStr(outBuf, C23pCursorSlotVarName(cv.SlotKind));
                                     C23hPushStr(outBuf, ")");
+                                    return;
+                                }
+                                C23hPushStr(outBuf, "dk_");
+                                C23hPushStr(outBuf, text.Get(cv.RegName));
+                                C23hPushStr(outBuf, "_get_");
+                                C23hPushStr(outBuf, fStr);
+                                C23hPushStr(outBuf, "(");
+                                C23hPushStr(outBuf, C23pCursorRegPtrName(cv.SlotKind));
+                                C23hPushStr(outBuf, ", ");
+                                C23hPushStr(outBuf, C23pCursorSlotVarName(cv.SlotKind));
+                                C23hPushStr(outBuf, ")");
+                                return;
+                            }
+                        }
+                        if (C23pIsDeclaredEnumOrTagSym(decls, text, be.Sym)) {
+                            C23hPushStr(outBuf, bStr);
+                            C23hPushStr(outBuf, "_");
+                            C23hPushStr(outBuf, fStr);
+                            return;
+                        }
+                        if (StrEq(fStr, "MaxValue")) {
+                            if (StrEq(bStr, "u64")) {
+                                C23hPushStr(outBuf, "UINT64_MAX");
+                                return;
+                            }
+                            if (StrEq(bStr, "u32")) {
+                                C23hPushStr(outBuf, "UINT32_MAX");
+                                return;
+                            }
+                            if (StrEq(bStr, "i64")) {
+                                C23hPushStr(outBuf, "INT64_MAX");
+                                return;
+                            }
+                            if (StrEq(bStr, "i32")) {
+                                C23hPushStr(outBuf, "INT32_MAX");
+                                return;
+                            }
+                        }
+                        if (StrEq(fStr, "MinValue")) {
+                            if (StrEq(bStr, "i64")) {
+                                C23hPushStr(outBuf, "INT64_MIN");
+                                return;
+                            }
+                            if (StrEq(bStr, "i32")) {
+                                C23hPushStr(outBuf, "INT32_MIN");
+                                return;
+                            }
+                            if (
+                                StrEq(bStr, "u64")
+                                || StrEq(bStr, "u32")
+                                || StrEq(bStr, "u16")
+                                || StrEq(bStr, "u8")
+                            ) {
+                                C23hPushStr(outBuf, "0u");
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            if (StrEq(fStr, "Slot")) {
+                C23hPushStr(outBuf, "dk_id_slot(");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    cursors,
+                    e.BaseExpr,
+                    text,
+                    outBuf,
+                    nextD,
+                );
+
+                C23hPushStr(outBuf, ")");
+                return;
+            }
+            if (C23pEmitChannelExpr(decls, args, exprs, typeNodes, exprSlot, text, outBuf)) {
+                return;
+            }
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, e.BaseExpr, text, outBuf, nextD);
+            C23hPushStr(outBuf, ".");
+            C23hPushStr(outBuf, fStr);
+        }
+        case ExprsTag.Call: {
+            if (C23pEmitChannelExpr(decls, args, exprs, typeNodes, exprSlot, text, outBuf)) {
+                return;
+            }
+            if (e.CalleeExpr != u32.MaxValue) {
+                if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                    if (ce.Tag == ExprsTag.Ident) {
+                        str fnStr = text.Get(ce.Sym);
+                        if (StrEq(fnStr, "StrLen") && e.ArgCount == 1) {
+                            C23hPushStr(outBuf, "dk_str_len(");
+                            C23pEmitExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                cursors,
+                                C23pGetArgExprAt(args, e.ArgFirst, 0),
+                                text,
+                                outBuf,
+                                nextD,
+                            );
+
+                            C23hPushStr(outBuf, ")");
+                            return;
+                        }
+                        if (StrEq(fnStr, "StrEq") && e.ArgCount == 2) {
+                            C23hPushStr(outBuf, "dk_str_eq(");
+                            C23pEmitExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                cursors,
+                                C23pGetArgExprAt(args, e.ArgFirst, 0),
+                                text,
+                                outBuf,
+                                nextD,
+                            );
+
+                            C23hPushStr(outBuf, ", ");
+                            C23pEmitExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                cursors,
+                                C23pGetArgExprAt(args, e.ArgFirst, 1),
+                                text,
+                                outBuf,
+                                nextD,
+                            );
+
+                            C23hPushStr(outBuf, ")");
+                            return;
+                        }
+                        if (StrEq(fnStr, "Min") && e.ArgCount == 2) {
+                            C23hPushStr(outBuf, "DK_REDUCE_MERGE_MIN(");
+                            C23pEmitExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                cursors,
+                                C23pGetArgExprAt(args, e.ArgFirst, 0),
+                                text,
+                                outBuf,
+                                nextD,
+                            );
+
+                            C23hPushStr(outBuf, ", ");
+                            C23pEmitExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                cursors,
+                                C23pGetArgExprAt(args, e.ArgFirst, 1),
+                                text,
+                                outBuf,
+                                nextD,
+                            );
+
+                            C23hPushStr(outBuf, ")");
+                            return;
+                        }
+                        if (StrEq(fnStr, "Max") && e.ArgCount == 2) {
+                            C23hPushStr(outBuf, "DK_REDUCE_MERGE_MAX(");
+                            C23pEmitExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                cursors,
+                                C23pGetArgExprAt(args, e.ArgFirst, 0),
+                                text,
+                                outBuf,
+                                nextD,
+                            );
+
+                            C23hPushStr(outBuf, ", ");
+                            C23pEmitExpr(
+                                decls,
+                                args,
+                                exprs,
+                                typeNodes,
+                                cursors,
+                                C23pGetArgExprAt(args, e.ArgFirst, 1),
+                                text,
+                                outBuf,
+                                nextD,
+                            );
+
+                            C23hPushStr(outBuf, ")");
+                            return;
+                        }
+                        if (C23pFindFnDeclBySym(decls, ce.Sym) != u32.MaxValue) {
+                            C23hPushStr(outBuf, "dk_");
+                            C23hPushStr(outBuf, fnStr);
+                            C23hPushStr(outBuf, "(");
+                            u32 curA = e.ArgFirst;
+                            u32 aIdx = 0;
+                            u32 aGuard = 0;
+                            while (curA != u32.MaxValue && aGuard < 64) {
+                                if (!args.TryGetAt(curA, out var al)) {
+                                    break;
+                                }
+                                if (aIdx > 0) {
+                                    C23hPushStr(outBuf, ", ");
+                                }
+                                C23pEmitExpr(
+                                    decls,
+                                    args,
+                                    exprs,
+                                    typeNodes,
+                                    cursors,
+                                    al.ExprSlot,
+                                    text,
+                                    outBuf,
+                                    nextD,
+                                );
+
+                                aIdx = AddU32(aIdx, 1);
+                                curA = al.NextArg;
+                                aGuard = AddU32(aGuard, 1);
+                            }
+                            C23hPushStr(outBuf, ")");
+                            return;
+                        }
+                    }
+                }
+            }
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, e.CalleeExpr, text, outBuf, nextD);
+            C23hPushStr(outBuf, "(");
+            u32 curA2 = e.ArgFirst;
+            u32 aIdx2 = 0;
+            u32 aGuard2 = 0;
+            while (curA2 != u32.MaxValue && aGuard2 < 64) {
+                if (!args.TryGetAt(curA2, out var al2)) {
+                    break;
+                }
+                if (aIdx2 > 0) {
+                    C23hPushStr(outBuf, ", ");
+                }
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    cursors,
+                    al2.ExprSlot,
+                    text,
+                    outBuf,
+                    nextD,
+                );
+
+                aIdx2 = AddU32(aIdx2, 1);
+                curA2 = al2.NextArg;
+                aGuard2 = AddU32(aGuard2, 1);
+            }
+            C23hPushStr(outBuf, ")");
+        }
+        case ExprsTag.IndexExpr: {
+            C23hPushStr(outBuf, "dk_bit_index_u((uint64_t)(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, e.LhsExpr, text, outBuf, nextD);
+            C23hPushStr(outBuf, "), (uint64_t)(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, e.RhsExpr, text, outBuf, nextD);
+            C23hPushStr(outBuf, "), 64u)");
+        }
+        case ExprsTag.BitSliceExpr: {
+            C23hPushStr(outBuf, "dk_bit_slice_u((uint64_t)(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, e.LhsExpr, text, outBuf, nextD);
+            C23hPushStr(outBuf, "), (uint64_t)(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, e.RhsExpr, text, outBuf, nextD);
+            C23hPushStr(outBuf, "), (uint64_t)(");
+            C23pEmitExpr(decls, args, exprs, typeNodes, cursors, e.InnerExpr, text, outBuf, nextD);
+            C23hPushStr(outBuf, "), 64u)");
+        }
+        case ExprsTag.StructLit: {
+            C23hPushStr(outBuf, "(");
+            C23hPushStr(outBuf, text.Get(e.TypeName));
+            C23hPushStr(outBuf, "){ ");
+            u32 curF = e.FieldFirst;
+            u32 fIdx = 0;
+            u32 fGuard = 0;
+            while (curF != u32.MaxValue && fGuard < 64) {
+                if (!args.TryGetAt(curF, out var fl)) {
+                    break;
+                }
+                if (fIdx > 0) {
+                    C23hPushStr(outBuf, ", ");
+                }
+                C23hPushStr(outBuf, ".");
+                C23hPushStr(outBuf, text.Get(fl.FieldName));
+                C23hPushStr(outBuf, " = (");
+                C23pEmitExpr(
+                    decls,
+                    args,
+                    exprs,
+                    typeNodes,
+                    cursors,
+                    fl.ExprSlot,
+                    text,
+                    outBuf,
+                    nextD,
+                );
+
+                C23hPushStr(outBuf, ")");
+                fIdx = AddU32(fIdx, 1);
+                curF = fl.NextArg;
+                fGuard = AddU32(fGuard, 1);
+            }
+            C23hPushStr(outBuf, " }");
+        }
+        default: {
+            C23hPushStr(outBuf, "0");
+        }
+    }
+}
+
+// ============================================================================
+// Section 3b: C23pEmitChannelExpr (Public Locked Entrypoint #2)
+// ============================================================================
 pub bool C23pEmitChannelExpr(
     in Decls decls,
     in ArgLinks args,
@@ -2170,8 +2496,7 @@ pub bool C23pEmitChannelExpr(
     in Text text,
     Arena outBuf,
 ) {
-    u32 sink = decls.LiveCount ^ args.LiveCount ^ exprs.LiveCount ^ typeNodes.LiveCount ^ exprSlot ^ text.Count ^ outBuf.UsedBytes;
-    if (sink == u32.MaxValue) {
+    if (exprSlot == u32.MaxValue) {
         return false;
     }
     return false;
