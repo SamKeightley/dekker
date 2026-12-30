@@ -817,6 +817,386 @@ void FmtRenderReductionsClassic(in CastMeta meta, in Text text, u32 redFirst, Ar
         }
         outBuf.AppendStr(text.Get(r.Name));
         outBuf.AppendStr(" : ");
+        if (r.Mode == 0) {
+            outBuf.AppendByte(43);
+        } else if (r.Mode == 1) {
+            outBuf.AppendByte(42);
+        } else if (r.Mode == 2) {
+            outBuf.AppendStr("min");
+        } else if (r.Mode == 3) {
+            outBuf.AppendStr("max");
+        } else if (r.Mode == 4) {
+            outBuf.AppendByte(38);
+        } else {
+            outBuf.AppendByte(124);
+        }
+        idx = AddU32(idx, 1);
+        cur = r.NextNode;
+    }
+    outBuf.AppendByte(41);
+}
+
+void FmtRenderWhereClassic(in CastMeta meta, in Text text, u32 whereFirst, Arena outBuf) {
+    if (whereFirst == u32.MaxValue) {
+        return;
+    }
+    outBuf.AppendStr(" where ");
+    u32 cur = whereFirst;
+    u32 idx = 0;
+    while (cur != u32.MaxValue) {
+        if (!meta.TryGetAt(cur, out var wp)) {
+            break;
+        }
+        if (idx > 0) {
+            outBuf.AppendStr(", ");
+        }
+        outBuf.AppendStr(text.Get(wp.Name));
+        if (wp.Mode != 0) {
+            outBuf.AppendStr(" : has ");
+        } else {
+            outBuf.AppendStr(" : ");
+        }
+        outBuf.AppendStr(text.Get(wp.AuxSym));
+        idx = AddU32(idx, 1);
+        cur = wp.NextNode;
+    }
+}
+
+void FmtFormatModulePolicyClassic(
+    in CastAttrArgs aargs,
+    in Text text,
+    u32 policyArgFirst,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    u32 argCount = 0;
+    u32 mark = scratch.Mark();
+    scratch.AppendStr("[ModulePolicy(");
+    u32 cur = policyArgFirst;
+    while (cur != u32.MaxValue) {
+        if (!aargs.TryGetAt(cur, out var ag)) {
+            break;
+        }
+        if (argCount > 0) {
+            scratch.AppendStr(", ");
+        }
+        if (ag.HasKey != 0) {
+            scratch.AppendStr(text.Get(ag.Key));
+            scratch.AppendStr(" = ");
+        }
+        CastCanonicalizeFragment(text.Get(ag.Value), scratch);
+        argCount = AddU32(argCount, 1);
+        cur = ag.NextArg;
+    }
+    scratch.AppendStr(")]");
+    u32 singleLen = SubU32(scratch.UsedBytes, mark);
+    if (argCount <= 2 && singleLen <= 100) {
+        FmtCopyRange(scratch, mark, scratch.UsedBytes, rawBuf);
+        rawBuf.AppendByte(10);
+        scratch.Restore(mark);
+        return;
+    }
+    scratch.Restore(mark);
+    rawBuf.AppendStr("[ModulePolicy(\n");
+    u32 cur2 = policyArgFirst;
+    while (cur2 != u32.MaxValue) {
+        if (!aargs.TryGetAt(cur2, out var ag2)) {
+            break;
+        }
+        rawBuf.AppendStr("    ");
+        if (ag2.HasKey != 0) {
+            rawBuf.AppendStr(text.Get(ag2.Key));
+            rawBuf.AppendStr(" = ");
+        }
+        CastCanonicalizeFragment(text.Get(ag2.Value), rawBuf);
+        rawBuf.AppendStr(",\n");
+        cur2 = ag2.NextArg;
+    }
+    rawBuf.AppendStr(")]\n");
+}
+
+// Compare FmtUsingList entries (Group, Path, HasAlias, Alias)
+i32 FmtCompareUsingAt(in FmtUsingList ulist, in Text text, u32 aIdx, u32 bIdx, Arena scratch) {
+    u32 ga = 0;
+    TextId pa = 0;
+    TextId aa = 0;
+    u32 ha = 0;
+    if (ulist.TryGetAt(aIdx, out var ua)) {
+        ga = ua.Group;
+        pa = ua.Path;
+        aa = ua.Alias;
+        ha = ua.HasAlias;
+    }
+    u32 gb = 0;
+    TextId pb = 0;
+    TextId ab = 0;
+    u32 hb = 0;
+    if (ulist.TryGetAt(bIdx, out var ub)) {
+        gb = ub.Group;
+        pb = ub.Path;
+        ab = ub.Alias;
+        hb = ub.HasAlias;
+    }
+    if (ga < gb) {
+        return -1;
+    }
+    if (ga > gb) {
+        return 1;
+    }
+    i32 pc = FmtStrCmp(text.Get(pa), text.Get(pb), scratch);
+    if (pc != 0) {
+        return pc;
+    }
+    if (ha < hb) {
+        return -1;
+    }
+    if (ha > hb) {
+        return 1;
+    }
+    if (ha != 0) {
+        return FmtStrCmp(text.Get(aa), text.Get(ab), scratch);
+    }
+    return 0;
+}
+
+void FmtSwapUsing(FmtUsingList ulist, u32 i, u32 j) {
+    if (i == j) {
+        return;
+    }
+    u32 gi = 0;
+    TextId pi = 0;
+    TextId ai = 0;
+    u32 hi = 0;
+    if (ulist.TryGetAt(i, out var ui)) {
+        gi = ui.Group;
+        pi = ui.Path;
+        ai = ui.Alias;
+        hi = ui.HasAlias;
+    }
+    u32 gj = 0;
+    TextId pj = 0;
+    TextId aj = 0;
+    u32 hj = 0;
+    if (ulist.TryGetAt(j, out var uj)) {
+        gj = uj.Group;
+        pj = uj.Path;
+        aj = uj.Alias;
+        hj = uj.HasAlias;
+    }
+    if (ulist.TryGetAt(i, out var wi)) {
+        wi.Group = gj;
+        wi.Path = pj;
+        wi.Alias = aj;
+        wi.HasAlias = hj;
+    }
+    if (ulist.TryGetAt(j, out var wj)) {
+        wj.Group = gi;
+        wj.Path = pi;
+        wj.Alias = ai;
+        wj.HasAlias = hi;
+    }
+}
+
+void FmtSiftDownUsing(FmtUsingList ulist, in Text text, u32 start, u32 end, Arena scratch) {
+    u32 root = start;
+    while (AddU32(AddU32(root, root), 1) <= end) {
+        u32 child = AddU32(AddU32(root, root), 1);
+        u32 swapIdx = root;
+        if (FmtCompareUsingAt(ulist, text, swapIdx, child, scratch) < 0) {
+            swapIdx = child;
+        }
+        u32 right = AddU32(child, 1);
+        if (right <= end && FmtCompareUsingAt(ulist, text, swapIdx, right, scratch) < 0) {
+            swapIdx = right;
+        }
+        if (swapIdx == root) {
+            return;
+        }
+        FmtSwapUsing(ulist, root, swapIdx);
+        root = swapIdx;
+    }
+}
+
+void FmtSortUsings(FmtUsingList ulist, in Text text, Arena scratch) {
+    u32 n = ulist.LiveCount;
+    if (n < 2) {
+        return;
+    }
+    u32 start = SubU32(n, 2) / 2;
+    while (true) {
+        FmtSiftDownUsing(ulist, text, start, SubU32(n, 1), scratch);
+        if (start == 0) {
+            break;
+        }
+        start = SubU32(start, 1);
+    }
+    u32 end = SubU32(n, 1);
+    while (end > 0) {
+        FmtSwapUsing(ulist, end, 0);
+        end = SubU32(end, 1);
+        FmtSiftDownUsing(ulist, text, 0, end, scratch);
+    }
+}
+
+void FmtFormatGroupedUsingsClassic(
+    CastModule cmod,
+    in CastDecls decls,
+    in Text text,
+    Arena scratch,
+    Arena rawBuf,
+) {
+    using var ulist = FmtUsingList.Init();
+    var nsStr = text.Get(cmod.NamespaceSym);
+    bool hasLocalRoot = StrLen(nsStr) > 0;
+    u32 dCount = decls.LiveCount;
+    u32 i = 0;
+    while (i < dCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Kind == 0) {
+                var pathStr = text.Get(d.Name);
+                u32 grp = 1;
+                if (FmtFirstDotSegEq(pathStr, "Std", scratch)) {
+                    grp = 0;
+                } else if (hasLocalRoot && FmtFirstDotSegEq(pathStr, nsStr, scratch)) {
+                    grp = 2;
+                }
+                if (ulist.LiveCount < 2_048) {
+                    var uid = ulist.Spawn();
+                    if (ulist.TryGet(uid, out var u)) {
+                        u.Group = grp;
+                        u.Path = d.Name;
+                        u.Alias = d.AuxSym;
+                        u.HasAlias = d.Flags & 1;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    FmtSortUsings(ulist, text, scratch);
+    u32 uCount = ulist.LiveCount;
+    u32 grpIdx = 0;
+    while (grpIdx < 3) {
+        bool startedGrp = false;
+        u32 prevIdx = u32.MaxValue;
+        u32 j = 0;
+        while (j < uCount) {
+            if (ulist.TryGetAt(j, out var ue)) {
+                if (ue.Group == grpIdx) {
+                    bool isDup = false;
+                    if (prevIdx != u32.MaxValue) {
+                        if (FmtCompareUsingAt(ulist, text, prevIdx, j, scratch) == 0) {
+                            isDup = true;
+                        }
+                    }
+                    if (!isDup) {
+                        if (!startedGrp) {
+                            rawBuf.AppendByte(10);
+                            startedGrp = true;
+                        }
+                        rawBuf.AppendStr("using ");
+                        rawBuf.AppendStr(text.Get(ue.Path));
+                        if (ue.HasAlias != 0) {
+                            rawBuf.AppendStr(" as ");
+                            rawBuf.AppendStr(text.Get(ue.Alias));
+                        }
+                        rawBuf.AppendStr(";\n");
+                        prevIdx = j;
+                    }
+                }
+            }
+            j = AddU32(j, 1);
+        }
+        grpIdx = AddU32(grpIdx, 1);
+    }
+}
+
+// Compare FmtTopItems by (StartOff, Seq)
+i32 FmtCompareTopItemAt(in FmtTopItems items, u32 aIdx, u32 bIdx) {
+    u32 sa = 0;
+    u32 qa = 0;
+    if (items.TryGetAt(aIdx, out var ia)) {
+        sa = ia.StartOff;
+        qa = ia.Seq;
+    }
+    u32 sb = 0;
+    u32 qb = 0;
+    if (items.TryGetAt(bIdx, out var ib)) {
+        sb = ib.StartOff;
+        qb = ib.Seq;
+    }
+    if (sa < sb) {
+        return -1;
+    }
+    if (sa > sb) {
+        return 1;
+    }
+    if (qa < qb) {
+        return -1;
+    }
+    if (qa > qb) {
+        return 1;
+    }
+    return 0;
+}
+
+void FmtSwapTopItem(FmtTopItems items, u32 i, u32 j) {
+    if (i == j) {
+        return;
+    }
+    u32 si = 0;
+    u32 ki = 0;
+    u32 di = 0;
+    u32 qi = 0;
+    if (items.TryGetAt(i, out var a)) {
+        si = a.StartOff;
+        ki = a.Kind;
+        di = a.DeclIdx;
+        qi = a.Seq;
+    }
+    u32 sj = 0;
+    u32 kj = 0;
+    u32 dj = 0;
+    u32 qj = 0;
+    if (items.TryGetAt(j, out var b)) {
+        sj = b.StartOff;
+        kj = b.Kind;
+        dj = b.DeclIdx;
+        qj = b.Seq;
+    }
+    if (items.TryGetAt(i, out var wa)) {
+        wa.StartOff = sj;
+        wa.Kind = kj;
+        wa.DeclIdx = dj;
+        wa.Seq = qj;
+    }
+    if (items.TryGetAt(j, out var wb)) {
+        wb.StartOff = si;
+        wb.Kind = ki;
+        wb.DeclIdx = di;
+        wb.Seq = qi;
+    }
+}
+
+void FmtSiftDownTopItem(FmtTopItems items, u32 start, u32 end) {
+    u32 root = start;
+    while (AddU32(AddU32(root, root), 1) <= end) {
+        u32 child = AddU32(AddU32(root, root), 1);
+        u32 swapIdx = root;
+        if (FmtCompareTopItemAt(items, swapIdx, child) < 0) {
+            swapIdx = child;
+        }
+        u32 right = AddU32(child, 1);
+        if (right <= end && FmtCompareTopItemAt(items, swapIdx, right) < 0) {
+            swapIdx = right;
+        }
+        if (swapIdx == root) {
+            return;
+        }
+        FmtSwapTopItem(items, root, swapIdx);
+        root = swapIdx;
+    }
+}
 u8 FmtByteAtSrc(str src, u32 srcLen, u32 pos) {
     if (pos >= srcLen) {
         return 0;
