@@ -29904,7 +29904,7 @@ void C23fEmitSizeClassWrapper(
 
     C23hEmitLn(outBuf, " {");
 
-    // Bit-cast each non-region parameter into canonical C type via `memcpy`
+    // Bit-cast only by-value parameters whose declared type depends on a generic type param
     u32 curP = d.ParamFirst;
     u32 pIdx = 0;
     while (curP != u32.MaxValue) {
@@ -29912,7 +29912,16 @@ void C23fEmitSizeClassWrapper(
             break;
         }
         if (pm.ParamMode != 5) {
-            if (pm.ParamMode == 0 || pm.ParamMode == 1) {
+            if (C23fSizeClassParamNeedsBitcast(
+                decls,
+                typeNodes,
+                canEnv,
+                st,
+                pm.ParamMode,
+                pm.TypeSlot,
+                pm.TypeName,
+                text,
+            )) {
                 C23hPushStr(outBuf, "    ");
                 C23fEmitCTypeSpec(
                     decls,
@@ -29929,7 +29938,13 @@ void C23fEmitSizeClassWrapper(
 
                 C23hPushStr(outBuf, " dk_sca_");
                 C23hPushU64(outBuf, pIdx.ProvenTo<u64>());
-                C23hPushStr(outBuf, "; memcpy(&dk_sca_");
+                C23hEmitLn(outBuf, ";");
+                C23hPushStr(outBuf, "    _Static_assert(sizeof(dk_sca_");
+                C23hPushU64(outBuf, pIdx.ProvenTo<u64>());
+                C23hPushStr(outBuf, ") == sizeof(");
+                C23hPushStr(outBuf, text.Get(pm.Name));
+                C23hEmitLn(outBuf, "), \"size-class ABI mismatch\");");
+                C23hPushStr(outBuf, "    memcpy(&dk_sca_");
                 C23hPushU64(outBuf, pIdx.ProvenTo<u64>());
                 C23hPushStr(outBuf, ", &");
                 C23hPushStr(outBuf, text.Get(pm.Name));
@@ -29944,26 +29959,39 @@ void C23fEmitSizeClassWrapper(
 
     TextId canRetSym = C23fSubstSym(canEnv, d.RetType);
     bool isVoid = (d.RetErrType == 0 && StrEq(text.Get(canRetSym), "void"));
+    bool retDep = C23fTypeDependsOnTypeEnv(typeNodes, canEnv, d.RetTypeSlot, d.RetType);
+    if (!retDep && d.RetErrType != 0 && C23fFindTypeEnv(canEnv, d.RetErrType) != u32.MaxValue) {
+        retDep = true;
+    }
     C23hPushStr(outBuf, "    ");
     if (!isVoid) {
-        C23fEmitReturnCTypeSpec(
-            decls,
-            typeNodes,
-            consts,
-            aliases,
-            monoSpecs,
-            canEnv,
-            d.RetTypeSlot,
-            d.RetType,
-            d.RetErrType,
-            text,
-            outBuf,
-        );
+        if (retDep) {
+            C23fEmitReturnCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                canEnv,
+                d.RetTypeSlot,
+                d.RetType,
+                d.RetErrType,
+                text,
+                outBuf,
+            );
 
-        C23hPushStr(outBuf, " dk_scr_ = ");
+            C23hPushStr(outBuf, " dk_scr_ = ");
+        } else {
+            C23hPushStr(outBuf, "return ");
+        }
     }
     C23hPushStr(outBuf, text.Get(msCan.CanonicalCName));
     C23hPushByte(outBuf, 40);
+    u32 argCount = 0;
+    if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
+        C23hPushStr(outBuf, "self");
+        argCount = 1;
+    }
     curP = d.ParamFirst;
     pIdx = 0;
     while (curP != u32.MaxValue) {
@@ -29971,22 +29999,32 @@ void C23fEmitSizeClassWrapper(
             break;
         }
         if (pm2.ParamMode != 5) {
-            if (pIdx > 0) {
+            if (argCount > 0) {
                 C23hPushStr(outBuf, ", ");
             }
-            if (pm2.ParamMode == 0 || pm2.ParamMode == 1) {
+            if (C23fSizeClassParamNeedsBitcast(
+                decls,
+                typeNodes,
+                canEnv,
+                st,
+                pm2.ParamMode,
+                pm2.TypeSlot,
+                pm2.TypeName,
+                text,
+            )) {
                 C23hPushStr(outBuf, "dk_sca_");
                 C23hPushU64(outBuf, pIdx.ProvenTo<u64>());
             } else {
                 C23hPushStr(outBuf, text.Get(pm2.Name));
             }
             pIdx = AddU32(pIdx, 1);
+            argCount = AddU32(argCount, 1);
         }
         curP = pm2.NextParam;
     }
     C23hEmitLn(outBuf, ");");
 
-    if (!isVoid) {
+    if (!isVoid && retDep) {
         C23hPushStr(outBuf, "    ");
         C23fEmitReturnCTypeSpec(
             decls,
@@ -30002,8 +30040,14 @@ void C23fEmitSizeClassWrapper(
             outBuf,
         );
 
-        C23hEmitLn(outBuf, " dk_scout_; memcpy(&dk_scout_, &dk_scr_, sizeof(dk_scout_));");
-        C23hEmitLn(outBuf, "    return dk_scout_;");
+        C23hEmitLn(outBuf, " dk_sc_ret_;");
+        C23hEmitLn(
+            outBuf,
+            "    _Static_assert(sizeof(dk_sc_ret_) == sizeof(dk_scr_), \"size-class return ABI mismatch\");",
+        );
+
+        C23hEmitLn(outBuf, "    memcpy(&dk_sc_ret_, &dk_scr_, sizeof(dk_sc_ret_));");
+        C23hEmitLn(outBuf, "    return dk_sc_ret_;");
     }
     C23hEmitLn(outBuf, "}");
     C23hEmitLn(outBuf, "");
