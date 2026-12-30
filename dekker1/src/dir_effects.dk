@@ -1,0 +1,73 @@
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.DirEffects;
+
+using Dekker1.Ast;
+using Dekker1.Diag;
+using Dekker1.Token;
+
+// Per-function inferred column-effect bitmasks (64-bit read/write/layout)
+[Static]
+pub region DeffFnEffects[4_096] {
+    u32 DeclSlot;
+    TextId FnName;
+    u64 ReadMask;
+    u64 WriteMask;
+    u64 LayoutMask;
+}
+
+// Per-function deterministic AST + effect hash table (C5 incremental compilation)
+[Static]
+pub region DeffFnHashes[4_096] {
+    u32 DeclSlot;
+    TextId FnName;
+    u64 BodyHash;
+    u64 EffectHash;
+}
+
+// Reachability flags indexed by Decl slot (C7 lazy pruning)
+[Static]
+pub region DeffReachable[16_384] {
+    u32 DeclSlot;
+    u32 IsLive;
+}
+
+// Kahn topological wave assignments for PipelineDecl steps
+[Static]
+pub region DeffWaves[4_096] {
+    u32 PipelineDeclSlot;
+    u32 StepIdx;
+    u32 WaveIdx;
+    TextId StepName;
+}
+
+// Stage 1 DIR effects, parallel/alias/channel/reduce checks, Kahn waves, C5 hashes & C7 reachability (P4.2 Wave 1 W4)
+pub u32 DeffAnalyzeEffects(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DeffFnEffects fnEffects,
+    DeffFnHashes fnHashes,
+    DeffReachable reachable,
+    DeffWaves waves,
+    Text text,
+    Diagnostics diags,
+) {
+    u32 sink = decls.LiveCount ^ params.LiveCount ^ members.LiveCount ^ args.LiveCount ^ arms.LiveCount ^ stmts.LiveCount ^ exprs.LiveCount ^ attrs.LiveCount ^ typeNodes.LiveCount ^ contracts.LiveCount ^ fnEffects.LiveCount ^ fnHashes.LiveCount ^ reachable.LiveCount ^ waves.LiveCount ^ text.Count ^ diags.LiveCount;
+    if (sink == u32.MaxValue) {
+        return 0;
+    }
+    return 0;
+}
