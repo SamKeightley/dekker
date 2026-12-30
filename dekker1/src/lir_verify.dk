@@ -780,6 +780,386 @@ void LirvPassV1(
                         fi,
                         bid,
                         u32.MaxValue,
+                        1,
+                        "LIR V1: block Phi slice out of bounds",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                }
+                if (blkOk && !LirvRangeOk(predFirst, predCount, lPreds.LiveCount)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        bid,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: block Pred slice out of bounds",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                } else if (blkOk && predCount > 0) {
+                    if (!LirvClaimPredRange(predBits, predFirst, predCount)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: overlapping LirPreds partition across blocks",
+                        );
+
+                        blkOk = false;
+                        fnOk = false;
+                    }
+                }
+                if (blkOk && !LirvRangeOk(succFirst, succCount, lSuccs.LiveCount)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        bid,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: block Succ slice out of bounds",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                } else if (blkOk && succCount > 0) {
+                    if (!LirvClaimSuccRange(succBits, succFirst, succCount)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: overlapping LirSuccs partition across blocks",
+                        );
+
+                        blkOk = false;
+                        fnOk = false;
+                    }
+                }
+
+                if (blkOk) {
+                    u32 phiI = 0;
+                    while (phiI < phiCount) {
+                        if (st.TryGetAt(0, out var sp)) {
+                            sp.CheckedPhis = AddU32(sp.CheckedPhis, 1);
+                        }
+                        u32 phiId = AddU32(phiFirst, phiI);
+                        if (!lPhis.TryGetAt(phiId, out var ph)) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                1,
+                                fi,
+                                bid,
+                                u32.MaxValue,
+                                1,
+                                "LIR V1: failed to read Phi record",
+                            );
+
+                            fnOk = false;
+                        } else {
+                            if (ph.BlockId != bid) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V1: Phi BlockId mismatch or overlapping Phi partition",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (ph.Ty > 8) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V1: Phi Ty out of range (0..8)",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (!LirvRangeOk(ph.ArgFirst, ph.ArgCount, lPhiArgs.LiveCount)) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V1: Phi Arg slice out of bounds",
+                                );
+
+                                fnOk = false;
+                            } else {
+                                u32 ai = 0;
+                                while (ai < ph.ArgCount) {
+                                    u32 argId = AddU32(ph.ArgFirst, ai);
+                                    if (lPhiArgs.TryGetAt(argId, out var pa)) {
+                                        if (pa.PhiId != phiId) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                1,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V1: PhiArg PhiId mismatch or overlapping PhiArg partition",
+                                            );
+
+                                            fnOk = false;
+                                        }
+                                    } else {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            1,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V1: failed to read PhiArg record",
+                                        );
+
+                                        fnOk = false;
+                                    }
+                                    ai = AddU32(ai, 1);
+                                }
+                            }
+                        }
+                        phiI = AddU32(phiI, 1);
+                    }
+
+                    u32 ii = 0;
+                    while (ii < instCount) {
+                        if (st.TryGetAt(0, out var si)) {
+                            si.CheckedInsts = AddU32(si.CheckedInsts, 1);
+                        }
+                        u32 iid = AddU32(instFirst, ii);
+                        if (!lInsts.TryGetAt(iid, out var ins)) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                1,
+                                fi,
+                                bid,
+                                iid,
+                                1,
+                                "LIR V1: failed to read instruction record",
+                            );
+
+                            fnOk = false;
+                        } else {
+                            if (ins.BlockId != bid) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction BlockId mismatch or overlapping Inst partition",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (ins.Op < 1 || ins.Op > 69) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction Op out of valid range (1..69)",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (ins.Ty > 8) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction Ty out of range (0..8)",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (!LirvRangeOk(ins.OpFirst, ins.OpCount, lOps.LiveCount)) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction Op slice out of bounds",
+                                );
+
+                                fnOk = false;
+                            } else if (ins.OpCount > 0) {
+                                if (!LirvClaimOpRange(opBits, ins.OpFirst, ins.OpCount)) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        1,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V1: overlapping LirOps partition across instructions",
+                                    );
+
+                                    fnOk = false;
+                                } else {
+                                    u32 oi = 0;
+                                    while (oi < ins.OpCount) {
+                                        if (lOps.TryGetAt(
+                                            AddU32(ins.OpFirst, oi),
+                                            out var opItem,
+                                        )) {
+                                            if (opItem.Kind > 2) {
+                                                LirvRecordErr(
+                                                    st,
+                                                    pDiags,
+                                                    text,
+                                                    1,
+                                                    fi,
+                                                    bid,
+                                                    iid,
+                                                    ins.Line,
+                                                    "LIR V1: LirOps Kind out of range (0..2)",
+                                                );
+
+                                                fnOk = false;
+                                            }
+                                        }
+                                        oi = AddU32(oi, 1);
+                                    }
+                                }
+                            }
+                            if (ins.Op >= 1 && ins.Op <= 4) {
+                                if (ins.SrcA >= lConsts.LiveCount) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        1,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V1: constant instruction SrcA out of LirConsts bounds",
+                                    );
+
+                                    fnOk = false;
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+        }
+
+        if (fnOk) {
+            if (fnFlags.TryGetAt(fi, out var ff)) {
+                ff.V1Ok = 1;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 3: V2 — Block Terminators (`FirstErrKind=2`)
+// ============================================================================
+void LirvPassV2(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    LirvFnFlags fnFlags,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+        }
+        if (v1Ok == 1) {
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                bool fnV2Ok = true;
+                u32 bi = 0;
+                while (bi < fnRec.BlockCount) {
+                    u32 bid = AddU32(fnRec.BlockFirst, bi);
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        if (blk.InstCount == 0) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                2,
+                                fi,
+                                bid,
+                                u32.MaxValue,
+                                1,
+                                "LIR V2: basic block has zero instructions (missing terminator)",
+                            );
+
+                            fnV2Ok = false;
+                        } else {
+                            u32 lastIdx = SubU32(blk.InstCount, 1);
+                            u32 ii = 0;
 pub LirVerifyReport LirVerifyModule(
     in LirFns lFns,
     LirBlocks lBlocks,
