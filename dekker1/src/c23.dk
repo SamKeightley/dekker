@@ -23937,3 +23937,383 @@ void C23fEmitIfStmt(
                                                         C23hPushStr(outBuf, text.Get(slVar));
                                                         C23hEmitLn(outBuf, ")) {");
                                                         u32 rIsPtr = 0;
+                                                        if (rv.Kind == 3) {
+                                                            rIsPtr = 1;
+                                                        }
+                                                        u32 thenDepth = AddU32(depth, 1);
+                                                        if (!negTryGet) {
+                                                            C23fPushVarFull(
+                                                                vars,
+                                                                ov.Sym,
+                                                                8,
+                                                                0,
+                                                                u32.MaxValue,
+                                                                rv.RegionName,
+                                                                rb.Sym,
+                                                                rIsPtr,
+                                                                rv.IsConst,
+                                                                0,
+                                                                slVar,
+                                                                rv.OrigDeclSlot,
+                                                                rv.MonoIdx,
+                                                                thenDepth,
+                                                            );
+                                                        }
+
+                                                        C23fEmitBlockWithCleanup(
+                                                            decls,
+                                                            params,
+                                                            members,
+                                                            args,
+                                                            arms,
+                                                            stmts,
+                                                            exprs,
+                                                            attrs,
+                                                            typeNodes,
+                                                            consts,
+                                                            aliases,
+                                                            reachCols,
+                                                            monoSpecs,
+                                                            provenElide,
+                                                            vars,
+                                                            defers,
+                                                            loops,
+                                                            snaps,
+                                                            hoisted,
+                                                            tenv,
+                                                            st,
+                                                            s.ThenFirst,
+                                                            thenDepth,
+                                                            AddU32(indent, 1),
+                                                            text,
+                                                            trampBuf,
+                                                            outBuf,
+                                                        );
+
+                                                        if (s.ElseFirst != u32.MaxValue) {
+                                                            C23hEmitIndent(outBuf, indent);
+                                                            C23hEmitLn(outBuf, "} else {");
+                                                            u32 elseDepth = AddU32(depth, 1);
+                                                            if (negTryGet) {
+                                                                C23fPushVarFull(
+                                                                    vars,
+                                                                    ov.Sym,
+                                                                    8,
+                                                                    0,
+                                                                    u32.MaxValue,
+                                                                    rv.RegionName,
+                                                                    rb.Sym,
+                                                                    rIsPtr,
+                                                                    rv.IsConst,
+                                                                    0,
+                                                                    slVar,
+                                                                    rv.OrigDeclSlot,
+                                                                    rv.MonoIdx,
+                                                                    elseDepth,
+                                                                );
+                                                            }
+
+                                                            C23fEmitBlockWithCleanup(
+                                                                decls,
+                                                                params,
+                                                                members,
+                                                                args,
+                                                                arms,
+                                                                stmts,
+                                                                exprs,
+                                                                attrs,
+                                                                typeNodes,
+                                                                consts,
+                                                                aliases,
+                                                                reachCols,
+                                                                monoSpecs,
+                                                                provenElide,
+                                                                vars,
+                                                                defers,
+                                                                loops,
+                                                                snaps,
+                                                                hoisted,
+                                                                tenv,
+                                                                st,
+                                                                s.ElseFirst,
+                                                                elseDepth,
+                                                                AddU32(indent, 1),
+                                                                text,
+                                                                trampBuf,
+                                                                outBuf,
+                                                            );
+                                                        }
+
+                                                        C23hEmitIndent(outBuf, indent);
+                                                        C23hEmitLn(outBuf, "}");
+                                                        if (
+                                                            negTryGet
+                                                            && s.ElseFirst == u32.MaxValue
+                                                        ) {
+                                                            // Early-exit guard `!r.TryGet(id, out var e) { return; }` keeps cursor live after `if`
+                                                            C23fPushVarFull(
+                                                                vars,
+                                                                ov.Sym,
+                                                                8,
+                                                                0,
+                                                                u32.MaxValue,
+                                                                rv.RegionName,
+                                                                rb.Sym,
+                                                                rIsPtr,
+                                                                rv.IsConst,
+                                                                0,
+                                                                slVar,
+                                                                rv.OrigDeclSlot,
+                                                                rv.MonoIdx,
+                                                                depth,
+                                                            );
+                                                        }
+
+                                                        C23fEmitEphemArenaCleanup(
+                                                            hoisted,
+                                                            hMarkTg,
+                                                            indent,
+                                                            text,
+                                                            outBuf,
+                                                        );
+
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. `if (expr is ok/err/some/none [var x])`
+    if (exprs.TryGetAt(s.CondExpr, out var ip)) {
+        if (ip.Tag == ExprsTag.IsPat) {
+            u32 hMarkIp = hoisted.LiveCount;
+            C23fHoistExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
+                hoisted,
+                tenv,
+                st,
+                ip.ScrutineeExpr,
+                0,
+                u32.MaxValue,
+                depth,
+                indent,
+                text,
+                trampBuf,
+                outBuf,
+            );
+
+            var scrInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ip.ScrutineeExpr,
+                text,
+            );
+
+            bool scrIsOptId = (scrInf.Kind == 7 || (scrInf.DkType != 0 && C23fStrIsOptId(aliases, text, text.Get(scrInf.DkType))));
+            TextId tmpIp = C23fMakeTmpSym(st, text, "dk_ip_");
+            str tmpIpStr = text.Get(tmpIp);
+            C23hEmitIndent(outBuf, indent);
+            if (scrInf.ErrType != 0) {
+                C23fEmitReturnCTypeSpec(
+                    decls,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    monoSpecs,
+                    tenv,
+                    scrInf.TypeSlot,
+                    scrInf.DkType,
+                    scrInf.ErrType,
+                    text,
+                    outBuf,
+                );
+            } else if (scrIsOptId) {
+                C23hPushStr(outBuf, "DkId");
+            } else {
+                C23fEmitCTypeSpec(
+                    decls,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    monoSpecs,
+                    tenv,
+                    scrInf.TypeSlot,
+                    scrInf.DkType,
+                    text,
+                    outBuf,
+                );
+            }
+
+            C23hPushByte(outBuf, 32);
+            C23hPushStr(outBuf, tmpIpStr);
+            C23hPushStr(outBuf, " = ");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ip.ScrutineeExpr,
+                text,
+                outBuf,
+            );
+
+            C23hEmitLn(outBuf, ";");
+
+            C23hEmitIndent(outBuf, indent);
+            C23hPushStr(outBuf, "if (");
+            if (ip.PatKind == 2) {
+                C23hPushStr(outBuf, tmpIpStr);
+                C23hPushStr(outBuf, ".is_ok");
+            } else if (ip.PatKind == 3) {
+                C23hPushStr(outBuf, "!");
+                C23hPushStr(outBuf, tmpIpStr);
+                C23hPushStr(outBuf, ".is_ok");
+            } else if (ip.PatKind == 4) {
+                C23hPushStr(outBuf, tmpIpStr);
+                if (scrIsOptId) {
+                    C23hPushStr(outBuf, " != DK_ID_NONE");
+                } else {
+                    C23hPushStr(outBuf, ".is_some");
+                }
+            } else if (scrIsOptId) {
+                C23hPushStr(outBuf, tmpIpStr);
+                C23hPushStr(outBuf, " == DK_ID_NONE");
+            } else {
+                C23hPushStr(outBuf, "!");
+                C23hPushStr(outBuf, tmpIpStr);
+                C23hPushStr(outBuf, ".is_some");
+            }
+
+            C23hEmitLn(outBuf, ") {");
+            u32 thenDepth2 = AddU32(depth, 1);
+            if (ip.BindVar != 0 && !StrEq(text.Get(ip.BindVar), "_")) {
+                TextId bDkTy = scrInf.DkType;
+                if (ip.PatKind == 3) {
+                    bDkTy = scrInf.ErrType;
+                } else if (ip.PatKind == 4) {
+                    bDkTy = C23fUnwrapOptTypeSym(aliases, text, scrInf.DkType);
+                }
+                if (bDkTy == 0) {
+                    bDkTy = text.Intern("u64");
+                }
+                if (!StrEq(text.Get(bDkTy), "void")) {
+                    C23hEmitIndent(outBuf, AddU32(indent, 1));
+                    if (scrIsOptId && ip.PatKind == 4) {
+                        C23hPushStr(outBuf, "DkId ");
+                    } else {
+                        C23fEmitCTypeSpec(
+                            decls,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            monoSpecs,
+                            tenv,
+                            u32.MaxValue,
+                            bDkTy,
+                            text,
+                            outBuf,
+                        );
+
+                        C23hPushByte(outBuf, 32);
+                    }
+                    C23hPushStr(outBuf, text.Get(ip.BindVar));
+                    C23hPushStr(outBuf, " = ");
+                    C23hPushStr(outBuf, tmpIpStr);
+                    if (ip.PatKind == 2) {
+                        C23hEmitLn(outBuf, ".ok;");
+                    } else if (ip.PatKind == 3) {
+                        C23hEmitLn(outBuf, ".err;");
+                    } else if (scrIsOptId) {
+                        C23hEmitLn(outBuf, ";");
+                    } else {
+                        C23hEmitLn(outBuf, ".val;");
+                    }
+                    C23fPushVarFull(
+                        vars,
+                        ip.BindVar,
+                        1,
+                        bDkTy,
+                        u32.MaxValue,
+                        scrInf.RegionName,
+                        scrInf.RegionVar,
+                        0,
+                        0,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        thenDepth2,
+                    );
+                }
+            }
+
+            C23fEmitBlockWithCleanup(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                defers,
+                loops,
+                snaps,
