@@ -335,6 +335,12 @@ pub fn lower_fn_to_ssa_cfg(
     Some(lower.finish())
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum CursorHandle {
+    ById(SsaExpr),
+    BySlot(SsaExpr),
+}
+
 #[derive(Clone)]
 struct ColKeyMeta {
     root: String,
@@ -362,6 +368,10 @@ struct Lowerer<'a> {
     loops: Vec<LoopCtx>,
     /// Cursor or foreach binding -> region argument ident.
     cursor_of: BTreeMap<String, String>,
+    /// Cursor binding -> SSA handle/slot used in `TryGet`/`TryGetAt`, for exact McCarthy aliasing.
+    cursor_handle: BTreeMap<String, CursorHandle>,
+    /// Lowered arg0 handles captured during `lower_call` for `TryGet`/`TryGetAt` expressions.
+    try_get_handles: BTreeMap<ExprId, CursorHandle>,
     /// Lexical scope stack of deferred statement blocks (`defer { ... }`), executed LIFO.
     defer_scopes: Vec<Vec<Vec<StmtId>>>,
     in_defer: u32,
@@ -417,6 +427,8 @@ impl<'a> Lowerer<'a> {
             loop_depth: 0,
             loops: Vec::new(),
             cursor_of: BTreeMap::new(),
+            cursor_handle: BTreeMap::new(),
+            try_get_handles: BTreeMap::new(),
             defer_scopes: Vec::new(),
             in_defer: 0,
             col_meta: BTreeMap::new(),
@@ -888,6 +900,7 @@ impl<'a> Lowerer<'a> {
                 });
                 let before = self.versions.clone();
                 let cursors_before = self.cursor_of.clone();
+                let handles_before = self.cursor_handle.clone();
                 let mut exits = Vec::new();
 
                 self.switch_to(then_bb);
@@ -899,6 +912,7 @@ impl<'a> Lowerer<'a> {
                 self.emit(SsaInst::Assign { dst, val });
                 self.lower_scoped_stmts(&body)?;
                 let then_cursors = self.cursor_of.clone();
+                let then_handles = self.cursor_handle.clone();
                 let then_term = self.terminated;
                 if !then_term {
                     exits.push((self.current, self.versions.clone()));
@@ -907,6 +921,7 @@ impl<'a> Lowerer<'a> {
 
                 self.versions = before.clone();
                 self.cursor_of = cursors_before;
+                self.cursor_handle = handles_before;
                 self.switch_to(else_bb);
                 self.emit(SsaInst::Assume {
                     pred: not_expr(pred),
@@ -914,6 +929,7 @@ impl<'a> Lowerer<'a> {
                 });
                 self.lower_scoped_stmts(&else_body)?;
                 let else_cursors = self.cursor_of.clone();
+                let else_handles = self.cursor_handle.clone();
                 let else_term = self.terminated;
                 if !else_term {
                     exits.push((self.current, self.versions.clone()));
@@ -922,13 +938,16 @@ impl<'a> Lowerer<'a> {
 
                 if then_term && !else_term {
                     self.cursor_of = else_cursors;
+                    self.cursor_handle = else_handles;
                 } else if !then_term && else_term {
                     self.cursor_of = then_cursors;
+                    self.cursor_handle = then_handles;
                 } else if !then_term && !else_term {
                     self.cursor_of = then_cursors;
                     for (c, r) in else_cursors {
                         self.cursor_of.entry(c).or_insert(r);
                     }
+                    self.cursor_handle = merge_cursor_handles(then_handles, else_handles);
                 }
                 self.merge_branch_exits(join_bb, &before, &exits);
             }
@@ -943,12 +962,15 @@ impl<'a> Lowerer<'a> {
                 ..
             } => {
                 let before = self.cursor_of.clone();
+                let handles_before = self.cursor_handle.clone();
+                let var_name = self.module.arena.text.resolve(var).to_string();
+                self.cursor_handle.remove(&var_name);
                 if let Some(root) = ident_name(region_expr, &self.module.arena) {
-                    self.cursor_of
-                        .insert(self.module.arena.text.resolve(var).to_string(), root);
+                    self.cursor_of.insert(var_name, root);
                 }
                 self.lower_loop(sid, None, &body, None, None)?;
                 self.cursor_of = before;
+                self.cursor_handle = handles_before;
             }
             Stmt::Snapshot { body, .. } => {
                 self.lower_loop(sid, None, &body, None, None)?;
@@ -980,41 +1002,55 @@ impl<'a> Lowerer<'a> {
         });
         let before = self.versions.clone();
         let cursors_before = self.cursor_of.clone();
+        let handles_before = self.cursor_handle.clone();
         let try_get = extract_try_get_cursor(cond, &self.module.arena);
         self.switch_to(then_bb);
         self.emit(SsaInst::Assume {
             pred: pred.clone(),
             reason: "if_then".into(),
         });
-        if let Some((cursor, region, negated)) = &try_get {
+        if let Some((cursor, region, call_eid, negated)) = &try_get {
             if !negated {
                 self.cursor_of.insert(cursor.clone(), region.clone());
+                if let Some(handle) = self.try_get_handles.get(call_eid).cloned() {
+                    self.cursor_handle.insert(cursor.clone(), handle);
+                } else {
+                    self.cursor_handle.remove(cursor);
+                }
             }
         }
         self.lower_scoped_stmts(then_body)?;
         let then_end = self.current;
         let then_versions = self.versions.clone();
         let then_cursors = self.cursor_of.clone();
+        let then_handles = self.cursor_handle.clone();
         let then_term = self.terminated;
         if !then_term {
             self.terminate(SsaTerminator::Goto(join_bb));
         }
         self.versions = before.clone();
         self.cursor_of = cursors_before.clone();
+        self.cursor_handle = handles_before;
         self.switch_to(else_bb);
         self.emit(SsaInst::Assume {
             pred: not_expr(pred),
             reason: "if_else".into(),
         });
-        if let Some((cursor, region, negated)) = &try_get {
+        if let Some((cursor, region, call_eid, negated)) = &try_get {
             if *negated {
                 self.cursor_of.insert(cursor.clone(), region.clone());
+                if let Some(handle) = self.try_get_handles.get(call_eid).cloned() {
+                    self.cursor_handle.insert(cursor.clone(), handle);
+                } else {
+                    self.cursor_handle.remove(cursor);
+                }
             }
         }
         self.lower_scoped_stmts(else_body)?;
         let else_end = self.current;
         let else_versions = self.versions.clone();
         let else_cursors = self.cursor_of.clone();
+        let else_handles = self.cursor_handle.clone();
         let else_term = self.terminated;
         if !else_term {
             self.terminate(SsaTerminator::Goto(join_bb));
@@ -1027,17 +1063,20 @@ impl<'a> Lowerer<'a> {
         if then_term {
             self.versions = else_versions;
             self.cursor_of = else_cursors;
+            self.cursor_handle = else_handles;
             return Some(());
         }
         if else_term {
             self.versions = then_versions;
             self.cursor_of = then_cursors;
+            self.cursor_handle = then_handles;
             return Some(());
         }
         self.cursor_of = then_cursors;
         for (cursor, region) in else_cursors {
             self.cursor_of.entry(cursor).or_insert(region);
         }
+        self.cursor_handle = merge_cursor_handles(then_handles, else_handles);
         self.insert_phis(join_bb, then_end, &then_versions, else_end, &else_versions);
         Some(())
     }
@@ -1328,6 +1367,7 @@ impl<'a> Lowerer<'a> {
             else_bb: after,
         });
         let header_versions = self.versions.clone();
+        let loop_handles_before = self.cursor_handle.clone();
         self.switch_to(body_bb);
         self.emit(SsaInst::Assume {
             pred: loop_pred.clone(),
@@ -1343,6 +1383,7 @@ impl<'a> Lowerer<'a> {
             }
             self.terminate(SsaTerminator::Goto(latch));
         }
+        self.cursor_handle = loop_handles_before;
         let latch_incoming = self
             .loops
             .last()
@@ -1494,6 +1535,7 @@ impl<'a> Lowerer<'a> {
         let join = self.new_block();
         let entry_versions = self.versions.clone();
         let entry_cursors = self.cursor_of.clone();
+        let entry_handles = self.cursor_handle.clone();
         let mut exits: Vec<(BlockId, BTreeMap<String, SsaVar>)> = Vec::new();
         let mut saw_catch_all = false;
         let mut saw_some = false;
@@ -1552,6 +1594,7 @@ impl<'a> Lowerer<'a> {
             });
             let cascade_versions = self.versions.clone();
             let cascade_cursors = self.cursor_of.clone();
+            let cascade_handles = self.cursor_handle.clone();
 
             self.switch_to(body_bb);
             self.emit(SsaInst::Assume {
@@ -1617,6 +1660,7 @@ impl<'a> Lowerer<'a> {
 
             self.versions = cascade_versions;
             self.cursor_of = cascade_cursors;
+            self.cursor_handle = cascade_handles;
             self.switch_to(next_bb);
             if is_catch_all {
                 self.terminate(SsaTerminator::Unreachable);
@@ -1639,6 +1683,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         self.cursor_of = entry_cursors;
+        self.cursor_handle = entry_handles;
         self.merge_branch_exits(join, &entry_versions, &exits);
         Some(())
     }
@@ -2773,6 +2818,27 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    fn cursor_alias_cond(&self, written_meta: &ColKeyMeta, other_key: &str) -> Option<SsaExpr> {
+        if written_meta.idx_key.is_some() {
+            return None;
+        }
+        let other_meta = self.col_meta.get(other_key)?;
+        if other_meta.idx_key.is_some() {
+            return None;
+        }
+        let w_handle = self.cursor_handle.get(&written_meta.root)?;
+        let o_handle = self.cursor_handle.get(&other_meta.root)?;
+        match (w_handle, o_handle) {
+            (CursorHandle::ById(a), CursorHandle::ById(b))
+            | (CursorHandle::BySlot(a), CursorHandle::BySlot(b))
+                if a.sort() == b.sort() =>
+            {
+                Some(cmp(SsaBinOp::Eq, a.clone(), b.clone()))
+            }
+            _ => None,
+        }
+    }
+
     fn update_aliasing_column_keys(
         &mut self,
         written_key: &str,
@@ -2796,6 +2862,12 @@ impl<'a> Lowerer<'a> {
                     let sort = prev_other_var.sort.clone();
                     let alias_eq =
                         self.fresh(&format!("alias_eq_{written_key}_{key}"), SsaSort::Bool);
+                    if let Some(known_alias_cond) = self.cursor_alias_cond(&w_meta, &key) {
+                        self.emit(SsaInst::Assign {
+                            dst: alias_eq.clone(),
+                            val: known_alias_cond,
+                        });
+                    }
                     self.emit(SsaInst::Assume {
                         pred: bin(
                             SsaBinOp::Implies,
@@ -3016,7 +3088,22 @@ impl<'a> Lowerer<'a> {
                     return Some(SsaExpr::Var(dst));
                 }
             }
+            if matches!(fname.as_str(), "TryGet" | "TryGetAt")
+                && lowered.len() == 2
+                && matches!(lowered[0], SsaExpr::Var(_) | SsaExpr::IntConst(_))
+            {
+                let handle = if fname == "TryGet" {
+                    CursorHandle::ById(lowered[0].clone())
+                } else {
+                    CursorHandle::BySlot(lowered[0].clone())
+                };
+                self.try_get_handles.insert(eid, handle);
+            }
             if is_invalidating_method(&fname) {
+                if fname == "Compact" {
+                    self.cursor_handle
+                        .retain(|_, h| matches!(h, CursorHandle::ById(_)));
+                }
                 if fname == "MigrateTo" {
                     if let Some(&dest) = args.first() {
                         let dest_root = field_root_name(dest, &self.module.arena);
@@ -3059,6 +3146,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             if fname == "FlipFrame" || fname == "Rollback" {
+                self.cursor_handle.clear();
                 self.havoc_column_fields(None, false);
             }
             if matches!(fname.as_str(), "Slice" | "slice" | "subslice") && lowered.len() == 2 {
@@ -4637,10 +4725,23 @@ fn ident_name(eid: ExprId, arena: &dekker_front::ast::AstArena) -> Option<String
     }
 }
 
+fn merge_cursor_handles(
+    then_handles: BTreeMap<String, CursorHandle>,
+    else_handles: BTreeMap<String, CursorHandle>,
+) -> BTreeMap<String, CursorHandle> {
+    let mut merged = BTreeMap::new();
+    for (cursor, th) in then_handles {
+        if else_handles.get(&cursor) == Some(&th) {
+            merged.insert(cursor, th);
+        }
+    }
+    merged
+}
+
 fn extract_try_get_cursor(
     expr_id: ExprId,
     arena: &dekker_front::ast::AstArena,
-) -> Option<(String, String, bool)> {
+) -> Option<(String, String, ExprId, bool)> {
     let (inner, negated) = match arena.expr(expr_id) {
         Expr::Unary {
             op: dekker_front::ast::UnaryOp::Not,
@@ -4657,7 +4758,7 @@ fn extract_try_get_cursor(
                 if let Expr::OutVar(out_sym) = arena.expr(args[1]) {
                     let region = ident_name(*base, arena)?;
                     let var_name = arena.text.resolve(*out_sym).to_string();
-                    return Some((var_name, region, negated));
+                    return Some((var_name, region, inner, negated));
                 }
             }
         }
