@@ -12034,6 +12034,386 @@ str DocParamModePrefix(u32 mode) {
     if (mode == 3) {
         return "out ";
     }
+    if (mode == 4) {
+        return "move ";
+    }
+    return "";
+}
+
+void DocBufPushMdPipeEscRange(Arena dst, in Arena src, u32 start, u32 end) {
+    u32 limit = end;
+    if (limit > src.UsedBytes) {
+        limit = src.UsedBytes;
+    }
+    u32 i = start;
+    while (i < limit) {
+        u8 b = src.ByteAt(i);
+        if (b == 124) {
+            DocBufPushStr(dst, "\\|");
+        } else {
+            DocBufPushByte(dst, b);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+void DocAppendAnchor(Arena dst, str nsSlug, str kindTag, str itemName) {
+    DocBufPushStr(dst, nsSlug);
+    DocBufPushByte(dst, 45);
+    DocBufPushStr(dst, kindTag);
+    DocBufPushByte(dst, 45);
+    DocAppendSlugStr(dst, itemName);
+}
+
+void DocAppendMigrateAnchor(Arena dst, str nsSlug, str fromName, str toName) {
+    DocBufPushStr(dst, nsSlug);
+    DocBufPushStr(dst, "-migrate-");
+    DocAppendSlugStr(dst, fromName);
+    DocBufPushByte(dst, 45);
+    DocAppendSlugStr(dst, toName);
+}
+
+void DocBuildClassicLinks(
+    str nsSlug,
+    in CastDecls decls,
+    in DocRegions regs,
+    in DocPipes pipes,
+    Text text,
+    DocLinks links,
+) {
+    using var anc = Arena.Scratch(1.KB);
+    using var lbl = Arena.Scratch(1.KB);
+    u32 ri = 0;
+    while (ri < regs.LiveCount) {
+        if (regs.TryGetAt(ri, out var r)) {
+            var nm = text.Get(r.Name);
+            anc.Reset();
+            DocAppendAnchor(anc, nsSlug, "region", nm);
+            DocLinkInsert(links, nm, anc.AsStr(), text);
+        }
+        ri = AddU32(ri, 1);
+    }
+    u32 dCount = decls.LiveCount;
+    u32 di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 2) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "type", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 4) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "enum", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 5) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "struct", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 6) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "columns", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 7) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "interface", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 8) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "protocol", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 9) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "phase", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 15) {
+                var fromNm = text.Get(d.Name);
+                var toNm = text.Get(d.AuxSym);
+                lbl.Reset();
+                DocBufPushStr(lbl, fromNm);
+                DocBufPushStr(lbl, " -> ");
+                DocBufPushStr(lbl, toNm);
+                anc.Reset();
+                DocAppendMigrateAnchor(anc, nsSlug, fromNm, toNm);
+                DocLinkInsert(links, lbl.AsStr(), anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 12) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "fn", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    di = 0;
+    while (di < dCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Kind == 13) {
+                var nm = text.Get(d.Name);
+                anc.Reset();
+                DocAppendAnchor(anc, nsSlug, "lattice", nm);
+                DocLinkInsert(links, nm, anc.AsStr(), text);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    u32 pi = 0;
+    while (pi < pipes.LiveCount) {
+        if (pipes.TryGetAt(pi, out var p)) {
+            var nm = text.Get(p.Name);
+            anc.Reset();
+            DocAppendAnchor(anc, nsSlug, "pipeline", nm);
+            DocLinkInsert(links, nm, anc.AsStr(), text);
+        }
+        pi = AddU32(pi, 1);
+    }
+}
+
+void DocRenderModuleHeader(
+    str nsStr,
+    str nsSlug,
+    str filePath,
+    in Arena astHash16,
+    DocPolicy pol,
+    in DocForbidCaps forbidCaps,
+    in Arena modDocBuf,
+    in DocLinks links,
+    Text text,
+    Arena mdBuf,
+    Arena sidebarBuf,
+    Arena mainHtmlBuf,
+) {
+    var envStr = text.Get(pol.EnvSym);
+    DocBufPushStr(mdBuf, "---\n\n## Namespace `");
+    DocBufPushStr(mdBuf, nsStr);
+    DocBufPushStr(mdBuf, "`\n\n- **Source:** `");
+    DocBufPushStr(mdBuf, filePath);
+    DocBufPushStr(mdBuf, "` | **AST SHA-256:** `");
+    DocBufPushRange(mdBuf, astHash16, 0, astHash16.UsedBytes);
+    DocBufPushStr(mdBuf, "` | **Environment:** `");
+    DocBufPushStr(mdBuf, envStr);
+    DocBufPushStr(mdBuf, "`\n");
+
+    u32 pfCount = 0;
+    if (pol.Deterministic != 0) {
+        pfCount = AddU32(pfCount, 1);
+    }
+    if (pol.NoDynamicGrowth != 0) {
+        pfCount = AddU32(pfCount, 1);
+    }
+    if (pol.ConstantTime != 0) {
+        pfCount = AddU32(pfCount, 1);
+    }
+    if (pol.HasMaxStack != 0) {
+        pfCount = AddU32(pfCount, 1);
+    }
+    if (forbidCaps.LiveCount > 0) {
+        pfCount = AddU32(pfCount, 1);
+    }
+    if (pfCount > 0) {
+        DocBufPushStr(mdBuf, "- **Policy:** `");
+        bool pfFirst = true;
+        if (pol.Deterministic != 0) {
+            DocBufPushStr(mdBuf, "Deterministic");
+            pfFirst = false;
+        }
+        if (pol.NoDynamicGrowth != 0) {
+            if (!pfFirst) {
+                DocBufPushStr(mdBuf, "`, `");
+            }
+            DocBufPushStr(mdBuf, "NoDynamicGrowth");
+            pfFirst = false;
+        }
+        if (pol.ConstantTime != 0) {
+            if (!pfFirst) {
+                DocBufPushStr(mdBuf, "`, `");
+            }
+            DocBufPushStr(mdBuf, "ConstantTime");
+            pfFirst = false;
+        }
+        if (pol.HasMaxStack != 0) {
+            if (!pfFirst) {
+                DocBufPushStr(mdBuf, "`, `");
+            }
+            DocBufPushStr(mdBuf, "MaxStackBytes = ");
+            DocAppendU32Dec(mdBuf, pol.MaxStackBytes);
+            pfFirst = false;
+        }
+        if (forbidCaps.LiveCount > 0) {
+            if (!pfFirst) {
+                DocBufPushStr(mdBuf, "`, `");
+            }
+            DocBufPushStr(mdBuf, "ForbidCapabilities = [");
+            u32 fc = 0;
+            while (fc < forbidCaps.LiveCount) {
+                if (fc > 0) {
+                    DocBufPushStr(mdBuf, ", ");
+                }
+                if (forbidCaps.TryGetAt(fc, out var fcr)) {
+                    DocBufPushStr(mdBuf, text.Get(fcr.Name));
+                }
+                fc = AddU32(fc, 1);
+            }
+            DocBufPushByte(mdBuf, 93);
+        }
+        DocBufPushStr(mdBuf, "`\n");
+    }
+    DocBufPushByte(mdBuf, 10);
+    if (modDocBuf.UsedBytes > 0) {
+        DocBufPushRange(mdBuf, modDocBuf, 0, modDocBuf.UsedBytes);
+        DocBufPushStr(mdBuf, "\n\n");
+    }
+
+    DocBufPushStr(sidebarBuf, "<div class=\"nav-mod\"><a class=\"nav-mod-title\" href=\"#");
+    DocBufPushStr(sidebarBuf, nsSlug);
+    DocBufPushStr(sidebarBuf, "\">");
+    DocAppendHtmlEscStr(sidebarBuf, nsStr);
+    DocBufPushStr(sidebarBuf, "</a>\n");
+
+    DocBufPushStr(mainHtmlBuf, "<section class=\"mod-section\" id=\"");
+    DocBufPushStr(mainHtmlBuf, nsSlug);
+    DocBufPushStr(mainHtmlBuf, "\">\n  <div class=\"mod-header\"><h2><code>namespace ");
+    DocAppendHtmlEscStr(mainHtmlBuf, nsStr);
+    DocBufPushStr(mainHtmlBuf, "</code></h2><span class=\"meta\">");
+    DocAppendHtmlEscStr(mainHtmlBuf, filePath);
+    DocBufPushStr(mainHtmlBuf, " &middot; ast:<code>");
+    DocBufPushRange(mainHtmlBuf, astHash16, 0, astHash16.UsedBytes);
+    DocBufPushStr(
+        mainHtmlBuf,
+        "</code></span></div>\n  <div class=\"badge-row\"><span class=\"badge badge-env\">",
+    );
+
+    DocAppendHtmlEscStr(mainHtmlBuf, envStr);
+    DocBufPushStr(mainHtmlBuf, "</span>");
+    if (pol.Deterministic != 0) {
+        DocBufPushStr(mainHtmlBuf, "<span class=\"badge badge-ok\">Deterministic</span>");
+    }
+    if (pol.NoDynamicGrowth != 0) {
+        DocBufPushStr(mainHtmlBuf, "<span class=\"badge badge-ok\">NoDynamicGrowth</span>");
+    }
+    if (pol.ConstantTime != 0) {
+        DocBufPushStr(mainHtmlBuf, "<span class=\"badge badge-sec\">ConstantTime</span>");
+    }
+    if (pol.HasMaxStack != 0) {
+        DocBufPushStr(mainHtmlBuf, "<span class=\"badge\">MaxStack ");
+        DocAppendU32Dec(mainHtmlBuf, pol.MaxStackBytes);
+        DocBufPushStr(mainHtmlBuf, " B</span>");
+    }
+    u32 fi = 0;
+    while (fi < forbidCaps.LiveCount) {
+        if (forbidCaps.TryGetAt(fi, out var fcr2)) {
+            DocBufPushStr(mainHtmlBuf, "<span class=\"badge badge-forbid\">Forbid ");
+            DocAppendHtmlEscStr(mainHtmlBuf, text.Get(fcr2.Name));
+            DocBufPushStr(mainHtmlBuf, "</span>");
+        }
+        fi = AddU32(fi, 1);
+    }
+    DocBufPushStr(mainHtmlBuf, "</div>\n");
+    if (modDocBuf.UsedBytes > 0) {
+        DocBufPushStr(mainHtmlBuf, "  <div class=\"doc-prose\">");
+        DocRenderDocHtml(
+            modDocBuf,
+            DocRange { Off = 0, Len = modDocBuf.UsedBytes },
+            nsSlug,
+            links,
+            text,
+            mainHtmlBuf,
+        );
+
+        DocBufPushStr(mainHtmlBuf, "</div>\n");
+    }
+}
+
+bool DocRegionAllPhysScratch(in DocCols cols, u32 colStart, u32 colCount) {
+    bool hasPhys = false;
+    u32 ci = 0;
+    while (ci < colCount) {
+        if (cols.TryGetAt(AddU32(colStart, ci), out var c)) {
+            if (c.PhysIdx != u32.MaxValue) {
+                hasPhys = true;
+                if ((c.ColFlags & 128) == 0) {
+                    return false;
+                }
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+    return hasPhys;
+}
+
+void DocAppendMdAttrSep(Arena mdBuf, bool hasPrev) {
+    if (hasPrev) {
+        DocBufPushStr(mdBuf, ", ");
+    }
+}
+
+void DocRenderRegionMdAttrs(
+    in DocRegions regs,
+    in DocCols cols,
+    in Text text,
+    u32 ri,
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
