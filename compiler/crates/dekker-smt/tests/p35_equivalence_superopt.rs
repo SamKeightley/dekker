@@ -819,3 +819,306 @@ u32 FloorAvgUnsigned(u32 a, u32 b) {
     );
 }
 
+#[test]
+fn dk_equivalence_adversarial_and_rich_constructs() {
+    let src = r#"
+namespace P35EquivAdv;
+
+type Val32 = u32;
+type NonZeroU32 = u32 where self != 0;
+
+region Items[32] {
+    u32 A;
+    u32 B;
+}
+
+Val32 RefSwitch(Val32 tag, Val32 x) {
+    switch (tag) {
+        case 0: {
+            return x +% 1;
+        }
+        case 1: {
+            return x +% 2;
+        }
+        default: {
+            return x;
+        }
+    }
+}
+
+u32 OptSwitchRenamed(u32 k, u32 v) {
+    if (k == 0) {
+        return v +% 1;
+    } else if (k == 1) {
+        return v +% 2;
+    } else {
+        return v;
+    }
+}
+
+i32 RefSignedDiv2(i32 x) {
+    return x / 2;
+}
+
+i32 OptSignedShr1(i32 x) {
+    return x >> 1;
+}
+
+i32 RefSignedDiv2NonNeg(i32 x)
+    requires(x >= 0)
+{
+    return x / 2;
+}
+
+i32 OptSignedShr1NonNeg(i32 x)
+    requires(x >= 0)
+{
+    return x >> 1;
+}
+
+u32 RefPlain(u32 x) {
+    return x;
+}
+
+u32 OptRefined(NonZeroU32 x) {
+    return x;
+}
+
+u32 WrongArity(u32 x, u32 y) {
+    return x +% y;
+}
+
+i32 WrongType(i32 x) {
+    return x;
+}
+
+u32 RecFn(u32 x) {
+    if (x == 0) {
+        return 0;
+    }
+    return RecFn(x -% 1);
+}
+
+[Capability(Clock)]
+u32 ImpureCapFn(u32 x) {
+    return x;
+}
+
+void WriteColA(Items r, Id<Items> id) {
+    if (r.TryGet(id, out var e)) {
+        e.A = e.A +% 1;
+    }
+}
+
+void WriteColB(Items r, Id<Items> id) {
+    if (r.TryGet(id, out var e)) {
+        e.B = e.B +% 1;
+    }
+}
+
+void SpawnRow(Items r, Id<Items> id) {
+    var s = r.TrySpawnDefault();
+    if (r.TryGet(id, out var e)) {
+        e.A = e.A +% 1;
+    }
+}
+
+claim "rich equivalence checks" {
+    verify equivalence(RefSwitch, OptSwitchRenamed);
+    verify equivalence(RefSignedDiv2NonNeg, OptSignedShr1NonNeg);
+    verify equivalence(RefSignedDiv2, OptSignedShr1);
+    verify equivalence(RefPlain, OptRefined);
+    verify equivalence(RefPlain, WrongArity);
+    verify equivalence(RefPlain, WrongType);
+    verify equivalence(RefPlain, MissingFn);
+    verify equivalence(RecFn, RefPlain);
+    verify equivalence(ImpureCapFn, RefPlain);
+    verify equivalence(WriteColA, WriteColB);
+    verify equivalence(WriteColA, SpawnRow);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+    let report =
+        verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    let find_eq = |subj: &str| {
+        report
+            .obligations
+            .iter()
+            .find(|o| o.kind == "equivalence_claim" && o.subject == subj)
+            .unwrap_or_else(|| panic!("missing equivalence obligation `{subj}`"))
+    };
+
+    assert_eq!(
+        find_eq("RefSwitch==OptSwitchRenamed").status,
+        ProofStatus::Proven
+    );
+    assert_eq!(
+        find_eq("RefSignedDiv2NonNeg==OptSignedShr1NonNeg").status,
+        ProofStatus::Proven
+    );
+
+    // Without `x >= 0`, `x / 2` and `x >> 1` diverge for odd negative `x` (e.g. -1 -> 0 vs -1).
+    let sdiv_fail = find_eq("RefSignedDiv2==OptSignedShr1");
+    assert_eq!(sdiv_fail.status, ProofStatus::Failed);
+    assert!(sdiv_fail
+        .counterexample
+        .as_deref()
+        .is_some_and(|c| c.contains("ref_out =") && c.contains("opt_out =")));
+
+    // Stricter refinement on OptFn (`NonZeroU32` vs `u32`) fails closed!
+    assert_eq!(find_eq("RefPlain==OptRefined").status, ProofStatus::Failed);
+    // Signature, missing, recursion, capability, effect-column, and structural-mutation mismatches all fail closed!
+    assert_eq!(find_eq("RefPlain==WrongArity").status, ProofStatus::Failed);
+    assert_eq!(find_eq("RefPlain==WrongType").status, ProofStatus::Failed);
+    assert_eq!(find_eq("RefPlain==MissingFn").status, ProofStatus::Failed);
+    assert_eq!(find_eq("RecFn==RefPlain").status, ProofStatus::Failed);
+    assert_eq!(find_eq("ImpureCapFn==RefPlain").status, ProofStatus::Failed);
+    assert_eq!(find_eq("WriteColA==WriteColB").status, ProofStatus::Failed);
+    assert_eq!(find_eq("WriteColA==SpawnRow").status, ProofStatus::Failed);
+}
+
+#[test]
+fn proven_ops_cache_hit_implement_methods_64bit_and_fail_closed_solver_modes() {
+    let src = r#"
+namespace P35CacheAndImpl;
+
+region Counters[16] {
+    u32 Val;
+}
+
+interface IStepper {
+    u32 SafeInc(u32 x);
+}
+
+implement IStepper for Counters {
+    u32 SafeInc(u32 x) {
+        if (x < 100) {
+            return x + 1;
+        }
+        return x;
+    }
+}
+
+u64 DivU64Pow2(u64 x) {
+    return x / 16;
+}
+
+i64 DivI64Pow2(i64 x) {
+    return x / 8;
+}
+
+u16 DivU16Magic(u16 x) {
+    return x / 10;
+}
+
+u32 RefAdd(u32 a, u32 b) {
+    return (a & b) +% (a ^ b);
+}
+
+u32 OptAdd(u32 a, u32 b) {
+    return a | b;
+}
+
+claim "equiv" {
+    verify equivalence(RefAdd, OptAdd);
+}
+"#;
+    let (module, dir) = parse_and_lower_dk(src);
+
+    // 1. Fresh run vs proof-cache-hit run must produce identical `ProvenOps`.
+    let r1 = verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    let r2 = verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+    assert!(
+        r2.cache_hits > 0,
+        "second verification run should hit the function proof cache"
+    );
+    assert_eq!(
+        r1.proven_ops, r2.proven_ops,
+        "ProvenOps must be identical across proof-cache hits"
+    );
+    assert!(!r2.proven_ops.is_empty());
+
+    // `implement` method `Counters.SafeInc` guarded `x + 1` must be harvested.
+    assert!(
+        r2.proven_ops
+            .span_traps
+            .iter()
+            .any(|((subj, _), kinds)| subj == "Counters.SafeInc"
+                && kinds.contains(&ProvenTrapKind::ArithOverflow)),
+        "implement method guarded addition must be harvested: {:?}",
+        r2.proven_ops.span_traps
+    );
+
+    // 64-bit unsigned shift, 64-bit signed branchless shift, and widened u16 magic div.
+    let e_u64 = collect_fn_binary_exprs(&module, "DivU64Pow2", BinaryOp::Div)[0];
+    assert_eq!(
+        r2.proven_ops.div_plans.get(&e_u64),
+        Some(&DivStrengthPlan::UnsignedShift { k: 4 })
+    );
+    let e_i64 = collect_fn_binary_exprs(&module, "DivI64Pow2", BinaryOp::Div)[0];
+    assert_eq!(
+        r2.proven_ops.div_plans.get(&e_i64),
+        Some(&DivStrengthPlan::SignedPow2Branchless { k: 3, bits: 64 })
+    );
+    let e_u16 = collect_fn_binary_exprs(&module, "DivU16Magic", BinaryOp::Div)[0];
+    assert!(matches!(
+        r2.proven_ops.div_plans.get(&e_u16),
+        Some(DivStrengthPlan::UnsignedMagicMulU32 { divisor: 10, .. })
+    ));
+
+    // 2. Fail-closed on `--solver=z3` when z3 is unavailable (`Z3Missing`).
+    let r_z3_missing = verify_module_with_external_solver(
+        &module,
+        &dir,
+        SolverBackend::Z3,
+        VerifyMode::Release,
+        None,
+    );
+    assert!(
+        r_z3_missing.proven_ops.is_empty(),
+        "Z3Missing must NEVER harvest any ProvenOps"
+    );
+    let eq_z3 = r_z3_missing
+        .obligations
+        .iter()
+        .find(|o| o.kind == "equivalence_claim")
+        .expect("equivalence obligation");
+    assert_eq!(eq_z3.status, ProofStatus::Failed);
+
+    // 3. Fail-closed on `MaxSolverMs = 0`.
+    let zero_fuel_src = r#"
+[ModulePolicy(MaxSolverMs = 0)]
+namespace P35ZeroFuel;
+
+u32 Div8(u32 x) { return x / 8; }
+u32 OrOpt(u32 a, u32 b) { return (a & b) +% (a ^ b); }
+u32 OrRef(u32 a, u32 b) { return a | b; }
+
+claim "zero fuel" {
+    verify equivalence(OrOpt, OrRef);
+}
+"#;
+    let (zf_mod, zf_dir) = parse_and_lower_dk(zero_fuel_src);
+    let r_zf = verify_module_with_external_solver(
+        &zf_mod,
+        &zf_dir,
+        SolverBackend::Builtin,
+        VerifyMode::Release,
+        None,
+    );
+    assert!(
+        r_zf.proven_ops.is_empty(),
+        "MaxSolverMs = 0 must NEVER harvest ProvenOps"
+    );
+    let eq_zf = r_zf
+        .obligations
+        .iter()
+        .find(|o| o.kind == "equivalence_claim")
+        .expect("zero-fuel equivalence obligation");
+    assert_eq!(eq_zf.status, ProofStatus::Failed);
+    assert!(eq_zf
+        .counterexample
+        .as_deref()
+        .is_some_and(|c| c.contains("MaxSolverMs = 0")));
+}
+
