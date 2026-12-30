@@ -5713,6 +5713,386 @@ u32 SssaLowerBinaryExpr(
         contracts,
         fnEffects,
         st,
+        terms,
+        ssaDecls,
+        vars,
+        facts,
+        deltas,
+        pureCalls,
+        subst,
+        opts,
+        text,
+        obs,
+        scratchModel,
+        rhsExpr,
+        opTy,
+        AddU32(depth, 1),
+    );
+
+    // Comparisons
+    if (op == TokenKind.EqEq) {
+        return SssaMkBin(terms, 6, lhsT, rhsT);
+    }
+    if (op == TokenKind.NotEq) {
+        return SssaMkBin(terms, 7, lhsT, rhsT);
+    }
+    if (op == TokenKind.LAngle) {
+        return SssaMkBin(terms, 8, lhsT, rhsT);
+    }
+    if (op == TokenKind.Le) {
+        return SssaMkBin(terms, 9, lhsT, rhsT);
+    }
+    if (op == TokenKind.RAngle) {
+        return SssaMkBin(terms, 10, lhsT, rhsT);
+    }
+    if (op == TokenKind.Ge) {
+        return SssaMkBin(terms, 11, lhsT, rhsT);
+    }
+
+    // Wrapping & saturating ops: NEVER emit overflow/underflow checks
+    if (
+        op == TokenKind.WrapAdd
+        || op == TokenKind.WrapSub
+        || op == TokenKind.WrapMul
+        || op == TokenKind.SatAdd
+        || op == TokenKind.SatSub
+        || op == TokenKind.SatMul
+    ) {
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, opTy);
+    }
+
+    // Checked arithmetic (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`)
+    using var descBuf = Arena.Scratch(1.KB);
+    SmtcPushStr(descBuf, "SSA WP check `");
+    SssaFormatExprBrief(exprs, text, exprIdx, 0, descBuf);
+    SmtcPushByte(descBuf, 96);
+
+    if (op == TokenKind.Plus) {
+        if (opTy.Kind == 1) {
+            SssaCheckAdd(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                lhsT,
+                rhsT,
+                opTy,
+                exprIdx,
+                curStmt,
+                descBuf.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        return SssaMkBin(terms, 1, lhsT, rhsT);
+    }
+    if (op == TokenKind.Minus) {
+        if (opTy.Kind == 1) {
+            SssaCheckSub(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                lhsT,
+                rhsT,
+                opTy,
+                exprIdx,
+                curStmt,
+                descBuf.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        return SssaMkBin(terms, 2, lhsT, rhsT);
+    }
+    if (op == TokenKind.Star) {
+        if (opTy.Kind == 1) {
+            SssaCheckMul(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                lhsT,
+                rhsT,
+                opTy,
+                exprIdx,
+                curStmt,
+                descBuf.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        SmtcI128Parse lc = SssaTryConstI128(terms, ssaDecls, lhsT, u32.MaxValue, 0);
+        SmtcI128Parse rc = SssaTryConstI128(terms, ssaDecls, rhsT, u32.MaxValue, 0);
+        if (lc.Valid == 1) {
+            return SssaMkBin(terms, 3, SssaMkInt(terms, lc.Val), rhsT);
+        }
+        if (rc.Valid == 1) {
+            return SssaMkBin(terms, 3, lhsT, SssaMkInt(terms, rc.Val));
+        }
+        u32 mulVar = SssaFreshUnknownVar(st, terms, ssaDecls, text, opTy);
+        if (opTy.Kind == 1 && opTy.IsSigned == 0) {
+            u32 fCount = SssaGetFactCount(st);
+            u32 boundM = SssaFindDivGuardBound(
+                terms,
+                ssaDecls,
+                facts,
+                fCount,
+                lhsT,
+                rhsT,
+                opTy.Max,
+            );
+
+            if (boundM == u32.MaxValue) {
+                boundM = SssaFindDivGuardBound(
+                    terms,
+                    ssaDecls,
+                    facts,
+                    fCount,
+                    rhsT,
+                    lhsT,
+                    opTy.Max,
+                );
+            }
+
+            if (boundM != u32.MaxValue) {
+                SssaPushFactFlattened(
+                    terms,
+                    st,
+                    vars,
+                    facts,
+                    SssaMkBin(terms, 9, mulVar, boundM),
+                    0,
+                    0,
+                );
+            }
+        }
+
+        return mulVar;
+    }
+    if (op == TokenKind.Slash || op == TokenKind.Percent) {
+        if (opTy.Kind == 1) {
+            SssaCheckDivRem(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                lhsT,
+                rhsT,
+                opTy,
+                exprIdx,
+                curStmt,
+                descBuf.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        SmtcI128Parse rc = SssaTryConstI128(terms, ssaDecls, rhsT, u32.MaxValue, 0);
+        if (
+            opTy.Kind == 1
+            && opTy.IsSigned == 0
+            && rc.Valid == 1
+            && rc.Val.Neg == 0
+            && rc.Val.Hi == 0
+            && rc.Val.Lo > 0
+        ) {
+            u64 dConst = rc.Val.Lo;
+            SmtcI128Parse lc = SssaTryConstI128(terms, ssaDecls, lhsT, u32.MaxValue, 0);
+            if (lc.Valid == 1 && lc.Val.Neg == 0 && lc.Val.Hi == 0) {
+                if (op == TokenKind.Slash) {
+                    return SssaMkIntU64(terms, lc.Val.Lo / dConst);
+                }
+                return SssaMkIntU64(terms, lc.Val.Lo % dConst);
+            }
+            u32 defK = 2;
+            if (op == TokenKind.Percent) {
+                defK = 3;
+            }
+            u32 qSsa = SssaAllocSsaVar(
+                ssaDecls,
+                text.Intern("__div"),
+                SssaNextFresh(st),
+                0,
+                1,
+                opTy.Bits,
+                0,
+                defK,
+                lhsT,
+                dConst,
+            );
+
+            if (op == TokenKind.Percent) {
+                SssaSetSsaRange(ssaDecls, qSsa, SmtcI128Zero(), SmtcI128FromU64(dConst - 1));
+            } else {
+                u32 fCount = SssaGetFactCount(st);
+                SssaInterval li = SssaEvalInterval(
+                    terms,
+                    ssaDecls,
+                    facts,
+                    fCount,
+                    lhsT,
+                    u32.MaxValue,
+                    0,
+                );
+
+                if (
+                    li.HasLo == 1
+                    && li.Lo.Neg == 0
+                    && li.HasHi == 1
+                    && li.Hi.Neg == 0
+                    && li.Hi.Hi == 0
+                ) {
+                    SssaSetSsaRange(
+                        ssaDecls,
+                        qSsa,
+                        SssaI128DivU64(li.Lo, dConst),
+                        SssaI128DivU64(li.Hi, dConst),
+                    );
+                }
+            }
+
+            return SssaMkVar(terms, ssaDecls, qSsa);
+        }
+        if (op == TokenKind.Slash && opTy.Kind == 1 && opTy.IsSigned == 0) {
+            u32 divSsa = SssaAllocSsaVar(
+                ssaDecls,
+                text.Intern("__div"),
+                SssaNextFresh(st),
+                0,
+                1,
+                opTy.Bits,
+                0,
+                4,
+                lhsT,
+                rhsT.ProvenTo<u64>(),
+            );
+
+            return SssaMkVar(terms, ssaDecls, divSsa);
+        }
+        return SssaFreshUnknownVar(st, terms, ssaDecls, text, opTy);
+    }
+    if (op == TokenKind.Shl || op == TokenKind.Shr) {
+        if (opTy.Kind == 1) {
+            SssaCheckShift(
+                decls,
+                params,
+                members,
+                typeNodes,
+                st,
+                terms,
+                ssaDecls,
+                facts,
+                rhsT,
+                opTy,
+                exprIdx,
+                curStmt,
+                descBuf.AsStr(),
+                opts,
+                text,
+                obs,
+                scratchModel,
+            );
+        }
+
+        SmtcI128Parse rc = SssaTryConstI128(terms, ssaDecls, rhsT, u32.MaxValue, 0);
+        if (
+            opTy.Kind == 1
+            && opTy.IsSigned == 0
+            && rc.Valid == 1
+            && rc.Val.Neg == 0
+            && rc.Val.Hi == 0
+            && rc.Val.Lo < 64
+        ) {
+            u32 sh = rc.Val.Lo.ClampTo<u32>();
+            SmtcI128Parse lc = SssaTryConstI128(terms, ssaDecls, lhsT, u32.MaxValue, 0);
+            if (op == TokenKind.Shr) {
+                if (lc.Valid == 1 && lc.Val.Neg == 0 && lc.Val.Hi == 0) {
+                    return SssaMkInt(terms, SssaI128ShrU32(lc.Val, sh));
+                }
+                u32 fCount = SssaGetFactCount(st);
+                SssaInterval li = SssaEvalInterval(
+                    terms,
+                    ssaDecls,
+                    facts,
+                    fCount,
+                    lhsT,
+                    u32.MaxValue,
+                    0,
+                );
+
+                u32 shSsa = SssaAllocSsaVar(
+                    ssaDecls,
+                    text.Intern("__shr"),
+                    SssaNextFresh(st),
+                    0,
+                    1,
+                    opTy.Bits,
+                    0,
+                    0,
+                    u32.MaxValue,
+                    0,
+                );
+
+                if (
+                    li.HasLo == 1
+                    && li.Lo.Neg == 0
+                    && li.HasHi == 1
+                    && li.Hi.Neg == 0
+                    && li.Hi.Hi == 0
+                ) {
+                    SssaSetSsaRange(
+                        ssaDecls,
+                        shSsa,
+                        SssaI128ShrU32(li.Lo, sh),
+                        SssaI128ShrU32(li.Hi, sh),
+                    );
+                }
+
+                return SssaMkVar(terms, ssaDecls, shSsa);
+            }
+            if (sh < 63) {
+                u64 one64 = 1;
+                u64 sh64 = sh.ProvenTo<u64>();
+                u64 powVal = one64 << sh64;
+                if (
+                    lc.Valid == 1
+                    && lc.Val.Neg == 0
+                    && lc.Val.Hi == 0
+                    && lc.Val.Lo <= (opTy.Max.Lo >> sh64)
+                ) {
+                    return SssaMkIntU64(terms, lc.Val.Lo << sh64);
+                }
+                u32 fCount = SssaGetFactCount(st);
+                SssaInterval li = SssaEvalInterval(
+                    terms,
 pub void SssaVerifyFunction(
     u32 fnDeclSlot,
     in Decls decls,
