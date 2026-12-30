@@ -11654,6 +11654,386 @@ void DocHashClassicTail(
     u32 pi = 0;
     while (pi < pipes.LiveCount) {
         if (pipes.TryGetAt(pi, out var pr)) {
+            DocBufPushStr(outBuf, "pipeline:");
+            DocHashLenStr(outBuf, text.Get(pr.Name));
+            DocBufPushStr(outBuf, "waves=[");
+            u32 curWave = u32.MaxValue;
+            bool inWave = false;
+            u32 wi = 0;
+            while (wi < pr.WaveCount) {
+                if (pipeWaves.TryGetAt(AddU32(pr.WaveStart, wi), out var pw)) {
+                    if (pw.WaveIdx != curWave) {
+                        if (inWave) {
+                            DocBufPushStr(outBuf, "], ");
+                        }
+                        DocBufPushByte(outBuf, 91);
+                        curWave = pw.WaveIdx;
+                        inWave = true;
+                    } else {
+                        DocBufPushStr(outBuf, ", ");
+                    }
+                    DocAppendU32Dec(outBuf, pw.StepLocalIdx);
+                }
+                wi = AddU32(wi, 1);
+            }
+            if (inWave) {
+                DocBufPushByte(outBuf, 93);
+            }
+            DocBufPushStr(outBuf, "]:overlays[");
+            DocAppendU32Dec(outBuf, pr.OvCount);
+            DocBufPushStr(outBuf, "](");
+            u32 oi = 0;
+            while (oi < pr.OvCount) {
+                if (overlays.TryGetAt(AddU32(pr.OvStart, oi), out var ov)) {
+                    DocBufPushByte(outBuf, 103);
+                    DocAppendU32Dec(outBuf, ov.GroupId);
+                    DocBufPushStr(outBuf, ":s=");
+                    DocAppendU64Dec(outBuf, ov.SharedBytes);
+                    DocBufPushStr(outBuf, ":sv=");
+                    DocAppendU64Dec(outBuf, ov.SavedBytes);
+                    DocBufPushStr(outBuf, ":[");
+                    u32 mi = 0;
+                    while (mi < ov.MemCount) {
+                        if (ovMembers.TryGetAt(AddU32(ov.MemStart, mi), out var om)) {
+                            DocHashLenStr(outBuf, text.Get(om.RegSym));
+                            DocHashLenStr(outBuf, text.Get(om.ColSym));
+                            DocAppendU32Dec(outBuf, om.FirstWave);
+                            DocBufPushByte(outBuf, 58);
+                            DocAppendU32Dec(outBuf, om.LastWave);
+                            DocBufPushByte(outBuf, 58);
+                            DocAppendU64Dec(outBuf, om.ByteSize);
+                            DocBufPushByte(outBuf, 59);
+                        }
+                        mi = AddU32(mi, 1);
+                    }
+                    DocBufPushByte(outBuf, 93);
+                }
+                oi = AddU32(oi, 1);
+            }
+            DocBufPushByte(outBuf, 41);
+            if (decls.TryGetAt(pr.DeclSlot, out var pd)) {
+                DocBufPushStr(outBuf, "pub=");
+                DocHashBit(outBuf, pd.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, pd.AttrFirst, outBuf);
+                DocHashParams(types, meta, text, pd.ParamFirst, outBuf);
+                DocHashStmts(
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    pd.BodyFirst,
+                    outBuf,
+                    0,
+                );
+            }
+
+            DocBufPushByte(outBuf, 10);
+        }
+        pi = AddU32(pi, 1);
+    }
+
+    // migrations (Kind 15)
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var mig)) {
+            if (mig.Kind == 15) {
+                DocBufPushStr(outBuf, "migrate:pub=");
+                DocHashBit(outBuf, mig.IsPub != 0);
+                DocBufPushByte(outBuf, 58);
+                DocHashAttrs(attrs, aargs, text, mig.AttrFirst, outBuf);
+                DocHashLenStr(outBuf, text.Get(mig.Name));
+                DocHashLenStr(outBuf, text.Get(mig.AuxSym));
+                u32 clc = 0;
+                u32 cl = mig.MemberFirst;
+                while (cl != u32.MaxValue) {
+                    if (members.TryGetAt(cl, out var cm)) {
+                        clc = AddU32(clc, 1);
+                        cl = cm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "clauses[");
+                DocAppendU32Dec(outBuf, clc);
+                DocBufPushStr(outBuf, "](");
+                cl = mig.MemberFirst;
+                while (cl != u32.MaxValue) {
+                    if (members.TryGetAt(cl, out var cm)) {
+                        if (cm.Kind == 8) {
+                            DocBufPushStr(outBuf, "keep:");
+                            DocHashLenStr(outBuf, text.Get(cm.Name));
+                        } else if (cm.Kind == 9) {
+                            DocBufPushStr(outBuf, "rename:");
+                            DocHashLenStr(outBuf, text.Get(cm.Name));
+                            DocHashLenStr(outBuf, text.Get(cm.AuxSym));
+                        } else if (cm.Kind == 10) {
+                            DocBufPushStr(outBuf, "drop:");
+                            DocHashLenStr(outBuf, text.Get(cm.Name));
+                        } else if (cm.Kind == 11) {
+                            DocBufPushStr(outBuf, "add:");
+                            DocHashLenStr(outBuf, text.Get(cm.Name));
+                            DocHashExpr(
+                                types,
+                                meta,
+                                contracts,
+                                stmts,
+                                exprs,
+                                eaux,
+                                text,
+                                cm.ExprSlot,
+                                outBuf,
+                                0,
+                            );
+                        } else if (cm.Kind == 12) {
+                            DocBufPushStr(outBuf, "transform:");
+                            DocHashLenStr(outBuf, text.Get(cm.Name));
+                            DocHashLenStr(outBuf, text.Get(cm.AuxSym));
+                            DocHashExpr(
+                                types,
+                                meta,
+                                contracts,
+                                stmts,
+                                exprs,
+                                eaux,
+                                text,
+                                cm.ExprSlot,
+                                outBuf,
+                                0,
+                            );
+                        }
+
+                        cl = cm.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushByte(outBuf, 41);
+                DocHashContracts(
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    mig.ContractFirst,
+                    outBuf,
+                    0,
+                );
+
+                DocBufPushByte(outBuf, 10);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // lattices (Kind 13)
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var lat)) {
+            if (lat.Kind == 13) {
+                DocBufPushStr(outBuf, "lattice:");
+                DocHashFnDecl(
+                    decls,
+                    attrs,
+                    aargs,
+                    types,
+                    meta,
+                    contracts,
+                    stmts,
+                    exprs,
+                    eaux,
+                    text,
+                    di,
+                    outBuf,
+                );
+
+                DocBufPushByte(outBuf, 10);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // claims (Kind 16)
+    di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var clm)) {
+            if (clm.Kind == 16) {
+                DocBufPushStr(outBuf, "claim:");
+                DocHashLenStr(outBuf, text.Get(clm.Name));
+                u32 vc = 0;
+                u32 vm = clm.MemberFirst;
+                while (vm != u32.MaxValue) {
+                    if (members.TryGetAt(vm, out var v)) {
+                        vc = AddU32(vc, 1);
+                        vm = v.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, "verifies[");
+                DocAppendU32Dec(outBuf, vc);
+                DocBufPushStr(outBuf, "](");
+                vm = clm.MemberFirst;
+                while (vm != u32.MaxValue) {
+                    if (members.TryGetAt(vm, out var v)) {
+                        DocHashLenStr(outBuf, text.Get(v.Name));
+                        DocHashLenStr(outBuf, text.Get(v.AuxSym));
+                        vm = v.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                DocBufPushStr(outBuf, ")\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+}
+
+void DocHashPolicyHeader(
+    str nsStr,
+    DocPolicy pol,
+    in DocForbidCaps forbidCaps,
+    in Text text,
+    Arena outBuf,
+) {
+    DocBufPushStr(outBuf, "dekker-ast-v2\nns:");
+    DocHashLenStr(outBuf, nsStr);
+    DocBufPushStr(outBuf, "\npolicy:");
+    DocHashLenStr(outBuf, text.Get(pol.EnvSym));
+    DocBufPushStr(outBuf, "det=");
+    DocHashBit(outBuf, pol.Deterministic != 0);
+    DocBufPushStr(outBuf, ";ct=");
+    DocHashBit(outBuf, pol.ConstantTime != 0);
+    DocBufPushStr(outBuf, ";ndg=");
+    DocHashBit(outBuf, pol.NoDynamicGrowth != 0);
+    DocBufPushByte(outBuf, 59);
+    if (pol.HasMaxStack != 0) {
+        DocBufPushStr(outBuf, "stack=1:");
+        DocAppendU32Dec(outBuf, pol.MaxStackBytes);
+        DocBufPushByte(outBuf, 59);
+    } else {
+        DocBufPushStr(outBuf, "stack=0;");
+    }
+    if (pol.HasMaxMem != 0) {
+        DocBufPushStr(outBuf, "mem=1:");
+        DocAppendU64Dec(outBuf, pol.MaxMemBytes);
+        DocBufPushByte(outBuf, 59);
+    }
+    if (pol.HasMaxSolverMs != 0) {
+        DocBufPushStr(outBuf, "solver_ms=1:");
+        DocAppendU32Dec(outBuf, pol.MaxSolverMs);
+        DocBufPushByte(outBuf, 59);
+    } else {
+        DocBufPushStr(outBuf, "solver_ms=0;");
+    }
+    DocBufPushStr(outBuf, "forbid[");
+    DocAppendU32Dec(outBuf, forbidCaps.LiveCount);
+    DocBufPushStr(outBuf, "](");
+    u32 fi = 0;
+    while (fi < forbidCaps.LiveCount) {
+        if (forbidCaps.TryGetAt(fi, out var fc)) {
+            DocHashLenStr(outBuf, text.Get(fc.Name));
+        }
+        fi = AddU32(fi, 1);
+    }
+    DocBufPushStr(outBuf, ")\n");
+}
+
+void DocComputeClassicAstSha16(
+    str nsStr,
+    DocPolicy pol,
+    in DocForbidCaps forbidCaps,
+    in CastDecls decls,
+    in CastMembers members,
+    in CastAttrs attrs,
+    in CastAttrArgs aargs,
+    in CastTypes types,
+    in CastMeta meta,
+    in CastContracts contracts,
+    in CastStmts stmts,
+    in CastExprs exprs,
+    in CastExprAux eaux,
+    in DocRegions regs,
+    in DocCols cols,
+    in DocFns fns,
+    in DocFnCaps fnCaps,
+    in DocEffects fnEffs,
+    in DocStreamCols streamCols,
+    in DocPipes pipes,
+    in DocPipeWaves pipeWaves,
+    in DocPipeOverlays overlays,
+    in DocPipeOvMembers ovMembers,
+    in Text text,
+    Arena astHash16,
+) {
+    using var canonBuf = Arena.Scratch(2.MB);
+    DocHashPolicyHeader(nsStr, pol, forbidCaps, text, canonBuf);
+    DocHashClassicDeclsPart1(
+        decls,
+        members,
+        attrs,
+        aargs,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        text,
+        canonBuf,
+    );
+
+    DocHashClassicRegionsDir(types, regs, cols, text, canonBuf);
+    DocHashClassicTail(
+        decls,
+        members,
+        attrs,
+        aargs,
+        types,
+        meta,
+        contracts,
+        stmts,
+        exprs,
+        eaux,
+        fns,
+        fnCaps,
+        fnEffs,
+        streamCols,
+        pipes,
+        pipeWaves,
+        overlays,
+        ovMembers,
+        text,
+        canonBuf,
+    );
+
+    using var dig32 = Arena.Scratch(64);
+    using var hex64 = Arena.Scratch(128);
+    DmtaSha256Arena(canonBuf, canonBuf.UsedBytes, dig32);
+    DmtaHexDigest(dig32, hex64);
+    astHash16.Reset();
+    DocBufPushRange(astHash16, hex64, 0, 16);
+}
+
+// ============================================================================
+// Section 6: Classic Module Markdown, HTML, Sidebar & Search Index Renderers
+// ============================================================================
+str DocParamModePrefix(u32 mode) {
+    if (mode == 1) {
+        return "in ";
+    }
+    if (mode == 2) {
+        return "ref ";
+    }
+    if (mode == 3) {
+        return "out ";
+    }
     u32 pLen = StrLen(path);
     u32 sLen = StrLen(suffix);
     if (sLen == 0 || pLen < sLen) {
