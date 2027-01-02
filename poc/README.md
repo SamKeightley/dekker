@@ -2,7 +2,7 @@
 
 > [← Documentation Hub](../docs/README.md) · [Why `plane` Became `region`](../docs/rationale/03-memory-regions-over-flat-heaps.md)
 
-This directory contains the standalone C23 reference implementation of Dekker's **Virtual-Memory Guard-Paged Memory Region** runtime (`dekker_region.h`) alongside a verification and benchmark harness (`bench_region_vs_aos.c`). *(The filenames `dekker_region.h` and `bench_region_vs_aos.c` are preserved from the initial PoC for runtime include compatibility after the `plane` → `region` keyword rename.)*
+This directory contains the standalone C23 reference implementation of Dekker's **Virtual-Memory Guard-Paged Memory Region** runtime (`dekker_region.h`), **10 companion runtime headers** (`dekker_region_par.h`, `dekker_silicon.h`, `dekker_compress.h`, `dekker_interned.h`, `dekker_pageflip.h`, `dekker_replay.h`, `dekker_sandbox.h`, `dekker_hardening.h`, `dekker_tasks.h`, `dekker_trace.h`), **11 standalone `test_*.c` verification harnesses**, and the AoS vs. SoA benchmark (`bench_region_vs_aos.c`). *(The filenames `dekker_region.h` and `bench_region_vs_aos.c` are preserved from the initial PoC for runtime include compatibility after the `plane` → `region` keyword rename.)*
 
 In addition to proving the performance and hardware-safety thesis of the Dekker Memory Region model, `dekker_region.h` serves as the Tier-2 C23 runtime header linked by both the Stage 0 (`dekker0`) and Stage 1 (`dekker1`) compilers.
 
