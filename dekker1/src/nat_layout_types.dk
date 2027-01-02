@@ -1,0 +1,313 @@
+//! Stage 1 Native Tier-1 Type Lookup, Const/Enum/VariantTag & Pre-Registration Helpers (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatLayoutTypes;
+
+using Dekker1.Ast;
+using Dekker1.C23Helpers;
+using Dekker1.NatIr;
+using Dekker1.Token;
+
+pub struct NatTyRef {
+    u8 Kind;
+    u32 Idx;
+    u32 ByteSize;
+    u32 Align;
+}
+
+pub u32 NatFindEnum(in NatEnums enums, TextId name) {
+    u32 i = 0;
+    while (i < enums.LiveCount) {
+        if (enums.TryGetAt(i, out var e)) {
+            if (e.Name == name) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 NatFindStruct(in NatStructs structs, TextId name) {
+    u32 i = 0;
+    while (i < structs.LiveCount) {
+        if (structs.TryGetAt(i, out var s)) {
+            if (s.Name == name) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 NatFindRegion(in NatRegions regs, TextId name) {
+    u32 i = 0;
+    while (i < regs.LiveCount) {
+        if (regs.TryGetAt(i, out var r)) {
+            if (r.Name == name) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 NatFindFn(in NatFns fns, TextId name) {
+    u32 i = 0;
+    while (i < fns.LiveCount) {
+        if (fns.TryGetAt(i, out var f)) {
+            if (f.Name == name) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 NatFindConst(in NatConsts consts, TextId name) {
+    u32 i = 0;
+    while (i < consts.LiveCount) {
+        if (consts.TryGetAt(i, out var c)) {
+            if (c.Name == name) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 NatFindEnumVal(in NatEnums enums, in NatEnumVals vals, u32 enumIdx, TextId vName, out u64 outVal) {
+    outVal = 0;
+    if (enumIdx >= enums.LiveCount || !enums.TryGetAt(enumIdx, out var e)) {
+        return 0;
+    }
+    u32 i = 0;
+    while (i < e.ValCount) {
+        if (vals.TryGetAt(AddU32(e.ValFirst, i), out var ev)) {
+            if (ev.Name == vName) {
+                outVal = ev.Val;
+                return 1;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+pub u32 NatFindStructField(in NatStructs structs, in NatStructFields fields, u32 sIdx, TextId fName) {
+    if (sIdx >= structs.LiveCount || !structs.TryGetAt(sIdx, out var s)) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < s.FieldCount) {
+        u32 fi = AddU32(s.FieldFirst, i);
+        if (fields.TryGetAt(fi, out var f)) {
+            if (f.Name == fName) {
+                return fi;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+pub u32 NatFindRegCol(in NatRegions regs, in NatRegionCols cols, u32 rIdx, TextId cName) {
+    if (rIdx >= regs.LiveCount || !regs.TryGetAt(rIdx, out var r)) {
+        return u32.MaxValue;
+    }
+    u32 i = 0;
+    while (i < r.ColCount) {
+        u32 ci = AddU32(r.ColFirst, i);
+        if (cols.TryGetAt(ci, out var c)) {
+            if (c.Name == cName) {
+                return ci;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool NatStartsWith(str s, str pfx) {
+    u32 sl = StrLen(s);
+    u32 pl = StrLen(pfx);
+    if (sl < pl) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < pl) {
+        if (StrByteAt(s, i) != StrByteAt(pfx, i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub NatTyRef NatResolveTy(
+    in Text text,
+    in NatEnums enums,
+    in NatStructs structs,
+    in NatRegions regs,
+    TextId rawSym,
+) {
+    str s = text.Get(rawSym);
+    if (StrLen(s) == 0 || StrEq(s, "void")) { return NatTyRef { Kind = NatTyVoid, Idx = 0, ByteSize = 0, Align = 1 }; }
+    if (StrEq(s, "bool")) { return NatTyRef { Kind = NatTyBool, Idx = 0, ByteSize = 1, Align = 1 }; }
+    if (StrEq(s, "u8") || StrEq(s, "byte")) { return NatTyRef { Kind = NatTyU8, Idx = 0, ByteSize = 1, Align = 1 }; }
+    if (StrEq(s, "u16")) { return NatTyRef { Kind = NatTyU16, Idx = 0, ByteSize = 2, Align = 2 }; }
+    if (StrEq(s, "u32")) { return NatTyRef { Kind = NatTyU32, Idx = 0, ByteSize = 4, Align = 4 }; }
+    if (StrEq(s, "u64")) { return NatTyRef { Kind = NatTyU64, Idx = 0, ByteSize = 8, Align = 8 }; }
+    if (StrEq(s, "i8")) { return NatTyRef { Kind = NatTyI8, Idx = 0, ByteSize = 1, Align = 1 }; }
+    if (StrEq(s, "i16")) { return NatTyRef { Kind = NatTyI16, Idx = 0, ByteSize = 2, Align = 2 }; }
+    if (StrEq(s, "i32")) { return NatTyRef { Kind = NatTyI32, Idx = 0, ByteSize = 4, Align = 4 }; }
+    if (StrEq(s, "i64")) { return NatTyRef { Kind = NatTyI64, Idx = 0, ByteSize = 8, Align = 8 }; }
+    if (StrEq(s, "str")) { return NatTyRef { Kind = NatTyStr, Idx = 0, ByteSize = 8, Align = 8 }; }
+    if (StrEq(s, "Arena")) { return NatTyRef { Kind = NatTyArena, Idx = 0, ByteSize = NatArenaBytes, Align = 8 }; }
+    if (StrEq(s, "Text")) { return NatTyRef { Kind = NatTyText, Idx = 0, ByteSize = NatTextBytes, Align = 8 }; }
+    if (StrEq(s, "TextId")) { return NatTyRef { Kind = NatTyTextId, Idx = 0, ByteSize = 4, Align = 4 }; }
+    if (StrEq(s, "SliceRange") || NatStartsWith(s, "SliceRange<")) { return NatTyRef { Kind = NatTySliceRange, Idx = 0, ByteSize = 8, Align = 4 }; }
+    if (StrEq(s, "Id") || NatStartsWith(s, "Id<") || NatStartsWith(s, "OwnedId<") || NatStartsWith(s, "ProvenId<")) { return NatTyRef { Kind = NatTyId, Idx = 0, ByteSize = 4, Align = 4 }; }
+    u32 eIdx = NatFindEnum(enums, rawSym);
+    if (eIdx != u32.MaxValue) { return NatTyRef { Kind = NatTyEnum, Idx = eIdx, ByteSize = 4, Align = 4 }; }
+    u32 rIdx = NatFindRegion(regs, rawSym);
+    if (rIdx != u32.MaxValue) { return NatTyRef { Kind = NatTyRegion, Idx = rIdx, ByteSize = NatRegionBytes, Align = 8 }; }
+    u32 sIdx = NatFindStruct(structs, rawSym);
+    if (sIdx != u32.MaxValue) {
+        u32 bsz = 8;
+        u32 aln = 8;
+        if (structs.TryGetAt(sIdx, out var st) && st.ByteSize > 0) {
+            bsz = st.ByteSize;
+            aln = st.Align;
+        }
+        return NatTyRef { Kind = NatTyStruct, Idx = sIdx, ByteSize = bsz, Align = aln };
+    }
+    return NatTyRef { Kind = NatTyU64, Idx = 0, ByteSize = 8, Align = 8 };
+}
+
+pub void NatCopyConsts(in C23hConsts srcConsts, NatConsts consts) {
+    u32 i = 0;
+    while (i < srcConsts.LiveCount && consts.LiveCount < 1_024) {
+        if (srcConsts.TryGetAt(i, out var sc)) {
+            if (sc.ValKind == 1 || sc.ValKind == 2 || sc.ValKind == 3) {
+                var cid = consts.Spawn();
+                if (consts.TryGet(cid, out var dc)) {
+                    dc.Name = sc.Name;
+                    if (sc.ValKind == 2) {
+                        dc.TyKind = NatTyBool;
+                        dc.Val = sc.BoolVal.ProvenTo<u64>();
+                    } else {
+                        dc.TyKind = NatTyI64;
+                        dc.Val = sc.IntVal.ClampTo<u64>();
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+pub u32 NatParseCap(in Text text, in NatConsts consts, TextId capSym) {
+    str raw = text.Get(capSym);
+    if (StrLen(raw) == 0) {
+        return 64;
+    }
+    u8 ch = StrByteAt(raw, 0);
+    if (ch >= 48 && ch <= 57) {
+        u64 v = AstParseU64Lit(raw);
+        if (v == 0) {
+            return 64;
+        }
+        return v.ClampTo<u32>();
+    }
+    u32 ci = NatFindConst(consts, capSym);
+    if (ci != u32.MaxValue && consts.TryGetAt(ci, out var c) && c.Val > 0) {
+        return c.Val.ClampTo<u32>();
+    }
+    return 64;
+}
+
+pub void NatRegisterEnumsAndTags(
+    in Decls decls,
+    in Members members,
+    Text text,
+    NatEnums enums,
+    NatEnumVals enumVals,
+) {
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.EnumDecl && enums.LiveCount < 64) {
+                u32 vf = enumVals.LiveCount;
+                u32 vc = 0;
+                u64 nextV = 0;
+                u32 curM = d.MemberFirst;
+                while (curM != u32.MaxValue && enumVals.LiveCount < 1_024) {
+                    if (!members.TryGetAt(curM, out var mv)) {
+                        break;
+                    }
+                    if (mv.HasVal == 1) {
+                        nextV = AstParseU64Lit(text.Get(mv.ValLit));
+                    }
+                    var vid = enumVals.Spawn();
+                    if (enumVals.TryGet(vid, out var ev)) {
+                        ev.Name = mv.Name;
+                        ev.Val = nextV;
+                    }
+                    nextV = nextV +% 1;
+                    vc = AddU32(vc, 1);
+                    curM = mv.NextMember;
+                }
+                var eid = enums.Spawn();
+                if (enums.TryGet(eid, out var en)) {
+                    en.Name = d.Name;
+                    en.ValFirst = vf;
+                    en.ValCount = vc;
+                }
+            } else if (d.Tag == DeclsTag.RegionDecl && d.IsVariant == 1 && enums.LiveCount < 64) {
+                using var tbuf = Arena.Scratch(256);
+                tbuf.AppendStr(text.Get(d.Name));
+                tbuf.AppendStr("Tag");
+                TextId tagName = text.Intern(tbuf.AsStr());
+                u32 vf = enumVals.LiveCount;
+                u32 vc = 0;
+                u32 curM = d.MemberFirst;
+                while (curM != u32.MaxValue && enumVals.LiveCount < 1_024) {
+                    if (!members.TryGetAt(curM, out var mv)) {
+                        break;
+                    }
+                    if (mv.IsCase == 1) {
+                        var vid = enumVals.Spawn();
+                        if (enumVals.TryGet(vid, out var ev)) {
+                            ev.Name = mv.Name;
+                            ev.Val = AddU32(vc, 1).ProvenTo<u64>();
+                        }
+                        vc = AddU32(vc, 1);
+                    }
+                    curM = mv.NextMember;
+                }
+                var eid = enums.Spawn();
+                if (enums.TryGet(eid, out var en)) {
+                    en.Name = tagName;
+                    en.ValFirst = vf;
+                    en.ValCount = vc;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+claim "P5.8 nat_layout_types policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
