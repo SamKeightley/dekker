@@ -158,23 +158,6 @@ pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels, out u32 outWrAllOff) {
     NrtSys(c, 231);
     EncUd2(c);
 
-    // rt_arg_count() -> u32
-    o.ArgCountFn = c.UsedBytes;
-    NrtRipOpBss(c, rels, 72, 139, 5, 0);
-    EncRet(c);
-
-    // rt_arg_at(edi=idx) -> str (returns "" if OOB)
-    o.ArgAtFn = c.UsedBytes;
-    NrtB2(c, 137, 255);
-    NrtRipOpBss(c, rels, 72, 59, 61, 0);
-    u32 jOob = NrtJ8(c, 115);
-    NrtRipOpBss(c, rels, 72, 139, 5, 8);
-    NrtB4(c, 72, 139, 4, 248);
-    EncRet(c);
-    NrtPatchJ8(c, jOob, c.UsedBytes);
-    NrtRipOpBss(c, rels, 72, 141, 5, 16);
-    EncRet(c);
-
     // rt_vm_alloc(rdi=size) -> void* (mmap RW anon, traps on error)
     o.VmAlloc = c.UsedBytes;
     EncMovRR(c, 6, 7);
@@ -202,6 +185,32 @@ pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels, out u32 outWrAllOff) {
     NrtPatchJ8(c, jFreeNull, c.UsedBytes);
     EncRet(c);
 
+    u32 wrAllOff = c.UsedBytes;
+    NrtEmitWriteAll(c);
+    outWrAllOff = wrAllOff;
+    return NatRtEmitCoreCommon(c, rels, o, wrAllOff);
+}
+
+// OS-agnostic SysV Arg/Str/Out/Assert routines shared by Linux x64 and Win64
+pub NatRtOffs NatRtEmitCoreCommon(Arena c, NatRelocs rels, NatRtOffs oIn, u32 wrAllOff) {
+    NatRtOffs o = oIn;
+    // rt_arg_count() -> u32
+    o.ArgCountFn = c.UsedBytes;
+    NrtRipOpBss(c, rels, 72, 139, 5, 0);
+    EncRet(c);
+
+    // rt_arg_at(edi=idx) -> str (returns "" if OOB)
+    o.ArgAtFn = c.UsedBytes;
+    NrtB2(c, 137, 255);
+    NrtRipOpBss(c, rels, 72, 59, 61, 0);
+    u32 jOob = NrtJ8(c, 115);
+    NrtRipOpBss(c, rels, 72, 139, 5, 8);
+    NrtB4(c, 72, 139, 4, 248);
+    EncRet(c);
+    NrtPatchJ8(c, jOob, c.UsedBytes);
+    NrtRipOpBss(c, rels, 72, 141, 5, 16);
+    EncRet(c);
+
     // rt_str_len(rdi=s) -> u32
     o.StrLen = c.UsedBytes;
     EncXorRR(c, 0, 0);
@@ -217,14 +226,25 @@ pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels, out u32 outWrAllOff) {
     NrtPatchJ8(c, jSlEnd, slDone);
     EncRet(c);
 
-    // rt_str_byte_at(rdi=s, esi=idx) -> u8
+    // rt_str_byte_at(rdi=s, esi=idx) -> u8 (stops at NUL before idx)
     o.StrByteAt = c.UsedBytes;
     NrtB3(c, 72, 133, 255);
     u32 jSbNull = NrtJ8(c, 116);
     NrtB2(c, 137, 246);
-    NrtB4(c, 15, 182, 4, 55);
+    EncXorRR(c, 1, 1);
+    u32 sbLp = c.UsedBytes;
+    NrtB4(c, 15, 182, 4, 15);
+    NrtB2(c, 57, 241);
+    u32 jSbHit = NrtJ8(c, 116);
+    NrtB2(c, 132, 192);
+    u32 jSbEnd = NrtJ8(c, 116);
+    NrtB2(c, 255, 193);
+    NrtLoopJ8(c, 235, sbLp);
+    NrtPatchJ8(c, jSbHit, c.UsedBytes);
     EncRet(c);
-    NrtPatchJ8(c, jSbNull, c.UsedBytes);
+    u32 sbZero = c.UsedBytes;
+    NrtPatchJ8(c, jSbNull, sbZero);
+    NrtPatchJ8(c, jSbEnd, sbZero);
     EncXorRR(c, 0, 0);
     EncRet(c);
 
@@ -256,8 +276,6 @@ pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels, out u32 outWrAllOff) {
     EncRet(c);
 
     // rt_out_str(rdi=s): writes s + '\n' to stdout (fd=1)
-    u32 wrAllOff = c.UsedBytes;
-    NrtEmitWriteAll(c);
     o.OutStr = c.UsedBytes;
     EncPush(c, 3);
     EncSubRspImm32(c, 16);

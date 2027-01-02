@@ -17,6 +17,14 @@ using Dekker1.Token;
 
 pub NatRtOffs NatRtEmitLinuxData(Arena c, NatRelocs rels, NatRtOffs oIn, u32 wrAllOff) {
     NatRtOffs o = oIn;
+    if (o.FileRead == 0) {
+        o = NatRtEmitLinuxFileIo(c, rels, o, wrAllOff);
+    }
+    return NatRtEmitArenaCommon(c, rels, o);
+}
+
+NatRtOffs NatRtEmitLinuxFileIo(Arena c, NatRelocs rels, NatRtOffs oIn, u32 wrAllOff) {
+    NatRtOffs o = oIn;
 
     // rt_file_read(rdi=path, rsi=arena_ptr) -> bool
     o.FileRead = c.UsedBytes;
@@ -150,6 +158,11 @@ pub NatRtOffs NatRtEmitLinuxData(Arena c, NatRelocs rels, NatRtOffs oIn, u32 wrA
     NrtB2(c, 65, 92);
     EncPop(c, 3);
     EncRet(c);
+    return o;
+}
+
+NatRtOffs NatRtEmitArenaCommon(Arena c, NatRelocs rels, NatRtOffs oIn) {
+    NatRtOffs o = oIn;
 
     // rt_arena_init(rdi=a_ptr, esi=cap)
     o.ArenaInit = c.UsedBytes;
@@ -294,16 +307,18 @@ pub NatRtOffs NatRtEmitLinuxData(Arena c, NatRelocs rels, NatRtOffs oIn, u32 wrA
     NrtPatchJ8(c, jSbD, c.UsedBytes);
     EncRet(c);
 
-    // rt_arena_push_u64(rdi=a_ptr, rsi=val) -> u32 off
+    // rt_arena_push_u64(rdi=a_ptr, rsi=val) -> u32 u64-index
     o.ArenaPushU64 = c.UsedBytes;
     NrtB3(c, 139, 71, 8);
+    NrtB3(c, 131, 192, 7);
+    NrtB3(c, 131, 224, 248);
     NrtB3(c, 141, 72, 8);
     NrtB3(c, 59, 79, 12);
     u32 jPuT = NrtJ8(c, 119);
     NrtB3(c, 72, 139, 23);
     NrtB4(c, 72, 137, 52, 2);
     NrtB3(c, 137, 79, 8);
-    EncRet(c);
+    NrtB4(c, 193, 232, 3, 195);
     NrtPatchJ8(c, jPuT, c.UsedBytes);
     NrtB3(c, 199, 71, 16);
     X64PutU32(c, 1);
