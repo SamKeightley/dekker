@@ -46,32 +46,34 @@ pub bool NatCacheExtractDirArg(str arg, Arena outBuf) {
     if (StrByteAt(arg, 0) != 45 || StrByteAt(arg, 1) != 45 || StrByteAt(arg, 2) != 99 || StrByteAt(arg, 3) != 97) { return false; }
     if (StrByteAt(arg, 4) != 99 || StrByteAt(arg, 5) != 104 || StrByteAt(arg, 6) != 101 || StrByteAt(arg, 7) != 45) { return false; }
     if (StrByteAt(arg, 8) != 100 || StrByteAt(arg, 9) != 105 || StrByteAt(arg, 10) != 114 || StrByteAt(arg, 11) != 61) { return false; }
+    if (SubU32(n, 12) >= outBuf.CapacityBytes) { return false; }
     outBuf.Reset();
     u32 i = 12;
-    u32 cap = outBuf.CapacityBytes;
-    while (i < n && AddU32(outBuf.UsedBytes, 1) < cap) {
+    while (i < n) {
         outBuf.AppendByte(StrByteAt(arg, i));
         i = AddU32(i, 1);
     }
     return true;
 }
 
-pub void NatCacheFormatKeyHex(in Arena modHashes, u8 targetId, u8 outKind, u8 optSize, u8 dbgLines, Arena outHex) {
+pub bool NatCacheFormatKeyHex(in Arena modHashes, u8 targetId, u8 outKind, u8 optSize, u8 dbgLines, Arena outHex) {
     using var hashIn = Arena.Scratch(32.KB);
     using var dig32 = Arena.Scratch(1.KB);
+    u32 n = modHashes.UsedBytes;
+    if (AddU32(12, n) >= hashIn.CapacityBytes) { return false; }
     CachePutMagic(hashIn);
     hashIn.AppendByte(targetId); hashIn.AppendByte(outKind);
     hashIn.AppendByte(optSize); hashIn.AppendByte(dbgLines);
-    u32 n = modHashes.UsedBytes;
-    u32 cap = hashIn.CapacityBytes;
     u32 i = 0;
-    while (i < n && AddU32(hashIn.UsedBytes, 1) < cap) {
+    while (i < n) {
         hashIn.AppendByte(modHashes.ByteAt(i));
         i = AddU32(i, 1);
     }
     DmtaSha256Arena(hashIn, hashIn.UsedBytes, dig32);
+    if (dig32.UsedBytes < 32) { return false; }
     outHex.Reset();
     DmtaHexDigest(dig32, outHex);
+    return true;
 }
 
 pub bool NatCacheBuildPath(str cacheDir, str keyHex, Arena outPath) {
@@ -122,10 +124,10 @@ pub bool NatCacheDecodeVerify(in Arena cacheBuf, str expectedKeyHex, Arena outBi
     }
     using var dig32 = Arena.Scratch(1.KB);
     DmtaSha256Arena(outBin, payloadLen, dig32);
-    if (dig32.UsedBytes < 32) { return false; }
+    if (dig32.UsedBytes < 32) { outBin.Reset(); return false; }
     u32 h = 0;
     while (h < 32) {
-        if (dig32.ByteAt(h) != cacheBuf.ByteAt(AddU32(76, h))) { return false; }
+        if (dig32.ByteAt(h) != cacheBuf.ByteAt(AddU32(76, h))) { outBin.Reset(); return false; }
         h = AddU32(h, 1);
     }
     return true;
