@@ -1,0 +1,352 @@
+//! Stage 1 Native Tier-1 Linux x86-64 Text Pool & Region Runtime Emitter (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatRtTrX64;
+
+using Dekker1.EmitX64Enc;
+using Dekker1.EmitX64Ir;
+using Dekker1.NatIr;
+using Dekker1.NatRtX64;
+using Dekker1.Token;
+
+// Emits lea r64, [baseReg + disp32]
+void NtrLeaD32(Arena c, u8 dst, u8 baseReg, u32 disp) {
+    X64PutU8(c, EncRex(true, dst, 0, baseReg));
+    X64PutU8(c, 141);
+    X64PutU8(c, EncModRm(2, dst, baseReg));
+    X64PutU32(c, disp);
+}
+
+pub NatRtOffs NatRtEmitLinuxTr(Arena c, NatRelocs rels, NatRtOffs oIn) {
+    NatRtOffs o = oIn;
+
+    // rt_text_init(rdi=t_ptr, esi=byte_cap): 1 mmap (meta 1.5MB + align4k(byte_cap))
+    o.TextInit = c.UsedBytes;
+    NrtB4(c, 83, 65, 84, 65);
+    X64PutU8(c, 85);
+    EncMovRR(c, 3, 7);
+    NrtB2(c, 137, 240);
+    X64PutU8(c, 61);
+    X64PutU32(c, 4_096);
+    u32 jTcOk = NrtJ8(c, 115);
+    EncMovImm32(c, 0, 4_096);
+    NrtPatchJ8(c, jTcOk, c.UsedBytes);
+    X64PutU8(c, 5);
+    X64PutU32(c, 4_095);
+    X64PutU8(c, 37);
+    X64PutU32(c, 4_294_963_200);
+    EncMovRR(c, 12, 0);
+    X64PutU8(c, 5);
+    X64PutU32(c, 1_572_864);
+    EncMovRR(c, 13, 0);
+    EncMovRR(c, 7, 13);
+    NrtCallRt(c, rels, o.VmAlloc);
+    NrtB3(c, 72, 137, 3);
+    NrtB4(c, 76, 137, 107, 8);
+    NrtB4(c, 68, 137, 99, 16);
+    NrtB3(c, 199, 67, 20);
+    X64PutU32(c, 0);
+    NrtB3(c, 199, 67, 24);
+    X64PutU32(c, 0);
+    NtrLeaD32(c, 1, 0, 1_572_864);
+    NrtB4(c, 72, 137, 75, 32);
+    NrtB4(c, 65, 93, 65, 92);
+    NrtB2(c, 91, 195);
+
+    // rt_text_free(rdi=t_ptr)
+    o.TextFree = c.UsedBytes;
+    NrtB4(c, 72, 139, 119, 8);
+    NrtB3(c, 72, 139, 63);
+    NrtB3(c, 72, 133, 255);
+    u32 jTfN = NrtJ8(c, 116);
+    NrtCallRt(c, rels, o.VmFree);
+    NrtPatchJ8(c, jTfN, c.UsedBytes);
+    EncRet(c);
+
+    // rt_text_intern_slice(rdi=t_ptr, rsi=s, edx=start, ecx=len) -> u32 (1-based TextId)
+    o.TextInternSlice = c.UsedBytes;
+    NrtB4(c, 83, 65, 84, 65);
+    NrtB4(c, 85, 65, 86, 65);
+    X64PutU8(c, 87);
+    EncSubRspImm32(c, 16);
+    EncMovRR(c, 3, 7);
+    NrtB4(c, 137, 210, 137, 201);
+    NrtB3(c, 72, 133, 246);
+    u32 jTiOk = NrtJ8(c, 117);
+    NrtRipOpBss(c, rels, 72, 141, 53, 16);
+    NrtPatchJ8(c, jTiOk, c.UsedBytes);
+    NrtB4(c, 76, 141, 36, 22);
+    EncMovRR(c, 13, 1);
+    // FNV-1a 64-bit hash into r14
+    EncMovImm64(c, 14, 14_695_981_039_346_656_037);
+    EncMovImm64(c, 15, 1_099_511_628_211);
+    EncXorRR(c, 0, 0);
+    u32 hLp = c.UsedBytes;
+    NrtB3(c, 68, 57, 232);
+    u32 jHDone = NrtJ8(c, 115);
+    NrtB4(c, 65, 15, 182, 20);
+    X64PutU8(c, 4);
+    NrtB3(c, 73, 49, 214);
+    EncImulRR(c, 14, 15);
+    NrtB2(c, 255, 192);
+    NrtLoopJ8(c, 235, hLp);
+    NrtPatchJ8(c, jHDone, c.UsedBytes);
+    // Linear probe in table[131072] at vm_base + 1_048_576
+    NrtB3(c, 68, 137, 247);
+    NrtB2(c, 129, 231);
+    X64PutU32(c, 131_071);
+    NrtB3(c, 72, 139, 3);
+    EncXorRR(c, 11, 11);
+    u32 pLp = c.UsedBytes;
+    NrtB3(c, 72, 133, 192);
+    NrtJccRt(c, rels, 132, o.Trap);
+    NtrLeaD32(c, 8, 0, 1_048_576);
+    NrtB4(c, 69, 139, 12, 184);
+    NrtB3(c, 69, 133, 201);
+    NrtB2(c, 15, 132);
+    u32 jIns = c.UsedBytes;
+    X64PutU32(c, 0);
+    // Existing bucket: r10 = cur - 1, check hash + len + bytes
+    NrtB4(c, 69, 141, 81, 255);
+    NtrLeaD32(c, 1, 0, 524_288);
+    NrtB4(c, 74, 139, 20, 209);
+    NrtB3(c, 73, 57, 214);
+    u32 jNext1 = NrtJ8(c, 117);
+    NtrLeaD32(c, 1, 0, 262_144);
+    NrtB4(c, 66, 139, 20, 145);
+    NrtB3(c, 68, 57, 234);
+    u32 jNext2 = NrtJ8(c, 117);
+    // Byte compare [bytes_ptr + offsets[slot]] vs [r12] for r13 bytes
+    NrtB4(c, 66, 139, 20, 144);
+    NrtB4(c, 72, 139, 115, 32);
+    EncAddRR(c, 6, 2);
+    EncXorRR(c, 1, 1);
+    u32 cLp = c.UsedBytes;
+    NrtB3(c, 68, 57, 233);
+    u32 jHit = NrtJ8(c, 115);
+    NrtB4(c, 15, 182, 20, 14);
+    NrtB4(c, 69, 15, 182, 4);
+    X64PutU8(c, 12);
+    NrtB3(c, 68, 56, 194);
+    u32 jNext3 = NrtJ8(c, 117);
+    NrtB2(c, 255, 193);
+    NrtLoopJ8(c, 235, cLp);
+    u32 nxtOff = c.UsedBytes;
+    NrtPatchJ8(c, jNext1, nxtOff);
+    NrtPatchJ8(c, jNext2, nxtOff);
+    NrtPatchJ8(c, jNext3, nxtOff);
+    NrtB2(c, 255, 199);
+    NrtB2(c, 129, 231);
+    X64PutU32(c, 131_071);
+    NrtB3(c, 65, 255, 195);
+    NrtB3(c, 65, 129, 251);
+    X64PutU32(c, 131_072);
+    NrtJccRt(c, rels, 131, o.Trap);
+    X64PutU8(c, 233);
+    u32 jBack = c.UsedBytes;
+    X64PutU32(c, 0);
+    NrtPatchJ32(c, jBack, pLp);
+    // Hit: return r9d (1-based TextId)
+    NrtPatchJ8(c, jHit, c.UsedBytes);
+    EncMovRR(c, 0, 9);
+    X64PutU8(c, 233);
+    u32 jRet = c.UsedBytes;
+    X64PutU32(c, 0);
+    // Insert new entry at count = [rbx+24], off = [rbx+20]
+    NrtPatchJ32(c, jIns, c.UsedBytes);
+    NrtB4(c, 68, 139, 83, 24);
+    NrtB3(c, 65, 129, 250);
+    X64PutU32(c, 65_536);
+    NrtJccRt(c, rels, 131, o.Trap);
+    NrtB4(c, 68, 139, 75, 20);
+    NrtB4(c, 71, 141, 12, 41);
+    NrtB3(c, 65, 255, 193);
+    NrtB4(c, 68, 59, 75, 16);
+    NrtJccRt(c, rels, 135, o.Trap);
+    NrtB4(c, 68, 137, 75, 20);
+    // Copy r13 bytes from r12 into [bytes_ptr + old_off] and NUL terminate
+    NrtB4(c, 72, 139, 115, 32);
+    NrtB3(c, 139, 83, 20);
+    EncSubRR(c, 2, 13);
+    NrtB2(c, 255, 202);
+    NrtB3(c, 137, 20, 36);
+    EncAddRR(c, 6, 2);
+    EncXorRR(c, 1, 1);
+    u32 cpLp = c.UsedBytes;
+    NrtB3(c, 68, 57, 233);
+    u32 jCpEnd = NrtJ8(c, 115);
+    NrtB4(c, 65, 15, 182, 20);
+    X64PutU8(c, 12);
+    NrtB3(c, 136, 20, 14);
+    NrtB2(c, 255, 193);
+    NrtLoopJ8(c, 235, cpLp);
+    NrtPatchJ8(c, jCpEnd, c.UsedBytes);
+    NrtB4(c, 198, 4, 14, 0);
+    // Store offsets[slot], lens[slot], hashes[slot], table[h]=count+1
+    NrtB3(c, 139, 20, 36);
+    NrtB3(c, 72, 139, 3);
+    NrtB4(c, 66, 137, 20, 144);
+    NtrLeaD32(c, 1, 0, 262_144);
+    NrtB4(c, 70, 137, 44, 145);
+    NtrLeaD32(c, 1, 0, 524_288);
+    NrtB4(c, 78, 137, 52, 209);
+    NtrLeaD32(c, 8, 0, 1_048_576);
+    NrtB4(c, 65, 141, 66, 1);
+    NrtB4(c, 65, 137, 4, 184);
+    NrtB3(c, 137, 67, 24);
+    NrtPatchJ32(c, jRet, c.UsedBytes);
+    EncAddRspImm32(c, 16);
+    NrtB4(c, 65, 95, 65, 94);
+    NrtB4(c, 65, 93, 65, 92);
+    NrtB2(c, 91, 195);
+
+    // rt_text_intern(rdi=t_ptr, rsi=s) -> u32
+    o.TextIntern = c.UsedBytes;
+    NrtB3(c, 83, 65, 84);
+    EncSubRspImm32(c, 8);
+    EncMovRR(c, 3, 7);
+    EncMovRR(c, 12, 6);
+    EncMovRR(c, 7, 6);
+    NrtCallRt(c, rels, o.StrLen);
+    EncMovRR(c, 1, 0);
+    EncXorRR(c, 2, 2);
+    EncMovRR(c, 6, 12);
+    EncMovRR(c, 7, 3);
+    EncAddRspImm32(c, 8);
+    NrtB3(c, 65, 92, 91);
+    X64PutU8(c, 233);
+    NatAddReloc(rels, c.UsedBytes, NatRelocRt, o.TextInternSlice, 0);
+    X64PutU32(c, 0);
+
+    // rt_text_get(rdi=t_ptr, esi=id) -> str
+    o.TextGet = c.UsedBytes;
+    NrtB2(c, 137, 246);
+    NrtB2(c, 133, 246);
+    u32 jTg0 = NrtJ8(c, 116);
+    NrtB3(c, 59, 119, 24);
+    u32 jTg1 = NrtJ8(c, 119);
+    NrtB2(c, 255, 206);
+    NrtB3(c, 72, 139, 7);
+    NrtB3(c, 139, 4, 176);
+    NrtB4(c, 72, 139, 79, 32);
+    EncAddRR(c, 0, 1);
+    EncRet(c);
+    u32 tgEmp = c.UsedBytes;
+    NrtPatchJ8(c, jTg0, tgEmp);
+    NrtPatchJ8(c, jTg1, tgEmp);
+    NrtRipOpBss(c, rels, 72, 141, 5, 16);
+    EncRet(c);
+
+    // rt_reg_init(rdi=r_ptr, esi=cap, edx=total, ecx=epoch_off, r8d=tag_off)
+    o.RegInit = c.UsedBytes;
+    EncPush(c, 3);
+    NrtB3(c, 137, 119, 8);
+    NrtB3(c, 199, 71, 12);
+    X64PutU32(c, 0);
+    NrtB3(c, 137, 87, 16);
+    NrtB3(c, 137, 79, 20);
+    NrtB4(c, 68, 137, 71, 24);
+    EncMovRR(c, 3, 7);
+    NrtB2(c, 137, 215);
+    NrtCallRt(c, rels, o.VmAlloc);
+    NrtB3(c, 72, 137, 3);
+    EncPop(c, 3);
+    EncRet(c);
+
+    // rt_reg_free(rdi=r_ptr)
+    o.RegFree = c.UsedBytes;
+    NrtB3(c, 139, 119, 16);
+    NrtB3(c, 72, 139, 63);
+    NrtB3(c, 72, 133, 255);
+    u32 jRfN = NrtJ8(c, 116);
+    NrtCallRt(c, rels, o.VmFree);
+    NrtPatchJ8(c, jRfN, c.UsedBytes);
+    EncRet(c);
+
+    // rt_reg_spawn(rdi=r_ptr) -> u32 id = (1<<22)|slot
+    o.RegSpawn = c.UsedBytes;
+    NrtB3(c, 139, 71, 12);
+    NrtB3(c, 59, 71, 8);
+    u32 jRsF = NrtJ8(c, 115);
+    NrtB3(c, 141, 72, 1);
+    NrtB3(c, 137, 79, 12);
+    NrtB3(c, 72, 139, 23);
+    NrtB3(c, 139, 119, 20);
+    EncAddRR(c, 2, 6);
+    NrtB4(c, 102, 199, 4, 66);
+    NrtB2(c, 1, 0);
+    X64PutU8(c, 13);
+    X64PutU32(c, 4_194_304);
+    EncRet(c);
+    NrtPatchJ8(c, jRsF, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    EncRet(c);
+
+    // rt_reg_spawn_tag(rdi=r_ptr, esi=tag) -> u32 id
+    o.RegSpawnTag = c.UsedBytes;
+    NrtB3(c, 83, 65, 84);
+    EncSubRspImm32(c, 8);
+    EncMovRR(c, 3, 7);
+    NrtB3(c, 65, 137, 244);
+    NrtCallRt(c, rels, o.RegSpawn);
+    NrtB2(c, 133, 192);
+    u32 jStZ = NrtJ8(c, 116);
+    EncMovRR(c, 1, 0);
+    NrtB2(c, 129, 225);
+    X64PutU32(c, 4_194_303);
+    NrtB3(c, 72, 139, 19);
+    NrtB3(c, 139, 115, 24);
+    EncAddRR(c, 2, 6);
+    NrtB4(c, 68, 137, 36, 138);
+    NrtPatchJ8(c, jStZ, c.UsedBytes);
+    EncAddRspImm32(c, 8);
+    NrtB4(c, 65, 92, 91, 195);
+
+    // rt_reg_try_get(rdi=r_ptr, esi=id) -> rax=slot, rdx=0|1
+    o.RegTryGet = c.UsedBytes;
+    NrtB4(c, 137, 240, 137, 241);
+    NrtB3(c, 193, 233, 22);
+    NrtB2(c, 133, 201);
+    u32 jTgBad1 = NrtJ8(c, 116);
+    X64PutU8(c, 37);
+    X64PutU32(c, 4_194_303);
+    NrtB3(c, 59, 71, 12);
+    u32 jTgBad2 = NrtJ8(c, 115);
+    NrtB3(c, 72, 139, 23);
+    NrtB3(c, 139, 119, 20);
+    EncAddRR(c, 2, 6);
+    NrtB4(c, 15, 183, 20, 66);
+    NrtB2(c, 57, 202);
+    u32 jTgBad3 = NrtJ8(c, 117);
+    EncMovImm32(c, 2, 1);
+    EncRet(c);
+    u32 tgBad = c.UsedBytes;
+    NrtPatchJ8(c, jTgBad1, tgBad);
+    NrtPatchJ8(c, jTgBad2, tgBad);
+    NrtPatchJ8(c, jTgBad3, tgBad);
+    NrtB3(c, 49, 192, 49);
+    NrtB2(c, 210, 195);
+
+    // rt_reg_try_get_at(rdi=r_ptr, esi=idx) -> rax=idx, rdx=0|1
+    o.RegTryGetAt = c.UsedBytes;
+    NrtB2(c, 137, 240);
+    NrtB3(c, 59, 71, 12);
+    u32 jTgaB = NrtJ8(c, 115);
+    EncMovImm32(c, 2, 1);
+    EncRet(c);
+    NrtPatchJ8(c, jTgaB, c.UsedBytes);
+    NrtB3(c, 49, 192, 49);
+    NrtB2(c, 210, 195);
+
+    return o;
+}
+
+claim "P5.8 nat_rt_tr_x64 policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
