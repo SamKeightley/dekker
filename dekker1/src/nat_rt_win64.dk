@@ -78,9 +78,14 @@ pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels) {
     // r12=cmdline, r13=argv[64], r14=copy dst (r13+512), r15=argc
     NrtB4(c, 77, 141, 181, 0);
     NrtB3(c, 2, 0, 0);
+    // lea r11, [r13 + 4095] (hard bound for argv strings inside 4096B VirtualAlloc page)
+    NrtB3(c, 77, 141, 157);
+    X64PutU32(c, 4_095);
     NrtB3(c, 77, 49, 255);
     NrtB3(c, 77, 133, 228);
-    u32 jCmdDone = NrtJ8(c, 116);
+    NrtB2(c, 15, 132);
+    u32 jCmdDone = c.UsedBytes;
+    X64PutU32(c, 0);
     u32 clLoop = c.UsedBytes;
     // Skip leading spaces/tabs
     NrtB4(c, 65, 15, 182, 4);
@@ -100,6 +105,8 @@ pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels) {
     // Cap argc < 64; store argv[r15] = r14 (base r13 requires mod=01 + disp8=0)
     NrtB4(c, 73, 131, 255, 64);
     u32 jClFull = NrtJ8(c, 115);
+    EncCmpRR(c, 14, 11);
+    u32 jClBuf = NrtJ8(c, 115);
     NrtB4(c, 79, 137, 116, 253);
     X64PutU8(c, 0);
     NrtB3(c, 73, 255, 199);
@@ -131,6 +138,8 @@ pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels) {
     u32 jTbEnd = c.UsedBytes;
     X64PutU8(c, 0);
     NrtPatchJ8(c, jKeep, c.UsedBytes);
+    EncCmpRR(c, 14, 11);
+    u32 jACap = NrtJ8(c, 115);
     NrtB3(c, 65, 136, 6);
     NrtB3(c, 73, 255, 198);
     NrtB3(c, 73, 255, 196);
@@ -140,6 +149,9 @@ pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels) {
     NrtPatchJ8(c, jATerm, aTerm);
     NrtPatchJ8(c, jSpEnd, aTerm);
     NrtPatchJ8(c, jTbEnd, aTerm);
+    NrtPatchJ8(c, jACap, aTerm);
+    EncCmpRR(c, 14, 11);
+    u32 jNulFull = NrtJ8(c, 115);
     NrtB4(c, 65, 198, 6, 0);
     NrtB3(c, 73, 255, 198);
     X64PutU8(c, 233);
@@ -147,9 +159,11 @@ pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels) {
     X64PutU32(c, 0);
     NrtPatchJ32(c, jBackCl, clLoop);
     u32 clDone = c.UsedBytes;
-    NrtPatchJ8(c, jCmdDone, clDone);
+    NrtPatchJ32(c, jCmdDone, clDone);
     NrtPatchJ8(c, jClEnd1, clDone);
     NrtPatchJ8(c, jClFull, clDone);
+    NrtPatchJ8(c, jClBuf, clDone);
+    NrtPatchJ8(c, jNulFull, clDone);
     NrtRipOpBss(c, rels, 76, 137, 61, 0);
     X64PutU8(c, 232);
     NatAddReloc(rels, c.UsedBytes, NatRelocFn, u32.MaxValue, 0);

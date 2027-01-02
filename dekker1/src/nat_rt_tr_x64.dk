@@ -33,6 +33,9 @@ pub NatRtOffs NatRtEmitLinuxTr(Arena c, NatRelocs rels, NatRtOffs oIn) {
     EncMovRR(c, 3, 7);
     NrtB2(c, 137, 240);
     X64PutU8(c, 61);
+    X64PutU32(c, 4_293_390_337);
+    NrtJccRt(c, rels, 131, o.Trap);
+    X64PutU8(c, 61);
     X64PutU32(c, 4_096);
     u32 jTcOk = NrtJ8(c, 115);
     EncMovImm32(c, 0, 4_096);
@@ -65,7 +68,9 @@ pub NatRtOffs NatRtEmitLinuxTr(Arena c, NatRelocs rels, NatRtOffs oIn) {
     NrtB3(c, 72, 139, 63);
     NrtB3(c, 72, 133, 255);
     u32 jTfN = NrtJ8(c, 116);
-    NrtCallRt(c, rels, o.VmFree);
+    X64PutU8(c, 233);
+    NatAddReloc(rels, c.UsedBytes, NatRelocRt, o.VmFree, 0);
+    X64PutU32(c, 0);
     NrtPatchJ8(c, jTfN, c.UsedBytes);
     EncRet(c);
 
@@ -165,9 +170,10 @@ pub NatRtOffs NatRtEmitLinuxTr(Arena c, NatRelocs rels, NatRtOffs oIn) {
     X64PutU32(c, 65_536);
     NrtJccRt(c, rels, 131, o.Trap);
     NrtB4(c, 68, 139, 75, 20);
-    NrtB4(c, 71, 141, 12, 41);
-    NrtB3(c, 65, 255, 193);
-    NrtB4(c, 68, 59, 75, 16);
+    NrtB4(c, 79, 141, 12, 41);
+    NrtB3(c, 73, 255, 193);
+    NrtB4(c, 68, 139, 67, 16);
+    EncCmpRR(c, 9, 8);
     NrtJccRt(c, rels, 135, o.Trap);
     NrtB4(c, 68, 137, 75, 20);
     // Copy r13 bytes from r12 into [bytes_ptr + old_off] and NUL terminate
@@ -265,7 +271,9 @@ pub NatRtOffs NatRtEmitLinuxTr(Arena c, NatRelocs rels, NatRtOffs oIn) {
     NrtB3(c, 72, 139, 63);
     NrtB3(c, 72, 133, 255);
     u32 jRfN = NrtJ8(c, 116);
-    NrtCallRt(c, rels, o.VmFree);
+    X64PutU8(c, 233);
+    NatAddReloc(rels, c.UsedBytes, NatRelocRt, o.VmFree, 0);
+    X64PutU32(c, 0);
     NrtPatchJ8(c, jRfN, c.UsedBytes);
     EncRet(c);
 
