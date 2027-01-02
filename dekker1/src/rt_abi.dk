@@ -1,0 +1,280 @@
+//! Stage 1 Zero-C Native Runtime Planner, CF=1 Error-ABI Lowering & RT1-RT6 Verifier (P5.4).
+//!
+//! Demand-prunes unreachable runtime classes (B1/B3/B5), dispatches target emitters
+//! (Linux x64 / Win64 / Linux+macOS ARM64), plans table-free struct vs carry-flag
+//! error ABIs (B2/U4) with C-ABI boundary pinning, deduplicates B7 cold trap stubs,
+//! enforces fail-closed RT1-RT6 invariants, and formats deterministic JSON reports.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.RtAbi;
+
+using Dekker1.Ast;
+using Dekker1.LirIr;
+using Dekker1.OptIr;
+using Dekker1.RtArm64;
+using Dekker1.RtIr;
+using Dekker1.RtLinuxX64;
+using Dekker1.RtWin64;
+using Dekker1.Token;
+
+bool RtAppendStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes > dst.CapacityBytes || SubU32(dst.CapacityBytes, dst.UsedBytes) < n) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool RtAppendU32(Arena dst, u32 val) {
+    if (val == 0) {
+        return RtEmitByte(dst, 48);
+    }
+    u32 div = 1_000_000_000;
+    bool started = false;
+    while (div > 0) {
+        u32 digit = (val / div) % 10;
+        if (digit != 0 || started) {
+            started = true;
+            if (!RtEmitByte(dst, AddU32(48, digit).ClampTo<u8>())) {
+                return false;
+            }
+        }
+        div = div / 10;
+    }
+    return true;
+}
+
+u8 RtTrapCodeForOp(u8 op) {
+    if (op == LirOpAddTrap || op == LirOpSubTrap || op == LirOpMulTrap) {
+        return RtTrapOverflow;
+    }
+    if (op == LirOpSDivTrap || op == LirOpUDivTrap || op == LirOpSRemTrap || op == LirOpURemTrap) {
+        return RtTrapDivZero;
+    }
+    if (op == LirOpShlTrap) {
+        return RtTrapShiftOob;
+    }
+    if (op == LirOpTrap) {
+        return RtTrapAssertFail;
+    }
+    return RtTrapNone;
+}
+
+bool RtDeclIsFallible(in Decls decls, in TypeNodes typeNodes, u32 declSlot) {
+    if (declSlot >= decls.LiveCount) {
+        return false;
+    }
+    if (decls.TryGetAt(declSlot, out var d)) {
+        if (d.Tag == DeclsTag.FnDecl && d.RetErrType != 0) {
+            return true;
+        }
+        if (d.RetTypeSlot < typeNodes.LiveCount) {
+            if (typeNodes.TryGetAt(d.RetTypeSlot, out var tn)) {
+                if (tn.Kind == 2) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+u32 RtFindSymbolIdx(in RtSymbols syms, u8 symId) {
+    u32 i = 0;
+    while (i < syms.LiveCount) {
+        if (syms.TryGetAt(i, out var s)) {
+            if (s.SymId == symId) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 RtFindOrEmitTrapStub(
+    RtConfig cfg,
+    u8 trapCode,
+    u32 line,
+    u32 fnId,
+    u32 instId,
+    u32 bcOff,
+    RtTrapStubs stubs,
+    Arena code,
+) {
+    u32 i = 0;
+    while (i < stubs.LiveCount) {
+        if (stubs.TryGetAt(i, out var st)) {
+            bool match = st.TrapCode == trapCode;
+            if (match && cfg.TrapStubMode == RtStubBreadcrumb) {
+                match = st.Line == line;
+            }
+            if (match) {
+                st.SiteCount = AddU32(st.SiteCount, 1);
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (stubs.LiveCount >= 4_096) {
+        return u32.MaxValue;
+    }
+    u32 off = code.UsedBytes;
+    u32 bytes = 0;
+    if (cfg.TargetId == RtTargetLinuxX64) {
+        bytes = RtLinuxX64EmitTrapStub(trapCode, cfg.TrapStubMode, bcOff, code);
+    } else if (cfg.TargetId == RtTargetWin64) {
+        bytes = RtWin64EmitTrapStub(trapCode, cfg.TrapStubMode, bcOff, code);
+    } else {
+        bytes = RtArm64EmitTrapStub(trapCode, cfg.TrapStubMode, bcOff, code);
+    }
+    if (bytes == 0) {
+        return u32.MaxValue;
+    }
+    u32 idx = stubs.LiveCount;
+    var id = stubs.Spawn();
+    if (stubs.TryGet(id, out var ns)) {
+        ns.TrapCode = trapCode;
+        ns.TargetId = cfg.TargetId;
+        ns.StubKind = cfg.TrapStubMode;
+        ns.Line = line;
+        ns.FnId = fnId;
+        ns.InstId = instId;
+        ns.StubCodeOff = off;
+        ns.StubBytes = bytes;
+        ns.SiteCount = 1;
+    }
+    return idx;
+}
+
+void RtRecordSite(
+    RtSiteLowering sites,
+    u32 fnId,
+    u32 blkId,
+    u32 instId,
+    u8 siteKind,
+    u8 actKind,
+    u8 trapCode,
+    u32 stubId,
+    u32 rtSym,
+    u32 line,
+    u8 estBytes,
+) {
+    if (sites.LiveCount >= 65_536) {
+        return;
+    }
+    var id = sites.Spawn();
+    if (sites.TryGet(id, out var s)) {
+        s.FnId = fnId;
+        s.BlockId = blkId;
+        s.InstId = instId;
+        s.SiteKind = siteKind;
+        s.ActionKind = actKind;
+        s.TrapCode = trapCode;
+        s.TargetStubId = stubId;
+        s.TargetRtSym = rtSym;
+        s.Line = line;
+        s.EmitBytesEst = estBytes;
+    }
+}
+
+u32 RtSetMask(u32 m, u8 bit) {
+    return m | bit.ProvenTo<u32>();
+}
+
+u32 RtScanReachMask(
+    RtConfig cfg,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirCols cols,
+    in Text text,
+) {
+    u32 mask = RtMaskCore.ProvenTo<u32>();
+    if (cols.LiveCount > 0) {
+        mask = RtSetMask(mask, RtMaskRegion);
+    }
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        u32 bFirst = 0;
+        u32 bCount = 0;
+        u8 reach = 0;
+        if (fns.TryGetAt(fi, out var fn)) {
+            bFirst = fn.BlockFirst;
+            bCount = fn.BlockCount;
+            reach = fn.Reachable;
+        }
+        if (reach != 0) {
+            u32 bi = 0;
+            while (bi < bCount) {
+                u32 blkId = AddU32(bFirst, bi);
+                u32 iFirst = 0;
+                u32 iCount = 0;
+                if (blocks.TryGetAt(blkId, out var blk)) {
+                    iFirst = blk.InstFirst;
+                    iCount = blk.InstCount;
+                }
+                u32 ii = 0;
+                while (ii < iCount) {
+                    u32 insId = AddU32(iFirst, ii);
+                    if (insts.TryGetAt(insId, out var ins)) {
+                        u8 tc = RtTrapCodeForOp(ins.Op);
+                        if (tc != RtTrapNone && (ins.Flags & LirIflagProvenNoTrap) == 0) {
+                            mask = RtSetMask(mask, RtMaskTrap);
+                        } else if (ins.Op == LirOpScratchMark || ins.Op == LirOpScratchRewind) {
+                            mask = RtSetMask(RtSetMask(mask, RtMaskArenaText), RtMaskRegion);
+                        } else if (ins.Op == LirOpConstStr) {
+                            mask = RtSetMask(mask, RtMaskIo);
+                        } else if (ins.Op == LirOpCall && ins.Extra != 0) {
+                            str cn = text.Get(ins.Extra);
+                            if (
+                                StrEq(cn, "Print")
+                                || StrEq(cn, "PrintStr")
+                                || StrEq(cn, "PrintU64")
+                                || StrEq(cn, "PrintI64")
+                            ) {
+                                mask = RtSetMask(mask, RtMaskIo);
+                            } else if (
+                                StrEq(cn, "ReadSourceFile")
+                                || StrEq(cn, "WriteBinaryFile")
+                            ) {
+                                mask = RtSetMask(mask, RtMaskFs);
+                            }
+                        }
+                    }
+                    ii = AddU32(ii, 1);
+                }
+                bi = AddU32(bi, 1);
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    if (cfg.SingleThreadDet != 0) {
+        mask = mask & SubU32(255, RtMaskPar.ProvenTo<u32>());
+    }
+    return mask;
+}
+
+bool RtCheckWin64DllAllowed(str dll, u32 reachMask) {
+    if (StrEq(dll, "KERNEL32.dll")) {
+        return true;
+    }
+    if (
+        (reachMask & RtMaskPar.ProvenTo<u32>()) != 0
+        && StrEq(dll, "api-ms-win-core-synch-l1-2-0.dll")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+claim "P5.4 runtime planner and verifier policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
