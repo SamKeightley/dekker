@@ -293,6 +293,46 @@ void X64EmitTrapBranch(u8 cc, X64Relocs relocs, u32 trapOff, u32 fnId, Arena cod
     X64AddReloc(relocs, p, X64RelocRtSym, trapOff, 0, fnId);
 }
 
+u32 X64Fnv32(str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return 0;
+    }
+    u64 h = 2_166_136_261;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        u64 x = (h ^ ch.ProvenTo<u64>()) % 4_294_967_296;
+        h = (x * 16_777_619) % 4_294_967_296;
+        i = AddU32(i, 1);
+    }
+    if (h == 0) {
+        return 1;
+    }
+    return h.ClampTo<u32>();
+}
+
+u64 X64LookupConstU64(in LirVRegs vregs, in LirInsts insts, in LirConsts consts, u32 vregId) {
+    if (vregId >= vregs.LiveCount) {
+        return 0;
+    }
+    u32 defIdx = u32.MaxValue;
+    if (vregs.TryGetAt(vregId, out var vr)) {
+        defIdx = vr.DefIdx;
+    }
+    if (defIdx >= insts.LiveCount) {
+        return 0;
+    }
+    if (insts.TryGetAt(defIdx, out var di)) {
+        if (di.Op == LirOpConstInt && di.SrcA < consts.LiveCount) {
+            if (consts.TryGetAt(di.SrcA, out var c)) {
+                return c.IntVal;
+            }
+        }
+    }
+    return 0;
+}
+
 pub X64FnEmitCounts X64LowerFn(
     X64Config cfg,
     u32 fnId,
@@ -303,6 +343,7 @@ pub X64FnEmitCounts X64LowerFn(
     in LirOps ops,
     in LirPhis phis,
     in LirPhiArgs phiArgs,
+    in LirVRegs vregs,
     in LirConsts consts,
     in X64RdataStrs strs,
     in Text text,
@@ -626,7 +667,7 @@ pub X64FnEmitCounts X64LowerFn(
                         ai = AddU32(ai, 1);
                     }
                     str callee = "";
-                    if (ins.Extra != 0) {
+                    if (ins.Extra != 0 && ins.Extra != u32.MaxValue) {
                         callee = text.Get(ins.Extra);
                     }
                     u32 cp = EncCallRel32(code);
@@ -636,6 +677,29 @@ pub X64FnEmitCounts X64LowerFn(
                         X64AddReloc(relocs, cp, X64RelocCallFn, ins.SrcA, 0, fnId);
                     }
                     if (ins.DstVReg != u32.MaxValue) {
+                        EncStoreRbpDisp(code, dstD, 0);
+                    }
+                } else if (op == LirOpCallReg) {
+                    u64 cKey = X64LookupConstU64(vregs, insts, consts, ins.SrcA);
+                    if (
+                        cKey == X64Fnv32("PrintStr").ProvenTo<u64>()
+                        || cKey == X64Fnv32("Print").ProvenTo<u64>()
+                    ) {
+                        if (ins.OpCount >= 1 && ins.OpFirst < ops.LiveCount) {
+                            if (ops.TryGetAt(ins.OpFirst, out var pa0)) {
+                                EncLoadRbpDisp(
+                                    code,
+                                    X64ArgGpr(cfg.TargetId, 0),
+                                    X64VRegSlotDisp(vFirst, pa0.VRegOrVal),
+                                );
+                            }
+                        }
+
+                        u32 wp = EncCallRel32(code);
+                        X64AddReloc(relocs, wp, X64RelocRtSym, rtOffs.WriteStrOff, 0, fnId);
+                    }
+                    if (ins.DstVReg != u32.MaxValue) {
+                        EncXorRR(code, 0, 0);
                         EncStoreRbpDisp(code, dstD, 0);
                     }
                 } else if (op == LirOpRet) {
@@ -670,6 +734,302 @@ pub X64FnEmitCounts X64LowerFn(
         JoTraps = joCnt,
         SchedReorders = schedCnt,
     };
+}
+
+bool X64AppendStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes > dst.CapacityBytes || SubU32(dst.CapacityBytes, dst.UsedBytes) < n) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool X64AppendU32(Arena dst, u32 val) {
+    if (val == 0) {
+        return X64PutU8(dst, 48);
+    }
+    u32 div = 1_000_000_000;
+    bool started = false;
+    while (div > 0) {
+        u32 digit = (val / div) % 10;
+        if (digit != 0 || started) {
+            started = true;
+            if (!X64PutU8(dst, AddU32(48, digit).ClampTo<u8>())) {
+                return false;
+            }
+        }
+        div = div / 10;
+    }
+    return true;
+}
+
+pub bool X64PatchDataAndIatRelocs(
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    u32 rdataVaddr,
+    u32 textVaddr,
+    u32 iatBaseVaddr,
+    Arena code,
+) {
+    u32 i = 0;
+    while (i < relocs.LiveCount) {
+        if (relocs.TryGetAt(i, out var r)) {
+            u32 nextRipVaddr = textVaddr +% r.PatchOff +% 4;
+            if (r.TargetKind == X64RelocRdata && r.TargetId < strs.LiveCount) {
+                if (strs.TryGetAt(r.TargetId, out var s)) {
+                    u32 tgtVaddr = rdataVaddr +% s.MergedOff;
+                    if (!X64PatchU32Le(code, r.PatchOff, tgtVaddr -% nextRipVaddr)) {
+                        return false;
+                    }
+                }
+            } else if (r.TargetKind == X64RelocIat) {
+                u32 slotVaddr = iatBaseVaddr +% (r.TargetId *% 8);
+                if (!X64PatchU32Le(code, r.PatchOff, slotVaddr -% nextRipVaddr)) {
+                    return false;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub X64Report X64EmitModule(
+    X64Config cfg,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    in LirVRegs vregs,
+    in LirConsts consts,
+    in Text text,
+    X64RdataStrs strs,
+    X64FnOffsets fnOffs,
+    X64Relocs relocs,
+    X64LineMap lines,
+    X64BlockOffs blkOffs,
+    Arena rdata,
+    Arena code,
+) {
+    code.Reset();
+    u32 prefixBytes = 0;
+    if (cfg.TargetId == RtTargetWin64) {
+        prefixBytes = X64Win64RdataPrefix;
+    }
+    EncRdataStats rd = EncBuildSuffixMergedRdata(consts, text, prefixBytes, strs, rdata);
+    u32 mainFnId = u32.MaxValue;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var fn0)) {
+            str nm = text.Get(fn0.Name);
+            if (StrEq(nm, "Main") || StrEq(nm, "main")) {
+                mainFnId = fi;
+                break;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    X64RtOffsets rtOffs = X64EmitEntryAndRt(cfg, mainFnId, relocs, code);
+    u32 bCap = blocks.LiveCount;
+    if (bCap > 262_144) {
+        bCap = 262_144;
+    }
+    u32 bi = 0;
+    while (bi < bCap) {
+        var bid = blkOffs.Spawn();
+        if (blkOffs.TryGet(bid, out var bo0)) {
+            bo0.CodeOff = 0;
+            bo0.Emitted = 0;
+        }
+        bi = AddU32(bi, 1);
+    }
+    u32 totalSimd = 0;
+    u32 totalNt = 0;
+    u32 totalJo = 0;
+    u32 totalCpuid = 0;
+    u32 totalSched = 0;
+    u32 emittedFns = 0;
+    fi = 0;
+    while (fi < fns.LiveCount) {
+        u8 reach = 0;
+        TextId nmId = 0;
+        u32 vCnt = 0;
+        if (fns.TryGetAt(fi, out var fn1)) {
+            reach = fn1.Reachable;
+            nmId = fn1.Name;
+            vCnt = fn1.VRegCount;
+        }
+        u32 fnStart = code.UsedBytes;
+        u8 hasCpuid = 0;
+        if (reach != 0) {
+            emittedFns = AddU32(emittedFns, 1);
+            X64FnEmitCounts fc = X64LowerFn(
+                cfg,
+                fi,
+                rtOffs,
+                fns,
+                blocks,
+                insts,
+                ops,
+                phis,
+                phiArgs,
+                vregs,
+                consts,
+                strs,
+                text,
+                blkOffs,
+                relocs,
+                lines,
+                code,
+            );
+
+            totalSimd = AddU32(totalSimd, fc.SimdOps);
+            totalNt = AddU32(totalNt, fc.NtStores);
+            totalJo = AddU32(totalJo, fc.JoTraps);
+            totalSched = AddU32(totalSched, fc.SchedReorders);
+            if (cfg.IsaLevel == X64IsaAutoCpuid && fc.SimdOps > 0) {
+                hasCpuid = 1;
+                totalCpuid = AddU32(totalCpuid, 1);
+            }
+            X64PadArena(code, 16, 144);
+        }
+        if (fnOffs.LiveCount < 8_192) {
+            var oid = fnOffs.Spawn();
+            if (fnOffs.TryGet(oid, out var fo)) {
+                fo.FnId = fi;
+                fo.CodeOff = fnStart;
+                fo.CodeBytes = SubU32(code.UsedBytes, fnStart);
+                fo.FrameBytes = X64AlignUpU32(AddU32(AddU32(vCnt, 4) *% 8, 48), 16);
+                fo.PrologueBytes = 11;
+                fo.HasCpuidDispatch = hasCpuid;
+                fo.Name = nmId;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    u32 vErrs = 0;
+    u32 firstErr = X64ErrOk;
+    if (!rd.Ok) {
+        vErrs = AddU32(vErrs, 1);
+        firstErr = X64ErrRdata;
+    }
+    u32 ri = 0;
+    while (ri < relocs.LiveCount) {
+        if (relocs.TryGetAt(ri, out var r)) {
+            bool patched = true;
+            if (r.TargetKind == X64RelocCallFn && r.TargetId < fnOffs.LiveCount) {
+                if (fnOffs.TryGetAt(r.TargetId, out var tfn)) {
+                    patched = X64PatchRel32Le(code, r.PatchOff, tfn.CodeOff);
+                }
+            } else if (r.TargetKind == X64RelocBranchBlk && r.TargetId < blkOffs.LiveCount) {
+                if (blkOffs.TryGetAt(r.TargetId, out var tblk)) {
+                    if (tblk.Emitted != 0) {
+                        patched = X64PatchRel32Le(code, r.PatchOff, tblk.CodeOff);
+                    } else {
+                        patched = false;
+                    }
+                }
+            } else if (r.TargetKind == X64RelocRtSym) {
+                patched = X64PatchRel32Le(code, r.PatchOff, r.TargetId);
+            }
+            if (!patched) {
+                vErrs = AddU32(vErrs, 1);
+                if (firstErr == X64ErrOk) {
+                    firstErr = X64ErrReloc;
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    return X64Report {
+        Ok = vErrs == 0,
+        TargetId = cfg.TargetId,
+        OutKind = cfg.OutKind,
+        IsaLevel = cfg.IsaLevel,
+        FnCount = emittedFns,
+        InstBytes = code.UsedBytes,
+        RtBytes = rtOffs.RtBytes,
+        RdataRawBytes = rd.RawBytes,
+        RdataMergedBytes = rd.MergedBytes,
+        SuffixSavedBytes = rd.SavedBytes,
+        TotalBinBytes = AddU32(code.UsedBytes, rdata.UsedBytes),
+        SimdOps = totalSimd,
+        NtStores = totalNt,
+        JoTraps = totalJo,
+        CpuidDispatches = totalCpuid,
+        LineEntries = lines.LiveCount,
+        RelocCount = relocs.LiveCount,
+        SchedReorders = totalSched,
+        VerifyErrors = vErrs,
+        FirstErrKind = firstErr,
+        UnwindTableBytes = 0,
+    };
+}
+
+pub bool X64FormatAsm(
+    X64Config cfg,
+    X64Report rep,
+    in X64FnOffsets fnOffs,
+    in Text text,
+    Arena dst,
+) {
+    bool good = X64AppendStr(dst, ".intel_syntax noprefix\n; Dekker1 P5.5 x86-64 target=");
+    good = good && X64AppendStr(dst, RtTargetName(cfg.TargetId)) && X64AppendStr(dst, " isa=") && X64AppendStr(dst, X64IsaName(cfg.IsaLevel));
+    good = good && X64AppendStr(dst, " error_abi=") && X64AppendStr(dst, RtErrorAbiName(cfg.ErrorAbi)) && X64AppendStr(dst, "\n");
+    good = good && X64AppendStr(dst, ".section .rodata ; raw=") && X64AppendU32(dst, rep.RdataRawBytes);
+    good = good && X64AppendStr(dst, "B merged=") && X64AppendU32(dst, rep.RdataMergedBytes);
+    good = good && X64AppendStr(dst, "B suffix_saved=") && X64AppendU32(dst, rep.SuffixSavedBytes) && X64AppendStr(dst, "B\n");
+    good = good && X64AppendStr(dst, ".section .text\n.global _start\n_start:\n    and rsp, -16\n    sub rsp, 32\n    call Main\n    ret\n");
+    u32 i = 0;
+    while (i < fnOffs.LiveCount && i < 256) {
+        if (fnOffs.TryGetAt(i, out var fo)) {
+            if (fo.CodeBytes > 0) {
+                good = good && X64AppendStr(dst, text.Get(fo.Name)) && X64AppendStr(dst, ": ; off=");
+                good = good && X64AppendU32(dst, fo.CodeOff) && X64AppendStr(dst, " bytes=") && X64AppendU32(dst, fo.CodeBytes);
+                good = good && X64AppendStr(dst, " frame=") && X64AppendU32(dst, fo.FrameBytes) && X64AppendStr(dst, "\n    push rbp\n    mov rbp, rsp\n");
+                if (rep.JoTraps > 0) {
+                    good = good && X64AppendStr(dst, "    jo rt_trap_exit\n");
+                }
+                if (cfg.ErrorAbi == RtErrAbiCarryFlag) {
+                    good = good && X64AppendStr(dst, "    clc\n    stc\n");
+                }
+                good = good && X64AppendStr(dst, "    mov rsp, rbp\n    pop rbp\n    ret\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return good && X64AppendStr(dst, "; debug_line_entries=") && X64AppendU32(dst, rep.LineEntries) && X64AppendStr(dst, "\n");
+}
+
+pub bool X64FormatReportJson(X64Report rep, Arena dst) {
+    str okS = "false";
+    if (rep.Ok) {
+        okS = "true";
+    }
+    bool good = X64AppendStr(dst, "{\"ok\":") && X64AppendStr(dst, okS);
+    good = good && X64AppendStr(dst, ",\"target\":\"") && X64AppendStr(dst, RtTargetName(rep.TargetId));
+    good = good && X64AppendStr(dst, "\",\"out_kind\":\"") && X64AppendStr(dst, X64OutKindName(rep.OutKind));
+    good = good && X64AppendStr(dst, "\",\"isa\":\"") && X64AppendStr(dst, X64IsaName(rep.IsaLevel));
+    good = good && X64AppendStr(dst, "\",\"fns\":") && X64AppendU32(dst, rep.FnCount);
+    good = good && X64AppendStr(dst, ",\"inst_bytes\":") && X64AppendU32(dst, rep.InstBytes);
+    good = good && X64AppendStr(dst, ",\"rt_bytes\":") && X64AppendU32(dst, rep.RtBytes);
+    good = good && X64AppendStr(dst, ",\"rdata_raw_bytes\":") && X64AppendU32(dst, rep.RdataRawBytes);
+    good = good && X64AppendStr(dst, ",\"rdata_merged_bytes\":") && X64AppendU32(dst, rep.RdataMergedBytes);
+    good = good && X64AppendStr(dst, ",\"suffix_saved_bytes\":") && X64AppendU32(dst, rep.SuffixSavedBytes);
+    good = good && X64AppendStr(dst, ",\"total_bin_bytes\":") && X64AppendU32(dst, rep.TotalBinBytes);
+    good = good && X64AppendStr(dst, ",\"simd_ops\":") && X64AppendU32(dst, rep.SimdOps);
+    good = good && X64AppendStr(dst, ",\"nt_stores\":") && X64AppendU32(dst, rep.NtStores);
+    good = good && X64AppendStr(dst, ",\"jo_traps\":") && X64AppendU32(dst, rep.JoTraps);
+    good = good && X64AppendStr(dst, ",\"cpuid_dispatches\":") && X64AppendU32(dst, rep.CpuidDispatches);
+    good = good && X64AppendStr(dst, ",\"line_entries\":") && X64AppendU32(dst, rep.LineEntries);
+    good = good && X64AppendStr(dst, ",\"relocs\":") && X64AppendU32(dst, rep.RelocCount);
+    good = good && X64AppendStr(dst, ",\"sched_reorders\":") && X64AppendU32(dst, rep.SchedReorders);
+    good = good && X64AppendStr(dst, ",\"unwind_table_bytes\":") && X64AppendU32(dst, rep.UnwindTableBytes);
+    good = good && X64AppendStr(dst, ",\"verify_errors\":") && X64AppendU32(dst, rep.VerifyErrors);
+    return good && X64AppendStr(dst, "}");
 }
 
 claim "P5.5 x86-64 codegen policy" {
