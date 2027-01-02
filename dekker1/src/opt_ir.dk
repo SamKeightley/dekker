@@ -1,0 +1,315 @@
+//! Stage 1 Shared LIR Optimizer, Linear-Scan RegAlloc & Roofline Schema (P5.2 / P5.3).
+//!
+//! Defines zero-heap [Static] SoA regions, configuration/report structs, constants,
+//! and attribute helpers shared across `opt_util.dk`, `opt_core.dk`, `opt.dk`,
+//! `regalloc_abi.dk`, `regalloc.dk`, `opt_perf.dk`, and `main.dk`.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.OptIr;
+
+using Dekker1.Ast;
+using Dekker1.LirIr;
+using Dekker1.Token;
+
+// Optimizer modes, target ABIs, physical register sentinels & roofline bottlenecks
+pub const u8 OptModeNone = 0;
+
+pub const u8 OptModeSpeed = 1;
+
+pub const u8 OptModeSize = 2;
+
+pub const u8 OptModeLowPower = 3;
+
+pub const u8 RegTargetWin64 = 0;
+
+pub const u8 RegTargetSysV = 1;
+
+pub const u8 RegTargetAapcs64 = 2;
+
+pub const u8 RegClassGpr = 0;
+
+pub const u8 RegClassFpr = 1;
+
+pub const u8 RegPhysSpilled = 254;
+
+pub const u8 RegPhysNone = 255;
+
+pub const u8 OptBotCompute = 0;
+
+pub const u8 OptBotL1 = 1;
+
+pub const u8 OptBotL2 = 2;
+
+pub const u8 OptBotDram = 3;
+
+pub struct OptConfig {
+    u8 Mode;
+    u8 TargetAbi;
+    u8 EnablePgo;
+    u8 EnableIcf;
+    u8 EnableFusion;
+    u8 EnableSuperopt;
+    u8 EnableIfConv;
+    u8 LowPower;
+    u8 ProveElide;
+    u8 IsLibraryMode;
+    u32 MaxStackBytes;
+}
+
+pub struct OptReport {
+    bool Ok;
+    u8 Mode;
+    u32 ConstFolded;
+    u32 DceInsts;
+    u32 DcePhis;
+    u32 DceBlocks;
+    u32 CseElims;
+    u32 StrengthReduced;
+    u32 GmMagicDivs;
+    u32 LicmHoisted;
+    u32 LoopsFused;
+    u32 SuperoptRewrites;
+    u32 TrapsElided;
+    u32 IfConverted;
+    u32 IcfFoldedFns;
+    u32 LowPowerDemoted;
+    u32 PgoEntriesUsed;
+    u32 BeforeFns;
+    u32 AfterFns;
+    u32 BeforeBlocks;
+    u32 AfterBlocks;
+    u32 BeforeInsts;
+    u32 AfterInsts;
+    u32 ErrorCount;
+}
+
+pub struct OptDivMagic {
+    u8 Valid;
+    u64 Magic;
+    u32 PostShift;
+}
+
+pub struct RegAllocConfig {
+    u8 TargetAbi;
+    u8 EnableRegCall;
+    u8 IsLibraryMode;
+    u32 MaxStackBytes;
+}
+
+pub struct RegAllocReport {
+    bool Ok;
+    u8 TargetAbi;
+    u32 AllocatedFns;
+    u32 AllocatedVRegs;
+    u32 GprAssigned;
+    u32 FprAssigned;
+    u32 SpilledVRegs;
+    u32 MaxFrameBytes;
+    u32 RegCallFns;
+    u32 CAbiFns;
+    u32 SavedSpillsEst;
+    bool VerifyOk;
+    u32 VerifyErrors;
+    u32 FirstErrKind;
+    u32 FirstErrFn;
+    u32 FirstErrVReg;
+}
+
+pub struct OptPerfSummary {
+    bool Ok;
+    u8 OptMode;
+    u8 TargetAbi;
+    u32 FnCount;
+    u32 LoopCount;
+    u64 TotalWeightedOps;
+    u64 TotalWeightedFlops;
+    u64 TotalMemBytes;
+    u64 TotalStreamBytes;
+    u64 SimdOps;
+    u64 ScalarOps;
+    u32 SelectOps;
+    u32 BranchOps;
+    u32 SpillCount;
+    u32 MaxFrameBytes;
+    u32 AiX1000;
+    u32 SimdPct;
+    u32 BranchlessPct;
+    u32 EnergyScoreX100;
+    u8 Bottleneck;
+    u32 LowPowerFns;
+    u32 RegCallFns;
+}
+
+[Static]
+pub region OptPgoCounts[16_384] {
+    TextId FnName;
+    u32 BlockLocalIdx;
+    u64 ExecCount;
+    u8 IsHot;
+    u8 IsCold;
+}
+
+[Static]
+pub region OptIcfMap[8_192] {
+    u32 SrcFnId;
+    u32 DstFnId;
+    u32 CanonDstFn;
+    u64 BodyHash64;
+    u64 Digest0;
+    u64 Digest1;
+    u64 Digest2;
+    u64 Digest3;
+    u8 Folded;
+}
+
+[Static]
+pub region OptPerfFns[8_192] {
+    u32 FnId;
+    TextId FnName;
+    u32 InstCount;
+    u32 LoopCount;
+    u64 WeightedOps;
+    u64 WeightedFlops;
+    u64 MemBytes;
+    u64 StreamBytes;
+    u64 SimdOps;
+    u32 SelectOps;
+    u32 BranchOps;
+    u32 SpillCount;
+    u32 FrameBytes;
+    u32 AiX1000;
+    u32 EnergyScoreX100;
+    u8 Bottleneck;
+    u8 IsLowPower;
+    u8 IsRegCall;
+    u64 PgoWeight;
+}
+
+[Static]
+pub region RegAbiSigs[8_192] {
+    u32 FnId;
+    u8 AbiKind;
+    u8 TargetAbi;
+    u32 ArgFirst;
+    u32 ArgCount;
+    u8 RetReg;
+    u8 RetClass;
+    u64 ClobberGprMask;
+    u64 ClobberFprMask;
+    u64 CalleeSaveGprMask;
+    u64 CalleeSaveFprMask;
+    u32 StackArgBytes;
+    u32 SpillBytes;
+    u32 TotalFrameBytes;
+    u8 IsEscaping;
+    u8 IsPinnedCAbi;
+}
+
+[Static]
+pub region RegAbiArgs[32_768] {
+    u32 FnId;
+    u32 ParamIdx;
+    u8 PhysReg;
+    u8 RegClass;
+    u8 OnStack;
+    i32 StackOff;
+}
+
+[Static]
+pub region RegIntervals[2_097_152] {
+    u32 FnId;
+    u32 VRegId;
+    u32 LiveStart;
+    u32 LiveEnd;
+    u32 UseCount;
+    u8 RegClass;
+    u8 PhysReg;
+    u8 IsSpilled;
+    u8 CrossesCall;
+    u8 IsFixed;
+    i32 SpillOff;
+    u32 SpillSize;
+}
+
+pub OptConfig OptDefaultConfig(u8 mode, u8 targetAbi, u32 proveElide, u32 isLibMode) {
+    u8 enIcf = 0;
+    u8 enFus = 0;
+    u8 enSup = 0;
+    u8 enIfc = 0;
+    u8 lowP = 0;
+    if (mode == OptModeSpeed) {
+        enFus = 1;
+        enSup = 1;
+        enIfc = 1;
+    } else if (mode == OptModeSize) {
+        enIcf = 1;
+        enSup = 1;
+    } else if (mode == OptModeLowPower) {
+        enFus = 1;
+        enSup = 1;
+        lowP = 1;
+    }
+    u8 pe = 0;
+    if (proveElide != 0) {
+        pe = 1;
+    }
+    u8 lib = 0;
+    if (isLibMode != 0) {
+        lib = 1;
+    }
+    return OptConfig {
+        Mode = mode,
+        TargetAbi = targetAbi,
+        EnablePgo = 0,
+        EnableIcf = enIcf,
+        EnableFusion = enFus,
+        EnableSuperopt = enSup,
+        EnableIfConv = enIfc,
+        LowPower = lowP,
+        ProveElide = pe,
+        IsLibraryMode = lib,
+        MaxStackBytes = 4096,
+    };
+}
+
+pub RegAllocConfig RegDefaultConfig(u8 targetAbi, u32 isLibMode) {
+    u8 lib = 0;
+    if (isLibMode != 0) {
+        lib = 1;
+    }
+    return RegAllocConfig {
+        TargetAbi = targetAbi,
+        EnableRegCall = 1,
+        IsLibraryMode = lib,
+        MaxStackBytes = 4096,
+    };
+}
+
+pub bool OptFnHasAttr(in Attrs attrs, in Text text, u32 declSlot, str classicName, str cleanName) {
+    if (declSlot == u32.MaxValue) {
+        return false;
+    }
+    if (
+        StrLen(classicName) > 0
+        && AstFindDeclAttr(attrs, text, declSlot, classicName) != u32.MaxValue
+    ) {
+        return true;
+    }
+    if (
+        StrLen(cleanName) > 0
+        && AstFindDeclAttr(attrs, text, declSlot, cleanName) != u32.MaxValue
+    ) {
+        return true;
+    }
+    return false;
+}
+
+claim "DEKKER1-OPT-01: Stage 1 LIR optimizer, linear-scan regalloc, and roofline schemas are deterministic with zero heap growth" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}

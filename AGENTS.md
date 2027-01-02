@@ -13,7 +13,7 @@
 | Single Test | `cargo test --manifest-path compiler/Cargo.toml -p <crate> <test_name> -- --nocapture` |
 | Affected / Package Test | `cargo test --manifest-path compiler/Cargo.toml -p <crate>` · `python3 tools/test_runner/dekker_test.py std/ showcase/` |
 | Full Test | `cargo test --manifest-path compiler/Cargo.toml --workspace` · `cargo test --manifest-path compiler/Cargo.toml -p dekker-fuzz-smoke` · `python3 scripts/conformance.py` |
-| Lint / Format | `cargo clippy --manifest-path compiler/Cargo.toml --workspace --all-targets -- -D warnings` · *(from `compiler/`)* `cargo run --bin dekker0 -- spec --agent --check` |
+| Lint / Format | `cargo clippy --manifest-path compiler/Cargo.toml --workspace --all-targets -- -D warnings` · *(from `compiler/`)* `cargo run --bin dekker0 -- spec --agent --check` · `interlinked verify --target .` · `interlinked pr-check --target . --base <base> --max-loc 400 --strict` |
 | Prove (Fail-Closed) | `cargo run --manifest-path compiler/Cargo.toml --bin dekker0 -- prove <file.dk\|dekker.toml>` |
 
 ## Boundaries
@@ -49,6 +49,7 @@
 - **Generated `AGENTS.dekker.md` Gate:** CI checks byte-for-byte drift and `< 2,500` tokens. After changing lexer/builtin/diagnostic/policy tables, run `cargo run --bin dekker0 -- spec --agent --write` from `compiler/` (CWD-sensitive; LF-only).
 - **Milestone Reality (Do Not Overclaim):** M1 (`dekker0`), M2 (`dekker1`), and M3 (Tier 1 x86-64, integer demo subset only) are **Partial**; M4 (`v1.0.0` native self-compile) is **Blocked** until full SMT, parallel runtime, and `dekker1` parity land. Tier 2 C23 is the real backend.
 - **Strict LF Line Endings:** `.gitattributes` enforces LF (`\n`); CRLF breaks `dekker0 fmt --check` and `spec --agent --check`.
+- **Mandatory Interlinked Commit & PR Size Gates (NEVER BYPASS):** Every commit MUST pass the atomic "And" test (`<= 400` non-lockfile LOC; never lump multiple parallel workers or unrelated fixes into one wave commit), and every Draft PR MUST pass `interlinked pr-check --target . --base <base> --max-loc 400 --strict` and `interlinked verify --target .` before pushing/opening. Slice larger work into small vertical stacked PRs (`<= 400` LOC each) and keep new Stage 1 modules modular (`<= 1,500` lines per `.agents/fitness.json`).
 - **Clean-Room & Fixpoint Laws:** Zero third-party crates & `#![forbid(unsafe_code)]` in `compiler/` (except standalone `compiler/fuzz/`); `BTreeMap`/`BTreeSet` for deterministic output; zero `malloc` in `dekker1/`/`poc/`; emitted C must compile warning-free (`-std=c11 -Wall -Wextra -Wpedantic -Werror` on Clang/GCC, `/std:c11` on MSVC) and preserve bit-exact `dekker2.c == dekker3.c`.
 
 ## On-Demand Context Hub

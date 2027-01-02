@@ -1,0 +1,331 @@
+//! Stage 1 Canonical LIR Opcode/Type Classifiers, Magic-Div & Buffer Helpers (P5.2 / P5.3).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.OptUtil;
+
+using Dekker1.LirIr;
+using Dekker1.OptIr;
+using Dekker1.Token;
+
+pub bool OptTyIsFloat(u8 ty) {
+    return ty == LirTyF32 || ty == LirTyF64;
+}
+
+pub u32 OptTyBytes(u8 ty) {
+    if (ty == 0) {
+        return 0;
+    }
+    if (ty == 1) {
+        return 1;
+    }
+    if (ty == 2) {
+        return 2;
+    }
+    if (ty == 3 || ty == 5) {
+        return 4;
+    }
+    return 8;
+}
+
+pub u32 OptTyBits(u8 ty) {
+    if (ty == 0) {
+        return 0;
+    }
+    if (ty == 1) {
+        return 8;
+    }
+    if (ty == 2) {
+        return 16;
+    }
+    if (ty == 3 || ty == 5) {
+        return 32;
+    }
+    return 64;
+}
+
+pub u64 OptTyMaskU64(u8 ty) {
+    if (ty == 1) {
+        return 255;
+    }
+    if (ty == 2) {
+        return 65_535;
+    }
+    if (ty == 3) {
+        return 4_294_967_295;
+    }
+    return u64.MaxValue;
+}
+
+pub bool OptOpIsTerminator(u8 op) {
+    return op == LirOpBr || op == LirOpCondBr || op == LirOpSwitch || op == LirOpRet || op == LirOpTrap;
+}
+
+pub bool OptOpIsTrapping(u8 op) {
+    return op >= LirOpAddTrap && op <= LirOpShlTrap;
+}
+
+pub u8 OptUncheckedOpForTrap(u8 op) {
+    if (op == LirOpAddTrap) {
+        return LirOpAdd;
+    }
+    if (op == LirOpSubTrap) {
+        return LirOpSub;
+    }
+    if (op == LirOpMulTrap) {
+        return LirOpMul;
+    }
+    if (op == LirOpSDivTrap) {
+        return LirOpSDiv;
+    }
+    if (op == LirOpUDivTrap) {
+        return LirOpUDiv;
+    }
+    if (op == LirOpSRemTrap) {
+        return LirOpSRem;
+    }
+    if (op == LirOpURemTrap) {
+        return LirOpURem;
+    }
+    if (op == LirOpShlTrap) {
+        return LirOpShl;
+    }
+    return op;
+}
+
+pub bool OptOpIsPure(u8 op) {
+    if (op >= LirOpConstInt && op <= LirOpCopy) {
+        return true;
+    }
+    if (op >= LirOpAdd && op <= LirOpMul) {
+        return true;
+    }
+    return op >= LirOpAnd && op <= LirOpSelect;
+}
+
+pub bool OptOpIsCommutative(u8 op) {
+    if (
+        op == LirOpAdd
+        || op == LirOpMul
+        || op == LirOpAddTrap
+        || op == LirOpMulTrap
+        || op == LirOpAnd
+        || op == LirOpOr
+        || op == LirOpXor
+    ) {
+        return true;
+    }
+    return op == LirOpFAdd || op == LirOpFMul || op == LirOpICmpEq || op == LirOpICmpNe || op == LirOpFCmpEq || op == LirOpFCmpNe;
+}
+
+pub bool OptOpSrcAIsVReg(u8 op) {
+    if (op == LirOpCopy || (op >= 7 && op <= 51)) {
+        return true;
+    }
+    if (op == LirOpLoad || op == LirOpStore || op == LirOpStoreNt || op == LirOpDpsWrite) {
+        return true;
+    }
+    return op == LirOpScratchRewind || op == LirOpCondBr || op == LirOpSwitch || op == LirOpCallReg;
+}
+
+pub bool OptOpSrcAIsVRegOpt(u8 op) {
+    return op == LirOpScratchMark || op == LirOpRet;
+}
+
+pub bool OptOpSrcBIsVReg(u8 op) {
+    if (
+        (op >= 7 && op <= 24)
+        || (op >= 26 && op <= 28)
+        || (op >= 31 && op <= 34)
+        || (op >= 41 && op <= 51)
+    ) {
+        return true;
+    }
+    return op == LirOpStore || op == LirOpStoreNt || op == LirOpLoadCol || op == LirOpStoreCol || op == LirOpStoreColNt || op == LirOpDpsWrite;
+}
+
+pub bool OptOpSrcBIsVRegOpt(u8 op) {
+    if (op == LirOpNot || op == LirOpNeg || op == LirOpBExtr || op == LirOpFNeg) {
+        return true;
+    }
+    return (op >= 36 && op <= 40) || op == LirOpLoad || op == LirOpCall || op == LirOpCallReg;
+}
+
+pub bool OptOpExtraIsVReg(u8 op) {
+    return op == LirOpSelect || op == LirOpStoreCol || op == LirOpStoreColNt || op == LirOpDynDispatch;
+}
+
+// Granlund-Montgomery exact u32 unsigned division magic (Hacker's Delight Ch. 10)
+pub OptDivMagic OptComputeU32DivMagic(u64 d) {
+    if (d <= 2 || d > 4_294_967_295 || (d & (d - 1)) == 0) {
+        return OptDivMagic { Valid = 0, Magic = 0, PostShift = 0 };
+    }
+    u64 two32 = 4_294_967_296;
+    u64 q = two32 / d;
+    u64 r = two32 % d;
+    if (r >= two32) {
+        return OptDivMagic { Valid = 0, Magic = 0, PostShift = 0 };
+    }
+    u64 nc = (two32 - 1) - r;
+    u32 p = 32;
+    while (p <= 64) {
+        if (r != 0 && r < d) {
+            u64 delta = d - r;
+            bool fits = false;
+            if (p == 64) {
+                fits = true;
+            } else if (p < 64) {
+                u64 one64 = 1;
+                u64 twoP = one64 << p.ProvenTo<u64>();
+                if (delta > 0 && nc <= u64.MaxValue / delta && nc * delta < twoP) {
+                    fits = true;
+                }
+            }
+            if (fits && q < u64.MaxValue) {
+                u64 m = q + 1;
+                u32 postShift = SubU32(p, 32);
+                if (m < two32 || (m < (two32 << 1) && postShift >= 1)) {
+                    return OptDivMagic { Valid = 1, Magic = m, PostShift = postShift };
+                }
+            }
+        }
+        if (p == 64 || q > (u64.MaxValue >> 1) || r > (u64.MaxValue >> 1)) {
+            break;
+        }
+        q = q << 1;
+        r = r << 1;
+        if (r >= d) {
+            q = q + 1;
+            r = r - d;
+        }
+        p = AddU32(p, 1);
+    }
+    return OptDivMagic { Valid = 0, Magic = 0, PostShift = 0 };
+}
+
+pub bool OptPushByte(Arena dst, u8 b) {
+    if (AddU32(dst.UsedBytes, 1) >= dst.CapacityBytes) {
+        return false;
+    }
+    dst.AppendByte(b);
+    return true;
+}
+
+pub bool OptPushStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (n == 0) {
+        return true;
+    }
+    if (dst.UsedBytes >= dst.CapacityBytes || n >= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+pub bool OptPushU64(Arena dst, u64 v) {
+    if (dst.UsedBytes >= dst.CapacityBytes || SubU32(dst.CapacityBytes, dst.UsedBytes) <= 24) {
+        return false;
+    }
+    dst.AppendU64(v);
+    return true;
+}
+
+pub bool OptPushU32(Arena dst, u32 v) {
+    return OptPushU64(dst, v.ProvenTo<u64>());
+}
+
+pub bool OptPushI32(Arena dst, i32 v) {
+    if (v < 0) {
+        if (!OptPushByte(dst, 45)) {
+            return false;
+        }
+        if (v < -2_147_483_647) {
+            return OptPushStr(dst, "2147483648");
+        }
+        return OptPushU32(dst, (0 - v).ClampTo<u32>());
+    }
+    return OptPushU32(dst, v.ClampTo<u32>());
+}
+
+pub bool OptPushJsonEsc(Arena dst, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return true;
+    }
+    if (len >= 4_096) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch == 34) {
+            if (!OptPushStr(dst, "\\\"")) {
+                return false;
+            }
+        } else if (ch == 92) {
+            if (!OptPushStr(dst, "\\\\")) {
+                return false;
+            }
+        } else if (ch == 10) {
+            if (!OptPushStr(dst, "\\n")) {
+                return false;
+            }
+        } else if (ch == 13) {
+            if (!OptPushStr(dst, "\\r")) {
+                return false;
+            }
+        } else if (ch == 9) {
+            if (!OptPushStr(dst, "\\t")) {
+                return false;
+            }
+        } else if (ch >= 32) {
+            if (!OptPushByte(dst, ch)) {
+                return false;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub str OptModeName(u8 mode) {
+    if (mode == OptModeSpeed) {
+        return "speed";
+    }
+    if (mode == OptModeSize) {
+        return "size";
+    }
+    if (mode == OptModeLowPower) {
+        return "lowpower";
+    }
+    return "none";
+}
+
+pub str RegTargetName(u8 targetAbi) {
+    if (targetAbi == RegTargetWin64) {
+        return "win64";
+    }
+    if (targetAbi == RegTargetAapcs64) {
+        return "aapcs64";
+    }
+    return "sysv";
+}
+
+pub str OptBottleneckName(u8 b) {
+    if (b == OptBotL1) {
+        return "l1_cache";
+    }
+    if (b == OptBotL2) {
+        return "l2_cache";
+    }
+    if (b == OptBotDram) {
+        return "dram_bw";
+    }
+    return "compute";
+}
