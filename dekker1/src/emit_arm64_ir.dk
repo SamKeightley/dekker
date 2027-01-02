@@ -1,0 +1,363 @@
+//! Stage 1 ARM64 Backend Schema & A64 / NEON / SVE2 / MTE Instruction Encoders (P5.6 / R054 / U6 / M7 / S2).
+//!
+//! Defines ISA/output/relocation constants, Arm64Config/Arm64Report structs, and exact
+//! 32-bit little-endian A64 encoders for scalar ALU, FP, U1 stnp streaming stores,
+//! U6 NEON 128-bit & SVE2 scalable SIMD, and M7 ARMv8.5-A MTE memory tagging.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.EmitArm64Ir;
+
+using Dekker1.Token;
+
+// ARM64 ISA levels (U6 NEON / SVE2 + M7 MTE memory tagging)
+pub const u8 Arm64IsaNeon = 0;
+
+pub const u8 Arm64IsaSve2 = 1;
+
+pub const u8 Arm64IsaNeonMte = 2;
+
+pub const u8 Arm64IsaSve2Mte = 3;
+
+// ARM64 output formats
+pub const u8 Arm64OutAsm = 0;
+
+pub const u8 Arm64OutElf64 = 1;
+
+pub const u8 Arm64OutMachO = 2;
+
+// ARM64 relocation target kinds (stored in shared X64Relocs)
+pub const u8 Arm64RelocBlFn = 1;
+
+pub const u8 Arm64RelocBBlk = 2;
+
+pub const u8 Arm64RelocBCondBlk = 3;
+
+pub const u8 Arm64RelocAdrpRdata = 4;
+
+pub const u8 Arm64RelocRtSym = 5;
+
+// Fail-closed verifier error codes
+pub const u32 Arm64ErrOk = 0;
+
+pub const u32 Arm64ErrEncode = 1;
+
+pub const u32 Arm64ErrReloc = 2;
+
+pub const u32 Arm64ErrRdata = 3;
+
+pub const u32 Arm64ErrAlign = 4;
+
+pub const u32 Arm64ErrHeader = 5;
+
+pub const u32 Arm64ErrX18Clobber = 6;
+
+pub struct Arm64Config {
+    u8 TargetId;
+    u8 OutKind;
+    u8 IsaLevel;
+    u8 EnableMte;
+    u8 ErrorAbi;
+    u8 TrapStubMode;
+    u8 EmitDebugLines;
+    u8 Hermetic;
+    u8 OptMode;
+    u8 IsLibraryMode;
+    u8 SingleThreadDet;
+}
+
+pub struct Arm64Report {
+    bool Ok;
+    u8 TargetId;
+    u8 OutKind;
+    u8 IsaLevel;
+    u8 MteEnabled;
+    u32 FnCount;
+    u32 InstBytes;
+    u32 RtBytes;
+    u32 RdataRawBytes;
+    u32 RdataMergedBytes;
+    u32 SuffixSavedBytes;
+    u32 TotalBinBytes;
+    u32 NeonOps;
+    u32 Sve2Ops;
+    u32 MteTagOps;
+    u32 OverflowTraps;
+    u32 LineEntries;
+    u32 RelocCount;
+    u32 UnwindTableBytes;
+    u32 VerifyErrors;
+    u32 FirstErrKind;
+}
+
+pub Arm64Config Arm64DefaultConfig(
+    u8 targetId,
+    u8 outKind,
+    u8 isaLevel,
+    u32 enableMte,
+    u8 errAbi,
+    u8 trapStubMode,
+    u32 debugLines,
+    u8 optMode,
+    u32 isLib,
+    u32 singleThr,
+) {
+    u8 mte = 0;
+    if (enableMte != 0 || isaLevel == Arm64IsaNeonMte || isaLevel == Arm64IsaSve2Mte) {
+        mte = 1;
+    }
+    u8 dbg = 0;
+    if (debugLines != 0) {
+        dbg = 1;
+    }
+    u8 lib = 0;
+    if (isLib != 0) {
+        lib = 1;
+    }
+    u8 st = 0;
+    if (singleThr != 0) {
+        st = 1;
+    }
+    return Arm64Config {
+        TargetId = targetId,
+        OutKind = outKind,
+        IsaLevel = isaLevel,
+        EnableMte = mte,
+        ErrorAbi = errAbi,
+        TrapStubMode = trapStubMode,
+        EmitDebugLines = dbg,
+        Hermetic = 1,
+        OptMode = optMode,
+        IsLibraryMode = lib,
+        SingleThreadDet = st,
+    };
+}
+
+pub str Arm64IsaName(u8 isa) {
+    if (isa == Arm64IsaSve2) {
+        return "sve2";
+    }
+    if (isa == Arm64IsaNeonMte) {
+        return "neon-mte";
+    }
+    if (isa == Arm64IsaSve2Mte) {
+        return "sve2-mte";
+    }
+    return "neon";
+}
+
+pub str Arm64OutKindName(u8 kind) {
+    if (kind == Arm64OutElf64) {
+        return "elf64";
+    }
+    if (kind == Arm64OutMachO) {
+        return "macho64";
+    }
+    return "asm";
+}
+
+pub bool A64Emit(Arena dst, u32 w) {
+    if (dst.UsedBytes > dst.CapacityBytes || dst.CapacityBytes - dst.UsedBytes < 4) {
+        return false;
+    }
+    dst.AppendByte((w & 255).ClampTo<u8>());
+    dst.AppendByte(((w >> 8) & 255).ClampTo<u8>());
+    dst.AppendByte(((w >> 16) & 255).ClampTo<u8>());
+    dst.AppendByte(((w >> 24) & 255).ClampTo<u8>());
+    return true;
+}
+
+pub bool A64PatchU32(Arena dst, u32 off, u32 w) {
+    if (off > dst.UsedBytes || dst.UsedBytes - off < 4) {
+        return false;
+    }
+    dst.SetByte(off, (w & 255).ClampTo<u8>());
+    dst.SetByte(off +% 1, ((w >> 8) & 255).ClampTo<u8>());
+    dst.SetByte(off +% 2, ((w >> 16) & 255).ClampTo<u8>());
+    dst.SetByte(off +% 3, ((w >> 24) & 255).ClampTo<u8>());
+    return true;
+}
+
+// Scalar A64 GPR & ALU encoders (rd, rn, rm in 0..31; x18 never used as scratch)
+pub bool A64Movz(Arena dst, u32 rd, u32 imm16, u32 hw) {
+    return A64Emit(dst, 0xD280_0000 | ((hw & 3) << 21) | ((imm16 & 65_535) << 5) | (rd & 31));
+}
+
+pub bool A64Movk(Arena dst, u32 rd, u32 imm16, u32 hw) {
+    return A64Emit(dst, 0xF280_0000 | ((hw & 3) << 21) | ((imm16 & 65_535) << 5) | (rd & 31));
+}
+
+pub bool A64MovImm64(Arena dst, u32 rd, u64 imm) {
+    bool good = A64Movz(dst, rd, (imm & 65_535).ClampTo<u32>(), 0);
+    u32 w1 = ((imm >> 16) & 65_535).ClampTo<u32>();
+    u32 w2 = ((imm >> 32) & 65_535).ClampTo<u32>();
+    u32 w3 = ((imm >> 48) & 65_535).ClampTo<u32>();
+    if (w1 != 0) {
+        good = good && A64Movk(dst, rd, w1, 1);
+    }
+    if (w2 != 0) {
+        good = good && A64Movk(dst, rd, w2, 2);
+    }
+    if (w3 != 0) {
+        good = good && A64Movk(dst, rd, w3, 3);
+    }
+    return good;
+}
+
+pub bool A64MovReg(Arena dst, u32 rd, u32 rm) {
+    return A64Emit(dst, 0xAA00_03E0 | ((rm & 31) << 16) | (rd & 31));
+}
+
+pub bool A64AddReg(Arena dst, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, 0x8B00_0000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64AddsReg(Arena dst, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, 0xAB00_0000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64SubReg(Arena dst, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, 0xCB00_0000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64SubsReg(Arena dst, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, 0xEB00_0000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64Mul(Arena dst, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, 0x9B00_7C00 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64Sdiv(Arena dst, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, 0x9AC0_0C00 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64Udiv(Arena dst, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, 0x9AC0_0800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64Msub(Arena dst, u32 rd, u32 rn, u32 rm, u32 ra) {
+    return A64Emit(
+        dst,
+        0x9B00_8000 | ((rm & 31) << 16) | ((ra & 31) << 10) | ((rn & 31) << 5) | (rd & 31),
+    );
+}
+
+pub bool A64BitOp(Arena dst, u32 baseOp, u32 rd, u32 rn, u32 rm) {
+    return A64Emit(dst, baseOp | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64Cset(Arena dst, u32 rd, u32 invCond) {
+    return A64Emit(dst, 0x9A9F_07E0 | ((invCond & 15) << 12) | (rd & 31));
+}
+
+pub bool A64Csel(Arena dst, u32 rd, u32 rn, u32 rm, u32 cond) {
+    return A64Emit(
+        dst,
+        0x9A80_0000 | ((rm & 31) << 16) | ((cond & 15) << 12) | ((rn & 31) << 5) | (rd & 31),
+    );
+}
+
+pub bool A64LdrSp(Arena dst, u32 rt, u32 imm8Scaled) {
+    return A64Emit(dst, 0xF940_03E0 | ((imm8Scaled & 4_095) << 10) | (rt & 31));
+}
+
+pub bool A64StrSp(Arena dst, u32 rt, u32 imm8Scaled) {
+    return A64Emit(dst, 0xF900_03E0 | ((imm8Scaled & 4_095) << 10) | (rt & 31));
+}
+
+pub bool A64LdrBase(Arena dst, u32 rt, u32 rn) {
+    return A64Emit(dst, 0xF940_0000 | ((rn & 31) << 5) | (rt & 31));
+}
+
+pub bool A64StrBase(Arena dst, u32 rt, u32 rn) {
+    return A64Emit(dst, 0xF900_0000 | ((rn & 31) << 5) | (rt & 31));
+}
+
+pub bool A64SubSp(Arena dst, u32 imm12) {
+    return A64Emit(dst, 0xD100_03FF | ((imm12 & 4_095) << 10));
+}
+
+pub bool A64AddSp(Arena dst, u32 imm12) {
+    return A64Emit(dst, 0x9100_03FF | ((imm12 & 4_095) << 10));
+}
+
+pub bool A64StpFpLr(Arena dst) {
+    return A64Emit(dst, 0xA9BF_7BFD);
+}
+
+pub bool A64LdpFpLr(Arena dst) {
+    return A64Emit(dst, 0xA8C1_7BFD);
+}
+
+pub u32 A64AdrpAddPlaceholder(Arena dst, u32 rd) {
+    u32 patchOff = dst.UsedBytes;
+    A64Emit(dst, 0x9000_0000 | (rd & 31));
+    A64Emit(dst, 0x9100_0000 | ((rd & 31) << 5) | (rd & 31));
+    return patchOff;
+}
+
+pub u32 A64BlPlaceholder(Arena dst) {
+    u32 patchOff = dst.UsedBytes;
+    A64Emit(dst, 0x9400_0000);
+    return patchOff;
+}
+
+pub u32 A64BPlaceholder(Arena dst) {
+    u32 patchOff = dst.UsedBytes;
+    A64Emit(dst, 0x1400_0000);
+    return patchOff;
+}
+
+pub u32 A64BCondPlaceholder(Arena dst, u32 cond) {
+    u32 patchOff = dst.UsedBytes;
+    A64Emit(dst, 0x5400_0000 | (cond & 15));
+    return patchOff;
+}
+
+pub bool A64Ret(Arena dst) {
+    return A64Emit(dst, 0xD65F_03C0);
+}
+
+pub bool A64Brk(Arena dst, u32 imm) {
+    return A64Emit(dst, 0xD420_0000 | ((imm & 65_535) << 5));
+}
+
+// Scalar FP, U1 non-temporal stnp, U6 NEON/SVE2 SIMD, and M7 ARMv8.5-A MTE tagging
+pub bool A64FpOp(Arena dst, u32 baseOp, u32 dd, u32 dn, u32 dm) {
+    return A64Emit(dst, baseOp | ((dm & 31) << 16) | ((dn & 31) << 5) | (dd & 31));
+}
+
+pub bool A64FmovToD(Arena dst, u32 dd, u32 rn) {
+    return A64Emit(dst, 0x9E67_0000 | ((rn & 31) << 5) | (dd & 31));
+}
+
+pub bool A64FmovFromD(Arena dst, u32 rd, u32 dn) {
+    return A64Emit(dst, 0x9E66_0000 | ((dn & 31) << 5) | (rd & 31));
+}
+
+pub bool A64StnpPair(Arena dst, u32 rt1, u32 rt2, u32 rn) {
+    return A64Emit(dst, 0xA800_0000 | ((rt2 & 31) << 10) | ((rn & 31) << 5) | (rt1 & 31));
+}
+
+pub bool A64NeonAlu(Arena dst, u32 baseOp, u32 vd, u32 vn, u32 vm) {
+    return A64Emit(dst, baseOp | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31));
+}
+
+pub bool A64Sve2Alu(Arena dst, u32 baseOp, u32 zd, u32 zm) {
+    return A64Emit(dst, 0x25D8_E3E0) && A64Emit(dst, baseOp | ((zm & 31) << 5) | (zd & 31));
+}
+
+pub bool A64MteTagFrame(Arena dst, u32 rd) {
+    // M7 ARMv8.5-A MTE: irg x9, sp; stg x9, [x9]
+    return A64Emit(dst, 0x9ADF_13E0 | (rd & 31)) && A64Emit(dst, 0xD920_0800 | ((rd & 31) << 5) | (rd & 31));
+}
+
+claim "P5.6 ARM64 backend IR and encoder policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
