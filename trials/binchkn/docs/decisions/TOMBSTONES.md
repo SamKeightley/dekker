@@ -5,7 +5,7 @@
 ## Entry Rules
 
 - Record any design, optimization, or refactor that was tried, failed against measurable evidence, and rolled back.
-- Keep each entry to **1 concise row** with observed evidence (benchmark, profile, error, or invariant failure) and a falsifiable **Revisit Only If** trigger (optionally append `[retire-when: YYYY-MM-DD]` for time-bound constraints so `interlinked check --target .` flags expired entries automatically; Python fallback: `python interlinked.py check --target .`).
+- Keep each entry to **1 concise row** with observed evidence (benchmark, profile, error, or invariant failure) and a falsifiable **Revisit Only If** trigger (optionally append `[retire-when: YYYY-MM-DD]` for time-bound constraints so `interlinked verify --target .` flags expired entries automatically).
 - Consult this file during `orient-codebase` and `systematic-debug` before proposing alternatives in the same subsystem.
 
 ## Ruled-Out Approaches

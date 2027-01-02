@@ -1,0 +1,54 @@
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Conformance.P34CompositionalLiquidMaxUlp;
+
+type NonZeroU64 = u64 where self != 0;
+
+u64 ClampStep(u64 x)
+    requires(x > 0 && x <= 1000)
+    ensures(result == x + 1) {
+    return x + 1;
+}
+
+u64 UseCalleeSummary(u64 v)
+    requires(v >= 1 && v <= 500)
+    ensures(result == v + 1) {
+    return ClampStep(v);
+}
+
+u64 EnsureNonZero(u64 raw) {
+    if (raw == 0) {
+        return 1;
+    }
+    return raw;
+}
+
+u64 SafeDiv(u64 num, NonZeroU64 denom) {
+    return num / denom;
+}
+
+u64 DivideWithLiquidNonZero(u64 num, u64 raw) {
+    u64 denom = EnsureNonZero(raw);
+    return SafeDiv(num, denom);
+}
+
+[MaxUlp(4)]
+f64 AffineStep(f64 x, f64 bias)
+    requires(x >= 1.0 && x <= 2.0 && bias >= 0.5 && bias <= 1.0) {
+    return x * 0.5 + bias;
+}
+
+f64 Drive() {
+    u64 stepped = UseCalleeSummary(10);
+    u64 q = DivideWithLiquidNonZero(stepped, 2);
+    if (q == 0) {
+        return AffineStep(1.0, 0.5);
+    }
+    return AffineStep(1.5, 0.75);
+}
+
+claim "compositional summaries, liquid non-zero inference, and MaxUlp(4) certify" {
+    verify static_proof(UseCalleeSummary);
+    verify static_proof(DivideWithLiquidNonZero);
+    verify static_proof(AffineStep);
+    verify policy(Conformance.P34CompositionalLiquidMaxUlp, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,46 @@
+# Primordial x86-64 Silicon Reaction Rules (isa/x86_64_core.psoup)
+# 30 core opcodes spanning GP ALU, CompCert Block+Offset Memory, Masked SoA SIMD,
+# Carry-Flag Error ABI, Pinned R14/R15 Fuel Checks, and Volatile Secret Zeroization.
+
+isa x86_64 {
+    pinned: [r14, r15]
+    flags:  [CF, OF, ZF]
+}
+
+# --- Family 1: Scalar & Masked-Coordinate Memory Moves (6) ---
+rule mov_r64_r64(dst, src)            { op: mov_reg,       cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule mov_r32_imm(dst, imm)            { op: mov_imm,       cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule mov_r32_m32(dst, base, off)      { op: load32,        cyc: 3,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule mov_m32_r32(base, off, src)      { op: store32,       cyc: 3,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule mov_r32_m32_idx(dst, base, idx)  { op: load32_idx,    cyc: 4,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule mov_zero_volatile_m32(base, off) { op: wipe32,        cyc: 2,  stack: 0,  ct_safe: true,  rfo_free: false }
+
+# --- Family 2: Integer & Bitwise Constant-Time / Checked ALU (9) ---
+rule add_r32_r32(dst, src)            { op: add32,         cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule sub_r32_r32(dst, src)            { op: sub32,         cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule imul_r32_r32(dst, src)           { op: imul32,        cyc: 3,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule idiv_r32(src)                    { op: idiv32,        cyc: 18, stack: 0,  ct_safe: false, rfo_free: false }
+rule and_r32_imm(dst, mask)           { op: and32_mask,    cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule xor_r32_r32(dst, src)            { op: xor32,         cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule shl_r32_imm(dst, shamt)          { op: shl32_imm,     cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule cmp_r32_r32(lhs, rhs)            { op: cmp32,         cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule cmovcc_r32_r32(cc, dst, src)     { op: cmov32,        cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+
+# --- Family 3: SIMD 256-Bit SoA & Streaming Vector Operations (6) ---
+rule vmovaps_ymm_m256_masked(dst, base, idx) { op: vload256_masked, cyc: 4, stack: 0, ct_safe: true, rfo_free: false }
+rule vmovaps_m256_ymm(base, idx, src)        { op: vstore256,       cyc: 4, stack: 0, ct_safe: true, rfo_free: false }
+rule vmovntps_m256_ymm(base, idx, src)       { op: vstore256_nt,    cyc: 3, stack: 0, ct_safe: true, rfo_free: true  }
+rule vaddps_ymm(dst, a, b)                   { op: vadd256,         cyc: 3, stack: 0, ct_safe: true, rfo_free: false }
+rule vmulps_ymm(dst, a, b)                   { op: vmul256,         cyc: 4, stack: 0, ct_safe: true, rfo_free: false }
+rule vfmadd231ps_ymm(dst, a, b)              { op: vfma256,         cyc: 4, stack: 0, ct_safe: true, rfo_free: false }
+
+# --- Family 4: Flags, Carry-Flag Error ABI, Fuel & Stack Frame (9) ---
+rule clc()                            { op: clc_flag,      cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule stc()                            { op: stc_flag,      cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule jo_cold_trap(label)              { op: guard_ovf,     cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule jc_cold_fail(label)              { op: guard_cf_err,  cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule sub_r15_fuel_jle(cost, lbl)      { op: fuel_check,    cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule sub_rsp_imm(bytes)               { op: stack_alloc,   cyc: 1,  stack: -1, ct_safe: true,  rfo_free: false }
+rule add_rsp_imm(bytes)               { op: stack_free,    cyc: 1,  stack: 1,  ct_safe: true,  rfo_free: false }
+rule vzero_volatile_m256(base, off)   { op: vwipe256,      cyc: 3,  stack: 0,  ct_safe: true,  rfo_free: false }
+rule ret()                            { op: ret_exit,      cyc: 1,  stack: 0,  ct_safe: true,  rfo_free: false }

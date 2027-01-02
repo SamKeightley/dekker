@@ -1,21 +1,28 @@
 //! Deterministic static memory estimates for a module.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
-use dekker_dir::DirModule;
-use dekker_front::ast::{Expr, ExprId, FnBody, Module, Stmt, StmtId, TypeRef};
+use dekker_dir::refinement::unwrap_alias_type_ref;
+use dekker_dir::{DirModule, DirRegion};
+use dekker_front::ast::{Expr, ExprId, FnBody, Module, Stmt, StmtId, SyntaxStyle, TypeRef};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryBudgetReport {
     pub peak_stack_bytes: u64,
     pub peak_stack_fn: Option<String>,
     pub max_stack_limit: Option<u32>,
+    pub max_memory_limit: Option<u64>,
     pub has_recursion: bool,
     pub recursive_functions: Vec<String>,
     pub total_region_bytes: u64,
     pub total_scratch_arena_bytes: u64,
+    pub peak_scratch_arena_bytes: u64,
+    pub total_channel_vm_bytes: u64,
     pub overlay_saved_bytes: u64,
     pub total_memory_bytes: u64,
+    pub unbounded_resizable_regions: Vec<String>,
+    pub unbounded_scratch_sites: Vec<String>,
 }
 
 pub fn compute_memory_budget(module: &Module, dir: &DirModule) -> MemoryBudgetReport {
@@ -23,10 +30,288 @@ pub fn compute_memory_budget(module: &Module, dir: &DirModule) -> MemoryBudgetRe
     analyze(module, dir).report
 }
 
+fn build_stack_budget_smt2(chain: &[String], frames: &BTreeMap<String, u64>, limit: u32) -> String {
+    let mut smt2 = String::from(
+        "; Dekker VC: Static worst-case stack budget proof (`MaxStackBytes`)\n(set-logic QF_LIA)\n",
+    );
+    let _ = writeln!(smt2, "(declare-const max_stack Int)");
+    let _ = writeln!(smt2, "(assert (= max_stack {limit}))");
+    if chain.is_empty() {
+        smt2.push_str("(declare-const frame_0 Int)\n");
+        smt2.push_str("(assert (= frame_0 0))\n");
+        smt2.push_str("(assert (> frame_0 max_stack))\n(check-sat)\n");
+        return smt2;
+    }
+    let mut vars = Vec::with_capacity(chain.len());
+    for (idx, name) in chain.iter().enumerate() {
+        let size = frames.get(name).copied().unwrap_or(0);
+        let var = format!("frame_{idx}");
+        let _ = writeln!(smt2, "; frame `{name}` = {size} bytes");
+        let _ = writeln!(smt2, "(declare-const {var} Int)");
+        let _ = writeln!(smt2, "(assert (= {var} {size}))");
+        vars.push(var);
+    }
+    let sum_expr = if vars.len() == 1 {
+        vars[0].clone()
+    } else {
+        format!("(+ {})", vars.join(" "))
+    };
+    let _ = writeln!(smt2, "(assert (> {sum_expr} max_stack))");
+    smt2.push_str("(check-sat)\n");
+    smt2
+}
+
+fn build_memory_budget_smt2(
+    peak_stack: u64,
+    region_bytes: u64,
+    overlay_saved: u64,
+    peak_scratch: u64,
+    channel_bytes: u64,
+    limit: u64,
+) -> String {
+    let mut smt2 = String::from(
+        "; Dekker VC: Static WCMC memory budget proof (`MaxMemoryBytes`)\n(set-logic QF_LIA)\n",
+    );
+    smt2.push_str("(declare-const peak_stack Int)\n");
+    smt2.push_str("(declare-const region_bytes Int)\n");
+    smt2.push_str("(declare-const overlay_saved Int)\n");
+    smt2.push_str("(declare-const peak_scratch Int)\n");
+    smt2.push_str("(declare-const channel_bytes Int)\n");
+    smt2.push_str("(declare-const max_mem Int)\n");
+    let _ = writeln!(smt2, "(assert (= peak_stack {peak_stack}))");
+    let _ = writeln!(smt2, "(assert (= region_bytes {region_bytes}))");
+    let _ = writeln!(smt2, "(assert (= overlay_saved {overlay_saved}))");
+    let _ = writeln!(smt2, "(assert (= peak_scratch {peak_scratch}))");
+    let _ = writeln!(smt2, "(assert (= channel_bytes {channel_bytes}))");
+    let _ = writeln!(smt2, "(assert (= max_mem {limit}))");
+    smt2.push_str(
+        "(assert (> (- (+ peak_stack region_bytes peak_scratch channel_bytes) overlay_saved) max_mem))\n",
+    );
+    smt2.push_str("(check-sat)\n");
+    smt2
+}
+
+pub(crate) fn verify_memory_budgets(
+    module: &Module,
+    dir: &DirModule,
+    solver: crate::SolverCtx<'_>,
+    mode: crate::VerifyMode,
+    obligations: &mut Vec<crate::ProofObligation>,
+) {
+    if dir.policy.max_stack_bytes.is_none() && dir.policy.max_memory_bytes.is_none() {
+        return;
+    }
+    let analysis = analyze(module, dir);
+
+    if let Some(limit) = dir.policy.max_stack_bytes {
+        let (bytes, chain) = if analysis.report.has_recursion {
+            analysis
+                .frames
+                .iter()
+                .max_by_key(|(_, size)| *size)
+                .map_or((0, Vec::new()), |(name, size)| (*size, vec![name.clone()]))
+        } else {
+            (
+                analysis.report.peak_stack_bytes,
+                analysis.peak_chain.clone(),
+            )
+        };
+        let smt2 = build_stack_budget_smt2(&chain, &analysis.frames, limit);
+        let description = format!(
+            "{}: {} bytes (MaxStackBytes = {}){}",
+            if analysis.report.has_recursion {
+                "largest individual frame"
+            } else {
+                "call chain"
+            },
+            bytes,
+            limit,
+            if chain.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", chain.join(" -> "))
+            }
+        );
+        let fail_msg = format!(
+            "stack budget exceeded: {} bytes > MaxStackBytes = {}{}",
+            bytes,
+            limit,
+            if chain.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", chain.join(" -> "))
+            }
+        );
+        let (raw_status, solver_name, cex) =
+            crate::solve_or_builtin(&smt2, bytes <= u64::from(limit), solver, || fail_msg);
+        let status = if mode == crate::VerifyMode::Dev
+            && raw_status == crate::ProofStatus::Failed
+            && solver.mode != crate::SolverMode::Z3Missing
+            && solver.max_solver_ms != Some(0)
+        {
+            crate::ProofStatus::CheckedTrap
+        } else {
+            raw_status
+        };
+        crate::push_obligation(
+            obligations,
+            chain
+                .first()
+                .cloned()
+                .unwrap_or_else(|| module.namespace.clone()),
+            "stack_budget".to_string(),
+            description,
+            smt2,
+            status,
+            solver_name,
+            cex,
+        );
+    }
+
+    if let Some(limit) = dir.policy.max_memory_bytes {
+        let subject = if module.namespace.is_empty() {
+            "module".to_string()
+        } else {
+            module.namespace.clone()
+        };
+        if analysis.report.has_recursion
+            || !analysis.report.unbounded_resizable_regions.is_empty()
+            || !analysis.report.unbounded_scratch_sites.is_empty()
+        {
+            let smt2 = "; Dekker VC: Static WCMC memory budget fail-closed check (`MaxMemoryBytes`)\n(set-logic QF_LIA)\n(declare-const unbounded_memory Bool)\n(assert unbounded_memory)\n(check-sat)\n".to_string();
+            let mut reasons = Vec::new();
+            if analysis.report.has_recursion {
+                reasons.push(format!(
+                    "recursive functions [{}]",
+                    analysis.report.recursive_functions.join(", ")
+                ));
+            }
+            if !analysis.report.unbounded_resizable_regions.is_empty() {
+                reasons.push(format!(
+                    "unbounded [Resizable] regions [{}]",
+                    analysis.report.unbounded_resizable_regions.join(", ")
+                ));
+            }
+            if !analysis.report.unbounded_scratch_sites.is_empty() {
+                reasons.push(format!(
+                    "unbounded Arena.Scratch allocations in [{}]",
+                    analysis.report.unbounded_scratch_sites.join(", ")
+                ));
+            }
+            let reason = format!(
+                "WCMC memory budget failed closed (MaxMemoryBytes = {limit}): {} prevent a finite static upper bound",
+                reasons.join(" and ")
+            );
+            let (raw_status, solver_name, raw_cex) =
+                crate::solve_or_builtin(&smt2, false, solver, || reason.clone());
+            // Fail-closed invariant: recursion, unbounded `[Resizable]`, or dynamic `Arena.Scratch` can never prove `MaxMemoryBytes`.
+            let enforced = if raw_status == crate::ProofStatus::Proven {
+                crate::ProofStatus::Failed
+            } else {
+                raw_status
+            };
+            let status = if mode == crate::VerifyMode::Dev
+                && enforced == crate::ProofStatus::Failed
+                && solver.mode != crate::SolverMode::Z3Missing
+                && solver.max_solver_ms != Some(0)
+            {
+                crate::ProofStatus::CheckedTrap
+            } else {
+                enforced
+            };
+            let cex = match raw_cex {
+                Some(existing)
+                    if existing.contains("WCMC memory budget failed closed")
+                        || solver.mode == crate::SolverMode::Z3Missing
+                        || solver.max_solver_ms == Some(0) =>
+                {
+                    Some(existing)
+                }
+                Some(existing) => Some(format!("{reason}; {existing}")),
+                None => Some(reason.clone()),
+            };
+            crate::push_obligation(
+                obligations,
+                subject,
+                "memory_budget".to_string(),
+                reason,
+                smt2,
+                status,
+                solver_name,
+                cex,
+            );
+        } else {
+            let peak_stack = analysis.report.peak_stack_bytes;
+            let region_bytes = analysis.wcmc_region_bytes;
+            let overlay_saved = analysis.report.overlay_saved_bytes.min(region_bytes);
+            let peak_scratch = analysis.report.peak_scratch_arena_bytes;
+            let channel_bytes = analysis.report.total_channel_vm_bytes;
+            let wcmc_bytes = peak_stack
+                .saturating_add(region_bytes.saturating_sub(overlay_saved))
+                .saturating_add(peak_scratch)
+                .saturating_add(channel_bytes);
+            let smt2 = build_memory_budget_smt2(
+                peak_stack,
+                region_bytes,
+                overlay_saved,
+                peak_scratch,
+                channel_bytes,
+                limit,
+            );
+            let breakdown = format!(
+                "stack={peak_stack}, regions={region_bytes}, overlay_saved={overlay_saved}, scratch={peak_scratch}, channels={channel_bytes}, total={wcmc_bytes} > MaxMemoryBytes={limit}"
+            );
+            let description = format!(
+                "WCMC static memory: {wcmc_bytes} bytes (MaxMemoryBytes = {limit}) [stack={peak_stack}, regions={region_bytes}, overlay_saved={overlay_saved}, scratch={peak_scratch}, channels={channel_bytes}]"
+            );
+            let (raw_status, solver_name, raw_cex) =
+                crate::solve_or_builtin(&smt2, wcmc_bytes <= limit, solver, || breakdown.clone());
+            let status = if mode == crate::VerifyMode::Dev
+                && raw_status == crate::ProofStatus::Failed
+                && solver.mode != crate::SolverMode::Z3Missing
+                && solver.max_solver_ms != Some(0)
+            {
+                crate::ProofStatus::CheckedTrap
+            } else {
+                raw_status
+            };
+            let cex = if matches!(
+                status,
+                crate::ProofStatus::Failed | crate::ProofStatus::CheckedTrap
+            ) {
+                match raw_cex {
+                    Some(existing)
+                        if existing.contains("MaxMemoryBytes=")
+                            || solver.mode == crate::SolverMode::Z3Missing
+                            || solver.max_solver_ms == Some(0) =>
+                    {
+                        Some(existing)
+                    }
+                    Some(existing) => Some(format!("{breakdown}; {existing}")),
+                    None => Some(breakdown),
+                }
+            } else {
+                raw_cex
+            };
+            crate::push_obligation(
+                obligations,
+                subject,
+                "memory_budget".to_string(),
+                description,
+                smt2,
+                status,
+                solver_name,
+                cex,
+            );
+        }
+    }
+}
+
 pub(crate) struct Analysis {
     pub report: MemoryBudgetReport,
     pub peak_chain: Vec<String>,
     pub frames: BTreeMap<String, u64>,
+    pub wcmc_region_bytes: u64,
 }
 
 fn align(value: u64, alignment: u64) -> u64 {
@@ -49,12 +334,12 @@ fn type_size(
     visiting: &mut BTreeSet<String>,
 ) -> u64 {
     let base = match ty.name.as_str() {
-        "void" => 0,
-        "bool" | "i8" | "u8" => 1,
+        "void" | "unit" => 0,
+        "bool" | "i8" | "u8" | "byte" => 1,
         "i16" | "u16" => 2,
         "i32" | "u32" | "f32" | "Id" | "ProvenId" | "TextId" => 4,
-        "i64" | "u64" | "f64" | "SliceRange" => 8,
-        "ChunkRange" => 16,
+        "i64" | "u64" | "f64" | "usize" | "isize" | "Link" | "SliceRange" => 8,
+        "Text" | "Slice" | "ChunkRange" => 16,
         "SliceBuilder" => 24,
         "Channel" => 320,
         "ChunkPool" => dekker_dir::DK_REGION_STRUCT_BYTES.saturating_add(8),
@@ -91,15 +376,19 @@ fn size_of(ty: &TypeRef, module: &Module, dir: &DirModule) -> u64 {
     type_size(ty, module, dir, &mut BTreeSet::new())
 }
 
-fn scratch_bytes(module: &Module, id: ExprId) -> Option<u64> {
+fn scratch_bytes_with_env(
+    module: &Module,
+    const_env: &BTreeMap<String, dekker_dir::comptime::ConstValue>,
+    id: ExprId,
+) -> Option<u64> {
     let arena = &module.arena;
     match arena.expr(id) {
-        Expr::Grouped(inner) => scratch_bytes(module, *inner),
+        Expr::Grouped(inner) => scratch_bytes_with_env(module, const_env, *inner),
         Expr::IntLit(raw) => {
             let raw = raw.replace('_', "");
-            if let Some(hex) = raw.strip_prefix("0x") {
+            if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
                 u64::from_str_radix(hex, 16).ok()
-            } else if let Some(binary) = raw.strip_prefix("0b") {
+            } else if let Some(binary) = raw.strip_prefix("0b").or_else(|| raw.strip_prefix("0B")) {
                 u64::from_str_radix(binary, 2).ok()
             } else {
                 raw.parse().ok()
@@ -111,10 +400,32 @@ fn scratch_bytes(module: &Module, id: ExprId) -> Option<u64> {
                 "MB" => 1024 * 1024,
                 _ => return None,
             };
-            Some(scratch_bytes(module, *base)?.saturating_mul(multiplier))
+            Some(scratch_bytes_with_env(module, const_env, *base)?.saturating_mul(multiplier))
         }
-        _ => None,
+        _ => {
+            if let Ok(dekker_dir::comptime::ConstValue::Int(val)) =
+                dekker_dir::comptime::evaluate_expr(module, id, const_env)
+            {
+                return u64::try_from(val).ok();
+            }
+            if let Expr::Binary { op, lhs, rhs } = arena.expr(id) {
+                let l = scratch_bytes_with_env(module, const_env, *lhs)?;
+                let r = scratch_bytes_with_env(module, const_env, *rhs)?;
+                return match op {
+                    dekker_front::ast::BinaryOp::Add => l.checked_add(r),
+                    dekker_front::ast::BinaryOp::Sub => l.checked_sub(r),
+                    dekker_front::ast::BinaryOp::Mul => l.checked_mul(r),
+                    dekker_front::ast::BinaryOp::Div if r != 0 => Some(l / r),
+                    _ => None,
+                };
+            }
+            None
+        }
     }
+}
+
+fn scratch_bytes_with_dir(module: &Module, dir: &DirModule, id: ExprId) -> Option<u64> {
+    scratch_bytes_with_env(module, &dir.const_values, id)
 }
 
 fn is_scratch(module: &Module, callee: ExprId) -> bool {
@@ -485,6 +796,1169 @@ fn tarjan_scc(adj: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
     (sccs, scc_of)
 }
 
+fn region_bytes_for_capacity(
+    region: &DirRegion,
+    capacity: u64,
+    module: &Module,
+    dir: &DirModule,
+) -> u64 {
+    // M15: `derived` virtual columns (`physical_index.is_none()`) occupy 0 bytes of RAM.
+    // M9:  `[BitPacked]` 1-bit bool columns occupy `ceil(capacity / 64) * 8` bytes;
+    //      non-fused `[PackedBits(W)]` columns occupy `ceil(capacity * W / 64) * 8` bytes.
+    // M16: `[Compressed]` columns occupy `ceil(capacity / 64) * 528` bytes (`sizeof(DkForBlock64)`).
+    // M24: `[FuseBits]` columns share one 64-bit word per `FusedWordGroup` (`capacity * 8` bytes once per group).
+    let mut fused_groups_tmr: BTreeMap<&str, bool> = BTreeMap::new();
+    for group in &region.fused_word_groups {
+        fused_groups_tmr.insert(group.name.as_str(), region.is_tmr);
+    }
+    let mut column_bytes = 0u64;
+    for col in region.physical_columns() {
+        let tmr_mult = if col.is_tmr { 3u64 } else { 1u64 };
+        if let Some(slot) = &col.fuse_group {
+            let entry = fused_groups_tmr
+                .entry(slot.group.as_str())
+                .or_insert(region.is_tmr);
+            *entry |= col.is_tmr;
+        } else if col.is_bitpacked {
+            let bits_bytes = capacity.div_ceil(64).saturating_mul(8);
+            column_bytes = column_bytes.saturating_add(bits_bytes.saturating_mul(tmr_mult));
+        } else if let Some(w) = col.packed_bits {
+            let packed_bytes = capacity
+                .saturating_mul(u64::from(w))
+                .div_ceil(64)
+                .saturating_mul(8);
+            column_bytes = column_bytes.saturating_add(packed_bytes.saturating_mul(tmr_mult));
+        } else if col.compress_mode.is_some() {
+            let block_bytes = capacity.div_ceil(64).saturating_mul(528);
+            column_bytes = column_bytes.saturating_add(block_bytes.saturating_mul(tmr_mult));
+        } else {
+            let elem_bytes = size_of(&col.ty, module, dir);
+            column_bytes = column_bytes
+                .saturating_add(capacity.saturating_mul(elem_bytes).saturating_mul(tmr_mult));
+        }
+    }
+    for &is_tmr in fused_groups_tmr.values() {
+        let tmr_mult = if is_tmr { 3u64 } else { 1u64 };
+        column_bytes =
+            column_bytes.saturating_add(capacity.saturating_mul(8).saturating_mul(tmr_mult));
+    }
+    let metadata = capacity
+        .saturating_mul(2)
+        .saturating_add(capacity.div_ceil(64).saturating_mul(16));
+    let intern_bytes = if region.is_interned {
+        // M14 `DkRegionInternIndex`: 64-byte header + next_pow2(cap * 2) * 16-byte buckets.
+        let bcap = next_pow2_min16(capacity.saturating_mul(2));
+        64u64.saturating_add(bcap.saturating_mul(16))
+    } else {
+        0
+    };
+    let delta_bytes = if region.is_append_delta {
+        // M18 `DkRegionDeltaOverlay`: 64-byte header + aligned bucket table + max_d * stride.
+        let cap_u32 = u32::try_from(capacity).unwrap_or(u32::MAX);
+        let raw_d = u64::from(region.delta_capacity.unwrap_or_else(|| cap_u32.min(256)));
+        let max_d = if raw_d == 0 { 16 } else { raw_d };
+        let bcap = next_pow2_min16(max_d.saturating_mul(2));
+        let max_elem = region
+            .physical_columns()
+            .map(|c| size_of(&c.ty, module, dir))
+            .max()
+            .unwrap_or(8)
+            .max(8);
+        let stride = align(max_elem, 8);
+        let ent_bytes = align(bcap.saturating_mul(16), 64);
+        64u64
+            .saturating_add(ent_bytes)
+            .saturating_add(max_d.saturating_mul(stride))
+    } else {
+        0
+    };
+    column_bytes
+        .saturating_add(metadata)
+        .saturating_add(intern_bytes)
+        .saturating_add(delta_bytes)
+}
+
+const DEFAULT_BCK_COLUMNAR_CAP: u64 = dekker_dir::DEFAULT_BCK_POOL_CAP as u64;
+
+struct ScratchWalker<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    names: &'a BTreeSet<String>,
+    name_to_idx: &'a BTreeMap<&'a str, usize>,
+    scc_of: &'a [usize],
+    best_scratch: &'a [u64],
+    current_scc: Option<usize>,
+    const_env: BTreeMap<String, dekker_dir::comptime::ConstValue>,
+    local_peak: u64,
+    has_unbounded_scratch: bool,
+}
+
+impl ScratchWalker<'_> {
+    fn columnar_new_scratch_bytes(
+        &self,
+        expr_id: ExprId,
+        callee: ExprId,
+        var_hint: Option<(StmtId, &TypeRef)>,
+    ) -> Option<u64> {
+        if self.module.syntax_style != SyntaxStyle::Clean {
+            return None;
+        }
+        let arena = &self.module.arena;
+        let mut cu = callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        let (is_col_new, call_type_args): (bool, &[String]) = match arena.expr(cu) {
+            Expr::GenericInst { name, type_args }
+                if arena.text.resolve(*name) == "columnar_new" && type_args.len() < 2 =>
+            {
+                (true, type_args.as_slice())
+            }
+            Expr::Ident(name) if arena.text.resolve(*name) == "columnar_new" => (true, &[]),
+            _ => (false, &[]),
+        };
+        if !is_col_new {
+            return None;
+        }
+        let mut elem_ty_str: Option<String> = call_type_args.first().cloned();
+        if let Some((sid, ty)) = var_hint {
+            let base = unwrap_alias_type_ref(ty, &self.dir.type_aliases);
+            if base.name == "Columnar" {
+                let var_args = bck_type_args_for_var(sid, &base, self.module);
+                if var_args.len() >= 2 {
+                    let cap_raw = var_args[1].split('@').next().unwrap_or(&var_args[1]);
+                    if parse_channel_cap(cap_raw, self.dir).is_some() {
+                        return None;
+                    }
+                }
+                if elem_ty_str.is_none() {
+                    elem_ty_str = var_args.first().cloned();
+                }
+            }
+        }
+        if elem_ty_str.is_none() {
+            if let Some(ty) = self.dir.expr_types.get(&expr_id) {
+                let base = unwrap_alias_type_ref(ty, &self.dir.type_aliases);
+                if base.name == "Columnar" {
+                    if let Some(meta) = self
+                        .module
+                        .arena
+                        .bck_type_meta_by_span
+                        .get(&(base.span.start, base.span.end))
+                    {
+                        if let Some(first) = meta.type_args.first() {
+                            elem_ty_str = Some(first.clone());
+                        }
+                    }
+                    if elem_ty_str.is_none() {
+                        if let Some(unit) = &base.unit {
+                            if let Some(first) = unit.split(',').next().map(str::trim) {
+                                if !first.is_empty() {
+                                    elem_ty_str = Some(first.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let elem_sz = elem_ty_str.as_deref().map_or(8u64, |ty_str| {
+            bck_type_str_size(ty_str, self.module, self.dir, &mut BTreeSet::new()).max(1)
+        });
+        Some(align(
+            DEFAULT_BCK_COLUMNAR_CAP
+                .saturating_mul(elem_sz)
+                .saturating_add(8),
+            8,
+        ))
+    }
+
+    fn direct_scratch_alloc(
+        &mut self,
+        id: ExprId,
+        var_hint: Option<(StmtId, &TypeRef)>,
+    ) -> Option<u64> {
+        let arena = &self.module.arena;
+        let mut cur = id;
+        while let Expr::Grouped(inner) = arena.expr(cur) {
+            cur = *inner;
+        }
+        if let Expr::Call { callee, args } = arena.expr(cur) {
+            if is_scratch(self.module, *callee) {
+                return match args
+                    .first()
+                    .and_then(|arg| scratch_bytes_with_env(self.module, &self.const_env, *arg))
+                {
+                    Some(bytes) => Some(bytes),
+                    None => {
+                        self.has_unbounded_scratch = true;
+                        Some(0)
+                    }
+                };
+            }
+            if let Some(bytes) = self.columnar_new_scratch_bytes(cur, *callee, var_hint) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+
+    fn callee_peak_scratch(&self, callee: ExprId) -> u64 {
+        let arena = &self.module.arena;
+        let mut peak = 0u64;
+        let mut consider = |name: &str| {
+            if let Some(&v) = self.name_to_idx.get(name) {
+                let next_c = self.scc_of[v];
+                if self.current_scc != Some(next_c) {
+                    peak = peak.max(self.best_scratch[next_c]);
+                }
+            }
+        };
+        match arena.expr(callee) {
+            Expr::Ident(name) => {
+                consider(arena.text.resolve(*name));
+            }
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(*field);
+                if let Expr::Ident(ty) = arena.expr(*base) {
+                    let full = format!("{}.{}", arena.text.resolve(*ty), method);
+                    consider(&full);
+                }
+                for name in self.names {
+                    if name.rsplit_once('.').is_some_and(|(_, m)| m == method) {
+                        consider(name);
+                    }
+                }
+            }
+            _ => {}
+        }
+        peak
+    }
+
+    fn expr(&mut self, id: ExprId, live: u64, ignore_top_scratch: bool) {
+        let arena = &self.module.arena;
+        match arena.expr(id) {
+            Expr::Call { callee, args } => {
+                if !ignore_top_scratch {
+                    if is_scratch(self.module, *callee) {
+                        match args.first().and_then(|arg| {
+                            scratch_bytes_with_env(self.module, &self.const_env, *arg)
+                        }) {
+                            Some(bytes) => {
+                                self.local_peak = self.local_peak.max(live.saturating_add(bytes));
+                            }
+                            None => {
+                                self.has_unbounded_scratch = true;
+                            }
+                        }
+                    } else if let Some(bytes) = self.columnar_new_scratch_bytes(id, *callee, None) {
+                        self.local_peak = self.local_peak.max(live.saturating_add(bytes));
+                    }
+                }
+                let callee_peak = self.callee_peak_scratch(*callee);
+                if callee_peak > 0 {
+                    self.local_peak = self.local_peak.max(live.saturating_add(callee_peak));
+                }
+                self.expr(*callee, live, false);
+                for &arg in args {
+                    self.expr(arg, live, false);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::NumericConversion { receiver: base, .. }
+            | Expr::Grouped(base)
+            | Expr::Ref(base)
+            | Expr::Move(base)
+            | Expr::Try(base)
+            | Expr::ErrVal(base)
+            | Expr::OkVal(Some(base))
+            | Expr::Unary { rhs: base, .. }
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            } => self.expr(*base, live, false),
+            Expr::BitIndex { base, bit } => {
+                self.expr(*base, live, false);
+                self.expr(*bit, live, false);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.expr(*base, live, false);
+                self.expr(*hi, live, false);
+                self.expr(*lo, live, false);
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                self.expr(*lhs, live, false);
+                self.expr(*rhs, live, false);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, value) in fields {
+                    self.expr(value, live, false);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee, live, false);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                        self.expr(pattern, live, false);
+                    }
+                    self.expr(arm.value, live, false);
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.expr(*source, live, false);
+                for stage in stages {
+                    if let Some(rhs) = stage.rhs_region {
+                        self.expr(rhs, live, false);
+                    }
+                    self.expr(stage.lambda_body, live, false);
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for part in parts {
+                    if let dekker_front::ast::InterpPart::Expr(e) = part {
+                        self.expr(*e, live, false);
+                    }
+                }
+            }
+            Expr::Lambda { params, body } => {
+                let saved_env = self.const_env.clone();
+                for p in params {
+                    self.const_env
+                        .remove(self.module.arena.text.resolve(p.name));
+                }
+                match body {
+                    dekker_front::ast::LambdaBody::Expr(e) => self.expr(*e, live, false),
+                    dekker_front::ast::LambdaBody::Block(stmts) => self.stmts(stmts, live),
+                }
+                self.const_env = saved_env;
+            }
+            _ => {}
+        }
+    }
+
+    fn stmt_in_scope(&mut self, sid: StmtId, live: &mut u64) {
+        if self.module.arena.ghost_stmts.contains(&sid) {
+            return;
+        }
+        match self.module.arena.stmt(sid) {
+            Stmt::VarDecl { name, ty, init, .. } => {
+                let var_hint = ty.as_ref().map(|t| (sid, t));
+                if let Some(bytes) = self.direct_scratch_alloc(*init, var_hint) {
+                    self.expr(*init, *live, true);
+                    *live = live.saturating_add(bytes);
+                    self.local_peak = self.local_peak.max(*live);
+                } else {
+                    self.expr(*init, *live, false);
+                }
+                let vname = self.module.arena.text.resolve(*name).to_string();
+                if let Some((cv, _)) = self.dir.local_const_values.get(&sid) {
+                    self.const_env.insert(vname, *cv);
+                } else {
+                    self.const_env.remove(&vname);
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.expr(*target, *live, false);
+                self.expr(*value, *live, false);
+            }
+            Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+                self.expr(*expr, *live, false);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                if self.module.arena.comptime_if_stmts.contains(&sid) {
+                    let selected = self
+                        .dir
+                        .comptime_branches
+                        .get(&sid)
+                        .copied()
+                        .unwrap_or(false);
+                    self.stmts(if selected { then_body } else { else_body }, *live);
+                } else {
+                    self.expr(*cond, *live, false);
+                    self.stmts(then_body, *live);
+                    self.stmts(else_body, *live);
+                }
+            }
+            Stmt::With {
+                var,
+                init,
+                body,
+                else_body,
+            } => {
+                let vname = self.module.arena.text.resolve(*var).to_string();
+                let saved_env = self.const_env.clone();
+                if let Some(bytes) = self.direct_scratch_alloc(*init, None) {
+                    self.expr(*init, *live, true);
+                    let with_live = live.saturating_add(bytes);
+                    self.local_peak = self.local_peak.max(with_live);
+                    self.const_env.remove(&vname);
+                    self.stmts(body, with_live);
+                } else {
+                    self.expr(*init, *live, false);
+                    self.const_env.remove(&vname);
+                    self.stmts(body, *live);
+                }
+                self.const_env = saved_env;
+                self.stmts(else_body, *live);
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee, *live, false);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                        self.expr(pattern, *live, false);
+                    }
+                    self.stmts(&arm.body, *live);
+                }
+            }
+            Stmt::While { cond, body } => {
+                self.expr(*cond, *live, false);
+                self.stmts(body, *live);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let saved_env = self.const_env.clone();
+                let mut for_live = *live;
+                if let Some(init_stmt) = init {
+                    self.stmt_in_scope(*init_stmt, &mut for_live);
+                }
+                if let Some(cond_expr) = cond {
+                    self.expr(*cond_expr, for_live, false);
+                }
+                if let Some(step_stmt) = step {
+                    self.stmts(&[*step_stmt], for_live);
+                }
+                self.stmts(body, for_live);
+                self.const_env = saved_env;
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                self.expr(*start, *live, false);
+                self.expr(*end, *live, false);
+                let vname = self.module.arena.text.resolve(*var).to_string();
+                let saved_env = self.const_env.clone();
+                self.const_env.remove(&vname);
+                self.stmts(body, *live);
+                self.const_env = saved_env;
+            }
+            Stmt::Foreach {
+                var,
+                region_expr,
+                body,
+                ..
+            } => {
+                self.expr(*region_expr, *live, false);
+                let vname = self.module.arena.text.resolve(*var).to_string();
+                let saved_env = self.const_env.clone();
+                self.const_env.remove(&vname);
+                self.stmts(body, *live);
+                self.const_env = saved_env;
+            }
+            Stmt::Snapshot { region_expr, body } => {
+                self.expr(*region_expr, *live, false);
+                self.stmts(body, *live);
+            }
+            Stmt::Defer { body } => {
+                self.stmts(body, *live);
+            }
+            Stmt::Parallel(body) => {
+                let mut branches_sum = 0u64;
+                for &branch_sid in body {
+                    if self.module.arena.ghost_stmts.contains(&branch_sid) {
+                        continue;
+                    }
+                    let mut child = ScratchWalker {
+                        module: self.module,
+                        dir: self.dir,
+                        names: self.names,
+                        name_to_idx: self.name_to_idx,
+                        scc_of: self.scc_of,
+                        best_scratch: self.best_scratch,
+                        current_scc: self.current_scc,
+                        const_env: self.const_env.clone(),
+                        local_peak: 0,
+                        has_unbounded_scratch: false,
+                    };
+                    child.stmts(&[branch_sid], 0);
+                    self.has_unbounded_scratch |= child.has_unbounded_scratch;
+                    branches_sum = branches_sum.saturating_add(child.local_peak);
+                }
+                self.local_peak = self.local_peak.max(live.saturating_add(branches_sum));
+            }
+            Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+        }
+    }
+
+    fn stmts(&mut self, stmts: &[StmtId], base_live: u64) {
+        let saved_env = self.const_env.clone();
+        let mut live = base_live;
+        self.local_peak = self.local_peak.max(live);
+        for &sid in stmts {
+            self.stmt_in_scope(sid, &mut live);
+        }
+        self.const_env = saved_env;
+    }
+}
+
+struct RegionInstanceWalker<'a> {
+    module: &'a Module,
+    dir: &'a DirModule,
+    names: &'a BTreeSet<String>,
+    name_to_idx: &'a BTreeMap<&'a str, usize>,
+    scc_of: &'a [usize],
+    best_region_instances: &'a [BTreeMap<String, u64>],
+    current_scc: Option<usize>,
+    peak: BTreeMap<String, u64>,
+}
+
+impl RegionInstanceWalker<'_> {
+    fn record_live(&mut self, live: &BTreeMap<String, u64>) {
+        for (reg, &count) in live {
+            let entry = self.peak.entry(reg.clone()).or_insert(0);
+            *entry = (*entry).max(count);
+        }
+    }
+
+    fn record_callee_instances(&mut self, callee: ExprId, live: &BTreeMap<String, u64>) {
+        let arena = &self.module.arena;
+        let mut callee_peak: BTreeMap<String, u64> = BTreeMap::new();
+        let mut consider = |name: &str| {
+            if let Some(&v) = self.name_to_idx.get(name) {
+                let next_c = self.scc_of[v];
+                if self.current_scc != Some(next_c) {
+                    for (reg, &cnt) in &self.best_region_instances[next_c] {
+                        let entry = callee_peak.entry(reg.clone()).or_insert(0);
+                        *entry = (*entry).max(cnt);
+                    }
+                }
+            }
+        };
+        match arena.expr(callee) {
+            Expr::Ident(name) => consider(arena.text.resolve(*name)),
+            Expr::Field { base, field } => {
+                let method = arena.text.resolve(*field);
+                if let Expr::Ident(ty) = arena.expr(*base) {
+                    let full = format!("{}.{}", arena.text.resolve(*ty), method);
+                    consider(&full);
+                }
+                for name in self.names {
+                    if name.rsplit_once('.').is_some_and(|(_, m)| m == method) {
+                        consider(name);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (reg, c_cnt) in callee_peak {
+            let combined = live.get(&reg).copied().unwrap_or(0).saturating_add(c_cnt);
+            let entry = self.peak.entry(reg).or_insert(0);
+            *entry = (*entry).max(combined);
+        }
+    }
+
+    fn expr(&mut self, id: ExprId, live: &BTreeMap<String, u64>, ignore_top_init: bool) {
+        let arena = &self.module.arena;
+        if !ignore_top_init {
+            if let Some(reg_name) = dekker_dir::extract_region_init_name(id, arena) {
+                if self.dir.region_index.contains_key(reg_name) {
+                    let combined = live.get(reg_name).copied().unwrap_or(0).saturating_add(1);
+                    let entry = self.peak.entry(reg_name.to_string()).or_insert(0);
+                    *entry = (*entry).max(combined);
+                    return;
+                }
+            }
+        }
+        match arena.expr(id) {
+            Expr::Call { callee, args } => {
+                self.record_callee_instances(*callee, live);
+                self.expr(*callee, live, false);
+                for &arg in args {
+                    self.expr(arg, live, false);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::OptionalField { base, .. }
+            | Expr::NumericConversion { receiver: base, .. }
+            | Expr::Grouped(base)
+            | Expr::Ref(base)
+            | Expr::Move(base)
+            | Expr::Try(base)
+            | Expr::ErrVal(base)
+            | Expr::OkVal(Some(base))
+            | Expr::Unary { rhs: base, .. }
+            | Expr::IsPattern {
+                scrutinee: base, ..
+            } => self.expr(*base, live, false),
+            Expr::BitIndex { base, bit } => {
+                self.expr(*base, live, false);
+                self.expr(*bit, live, false);
+            }
+            Expr::BitSlice { base, hi, lo } => {
+                self.expr(*base, live, false);
+                self.expr(*hi, live, false);
+                self.expr(*lo, live, false);
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                self.expr(*lhs, live, false);
+                self.expr(*rhs, live, false);
+            }
+            Expr::StructLit { fields, .. } => {
+                for &(_, value) in fields {
+                    self.expr(value, live, false);
+                }
+            }
+            Expr::Switch { scrutinee, arms } => {
+                self.expr(*scrutinee, live, false);
+                for arm in arms {
+                    if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                        self.expr(pattern, live, false);
+                    }
+                    self.expr(arm.value, live, false);
+                }
+            }
+            Expr::Query { source, stages } => {
+                self.expr(*source, live, false);
+                for stage in stages {
+                    if let Some(rhs) = stage.rhs_region {
+                        self.expr(rhs, live, false);
+                    }
+                    self.expr(stage.lambda_body, live, false);
+                }
+            }
+            Expr::InterpStr(parts) => {
+                for part in parts {
+                    if let dekker_front::ast::InterpPart::Expr(e) = part {
+                        self.expr(*e, live, false);
+                    }
+                }
+            }
+            Expr::Lambda { body, .. } => match body {
+                dekker_front::ast::LambdaBody::Expr(e) => self.expr(*e, live, false),
+                dekker_front::ast::LambdaBody::Block(stmts) => self.stmts(stmts, live),
+            },
+            _ => {}
+        }
+    }
+
+    fn stmts(&mut self, stmts: &[StmtId], base_live: &BTreeMap<String, u64>) {
+        let mut live = base_live.clone();
+        self.record_live(&live);
+        for &sid in stmts {
+            if self.module.arena.ghost_stmts.contains(&sid) {
+                continue;
+            }
+            match self.module.arena.stmt(sid) {
+                Stmt::VarDecl { init, .. } => {
+                    if let Some(reg_name) =
+                        dekker_dir::extract_region_init_name(*init, &self.module.arena)
+                    {
+                        if self.dir.region_index.contains_key(reg_name) {
+                            self.expr(*init, &live, true);
+                            if !self.dir.stack_promoted_locals.contains_key(&sid) {
+                                let entry = live.entry(reg_name.to_string()).or_insert(0);
+                                *entry = entry.saturating_add(1);
+                                self.record_live(&live);
+                            }
+                            continue;
+                        }
+                    }
+                    self.expr(*init, &live, false);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.expr(*target, &live, false);
+                    self.expr(*value, &live, false);
+                }
+                Stmt::ExprStmt(expr) | Stmt::Return(Some(expr)) => {
+                    self.expr(*expr, &live, false);
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    if self.module.arena.comptime_if_stmts.contains(&sid) {
+                        let selected = self
+                            .dir
+                            .comptime_branches
+                            .get(&sid)
+                            .copied()
+                            .unwrap_or(false);
+                        self.stmts(if selected { then_body } else { else_body }, &live);
+                    } else {
+                        self.expr(*cond, &live, false);
+                        self.stmts(then_body, &live);
+                        self.stmts(else_body, &live);
+                    }
+                }
+                Stmt::With {
+                    init,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    if let Some(reg_name) =
+                        dekker_dir::extract_region_init_name(*init, &self.module.arena)
+                    {
+                        if self.dir.region_index.contains_key(reg_name) {
+                            self.expr(*init, &live, true);
+                            let mut with_live = live.clone();
+                            let entry = with_live.entry(reg_name.to_string()).or_insert(0);
+                            *entry = entry.saturating_add(1);
+                            self.record_live(&with_live);
+                            self.stmts(body, &with_live);
+                            self.stmts(else_body, &live);
+                            continue;
+                        }
+                    }
+                    self.expr(*init, &live, false);
+                    self.stmts(body, &live);
+                    self.stmts(else_body, &live);
+                }
+                Stmt::Switch { scrutinee, arms } => {
+                    self.expr(*scrutinee, &live, false);
+                    for arm in arms {
+                        if let dekker_front::ast::SwitchPattern::Expr(pattern) = arm.pattern {
+                            self.expr(pattern, &live, false);
+                        }
+                        self.stmts(&arm.body, &live);
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    self.expr(*cond, &live, false);
+                    self.stmts(body, &live);
+                }
+                Stmt::For {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => {
+                    let mut for_live = live.clone();
+                    if let Some(init_stmt) = init {
+                        if let Stmt::VarDecl { init: init_e, .. } =
+                            self.module.arena.stmt(*init_stmt)
+                        {
+                            if let Some(reg_name) =
+                                dekker_dir::extract_region_init_name(*init_e, &self.module.arena)
+                            {
+                                if self.dir.region_index.contains_key(reg_name)
+                                    && !self.dir.stack_promoted_locals.contains_key(init_stmt)
+                                {
+                                    self.expr(*init_e, &for_live, true);
+                                    let entry = for_live.entry(reg_name.to_string()).or_insert(0);
+                                    *entry = entry.saturating_add(1);
+                                    self.record_live(&for_live);
+                                } else {
+                                    self.expr(*init_e, &for_live, false);
+                                }
+                            } else {
+                                self.stmts(&[*init_stmt], &for_live);
+                            }
+                        } else {
+                            self.stmts(&[*init_stmt], &for_live);
+                        }
+                    }
+                    if let Some(cond_expr) = cond {
+                        self.expr(*cond_expr, &for_live, false);
+                    }
+                    if let Some(step_stmt) = step {
+                        self.stmts(&[*step_stmt], &for_live);
+                    }
+                    self.stmts(body, &for_live);
+                }
+                Stmt::ForRange {
+                    start, end, body, ..
+                } => {
+                    self.expr(*start, &live, false);
+                    self.expr(*end, &live, false);
+                    self.stmts(body, &live);
+                }
+                Stmt::Foreach {
+                    region_expr, body, ..
+                }
+                | Stmt::Snapshot { region_expr, body } => {
+                    self.expr(*region_expr, &live, false);
+                    self.stmts(body, &live);
+                }
+                Stmt::Defer { body } => {
+                    self.stmts(body, &live);
+                }
+                Stmt::Parallel(body) => {
+                    let mut branches_sum: BTreeMap<String, u64> = BTreeMap::new();
+                    for &branch_sid in body {
+                        if self.module.arena.ghost_stmts.contains(&branch_sid) {
+                            continue;
+                        }
+                        let mut child = RegionInstanceWalker {
+                            module: self.module,
+                            dir: self.dir,
+                            names: self.names,
+                            name_to_idx: self.name_to_idx,
+                            scc_of: self.scc_of,
+                            best_region_instances: self.best_region_instances,
+                            current_scc: self.current_scc,
+                            peak: BTreeMap::new(),
+                        };
+                        let empty = BTreeMap::new();
+                        child.stmts(&[branch_sid], &empty);
+                        for (reg, cnt) in child.peak {
+                            let entry = branches_sum.entry(reg).or_insert(0);
+                            *entry = entry.saturating_add(cnt);
+                        }
+                    }
+                    for (reg, sum_cnt) in branches_sum {
+                        let combined = live.get(&reg).copied().unwrap_or(0).saturating_add(sum_cnt);
+                        let entry = self.peak.entry(reg).or_insert(0);
+                        *entry = (*entry).max(combined);
+                    }
+                }
+                Stmt::GhostBlock(_) | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            }
+        }
+    }
+}
+
+fn bck_type_str_size(
+    raw: &str,
+    module: &Module,
+    dir: &DirModule,
+    visiting: &mut BTreeSet<String>,
+) -> u64 {
+    let mut s = raw.trim();
+    while let Some(rest) = s
+        .strip_prefix("iso ")
+        .or_else(|| s.strip_prefix("mut "))
+        .or_else(|| s.strip_prefix("val "))
+        .or_else(|| s.strip_prefix("secret "))
+    {
+        s = rest.trim();
+    }
+    let head = s
+        .split(|c: char| c.is_ascii_whitespace() || c == '@' || c == '[' || c == '?')
+        .next()
+        .unwrap_or("")
+        .trim();
+    match head {
+        "unit" | "void" => 0,
+        "bool" | "i8" | "u8" | "byte" => 1,
+        "i16" | "u16" => 2,
+        "i32" | "u32" | "f32" => 4,
+        "i64" | "u64" | "f64" | "usize" | "isize" | "Link" => 8,
+        "Text" | "Slice" => 16,
+        name if dir.struct_index.contains_key(name) && visiting.insert(name.to_string()) => {
+            let sum = module.structs[dir.struct_index[name]]
+                .fields
+                .iter()
+                .fold(0u64, |acc, field| {
+                    acc.saturating_add(type_size(&field.ty, module, dir, visiting))
+                });
+            visiting.remove(name);
+            align(sum, 8).max(8)
+        }
+        name if dir.enum_index.contains_key(name) => {
+            match module.enums[dir.enum_index[name]].backing_ty.as_deref() {
+                Some("i8" | "u8") => 1,
+                Some("i16" | "u16") => 2,
+                Some("i64" | "u64") => 8,
+                _ => 4,
+            }
+        }
+        name => {
+            if let Some(alias) = module.type_aliases.iter().find(|a| a.name == name) {
+                if visiting.insert(name.to_string()) {
+                    let sz = type_size(&alias.base_ty, module, dir, visiting);
+                    visiting.remove(name);
+                    return sz;
+                }
+            }
+            8
+        }
+    }
+}
+
+fn bck_type_args_for_var<'a>(sid: StmtId, ty: &'a TypeRef, module: &'a Module) -> Vec<String> {
+    if let Some(meta) = module.arena.bck_local_meta.get(&sid) {
+        if !meta.type_args.is_empty() {
+            return meta.type_args.clone();
+        }
+    }
+    if let Some(meta) = module
+        .arena
+        .bck_type_meta_by_span
+        .get(&(ty.span.start, ty.span.end))
+    {
+        if !meta.type_args.is_empty() {
+            return meta.type_args.clone();
+        }
+    }
+    if let Some(unit) = &ty.unit {
+        return unit.split(',').map(|p| p.trim().to_string()).collect();
+    }
+    Vec::new()
+}
+
+fn bck_fixed_slab_and_ring_for_vardecl(
+    sid: StmtId,
+    ty: Option<&TypeRef>,
+    init: ExprId,
+    module: &Module,
+    dir: &DirModule,
+) -> (u64, u64) {
+    let arena = &module.arena;
+    let mut cur = init;
+    while let Expr::Grouped(inner) = arena.expr(cur) {
+        cur = *inner;
+    }
+    let init_is_columnar_new = if let Expr::Call { callee, .. } = arena.expr(cur) {
+        let mut cu = *callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        matches!(
+            arena.expr(cu),
+            Expr::GenericInst { name, type_args }
+                if arena.text.resolve(*name) == "columnar_new" && type_args.len() < 2
+        ) || matches!(
+            arena.expr(cu),
+            Expr::Ident(name) if arena.text.resolve(*name) == "columnar_new"
+        )
+    } else {
+        false
+    };
+    if let Some(t) = ty {
+        let base = unwrap_alias_type_ref(t, &dir.type_aliases);
+        let args = bck_type_args_for_var(sid, &base, module);
+        if !args.is_empty() {
+            let cap_opt = if args.len() >= 2 {
+                let cap_raw = args[1].split('@').next().unwrap_or(&args[1]);
+                parse_channel_cap(cap_raw, dir)
+            } else if matches!(
+                base.name.as_str(),
+                "SpscRing" | "topology" | "Topology" | "SealedPool"
+            ) || (base.name == "Columnar" && !init_is_columnar_new)
+            {
+                Some(DEFAULT_BCK_COLUMNAR_CAP)
+            } else {
+                None
+            };
+            if let Some(cap) = cap_opt {
+                let elem_sz = bck_type_str_size(&args[0], module, dir, &mut BTreeSet::new()).max(1);
+                match base.name.as_str() {
+                    "SpscRing" => {
+                        let bytes = align(cap.saturating_mul(elem_sz).saturating_add(24), 8);
+                        return (0, bytes);
+                    }
+                    "Columnar" => {
+                        let bytes = align(cap.saturating_mul(elem_sz).saturating_add(8), 8);
+                        return (bytes, 0);
+                    }
+                    "topology" | "Topology" | "SealedPool" => {
+                        let bytes = align(
+                            cap.saturating_mul(elem_sz.saturating_add(5))
+                                .saturating_add(4),
+                            8,
+                        );
+                        return (bytes, 0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Expr::Call { callee, .. } = arena.expr(cur) {
+        let mut cu = *callee;
+        while let Expr::Grouped(inner) = arena.expr(cu) {
+            cu = *inner;
+        }
+        if let Expr::GenericInst { name, type_args } = arena.expr(cu) {
+            if !type_args.is_empty() {
+                let gname = arena.text.resolve(*name);
+                let cap_opt = if type_args.len() >= 2 {
+                    let cap_raw = type_args[1].split('@').next().unwrap_or(&type_args[1]);
+                    parse_channel_cap(cap_raw, dir)
+                } else if matches!(
+                    gname,
+                    "spsc_ring"
+                        | "spsc_ring_new"
+                        | "spsc_new"
+                        | "ring_new"
+                        | "SpscRing"
+                        | "columnar_fixed"
+                        | "topology"
+                        | "Topology"
+                        | "topology_new"
+                        | "pool"
+                        | "pool_new"
+                        | "sealed_pool"
+                ) {
+                    Some(DEFAULT_BCK_COLUMNAR_CAP)
+                } else {
+                    None
+                };
+                if let Some(cap) = cap_opt {
+                    let elem_sz =
+                        bck_type_str_size(&type_args[0], module, dir, &mut BTreeSet::new()).max(1);
+                    match gname {
+                        "spsc_ring" | "spsc_ring_new" | "spsc_new" | "ring_new" | "SpscRing" => {
+                            let bytes = align(cap.saturating_mul(elem_sz).saturating_add(24), 8);
+                            return (0, bytes);
+                        }
+                        "columnar_fixed" | "columnar_new" => {
+                            let bytes = align(cap.saturating_mul(elem_sz).saturating_add(8), 8);
+                            return (bytes, 0);
+                        }
+                        "topology" | "Topology" | "topology_new" | "pool" | "pool_new"
+                        | "sealed_pool" => {
+                            let bytes = align(
+                                cap.saturating_mul(elem_sz.saturating_add(5))
+                                    .saturating_add(4),
+                                8,
+                            );
+                            return (bytes, 0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (0, 0)
+}
+
+fn scan_stmts_for_bck_slabs(stmts: &[StmtId], module: &Module, dir: &DirModule) -> (u64, u64) {
+    let arena = &module.arena;
+    let mut slabs = 0u64;
+    let mut rings = 0u64;
+    for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { ty, init, .. } => {
+                let (s, r) =
+                    bck_fixed_slab_and_ring_for_vardecl(sid, ty.as_ref(), *init, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if arena.comptime_if_stmts.contains(&sid) {
+                    let selected = dir.comptime_branches.get(&sid).copied().unwrap_or(false);
+                    let (s, r) = scan_stmts_for_bck_slabs(
+                        if selected { then_body } else { else_body },
+                        module,
+                        dir,
+                    );
+                    slabs = slabs.saturating_add(s);
+                    rings = rings.saturating_add(r);
+                } else {
+                    let (s1, r1) = scan_stmts_for_bck_slabs(then_body, module, dir);
+                    let (s2, r2) = scan_stmts_for_bck_slabs(else_body, module, dir);
+                    slabs = slabs.saturating_add(s1).saturating_add(s2);
+                    rings = rings.saturating_add(r1).saturating_add(r2);
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                let (s1, r1) = scan_stmts_for_bck_slabs(body, module, dir);
+                let (s2, r2) = scan_stmts_for_bck_slabs(else_body, module, dir);
+                slabs = slabs.saturating_add(s1).saturating_add(s2);
+                rings = rings.saturating_add(r1).saturating_add(r2);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    let (s, r) = scan_stmts_for_bck_slabs(&arm.body, module, dir);
+                    slabs = slabs.saturating_add(s);
+                    rings = rings.saturating_add(r);
+                }
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(i) = init {
+                    let (s, r) = scan_stmts_for_bck_slabs(&[*i], module, dir);
+                    slabs = slabs.saturating_add(s);
+                    rings = rings.saturating_add(r);
+                }
+                let (s, r) = scan_stmts_for_bck_slabs(body, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+            Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body) => {
+                let (s, r) = scan_stmts_for_bck_slabs(body, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+            Stmt::GhostBlock(_)
+            | Stmt::Assign { .. }
+            | Stmt::ExprStmt(_)
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue => {}
+        }
+    }
+    (slabs, rings)
+}
+
+fn collect_bck_slab_and_ring_bytes(module: &Module, dir: &DirModule) -> (u64, u64) {
+    if module.syntax_style != SyntaxStyle::Clean {
+        return (0, 0);
+    }
+    let mut slabs = 0u64;
+    let mut rings = 0u64;
+    for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
+        if let FnBody::Block(stmts) = &func.body {
+            let (s, r) = scan_stmts_for_bck_slabs(stmts, module, dir);
+            slabs = slabs.saturating_add(s);
+            rings = rings.saturating_add(r);
+        }
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
+            if let FnBody::Block(stmts) = &method.body {
+                let (s, r) = scan_stmts_for_bck_slabs(stmts, module, dir);
+                slabs = slabs.saturating_add(s);
+                rings = rings.saturating_add(r);
+            }
+        }
+    }
+    for pipe in &module.pipelines {
+        let (s, r) = scan_stmts_for_bck_slabs(&pipe.steps, module, dir);
+        slabs = slabs.saturating_add(s);
+        rings = rings.saturating_add(r);
+    }
+    if !module.top_stmts.is_empty() {
+        let (s, r) = scan_stmts_for_bck_slabs(&module.top_stmts, module, dir);
+        slabs = slabs.saturating_add(s);
+        rings = rings.saturating_add(r);
+    }
+    (slabs, rings)
+}
+
 pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     let functions: BTreeMap<String, _> = module
         .functions
@@ -599,6 +2073,164 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
         best_next[c] = child_next;
     }
 
+    // Call-DAG reverse-topological DP for lexical nested `Arena.Scratch`, `.bck` scratch
+    // allocations, concurrent `parallel { ... }` blocks, and simultaneous live `Region.Init()` instances.
+    let mut best_scratch = vec![0u64; scc_count];
+    let mut best_region_instances: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); scc_count];
+    let mut unbounded_scratch_set: BTreeSet<String> = BTreeSet::new();
+    for c in 0..scc_count {
+        let component = &sccs[c];
+        let mut scc_scratch_sum = 0u64;
+        let mut scc_region_sum: BTreeMap<String, u64> = BTreeMap::new();
+        for &u in component {
+            let uname = &node_names[u];
+            let func = functions[uname];
+            let mut const_env = dir.const_values.clone();
+            for p in &func.params {
+                const_env.remove(&p.name);
+            }
+            let mut sw = ScratchWalker {
+                module,
+                dir,
+                names: &names,
+                name_to_idx: &name_to_idx,
+                scc_of: &scc_of,
+                best_scratch: &best_scratch,
+                current_scc: Some(c),
+                const_env,
+                local_peak: 0,
+                has_unbounded_scratch: false,
+            };
+            let mut rw = RegionInstanceWalker {
+                module,
+                dir,
+                names: &names,
+                name_to_idx: &name_to_idx,
+                scc_of: &scc_of,
+                best_region_instances: &best_region_instances,
+                current_scc: Some(c),
+                peak: BTreeMap::new(),
+            };
+            if let FnBody::Block(body) = &func.body {
+                sw.stmts(body, 0);
+                let empty = BTreeMap::new();
+                rw.stmts(body, &empty);
+            }
+            if module.syntax_style == SyntaxStyle::Clean {
+                if let Some(ms) = module
+                    .arena
+                    .bck_fn_meta
+                    .get(uname)
+                    .and_then(|m| m.max_scratch)
+                {
+                    sw.local_peak = sw.local_peak.max(ms);
+                }
+            }
+            if sw.has_unbounded_scratch {
+                unbounded_scratch_set.insert(uname.clone());
+            }
+            if component.len() == 1 {
+                scc_scratch_sum = sw.local_peak;
+                scc_region_sum = rw.peak;
+            } else {
+                scc_scratch_sum = scc_scratch_sum.saturating_add(sw.local_peak);
+                for (reg, cnt) in rw.peak {
+                    let entry = scc_region_sum.entry(reg).or_insert(0);
+                    *entry = entry.saturating_add(cnt);
+                }
+            }
+        }
+        best_scratch[c] = scc_scratch_sum;
+        best_region_instances[c] = scc_region_sum;
+    }
+
+    let mut peak_scratch_arena_bytes = best_scratch.iter().copied().max().unwrap_or(0);
+    let mut max_region_instances: BTreeMap<String, u64> = BTreeMap::new();
+    for map in &best_region_instances {
+        for (reg, &cnt) in map {
+            let entry = max_region_instances.entry(reg.clone()).or_insert(0);
+            *entry = (*entry).max(cnt);
+        }
+    }
+    for pipe in &module.pipelines {
+        let mut const_env = dir.const_values.clone();
+        for p in &pipe.params {
+            const_env.remove(&p.name);
+        }
+        let mut sw = ScratchWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_scratch: &best_scratch,
+            current_scc: None,
+            const_env,
+            local_peak: 0,
+            has_unbounded_scratch: false,
+        };
+        sw.stmts(&pipe.steps, 0);
+        peak_scratch_arena_bytes = peak_scratch_arena_bytes.max(sw.local_peak);
+        if sw.has_unbounded_scratch {
+            unbounded_scratch_set.insert(pipe.name.clone());
+        }
+        let mut rw = RegionInstanceWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_region_instances: &best_region_instances,
+            current_scc: None,
+            peak: BTreeMap::new(),
+        };
+        let empty = BTreeMap::new();
+        rw.stmts(&pipe.steps, &empty);
+        for (reg, cnt) in rw.peak {
+            let entry = max_region_instances.entry(reg).or_insert(0);
+            *entry = (*entry).max(cnt);
+        }
+    }
+    if !module.top_stmts.is_empty() {
+        let mut sw = ScratchWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_scratch: &best_scratch,
+            current_scc: None,
+            const_env: dir.const_values.clone(),
+            local_peak: 0,
+            has_unbounded_scratch: false,
+        };
+        sw.stmts(&module.top_stmts, 0);
+        peak_scratch_arena_bytes = peak_scratch_arena_bytes.max(sw.local_peak);
+        if sw.has_unbounded_scratch {
+            unbounded_scratch_set.insert(if module.namespace.is_empty() {
+                "module".to_string()
+            } else {
+                module.namespace.clone()
+            });
+        }
+        let mut rw = RegionInstanceWalker {
+            module,
+            dir,
+            names: &names,
+            name_to_idx: &name_to_idx,
+            scc_of: &scc_of,
+            best_region_instances: &best_region_instances,
+            current_scc: None,
+            peak: BTreeMap::new(),
+        };
+        let empty = BTreeMap::new();
+        rw.stmts(&module.top_stmts, &empty);
+        for (reg, cnt) in rw.peak {
+            let entry = max_region_instances.entry(reg).or_insert(0);
+            *entry = (*entry).max(cnt);
+        }
+    }
+
     let mut scc_order: Vec<usize> = (0..scc_count).collect();
     scc_order.sort_unstable_by_key(|&c| sccs[c][0]);
     let mut best_total = 0u64;
@@ -619,106 +2251,62 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
     }
     let best = (best_total, peak_chain);
     let (promoted_inits, non_promoted_inits) = collect_region_init_usage(module, dir);
-    let total_region_bytes = dir.regions.iter().fold(0u64, |total, region| {
+    let mut unbounded_resizable_set = BTreeSet::new();
+    let mut dir_region_bytes = 0u64;
+    let mut dir_wcmc_region_bytes = 0u64;
+    for region in &dir.regions {
+        if region.is_resizable && region.resizable_max_capacity.is_none() {
+            unbounded_resizable_set.insert(region.name.clone());
+        }
         if !region.is_static
             && promoted_inits.contains(&region.name)
             && !non_promoted_inits.contains(&region.name)
         {
-            return total;
+            continue;
         }
-        let capacity = u64::from(region.capacity);
-        // M15: `derived` virtual columns (`physical_index.is_none()`) occupy 0 bytes of RAM.
-        // M9:  `[BitPacked]` 1-bit bool columns occupy `ceil(capacity / 64) * 8` bytes;
-        //      non-fused `[PackedBits(W)]` columns occupy `ceil(capacity * W / 64) * 8` bytes.
-        // M16: `[Compressed]` columns occupy `ceil(capacity / 64) * 528` bytes (`sizeof(DkForBlock64)`).
-        // M24: `[FuseBits]` columns share one 64-bit word per `FusedWordGroup` (`capacity * 8` bytes once per group).
-        let mut fused_groups_tmr: BTreeMap<&str, bool> = BTreeMap::new();
-        for group in &region.fused_word_groups {
-            fused_groups_tmr.insert(group.name.as_str(), region.is_tmr);
-        }
-        let mut column_bytes = 0u64;
-        for col in region.physical_columns() {
-            let tmr_mult = if col.is_tmr { 3u64 } else { 1u64 };
-            if let Some(slot) = &col.fuse_group {
-                let entry = fused_groups_tmr
-                    .entry(slot.group.as_str())
-                    .or_insert(region.is_tmr);
-                *entry |= col.is_tmr;
-            } else if col.is_bitpacked {
-                let bits_bytes = capacity.div_ceil(64).saturating_mul(8);
-                column_bytes = column_bytes.saturating_add(bits_bytes.saturating_mul(tmr_mult));
-            } else if let Some(w) = col.packed_bits {
-                let packed_bytes = capacity
-                    .saturating_mul(u64::from(w))
-                    .div_ceil(64)
-                    .saturating_mul(8);
-                column_bytes = column_bytes.saturating_add(packed_bytes.saturating_mul(tmr_mult));
-            } else if col.compress_mode.is_some() {
-                let block_bytes = capacity.div_ceil(64).saturating_mul(528);
-                column_bytes = column_bytes.saturating_add(block_bytes.saturating_mul(tmr_mult));
-            } else {
-                let elem_bytes = size_of(&col.ty, module, dir);
-                column_bytes = column_bytes
-                    .saturating_add(capacity.saturating_mul(elem_bytes).saturating_mul(tmr_mult));
-            }
-        }
-        for &is_tmr in fused_groups_tmr.values() {
-            let tmr_mult = if is_tmr { 3u64 } else { 1u64 };
-            column_bytes =
-                column_bytes.saturating_add(capacity.saturating_mul(8).saturating_mul(tmr_mult));
-        }
-        let metadata = capacity
-            .saturating_mul(2)
-            .saturating_add(capacity.div_ceil(64).saturating_mul(16));
-        let intern_bytes = if region.is_interned {
-            // M14 `DkRegionInternIndex`: 64-byte header + next_pow2(cap * 2) * 16-byte buckets.
-            let bcap = next_pow2_min16(capacity.saturating_mul(2));
-            64u64.saturating_add(bcap.saturating_mul(16))
-        } else {
-            0
-        };
-        let delta_bytes = if region.is_append_delta {
-            // M18 `DkRegionDeltaOverlay`: 64-byte header + aligned bucket table + max_d * stride.
-            let raw_d = u64::from(
+        let base_cap = u64::from(region.capacity);
+        let wcmc_cap = if region.is_resizable {
+            u64::from(
                 region
-                    .delta_capacity
-                    .unwrap_or_else(|| region.capacity.min(256)),
-            );
-            let max_d = if raw_d == 0 { 16 } else { raw_d };
-            let bcap = next_pow2_min16(max_d.saturating_mul(2));
-            let max_elem = region
-                .physical_columns()
-                .map(|c| size_of(&c.ty, module, dir))
-                .max()
-                .unwrap_or(8)
-                .max(8);
-            let stride = align(max_elem, 8);
-            let ent_bytes = align(bcap.saturating_mul(16), 64);
-            64u64
-                .saturating_add(ent_bytes)
-                .saturating_add(max_d.saturating_mul(stride))
+                    .resizable_max_capacity
+                    .unwrap_or(region.capacity)
+                    .max(region.capacity),
+            )
         } else {
-            0
+            base_cap
         };
-        total
-            .saturating_add(column_bytes)
-            .saturating_add(metadata)
-            .saturating_add(intern_bytes)
-            .saturating_add(delta_bytes)
-    });
+        let instances = if region.is_static {
+            1
+        } else {
+            max_region_instances
+                .get(&region.name)
+                .copied()
+                .unwrap_or(0)
+                .max(1)
+        };
+        dir_region_bytes = dir_region_bytes
+            .saturating_add(region_bytes_for_capacity(region, base_cap, module, dir));
+        dir_wcmc_region_bytes = dir_wcmc_region_bytes.saturating_add(
+            region_bytes_for_capacity(region, wcmc_cap, module, dir).saturating_mul(instances),
+        );
+    }
+    let (bck_slab_bytes, bck_spsc_ring_bytes) = collect_bck_slab_and_ring_bytes(module, dir);
+    let total_region_bytes = dir_region_bytes.saturating_add(bck_slab_bytes);
+    let wcmc_region_bytes = dir_wcmc_region_bytes.saturating_add(bck_slab_bytes);
     let total_scratch_arena_bytes = module.arena.exprs.iter().fold(0u64, |sum, expr| {
         if let Expr::Call { callee, args } = expr {
             if is_scratch(module, *callee) {
                 return sum.saturating_add(
                     args.first()
-                        .and_then(|id| scratch_bytes(module, *id))
+                        .and_then(|id| scratch_bytes_with_dir(module, dir, *id))
                         .unwrap_or(0),
                 );
             }
         }
         sum
     });
-    let total_channel_vm_bytes = collect_channel_vm_bytes(module, dir);
+    let total_channel_vm_bytes =
+        collect_channel_vm_bytes(module, dir).saturating_add(bck_spsc_ring_bytes);
     let overlay_saved_bytes = dir.pipelines.iter().fold(0u64, |sum, pipe| {
         pipe.overlay_groups
             .iter()
@@ -734,15 +2322,21 @@ pub(crate) fn analyze(module: &Module, dir: &DirModule) -> Analysis {
             peak_stack_bytes: best.0,
             peak_stack_fn: best.1.first().cloned(),
             max_stack_limit: dir.policy.max_stack_bytes,
+            max_memory_limit: dir.policy.max_memory_bytes,
             has_recursion: !recursive.is_empty(),
             recursive_functions: recursive.into_iter().collect(),
             total_region_bytes,
             total_scratch_arena_bytes,
+            peak_scratch_arena_bytes,
+            total_channel_vm_bytes,
             overlay_saved_bytes,
             total_memory_bytes,
+            unbounded_resizable_regions: unbounded_resizable_set.into_iter().collect(),
+            unbounded_scratch_sites: unbounded_scratch_set.into_iter().collect(),
         },
         peak_chain: best.1,
         frames,
+        wcmc_region_bytes,
     }
 }
 
@@ -782,7 +2376,8 @@ fn extract_channel_init_cap(id: ExprId, module: &Module, dir: &DirModule) -> Opt
         cur = *inner;
     }
     if let Some(ty) = dir.expr_types.get(&cur) {
-        if let Some((_, raw_cap)) = ty.split_channel() {
+        let base = unwrap_alias_type_ref(ty, &dir.type_aliases);
+        if let Some((_, raw_cap)) = base.split_channel() {
             if let Some(cap) = parse_channel_cap(raw_cap, dir) {
                 return Some(cap);
             }
@@ -802,6 +2397,15 @@ fn extract_channel_init_cap(id: ExprId, module: &Module, dir: &DirModule) -> Opt
                 if let Expr::GenericInst { name, type_args } = arena.expr(bu) {
                     if arena.text.resolve(*name) == "Channel" && type_args.len() >= 2 {
                         return parse_channel_cap(&type_args[1], dir);
+                    }
+                }
+                if let Expr::Ident(alias_sym) = arena.expr(bu) {
+                    let alias_name = arena.text.resolve(*alias_sym);
+                    if let Some(alias) = module.type_aliases.iter().find(|a| a.name == alias_name) {
+                        let resolved = unwrap_alias_type_ref(&alias.base_ty, &dir.type_aliases);
+                        if let Some((_, raw_cap)) = resolved.split_channel() {
+                            return parse_channel_cap(raw_cap, dir);
+                        }
                     }
                 }
             }
@@ -828,8 +2432,11 @@ fn scan_stmts_for_channel_vm_bytes(stmts: &[StmtId], module: &Module, dir: &DirM
             Stmt::VarDecl { ty, init, .. } => {
                 let cap = ty
                     .as_ref()
-                    .and_then(|t| t.split_channel())
-                    .and_then(|(_, raw)| parse_channel_cap(raw, dir))
+                    .and_then(|t| {
+                        let base = unwrap_alias_type_ref(t, &dir.type_aliases);
+                        base.split_channel()
+                            .and_then(|(_, raw)| parse_channel_cap(raw, dir))
+                    })
                     .or_else(|| extract_channel_init_cap(*init, module, dir));
                 if let Some(c) = cap {
                     total = total.saturating_add(channel_vm_reservation_bytes(c));

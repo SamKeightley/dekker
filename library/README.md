@@ -1,8 +1,8 @@
-# Dekker Programming Language Research Library
+# Programming Language & Unified Logic Separation Core Research Library (`library/`)
 
-> **Scope:** Empirical, structural, syntactic, and theoretical research archive informing Dekker, clean-slate language trials ([`../trials/binchkn/`](../trials/binchkn/) and [`../trials/verid/`](../trials/verid/)), and the shared 3-language middle-end & dual C11/`BCAST` backend ([`../backend/`](../backend/)). Core Dekker ([`../compiler/`](../compiler/), [`../dekker1/`](../dekker1/), [`../poc/`](../poc/), [`../std/`](../std/), [`../docs/`](../docs/)) remains separate and untouched above.
+> **Scope:** Complete empirical, syntactic, cognitive, and architectural research corpus from the **`New Language Dev`** and **`Universal Semantic Core (`ULSC`)`** sessions—spanning the 66-language and 200-language quantitative studies, 63 empirical/cognitive science trials, clean-slate `Verid` & `Binchkn` monographs, `Dekker` memory/runtime & `Blood` comparative architecture RFCs, and the bottom-up `ULSC` multi-skin semantic core—together with verified runnable reference snippets in [`./snippets/`](./snippets/README.md).
 
-## Monograph Volumes
+## Part I — Empirical, Statistical & First-Principles Language Foundations (`00`–`07`)
 
 | Volume | File | Description |
 | :--- | :--- | :--- |
@@ -15,17 +15,27 @@
 | **04 — Empirical & Cognitive Science** | [`04-empirical-studies-cognition-and-theories.md`](./04-empirical-studies-cognition-and-theories.md) | 63 primary studies: Stefik & Siebert RCTs, 15 Atoms of Confusion, Glacier/Obsidian/Bronze trials, MIT fMRI Multiple-Demand network, eye-tracking, 14 Cognitive Dimensions, Parnas/Tofte-Talpin/Miller/Acton, Gil & Lalouche metric critique |
 | **05 — Clean Code & Next Paradigms** | [`05-clean-code-deconstructed-and-dekker-audit.md`](./05-clean-code-deconstructed-and-dekker-audit.md) | Empirical deconstruction of *Clean Code* (30% validated / 70% refuted), Four-Sympathy Code Quality, Unison/Hazel/Koka/Granule/Choral/Flux, 5 novel 2027+ paradigms, 7 Dekker tensions, and 8-Gate Rubric |
 | **06 — Clean-Slate `Verid` Synthesis** | [`06-first-principles-clean-slate-language-verid.md`](./06-first-principles-clean-slate-language-verid.md) | Zero-C-bias first-principles language synthesis (`Verid`), impossibility ceilings, 36-row Evidence Matrix, 8-Axis Bridge, `0`-conflict `LL(1)` EBNF proof, 5 Rosetta Stone programs, 6-language measured benchmark, and Tombstone critique |
-| **07 — Unified Style, Backend & Binchkn v3.0 Archive** | [`07-unified-binchkn-dekker-verid-style-and-backend.md`](./07-unified-binchkn-dekker-verid-style-and-backend.md) | Four-Tier Epistemic Candor Ledger, Twelve Constitutional Laws, clean-room `#![forbid(unsafe_code)]` Stage-0 Rust discipline, Binchkn `Freeze 0.2` (`Link[T @G]`, second-class `in`/`inout` borrows, 5-Ring stdlib, `.bcki` outlines) cross-pollination into Dekker, shared 3-language [`../backend/`](../backend/) (`primary-ir`, `primary-c11`, `primary-bcast`, `tri-bridge`), and complete Binchkn v3.0 pre-archive manifest |
+| **07 — Unified Style, Backend & Binchkn v3.0** | [`07-unified-binchkn-dekker-verid-style-and-backend.md`](./07-unified-binchkn-dekker-verid-style-and-backend.md) | Four-Tier Epistemic Candor Ledger, Twelve Constitutional Laws, `#![forbid(unsafe_code)]` Stage-0 Rust discipline, Binchkn `Freeze 0.2` (`Link[T @G]`, second-class `in`/`inout` borrows, 5-Ring stdlib, `.bcki` outlines), and shared 3-language `primary-ir`/`primary-c11`/`primary-bcast` architecture |
 
-## Structured Data & Reproducible Scripts
+## Part II — `New Language Dev` & `ULSC` Design Sessions (`08`–`12` + Binchkn Monographs)
 
-- [`data/syntax_corpus_66.json`](./data/syntax_corpus_66.json) — Complete 66-language × 30-dimension validated JSON matrix
-- [`data/syntax_corpus_66.csv`](./data/syntax_corpus_66.csv) — Flat tabular CSV export for external statistical analysis
+| Volume | File | Description |
+| :--- | :--- | :--- |
+| **08 — Dekker Memory Architecture** | [`08-dekker-memory-architecture.md`](./08-dekker-memory-architecture.md) | Complete `M1`–`M24` guard-paged SoA region catalog + session synthesis covering `secret<T>` scrubbing, OS sandboxing, `M16`/`M24` bitpacking/compression, `F4`/`F13` deterministic replay, `M14`/`M18` interning, and `M17`/`M8` page-flip rings |
+| **09 — Rebranding & Syntax Harmonization** | [`09-rebranding-and-name-alternatives.md`](./09-rebranding-and-name-alternatives.md) | Naming & branding exploration, resolving the 3 Dekker ↔ Binchkn token collisions, C# `PascalCase` + `@Field` punning, and the unified `k=1 LL(1)` Precision C-Brace grammar |
+| **10 — Overall Specification Generation** | [`10-overall-specification-generation.md`](./10-overall-specification-generation.md) | Conquering the Eight Specialist Strongholds, Dual-Flavour Cognitive Compression, 16-byte 32-opcode `BCAST` RVSDG algebra, 7 novel data structures/algorithms, 12-hole adversarial audit, and Freeze 0.2 reconciliation |
+| **11 — Dekker Architecture & Blood Lessons** | [`11-dekker-architecture-and-blood-lessons.md`](./11-dekker-architecture-and-blood-lessons.md) | Full 15-turn architectural dialogue & synthesis auditing `anomalyco/blood`, closing the 0.2s-check vs. 9.5s-build cliff, `dekker cc` provenance bridge, and Stratum-0 `Pi0 (.psoup)` proof condensation |
+| **11a — `Blood` Audit & `DkStore` Spec** | [`11a-comparative-audit-blood-and-dkstore-thunks.md`](./11a-comparative-audit-blood-and-dkstore-thunks.md) | 8-axis audit of `anomalyco/blood` vs. Dekker, 4 First-Principles Laws, `DkStore` 4-tier Merkle thunks, and zero-vtable `service`/`layer`/`provide` DI |
+| **11b — ISO C11/C23 Verified Frontend** | [`11b-iso-c11-c23-verified-frontend-and-compcert-bridge.md`](./11b-iso-c11-c23-verified-frontend-and-compcert-bridge.md) | Spec 10: `dekker cc`, `As-If` observable equivalence proofs, and CompCert `(BlockId, Offset)` provenance bridge |
+| **11c — `Pi0 (.psoup)` Silicon Proof-Soup** | [`11c-pi0-psoup-primordial-silicon-proof-soup.md`](./11c-pi0-psoup-primordial-silicon-proof-soup.md) | Spec 11: Chemical Abstract Machine (CHAM) over Bit-Vector Separation Logic (`&*`) and upward ISA condensation |
+| **11d — `DkStore` & Service Layer RFCs** | [`11d-rfc-dkstore-service-layers-and-roadmap-delta.md`](./11d-rfc-dkstore-service-layers-and-roadmap-delta.md) | Normative RFC-0001 (`DkStore` + slack-padded `.text` patcher + `TestLedger`), RFC-0002 (`service`/`layer`/`provide`), and Phases 1–8 roadmap delta |
+| **12 — `ULSC` Genesis & Multi-Skin Core** | [`12-universal-semantic-core-ulsc-genesis.md`](./12-universal-semantic-core-ulsc-genesis.md) | Complete 12-turn genesis of the **Unified Logic Separation Core (`ULSC`)**: 6 minimal orthogonal primitives, 3-plane `BCAST`, 7 bifurcated policy switches, 4+1 bidirectional skin lenses, 480B zero-linker `ELF64`, and `ULSC = Condense(ULSC &* ULSC)` |
+| **Binchkn Monographs (`00`–`23`)** | [`binchkn-monographs/INDEX.md`](./binchkn-monographs/INDEX.md) | Concise 24-chapter Binchkn v3.0 (`Freeze 0.1 / 0.2`) topic monographs |
+
+## Part III — Structured Datasets, Statistical Scripts & Reference Code Snippets
+
+- **[`snippets/README.md`](./snippets/README.md)** — **6 Reference Code Snippet Suites** (`dekker_memory_runtime`, `unified_precision_c_brace`, `bcast_dual`, `blood_dkstore`, `pi0_psoup`, `ulsc_primordial_soup`) verified via `python3 library/snippets/run_all_snippets.py`
+- [`data/syntax_corpus_66.json`](./data/syntax_corpus_66.json) & [`data/syntax_corpus_66.csv`](./data/syntax_corpus_66.csv) — Validated 66-language × 30-dimension syntactic/semantic matrix
 - [`data/wave0_schema_and_roster.json`](./data/wave0_schema_and_roster.json) — Canonical enum schema and cohort assignments
+- [`data/exploratory_200_census_weights.csv`](./data/exploratory_200_census_weights.csv) — Exploratory 200-language popularity & feature census table
 - [`scripts/run_syntax_statistics.py`](./scripts/run_syntax_statistics.py) — Deterministic statistical analysis generator
-
-## Companion Language Trials & Shared Primary Backend
-
-- [`../trials/binchkn/`](../trials/binchkn/) — **Binchkn v3.0** (`Freeze 0.1 / 0.2` reconciled) experimental language archive: Clean C-Brace $k=1$ `LL(1)` parser, Python & `#![forbid(unsafe_code)]` Rust `Freeze 0.2` semantic checkers, 24-chapter monograph & PDF, 200-language census CSV, negative-trap `corpus/`, and `rosetta/01..07.bck`
-- [`../trials/verid/`](../trials/verid/) — **Verid** clean-slate first-principles language workspace (`0`-conflict `LL(1)` prototype, `verid0` Stage-0 Rust compiler, grammar, and `.vd` Rosetta suite)
-- [`../backend/`](../backend/) — **Shared 3-Language Primary Backend** (`primary-ir`, `primary-c11`, `primary-bcast`, `tri-bridge`) lowering Dekker (`.dk`), Binchkn (`.bck`), and Verid (`.vd`) through a unified Constitutional Verifier to Stage-A freestanding C11 and Stage-B 16-byte `BCAST` RVSDG

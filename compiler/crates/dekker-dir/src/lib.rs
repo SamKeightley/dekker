@@ -8,26 +8,36 @@
 
 pub mod affine;
 pub mod autodiff_tensor;
+pub mod bck_check;
 pub mod check;
 pub mod comptime;
 pub mod crdt_perf;
+pub mod dmeta;
 pub mod doc;
 pub mod fmt;
 pub mod fusion_query;
 pub mod manifest;
 pub mod mono;
+pub mod outline;
 pub mod par_reduce_chan;
 pub mod poly_effects;
 pub mod protocol;
+pub mod proven_ops;
 pub mod refinement;
 pub(crate) mod scan;
 pub mod sha256;
 pub mod silicon;
 pub mod span_escape;
+pub mod view;
 pub mod visibility;
 pub mod wire;
 
 pub use autodiff_tensor::{AutoDiffFnPlan, EinsumPlan};
+
+/// Default static element capacity for Clean (`.bck`) `Columnar`, `SpscRing`,
+/// and `topology`/`pool` containers when no explicit capacity argument is given.
+/// Shared by `dekker-c23` (codegen) and `dekker-smt` (WCMC `MaxMemoryBytes`).
+pub const DEFAULT_BCK_POOL_CAP: usize = 256;
 pub use fusion_query::MultiRegionQueryPlan;
 
 pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
@@ -36,6 +46,14 @@ pub const AGENT_POLICY_KEYS: &[(&str, &str)] = &[
     ("ConstantTime", "requires constant-time behavior"),
     ("NoDynamicGrowth", "forbids dynamically growing storage"),
     ("MaxStackBytes", "sets the maximum stack budget"),
+    (
+        "MaxMemoryBytes",
+        "sets the maximum total static + region + scratch + stack memory budget",
+    ),
+    (
+        "MaxSolverMs",
+        "sets the per-obligation SMT solver time limit in milliseconds",
+    ),
     ("ForbidCapabilities", "denies listed ambient capabilities"),
 ];
 
@@ -43,9 +61,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use dekker_front::ast::{
-    AstArena, Attr, ColumnDecl, EffectKind, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody,
-    LatticeColSpec, MigrateClause, Module, ParamMode, PipelineDecl, RegionMember, Stmt, StmtId,
-    StructDecl, SwitchPattern, TypeAliasDecl, TypeRef, UnaryOp,
+    AssignOp, AstArena, Attr, BckTypeMeta, BinaryOp, ColumnDecl, ContractKind, EffectKind,
+    ExecProfile, Expr, ExprId, FnBody, FnDecl, InterpPart, LambdaBody, LatticeColSpec,
+    MigrateClause, Module, OwnershipCap, ParamMode, PipelineDecl, RegionMember, Stmt, StmtId,
+    StructDecl, SwitchPattern, SyntaxStyle, TypeAliasDecl, TypeRef, UnaryOp,
 };
 use dekker_front::diag::{DiagnosticBag, Span};
 
@@ -56,6 +75,8 @@ pub struct DirPolicy {
     pub constant_time: bool,
     pub no_dynamic_growth: bool,
     pub max_stack_bytes: Option<u32>,
+    pub max_memory_bytes: Option<u64>,
+    pub max_solver_ms: Option<u32>,
     pub forbid_capabilities: BTreeSet<String>,
 }
 
@@ -67,6 +88,8 @@ impl Default for DirPolicy {
             constant_time: false,
             no_dynamic_growth: false,
             max_stack_bytes: None,
+            max_memory_bytes: None,
+            max_solver_ms: None,
             forbid_capabilities: BTreeSet::new(),
         }
     }
@@ -600,13 +623,157 @@ pub struct DirModule {
     /// Computed M4 `WriteMask` (bit per physical column index) for each `Stmt::Snapshot`.
     pub snapshot_write_masks: BTreeMap<StmtId, u64>,
     pub mono_module: Option<Module>,
+    pub bck_holes: Vec<bck_check::BckHoleInfo>,
     pub ast_sha256: String,
+}
+
+fn lower_clean_bck_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
+    let bck_out = bck_check::check_bck_module_full(module, diags);
+    validate_module_policy(module, diags);
+    let mut policy = parse_policy(module);
+    match module.profile {
+        Some(ExecProfile::Freestanding) => {
+            policy.environment = "Std.Env.Freestanding".to_string();
+            policy.no_dynamic_growth = true;
+        }
+        Some(ExecProfile::Systems) => {
+            policy.environment = "Std.Env.Sys".to_string();
+        }
+        Some(ExecProfile::App) => {
+            policy.environment = "Std.Env.App".to_string();
+        }
+        Some(ExecProfile::Script) => {
+            policy.environment = "Std.Env.Script".to_string();
+        }
+        None => {
+            if module.namespace.is_empty() {
+                policy.environment = "Std.Env.Script".to_string();
+            }
+        }
+    }
+
+    let mut alias_diags = DiagnosticBag::new();
+    let type_aliases = refinement::resolve_type_aliases(module, &mut alias_diags);
+
+    let mut enum_index = BTreeMap::new();
+    for (idx, en) in module.enums.iter().enumerate() {
+        enum_index.entry(en.name.clone()).or_insert(idx);
+    }
+
+    let mut struct_index = BTreeMap::new();
+    for (idx, st) in module.structs.iter().enumerate() {
+        struct_index.entry(st.name.clone()).or_insert(idx);
+    }
+
+    let mut interface_index = BTreeMap::new();
+    for (idx, iface) in module.interfaces.iter().enumerate() {
+        interface_index.entry(iface.name.clone()).or_insert(idx);
+    }
+
+    let mut functions = Vec::with_capacity(module.functions.len());
+    let mut fn_index = BTreeMap::new();
+    for (ast_index, func) in module.functions.iter().enumerate() {
+        let is_vectorize = has_attr(&func.attrs, "Vectorize") || has_attr(&func.attrs, "vectorize");
+        let is_hot = has_attr(&func.attrs, "Hot") || has_attr(&func.attrs, "hot");
+        let is_seal_logic = has_attr(&func.attrs, "SealLogic");
+        let is_diff_fn = has_attr(&func.attrs, "Diff");
+        let is_todo = matches!(func.body, FnBody::Todo);
+        let mut capabilities = extract_capabilities(&func.attrs);
+        if let Some(fmeta) = module.arena.bck_fn_meta.get(&func.name) {
+            for cap in &fmeta.using_caps {
+                capabilities.insert(cap.clone());
+            }
+        }
+        let f_idx = functions.len();
+        fn_index.entry(func.name.clone()).or_insert(f_idx);
+        functions.push(DirFn {
+            name: func.name.clone(),
+            is_vectorize,
+            is_hot,
+            is_seal_logic,
+            is_todo,
+            is_diff_fn,
+            is_ghost: func.is_ghost,
+            capabilities,
+            inferred_effects: BTreeSet::new(),
+            stream_write_cols: BTreeMap::new(),
+            vectorizable_loops: BTreeSet::new(),
+            ast_index,
+        });
+    }
+
+    let regions = Vec::new();
+    let pipelines = Vec::new();
+    let ast_sha256 =
+        compute_canonical_ast_sha256(module, &policy, &regions, &functions, &pipelines);
+
+    DirModule {
+        namespace: module.namespace.clone(),
+        policy,
+        enum_index,
+        variant_tag_enums: BTreeMap::new(),
+        type_aliases,
+        protocols: BTreeMap::new(),
+        phases: BTreeMap::new(),
+        struct_index,
+        wire_layouts: BTreeMap::new(),
+        interface_index,
+        regions,
+        region_index: BTreeMap::new(),
+        functions,
+        fn_index,
+        impl_method_effects: BTreeMap::new(),
+        pipelines,
+        pipeline_index: BTreeMap::new(),
+        migrations: Vec::new(),
+        multi_query_plans: BTreeMap::new(),
+        einsum_plans: BTreeMap::new(),
+        autodiff_fn_plans: BTreeMap::new(),
+        const_values: bck_out.const_values,
+        comptime_branches: BTreeMap::new(),
+        local_const_values: BTreeMap::new(),
+        expr_types: bck_out.expr_types,
+        resolved_struct_lits: bck_out.resolved_struct_lits,
+        stack_promoted_locals: BTreeMap::new(),
+        snapshot_write_masks: BTreeMap::new(),
+        mono_module: None,
+        bck_holes: bck_out.holes,
+        ast_sha256,
+    }
+}
+
+fn module_has_bck_origin_decls(module: &Module) -> bool {
+    !module.states.is_empty()
+        || !module.variants.is_empty()
+        || !module.effects.is_empty()
+        || !module.verifies.is_empty()
+        || !module.exports.is_empty()
+        || module.profile.is_some()
+        || !module.arena.bck_schema_meta.is_empty()
+        || !module.arena.bck_fn_meta.is_empty()
+        || !module.arena.bck_ret_meta.is_empty()
+        || module
+            .structs
+            .iter()
+            .any(|s| has_attr(&s.attrs, "__bck_origin_ns"))
+        || module
+            .functions
+            .iter()
+            .any(|f| has_attr(&f.attrs, "__bck_origin_ns"))
 }
 
 /// Lowers a parsed `Module` into `DirModule`, performing type indexing, schema
 /// flattening, policy/capability verification, anti-abuse checks, interprocedural
 /// column-effect propagation, `parallel` race verification, and `pipeline` wave scheduling.
 pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
+    if module.syntax_style == SyntaxStyle::Clean {
+        return lower_clean_bck_to_dir(module, diags);
+    }
+    let mixed_bck_holes = if module_has_bck_origin_decls(module) {
+        bck_check::check_bck_module(module, diags)
+    } else {
+        Vec::new()
+    };
     let resolved_single = visibility::resolve_single_module_qualifiers(module, diags);
     let pre_mono = resolved_single.as_ref().unwrap_or(module);
     let mono_module = mono::monomorphize_module(pre_mono, diags).or(resolved_single);
@@ -639,6 +806,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
     );
     let comptime_branches_owned = comptime.branches.clone();
     let comptime_branches = &comptime_branches_owned;
+    validate_module_policy(module, diags);
     let policy = parse_policy(module);
 
     let mut enum_index = BTreeMap::new();
@@ -1197,9 +1365,13 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         }
     }
     for func in &module.functions {
-        check_params_camel_case(&func.params, diags);
-        if let FnBody::Block(stmts) = &func.body {
-            check_stmts_camel_case(stmts, &module.arena, comptime_branches, diags);
+        if !module.arena.bck_fn_meta.contains_key(&func.name)
+            && !has_attr(&func.attrs, "__bck_origin_ns")
+        {
+            check_params_camel_case(&func.params, diags);
+            if let FnBody::Block(stmts) = &func.body {
+                check_stmts_camel_case(stmts, &module.arena, comptime_branches, diags);
+            }
         }
     }
     for lat in &module.lattices {
@@ -1850,6 +2022,7 @@ pub fn lower_to_dir(module: &Module, diags: &mut DiagnosticBag) -> DirModule {
         stack_promoted_locals,
         snapshot_write_masks,
         mono_module,
+        bck_holes: mixed_bck_holes,
         ast_sha256,
     }
 }
@@ -4023,6 +4196,38 @@ fn check_switch_exhaustiveness(
     }
 }
 
+fn validate_module_policy(module: &Module, diags: &mut DiagnosticBag) {
+    let span = module.policy_span.unwrap_or_default();
+    for arg in &module.policy {
+        if arg.key.as_deref() == Some("MaxSolverMs")
+            && arg.value.replace('_', "").parse::<u32>().is_err()
+        {
+            diags.error(
+                "DK-E709",
+                "policy",
+                format!(
+                    "invalid integer value `{}` for `[ModulePolicy].MaxSolverMs`",
+                    arg.value
+                ),
+                span,
+            );
+        }
+        if arg.key.as_deref() == Some("MaxMemoryBytes")
+            && arg.value.replace('_', "").parse::<u64>().is_err()
+        {
+            diags.error(
+                "DK-E709",
+                "policy",
+                format!(
+                    "invalid integer value `{}` for `[ModulePolicy].MaxMemoryBytes`",
+                    arg.value
+                ),
+                span,
+            );
+        }
+    }
+}
+
 fn parse_policy(module: &Module) -> DirPolicy {
     let mut policy = DirPolicy::default();
     for arg in &module.policy {
@@ -4042,6 +4247,12 @@ fn parse_policy(module: &Module) -> DirPolicy {
             "NoDynamicGrowth" => policy.no_dynamic_growth = arg.value == "true",
             "MaxStackBytes" => {
                 policy.max_stack_bytes = arg.value.replace('_', "").parse::<u32>().ok();
+            }
+            "MaxMemoryBytes" => {
+                policy.max_memory_bytes = arg.value.replace('_', "").parse::<u64>().ok();
+            }
+            "MaxSolverMs" => {
+                policy.max_solver_ms = arg.value.replace('_', "").parse::<u32>().ok();
             }
             "ForbidCapabilities" => {
                 let trimmed = arg
@@ -7318,9 +7529,10 @@ fn push_stmt(out: &mut String, arena: &AstArena, stmt_id: StmtId) {
 fn push_fn_decl(out: &mut String, arena: &AstArena, f: &FnDecl) {
     let _ = write!(
         out,
-        "fndecl(pub={}:ghost={}:",
+        "fndecl(pub={}:ghost={}:dmeta_ext={}:",
         u8::from(f.is_pub),
-        u8::from(f.is_ghost)
+        u8::from(f.is_ghost),
+        u8::from(crate::dmeta::is_dmeta_verified_extern(f)),
     );
     push_attrs(out, &f.attrs);
     push_type_ref(out, &f.ret_ty);
@@ -7386,6 +7598,15 @@ fn compute_canonical_ast_sha256(
             let _ = write!(canonical, "stack=1:{};", bytes);
         }
         None => canonical.push_str("stack=0;"),
+    }
+    if let Some(bytes) = policy.max_memory_bytes {
+        let _ = write!(canonical, "mem=1:{};", bytes);
+    }
+    match policy.max_solver_ms {
+        Some(ms) => {
+            let _ = write!(canonical, "solver_ms=1:{};", ms);
+        }
+        None => canonical.push_str("solver_ms=0;"),
     }
     let _ = write!(canonical, "forbid[{}](", policy.forbid_capabilities.len());
     for cap in &policy.forbid_capabilities {
@@ -7770,7 +7991,2098 @@ fn compute_canonical_ast_sha256(
         canonical.push_str(")\n");
     }
 
+    if module.syntax_style == SyntaxStyle::Clean {
+        canonical.push_str("style:clean\n");
+        canonical.push_str("profile:");
+        match module.profile {
+            Some(ExecProfile::Freestanding) => canonical.push_str("freestanding"),
+            Some(ExecProfile::Systems) => canonical.push_str("systems"),
+            Some(ExecProfile::App) => canonical.push_str("app"),
+            Some(ExecProfile::Script) => canonical.push_str("script"),
+            None => canonical.push_str("none"),
+        }
+        canonical.push('\n');
+
+        let _ = write!(canonical, "exports[{}](", module.exports.len());
+        for (exp, _) in &module.exports {
+            push_len_str(&mut canonical, exp);
+        }
+        canonical.push_str(")\n");
+
+        for st in &module.states {
+            canonical.push_str("state_set:");
+            push_len_str(&mut canonical, &st.name);
+            let _ = write!(canonical, "states[{}](", st.states.len());
+            for s in &st.states {
+                push_len_str(&mut canonical, s);
+            }
+            canonical.push_str(")\n");
+        }
+
+        for var in &module.variants {
+            let _ = write!(canonical, "value_variant:pub={}:", u8::from(var.is_pub));
+            push_attrs(&mut canonical, &var.attrs);
+            push_len_str(&mut canonical, &var.name);
+            let _ = write!(canonical, "tparams[{}](", var.type_params.len());
+            for tp in &var.type_params {
+                push_len_str(&mut canonical, tp);
+            }
+            canonical.push(')');
+            let _ = write!(canonical, "arms[{}](", var.arms.len());
+            for arm in &var.arms {
+                push_len_str(&mut canonical, &arm.name);
+                let _ = write!(canonical, "fields[{}](", arm.fields.len());
+                for (fname, fty) in &arm.fields {
+                    push_len_str(&mut canonical, fname);
+                    push_type_ref(&mut canonical, fty);
+                }
+                canonical.push(')');
+            }
+            canonical.push_str(")\n");
+        }
+
+        for eff in &module.effects {
+            let _ = write!(canonical, "effect_decl:pub={}:", u8::from(eff.is_pub));
+            push_attrs(&mut canonical, &eff.attrs);
+            push_len_str(&mut canonical, &eff.name);
+            let _ = write!(canonical, "tparams[{}](", eff.type_params.len());
+            for tp in &eff.type_params {
+                push_len_str(&mut canonical, tp);
+            }
+            canonical.push(')');
+            let _ = write!(canonical, "methods[{}](", eff.methods.len());
+            for m in &eff.methods {
+                push_attrs(&mut canonical, &m.attrs);
+                push_type_ref(&mut canonical, &m.ret_ty);
+                push_len_str(&mut canonical, &m.name);
+                push_params(&mut canonical, &m.params);
+                push_effects(&mut canonical, &m.effects);
+                push_contracts(&mut canonical, &module.arena, &m.contracts);
+            }
+            canonical.push_str(")\n");
+        }
+
+        for ver in &module.verifies {
+            canonical.push_str("verify_block:");
+            push_len_str(&mut canonical, &ver.name);
+            push_stmts(&mut canonical, &module.arena, &ver.body);
+            canonical.push('\n');
+        }
+
+        if !module.top_stmts.is_empty() {
+            canonical.push_str("top_stmts:");
+            push_stmts(&mut canonical, &module.arena, &module.top_stmts);
+            canonical.push('\n');
+        }
+
+        for (sname, smeta) in &module.arena.bck_schema_meta {
+            canonical.push_str("bck_schema_meta:");
+            push_len_str(&mut canonical, sname);
+            if let Some((base, picks)) = &smeta.pick_source {
+                canonical.push_str("pick=1:");
+                push_len_str(&mut canonical, base);
+                let _ = write!(canonical, "[{}](", picks.len());
+                for p in picks {
+                    push_len_str(&mut canonical, p);
+                }
+                canonical.push(')');
+            } else {
+                canonical.push_str("pick=0;");
+            }
+            push_contracts(&mut canonical, &module.arena, &smeta.invariants);
+            canonical.push('\n');
+        }
+
+        for (fname, fmeta) in &module.arena.bck_fn_meta {
+            canonical.push_str("bck_fn_meta:");
+            push_len_str(&mut canonical, fname);
+            let _ = write!(
+                canonical,
+                "tail={}:isr={:?}:stack={:?}:scratch={:?}:",
+                u8::from(fmeta.is_tail),
+                fmeta.isr_vector,
+                fmeta.isr_max_stack,
+                fmeta.max_scratch,
+            );
+            let _ = write!(canonical, "brands[{}](", fmeta.brands.len());
+            for b in &fmeta.brands {
+                push_len_str(&mut canonical, b);
+            }
+            canonical.push(')');
+            let _ = write!(canonical, "using[{}](", fmeta.using_caps.len());
+            for u in &fmeta.using_caps {
+                push_len_str(&mut canonical, u);
+            }
+            canonical.push_str(")\n");
+        }
+    }
+
     sha256::sha256_hex(canonical.as_bytes())
+}
+
+/// Canonical SHA-256 of one function declaration, including its body.
+pub fn canonical_fn_decl_sha256(module: &Module, func: &FnDecl) -> String {
+    let mut canonical = String::new();
+    push_fn_decl(&mut canonical, &module.arena, func);
+    sha256::sha256_hex(canonical.as_bytes())
+}
+
+/// Canonical SHA-256 of proof-relevant module context and callee interfaces.
+///
+/// Preserves compositional caller proof caching (`C5`) when a contracted
+/// (`!contracts.is_empty()` or refined return type) non-ghost, non-float function's
+/// internal implementation changes without altering its signature, effects,
+/// call-graph structure, or synthesized return refinements, while invalidating on
+/// any change to `interface` contracts, `ghost` function bodies, `f32`/`f64`
+/// callee bodies, contract-free helper return refinements / called helper bodies,
+/// `wire_layouts`, `impl_method_effects`, region/column attributes (`[PackedBits]`,
+/// etc.), mutual-recursion call-graph edges, or Phase U1 `.bck` metadata.
+pub fn canonical_proof_interface_sha256(module: &Module, dir: &DirModule) -> String {
+    let mut canonical = String::new();
+    canonical.push_str("dekker-proof-iface-v2\n");
+
+    let _ = writeln!(canonical, "style:{:?}", module.syntax_style);
+    canonical.push_str("profile:");
+    match module.profile {
+        Some(ExecProfile::Freestanding) => canonical.push_str("freestanding"),
+        Some(ExecProfile::Systems) => canonical.push_str("systems"),
+        Some(ExecProfile::App) => canonical.push_str("app"),
+        Some(ExecProfile::Script) => canonical.push_str("script"),
+        None => canonical.push_str("none"),
+    }
+    canonical.push('\n');
+
+    push_len_str(&mut canonical, &module.namespace);
+    push_len_str(&mut canonical, &dir.namespace);
+    canonical.push('\n');
+
+    let _ = write!(canonical, "exports[{}](", module.exports.len());
+    for (exp, _) in &module.exports {
+        push_len_str(&mut canonical, exp);
+    }
+    canonical.push_str(")\n");
+
+    let _ = write!(canonical, "usings[{}](", module.usings.len());
+    for (path, alias, _) in &module.usings {
+        push_len_str(&mut canonical, path);
+        push_opt_str(&mut canonical, alias.as_deref());
+    }
+    canonical.push_str(")\n");
+
+    push_len_str(&mut canonical, &dir.policy.environment);
+    let _ = write!(
+        canonical,
+        "det={};ct={};ndg={};stack={:?};mem={:?};solver_ms={:?};forbid[{}](",
+        u8::from(dir.policy.deterministic),
+        u8::from(dir.policy.constant_time),
+        u8::from(dir.policy.no_dynamic_growth),
+        dir.policy.max_stack_bytes,
+        dir.policy.max_memory_bytes,
+        dir.policy.max_solver_ms,
+        dir.policy.forbid_capabilities.len()
+    );
+    for cap in &dir.policy.forbid_capabilities {
+        push_len_str(&mut canonical, cap);
+    }
+    canonical.push_str(")\n");
+
+    for unit in &module.units {
+        let _ = write!(canonical, "unit:pub={}:", u8::from(unit.is_pub));
+        push_len_str(&mut canonical, &unit.name);
+        push_opt_str(&mut canonical, unit.expr.as_deref());
+        canonical.push('\n');
+    }
+
+    for ta in &module.type_aliases {
+        let _ = write!(canonical, "type:pub={}:", u8::from(ta.is_pub));
+        push_attrs(&mut canonical, &ta.attrs);
+        push_len_str(&mut canonical, &ta.name);
+        push_type_ref(&mut canonical, &ta.base_ty);
+        canonical.push('\n');
+    }
+    for (alias_name, resolved) in &dir.type_aliases {
+        canonical.push_str("dir_alias:");
+        push_len_str(&mut canonical, alias_name);
+        push_type_ref(&mut canonical, &resolved.base_ty);
+        let _ = write!(canonical, "preds[{}](", resolved.predicates.len());
+        for pred in &resolved.predicates {
+            push_len_str(&mut canonical, pred);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for c in &module.consts {
+        let _ = write!(canonical, "const:pub={}:", u8::from(c.is_pub));
+        push_len_str(&mut canonical, &c.name);
+        push_type_ref(&mut canonical, &c.ty);
+        push_expr(&mut canonical, &module.arena, c.init);
+        canonical.push('\n');
+    }
+    for (cname, cval) in &dir.const_values {
+        canonical.push_str("const_val:");
+        push_len_str(&mut canonical, cname);
+        match cval {
+            comptime::ConstValue::Int(n) => {
+                let _ = writeln!(canonical, "int:{n}");
+            }
+            comptime::ConstValue::Bool(b) => {
+                let _ = writeln!(canonical, "bool:{}", u8::from(*b));
+            }
+        }
+    }
+
+    for en in &module.enums {
+        let _ = write!(canonical, "enum:pub={}:", u8::from(en.is_pub));
+        push_attrs(&mut canonical, &en.attrs);
+        push_len_str(&mut canonical, &en.name);
+        push_opt_str(&mut canonical, en.backing_ty.as_deref());
+        let _ = write!(canonical, "vars[{}](", en.variants.len());
+        for var in &en.variants {
+            push_len_str(&mut canonical, &var.name);
+            match var.value {
+                Some(v) => {
+                    let _ = write!(canonical, "1:{v};");
+                }
+                None => canonical.push_str("0;"),
+            }
+        }
+        canonical.push_str(")\n");
+    }
+
+    for st in &module.structs {
+        let _ = write!(
+            canonical,
+            "struct:pub={}:wire={}:",
+            u8::from(st.is_pub),
+            u8::from(st.is_wire)
+        );
+        push_attrs(&mut canonical, &st.attrs);
+        push_len_str(&mut canonical, &st.name);
+        let _ = write!(canonical, "gparams[{}](", st.generic_params.len());
+        for gp in &st.generic_params {
+            push_len_str(&mut canonical, &gp.format_dekker());
+        }
+        canonical.push(')');
+        let _ = write!(canonical, "fields[{}](", st.fields.len());
+        for field in &st.fields {
+            push_attrs(&mut canonical, &field.attrs);
+            push_len_str(&mut canonical, &field.name);
+            push_type_ref(&mut canonical, &field.ty);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (wname, wlayout) in &dir.wire_layouts {
+        push_wire_layout(&mut canonical, wname, wlayout);
+    }
+
+    for schema in &module.columns {
+        let _ = write!(canonical, "columns:pub={}:", u8::from(schema.is_pub));
+        push_attrs(&mut canonical, &schema.attrs);
+        push_len_str(&mut canonical, &schema.name);
+        let _ = write!(canonical, "cols[{}](", schema.columns.len());
+        for col in &schema.columns {
+            push_column_decl_full(&mut canonical, &module.arena, col);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for iface in &module.interfaces {
+        let _ = write!(canonical, "interface:pub={}:", u8::from(iface.is_pub));
+        push_attrs(&mut canonical, &iface.attrs);
+        push_len_str(&mut canonical, &iface.name);
+        let _ = write!(canonical, "methods[{}](", iface.methods.len());
+        for m in &iface.methods {
+            push_attrs(&mut canonical, &m.attrs);
+            push_type_ref(&mut canonical, &m.ret_ty);
+            push_len_str(&mut canonical, &m.name);
+            push_params(&mut canonical, &m.params);
+            push_effects(&mut canonical, &m.effects);
+            push_contracts(&mut canonical, &module.arena, &m.contracts);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for proto in &module.protocols {
+        let _ = write!(canonical, "protocol:pub={}:", u8::from(proto.is_pub));
+        push_attrs(&mut canonical, &proto.attrs);
+        push_len_str(&mut canonical, &proto.name);
+        let _ = write!(canonical, "states[{}](", proto.states.len());
+        for st in &proto.states {
+            push_attrs(&mut canonical, &st.attrs);
+            push_len_str(&mut canonical, &st.name);
+            let _ = write!(canonical, "tr[{}](", st.transitions.len());
+            for tr in &st.transitions {
+                push_len_str(&mut canonical, &tr.event);
+                push_len_str(&mut canonical, &tr.target);
+            }
+            canonical.push(')');
+        }
+        canonical.push_str(")\n");
+    }
+
+    for ph in &module.phases {
+        let _ = write!(canonical, "phase:pub={}:", u8::from(ph.is_pub));
+        push_attrs(&mut canonical, &ph.attrs);
+        push_len_str(&mut canonical, &ph.name);
+        let _ = write!(canonical, "stages[{}](", ph.stages.len());
+        for st in &ph.stages {
+            push_len_str(&mut canonical, st);
+        }
+        canonical.push_str(")\n");
+    }
+
+    // Phase U1 `.bck` declarations & arena side-tables (unconditional for `.bck` & mixed packages)
+    for st in &module.states {
+        canonical.push_str("state_set:");
+        push_len_str(&mut canonical, &st.name);
+        let _ = write!(canonical, "states[{}](", st.states.len());
+        for s in &st.states {
+            push_len_str(&mut canonical, s);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for var in &module.variants {
+        let _ = write!(canonical, "value_variant:pub={}:", u8::from(var.is_pub));
+        push_attrs(&mut canonical, &var.attrs);
+        push_len_str(&mut canonical, &var.name);
+        let _ = write!(canonical, "tparams[{}](", var.type_params.len());
+        for tp in &var.type_params {
+            push_len_str(&mut canonical, tp);
+        }
+        canonical.push(')');
+        let _ = write!(canonical, "arms[{}](", var.arms.len());
+        for arm in &var.arms {
+            push_len_str(&mut canonical, &arm.name);
+            let _ = write!(canonical, "fields[{}](", arm.fields.len());
+            for (fname, fty) in &arm.fields {
+                push_len_str(&mut canonical, fname);
+                push_type_ref(&mut canonical, fty);
+            }
+            canonical.push(')');
+        }
+        canonical.push_str(")\n");
+    }
+
+    for eff in &module.effects {
+        let _ = write!(canonical, "effect_decl:pub={}:", u8::from(eff.is_pub));
+        push_attrs(&mut canonical, &eff.attrs);
+        push_len_str(&mut canonical, &eff.name);
+        let _ = write!(canonical, "tparams[{}](", eff.type_params.len());
+        for tp in &eff.type_params {
+            push_len_str(&mut canonical, tp);
+        }
+        canonical.push(')');
+        let _ = write!(canonical, "methods[{}](", eff.methods.len());
+        for m in &eff.methods {
+            push_attrs(&mut canonical, &m.attrs);
+            push_type_ref(&mut canonical, &m.ret_ty);
+            push_len_str(&mut canonical, &m.name);
+            push_params(&mut canonical, &m.params);
+            push_effects(&mut canonical, &m.effects);
+            push_contracts(&mut canonical, &module.arena, &m.contracts);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (sname, smeta) in &module.arena.bck_schema_meta {
+        let _ = write!(
+            canonical,
+            "bck_schema_meta:schema={}:",
+            u8::from(smeta.is_schema)
+        );
+        push_len_str(&mut canonical, sname);
+        if let Some((base, picks)) = &smeta.pick_source {
+            canonical.push_str("pick=1:");
+            push_len_str(&mut canonical, base);
+            let _ = write!(canonical, "[{}](", picks.len());
+            for p in picks {
+                push_len_str(&mut canonical, p);
+            }
+            canonical.push(')');
+        } else {
+            canonical.push_str("pick=0;");
+        }
+        push_contracts(&mut canonical, &module.arena, &smeta.invariants);
+        let _ = write!(canonical, "fmeta[{}](", smeta.field_meta.len());
+        for (fname, fmeta) in &smeta.field_meta {
+            push_len_str(&mut canonical, fname);
+            push_bck_type_meta(&mut canonical, &fmeta.type_meta);
+            let _ = write!(canonical, "since={:?};", fmeta.since_version);
+            match fmeta.default_init {
+                Some(eid) => {
+                    canonical.push_str("def=1:");
+                    push_expr(&mut canonical, &module.arena, eid);
+                }
+                None => canonical.push_str("def=0;"),
+            }
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (fname, fmeta) in &module.arena.bck_fn_meta {
+        canonical.push_str("bck_fn_meta:");
+        push_len_str(&mut canonical, fname);
+        let _ = write!(
+            canonical,
+            "tail={}:isr={:?}:stack={:?}:scratch={:?}:tpr[{}](",
+            u8::from(fmeta.is_tail),
+            fmeta.isr_vector,
+            fmeta.isr_max_stack,
+            fmeta.max_scratch,
+            fmeta.type_params_raw.len(),
+        );
+        for tp in &fmeta.type_params_raw {
+            push_len_str(&mut canonical, tp);
+        }
+        let _ = write!(canonical, ")brands[{}](", fmeta.brands.len());
+        for b in &fmeta.brands {
+            push_len_str(&mut canonical, b);
+        }
+        let _ = write!(canonical, ")using[{}](", fmeta.using_caps.len());
+        for u in &fmeta.using_caps {
+            push_len_str(&mut canonical, u);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for ((fname, pidx), pmeta) in &module.arena.bck_param_meta {
+        canonical.push_str("bck_param_meta:");
+        push_len_str(&mut canonical, fname);
+        let _ = write!(
+            canonical,
+            "idx={pidx}:flag={}:",
+            u8::from(pmeta.is_named_flag)
+        );
+        push_bck_type_meta(&mut canonical, &pmeta.type_meta);
+        match pmeta.default_init {
+            Some(eid) => {
+                canonical.push_str("def=1:");
+                push_expr(&mut canonical, &module.arena, eid);
+            }
+            None => canonical.push_str("def=0;"),
+        }
+        canonical.push('\n');
+    }
+
+    for (fname, rmeta) in &module.arena.bck_ret_meta {
+        canonical.push_str("bck_ret_meta:");
+        push_len_str(&mut canonical, fname);
+        push_bck_type_meta(&mut canonical, rmeta);
+        canonical.push('\n');
+    }
+
+    // Regions: both AST region declarations (including column attrs & derived exprs) and lowered DirRegion layout
+    for reg in &module.regions {
+        let _ = write!(
+            canonical,
+            "region_ast:pub={}:var={}:cap={}:",
+            u8::from(reg.is_pub),
+            u8::from(reg.is_variant),
+            reg.capacity
+        );
+        push_attrs(&mut canonical, &reg.attrs);
+        push_len_str(&mut canonical, &reg.name);
+        let _ = write!(canonical, "gparams[{}](", reg.generic_params.len());
+        for gp in &reg.generic_params {
+            push_len_str(&mut canonical, &gp.format_dekker());
+        }
+        canonical.push(')');
+        push_opt_str(&mut canonical, reg.capacity_const.as_deref());
+        match &reg.phase {
+            Some((ph, st)) => {
+                canonical.push_str("phase=1:");
+                push_len_str(&mut canonical, ph);
+                push_len_str(&mut canonical, st);
+            }
+            None => canonical.push_str("phase=0;"),
+        }
+        push_region_members_full(&mut canonical, &module.arena, &reg.members);
+        let _ = write!(canonical, "cases[{}](", reg.cases.len());
+        for c in &reg.cases {
+            push_len_str(&mut canonical, &c.name);
+            push_region_members_full(&mut canonical, &module.arena, &c.members);
+        }
+        canonical.push_str(")\n");
+    }
+
+    for region in &dir.regions {
+        let _ = write!(
+            canonical,
+            "region_dir:var={}:cap={}:st={}:mono={}:emono={}:imono={}:frm={}:se={}:pf={}:oi={}:sn={}:in={}:ad={}:dcap={:?}:casc={}:res={}:rmax={:?}:tmr={}:gpu={}:scr={}:pers={}:shm={}:shc={}:shash={}:gm={:?}:mpk={}:mte={}:cc={}:ccs={}:pl2={}:tcm={}:hp={}:aosoa={:?}:rep={}:shape={:?}:pord={:?}:",
+            u8::from(region.is_variant),
+            region.capacity,
+            u8::from(region.is_static),
+            u8::from(region.is_monotonic),
+            u8::from(region.is_explicit_monotonic),
+            u8::from(region.is_inferred_monotonic),
+            u8::from(region.is_frame),
+            u8::from(region.is_strict_epoch),
+            u8::from(region.is_page_flip),
+            u8::from(region.is_owned_island),
+            u8::from(region.is_snapshot),
+            u8::from(region.is_interned),
+            u8::from(region.is_append_delta),
+            region.delta_capacity,
+            u8::from(region.has_cascade_cols),
+            u8::from(region.is_resizable),
+            region.resizable_max_capacity,
+            u8::from(region.is_tmr),
+            u8::from(region.is_gpu),
+            u8::from(region.is_scrambled),
+            u8::from(region.is_persistent),
+            u8::from(region.is_shared_mem),
+            u8::from(region.is_shared_cap),
+            region.schema_hash_u64,
+            region.guard_mode,
+            u8::from(region.is_mpk),
+            u8::from(region.is_mte),
+            u8::from(region.is_cache_colored),
+            region.cache_color_stride,
+            u8::from(region.is_pin_l2),
+            u8::from(region.is_tcm),
+            u8::from(region.is_huge_pages),
+            region.aosoa_tile_width,
+            u8::from(region.is_replicated),
+            region.tensor_shape,
+            region.phase_order,
+        );
+        push_len_str(&mut canonical, &region.name);
+        push_opt_str(&mut canonical, region.phase_decl.as_deref());
+        push_opt_str(&mut canonical, region.phase_stage.as_deref());
+        push_opt_str(&mut canonical, region.scrub_period.as_deref());
+        let _ = write!(canonical, "vcases[{}](", region.variant_cases.len());
+        for vc in &region.variant_cases {
+            push_len_str(&mut canonical, vc);
+        }
+        let _ = write!(canonical, ")fwg[{}](", region.fused_word_groups.len());
+        for fg in &region.fused_word_groups {
+            push_len_str(&mut canonical, &fg.name);
+            let _ = write!(
+                canonical,
+                "{}:{}:[{}](",
+                fg.phys_col_idx,
+                fg.total_bits,
+                fg.members.len()
+            );
+            for m in &fg.members {
+                push_len_str(&mut canonical, m);
+            }
+            canonical.push(')');
+        }
+        let _ = write!(canonical, ")cols[{}](", region.columns.len());
+        for col in &region.columns {
+            push_len_str(&mut canonical, &col.name);
+            push_type_ref(&mut canonical, &col.ty);
+            let _ = write!(
+                canonical,
+                "phys={:?}:ghost={}:tmr={}:align={}:cold={}:bp={}:pb={:?}:cm={:?}:aosoa={:?}:scr={}:pl2={}:tcm={}:mpk={}:diff={}:",
+                col.physical_index,
+                u8::from(col.is_ghost),
+                u8::from(col.is_tmr),
+                col.align,
+                u8::from(col.is_cold),
+                u8::from(col.is_bitpacked),
+                col.packed_bits,
+                col.compress_mode,
+                col.aosoa_tile,
+                u8::from(col.is_scratch),
+                u8::from(col.is_pin_l2),
+                u8::from(col.is_tcm),
+                u8::from(col.is_mpk_protected),
+                u8::from(col.is_diff),
+            );
+            match col.derived_expr {
+                Some(eid) => {
+                    canonical.push_str("der=1:");
+                    if (eid.0 as usize) < module.arena.exprs.len() {
+                        push_expr(&mut canonical, &module.arena, eid);
+                    } else {
+                        let _ = write!(canonical, "#{};", eid.0);
+                    }
+                }
+                None => canonical.push_str("der=0;"),
+            }
+            if let Some(fg) = &col.fuse_group {
+                canonical.push_str("fg=1:");
+                push_len_str(&mut canonical, &fg.group);
+                let _ = write!(
+                    canonical,
+                    "{}:{}:{};",
+                    fg.word_phys_idx, fg.bit_offset, fg.bit_width
+                );
+            } else {
+                canonical.push_str("fg=0;");
+            }
+            push_lattice_spec(&mut canonical, &col.lattice_spec);
+            push_opt_str(&mut canonical, col.from_schema.as_deref());
+            push_opt_str(&mut canonical, col.cascade_from.as_deref());
+            push_opt_str(&mut canonical, col.diff_grad_col.as_deref());
+            push_opt_str(&mut canonical, col.is_synthesized_grad_for.as_deref());
+        }
+        canonical.push_str(")\n");
+    }
+
+    for (mkey, effs) in &dir.impl_method_effects {
+        canonical.push_str("impl_eff:");
+        push_len_str(&mut canonical, mkey);
+        let _ = write!(canonical, "[{}](", effs.len());
+        for eff in effs {
+            push_len_str(&mut canonical, &eff.region);
+            push_len_str(&mut canonical, &eff.column);
+            let _ = write!(canonical, "{:?};", eff.access);
+        }
+        canonical.push_str(")\n");
+    }
+
+    // Precompute cross-item callee references and `requires`-bearing targets for compositional hashing
+    let referenced_by_others = collect_callees_referenced_by_others(module);
+    let requires_targets = collect_requires_target_names(module);
+
+    for func in &module.functions {
+        push_proof_iface_callable(
+            &mut canonical,
+            module,
+            dir,
+            func,
+            &func.name,
+            false,
+            &referenced_by_others,
+            &requires_targets,
+        );
+    }
+
+    for lat in &module.lattices {
+        canonical.push_str("lattice:");
+        push_proof_iface_callable(
+            &mut canonical,
+            module,
+            dir,
+            lat,
+            &lat.name,
+            true,
+            &referenced_by_others,
+            &requires_targets,
+        );
+    }
+
+    for imp in &module.implements {
+        canonical.push_str("implement:");
+        push_attrs(&mut canonical, &imp.attrs);
+        push_len_str(&mut canonical, &imp.interface_name);
+        push_len_str(&mut canonical, &imp.target_ty);
+        canonical.push('\n');
+        for method in &imp.methods {
+            let subject = format!("{}.{}", imp.target_ty, method.name);
+            push_proof_iface_callable(
+                &mut canonical,
+                module,
+                dir,
+                method,
+                &subject,
+                false,
+                &referenced_by_others,
+                &requires_targets,
+            );
+        }
+    }
+
+    for pipe in &module.pipelines {
+        canonical.push_str("pipeline_calls:");
+        push_len_str(&mut canonical, &pipe.name);
+        push_callable_call_summary(
+            &mut canonical,
+            &module.arena,
+            &pipe.steps,
+            &requires_targets,
+        );
+        canonical.push('\n');
+    }
+
+    for ver in &module.verifies {
+        canonical.push_str("verify_calls:");
+        push_len_str(&mut canonical, &ver.name);
+        push_callable_call_summary(&mut canonical, &module.arena, &ver.body, &requires_targets);
+        canonical.push('\n');
+    }
+
+    if !module.top_stmts.is_empty() {
+        canonical.push_str("top_stmt_calls:");
+        push_callable_call_summary(
+            &mut canonical,
+            &module.arena,
+            &module.top_stmts,
+            &requires_targets,
+        );
+        canonical.push('\n');
+    }
+
+    sha256::sha256_hex(canonical.as_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_proof_iface_callable(
+    canonical: &mut String,
+    module: &Module,
+    dir: &DirModule,
+    func: &FnDecl,
+    subject: &str,
+    is_lattice: bool,
+    referenced_by_others: &BTreeSet<String>,
+    requires_targets: &BTreeSet<String>,
+) {
+    let base_ret = refinement::unwrap_alias_type_ref(&func.ret_ty, &dir.type_aliases);
+    let is_float_ret = matches!(base_ret.name.as_str(), "f32" | "f64");
+    let has_explicit_contract = !func.contracts.is_empty()
+        || !refinement::effective_refinement_predicates(&func.ret_ty, &dir.type_aliases).is_empty();
+    let called_by_other =
+        referenced_by_others.contains(subject) || referenced_by_others.contains(&func.name);
+
+    let _ = write!(
+        canonical,
+        "dmeta_ext={}:",
+        u8::from(crate::dmeta::is_dmeta_verified_extern(func))
+    );
+
+    if func.is_ghost || is_lattice || is_float_ret || (called_by_other && !has_explicit_contract) {
+        push_fn_decl(canonical, &module.arena, func);
+    } else {
+        push_fn_interface(canonical, &module.arena, func);
+        let synth_preds =
+            proof_iface_synthesized_return_predicates(func, &module.arena, dir, !called_by_other);
+        let _ = write!(canonical, "synth_ret[{}](", synth_preds.len());
+        for pred in &synth_preds {
+            push_len_str(canonical, pred);
+        }
+        canonical.push(')');
+    }
+
+    if let FnBody::Block(stmts) = &func.body {
+        push_callable_call_summary(canonical, &module.arena, stmts, requires_targets);
+    }
+
+    if let Some(&idx) = dir.fn_index.get(subject).or_else(|| {
+        if subject == func.name {
+            dir.fn_index.get(&func.name)
+        } else {
+            None
+        }
+    }) {
+        let dir_fn = &dir.functions[idx];
+        let _ = write!(canonical, "caps[{}](", dir_fn.capabilities.len());
+        for cap in &dir_fn.capabilities {
+            push_len_str(canonical, cap);
+        }
+        let _ = write!(canonical, ")effects[{}](", dir_fn.inferred_effects.len());
+        for eff in &dir_fn.inferred_effects {
+            push_len_str(canonical, &eff.region);
+            push_len_str(canonical, &eff.column);
+            let _ = write!(canonical, "{:?};", eff.access);
+        }
+        canonical.push(')');
+    } else if let Some(effs) = dir.impl_method_effects.get(subject) {
+        let _ = write!(canonical, "effects[{}](", effs.len());
+        for eff in effs {
+            push_len_str(canonical, &eff.region);
+            push_len_str(canonical, &eff.column);
+            let _ = write!(canonical, "{:?};", eff.access);
+        }
+        canonical.push(')');
+    }
+    canonical.push('\n');
+}
+
+fn push_fn_interface(out: &mut String, arena: &AstArena, f: &FnDecl) {
+    let _ = write!(
+        out,
+        "fniface(pub={}:ghost={}:todo={}:",
+        u8::from(f.is_pub),
+        u8::from(f.is_ghost),
+        u8::from(matches!(f.body, FnBody::Todo))
+    );
+    push_attrs(out, &f.attrs);
+    push_type_ref(out, &f.ret_ty);
+    push_len_str(out, &f.name);
+    let _ = write!(out, "tparams[{}](", f.type_params.len());
+    for tp in &f.type_params {
+        push_len_str(out, tp);
+    }
+    let _ = write!(out, ")gparams[{}](", f.generic_params.len());
+    for gp in &f.generic_params {
+        push_len_str(out, &gp.format_dekker());
+    }
+    out.push(')');
+    push_params(out, &f.params);
+    let _ = write!(out, "where[{}](", f.where_preds.len());
+    for wp in &f.where_preds {
+        push_len_str(out, &wp.param);
+        let _ = write!(out, "has={}:", u8::from(wp.is_has));
+        push_len_str(out, &wp.target);
+    }
+    out.push(')');
+    push_effects(out, &f.effects);
+    push_contracts(out, arena, &f.contracts);
+    out.push(')');
+}
+
+fn push_bck_type_meta(out: &mut String, meta: &BckTypeMeta) {
+    let cap_tag = match meta.cap {
+        Some(OwnershipCap::Iso) => "iso",
+        Some(OwnershipCap::Mut) => "mut",
+        Some(OwnershipCap::Val) => "val",
+        None => "none",
+    };
+    let _ = write!(out, "btm(cap={cap_tag}:sec={}:", u8::from(meta.is_secret));
+    push_opt_str(out, meta.brand.as_deref());
+    push_opt_str(out, meta.state_tag.as_deref());
+    let _ = write!(out, "args[{}](", meta.type_args.len());
+    for arg in &meta.type_args {
+        push_len_str(out, arg);
+    }
+    out.push_str("))");
+}
+
+fn push_wire_layout(out: &mut String, name: &str, layout: &wire::WireLayout) {
+    out.push_str("wire_layout:");
+    push_len_str(out, name);
+    let endian = match layout.endian {
+        wire::WireEndian::Big => "big",
+        wire::WireEndian::Little => "little",
+    };
+    let _ = write!(
+        out,
+        "end={endian}:packed={}:bytes={}:align={}:fields[{}](",
+        u8::from(layout.is_packed),
+        layout.total_bytes,
+        layout.natural_align,
+        layout.fields.len()
+    );
+    for fld in &layout.fields {
+        push_len_str(out, &fld.name);
+        let _ = write!(out, "{}:{}:{}:", fld.offset, fld.size, fld.align);
+        match &fld.kind {
+            wire::WireFieldKind::Bool => out.push_str("bool;"),
+            wire::WireFieldKind::Int { signed, bits } => {
+                let _ = write!(out, "int:{}:{bits};", u8::from(*signed));
+            }
+            wire::WireFieldKind::Float { bits } => {
+                let _ = write!(out, "flt:{bits};");
+            }
+            wire::WireFieldKind::Enum {
+                name: ename,
+                backing_bits,
+                signed,
+                valid_values,
+            } => {
+                out.push_str("enum:");
+                push_len_str(out, ename);
+                let _ = write!(
+                    out,
+                    "{backing_bits}:{}:vals[{}](",
+                    u8::from(*signed),
+                    valid_values.len()
+                );
+                for v in valid_values {
+                    let _ = write!(out, "{v};");
+                }
+                out.push(')');
+            }
+            wire::WireFieldKind::NestedWire { name: nname } => {
+                out.push_str("nested:");
+                push_len_str(out, nname);
+            }
+        }
+    }
+    out.push_str(")\n");
+}
+
+fn push_column_decl_full(out: &mut String, arena: &AstArena, col: &ColumnDecl) {
+    let _ = write!(out, "ghost={}:", u8::from(col.is_ghost));
+    match col.derived_expr {
+        Some(eid) => {
+            out.push_str("der=1:");
+            push_expr(out, arena, eid);
+        }
+        None => out.push_str("der=0;"),
+    }
+    push_attrs(out, &col.attrs);
+    push_lattice_spec(out, &col.lattice_spec);
+    push_type_ref(out, &col.ty);
+    push_len_str(out, &col.name);
+}
+
+fn push_region_members_full(out: &mut String, arena: &AstArena, members: &[RegionMember]) {
+    let _ = write!(out, "members[{}](", members.len());
+    for member in members {
+        match member {
+            RegionMember::Include { schema, .. } => {
+                out.push_str("inc:");
+                push_len_str(out, schema);
+            }
+            RegionMember::Column(col) => {
+                out.push_str("col:");
+                push_column_decl_full(out, arena, col);
+            }
+        }
+    }
+    out.push(')');
+}
+
+fn collect_requires_target_names(module: &Module) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for f in module.functions.iter().chain(module.lattices.iter()) {
+        if f.contracts.iter().any(|c| c.kind == ContractKind::Requires) {
+            out.insert(f.name.clone());
+        }
+    }
+    for iface in &module.interfaces {
+        for m in &iface.methods {
+            if m.contracts.iter().any(|c| c.kind == ContractKind::Requires) {
+                out.insert(m.name.clone());
+                out.insert(format!("{}.{}", iface.name, m.name));
+            }
+        }
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            if m.contracts.iter().any(|c| c.kind == ContractKind::Requires) {
+                out.insert(m.name.clone());
+                out.insert(format!("{}.{}", imp.target_ty, m.name));
+            }
+        }
+    }
+    out
+}
+
+fn collect_callees_referenced_by_others(module: &Module) -> BTreeSet<String> {
+    let mut items: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for f in module.functions.iter().chain(module.lattices.iter()) {
+        let mut refs = BTreeSet::new();
+        for c in &f.contracts {
+            if let Some(eid) = c.expr {
+                collect_expr_call_targets(eid, &module.arena, &mut refs);
+            }
+            for &extra in &c.extra_exprs {
+                collect_expr_call_targets(extra, &module.arena, &mut refs);
+            }
+        }
+        if let FnBody::Block(stmts) = &f.body {
+            collect_stmts_call_targets(stmts, &module.arena, &mut refs);
+        }
+        items.push((f.name.clone(), refs));
+    }
+    for imp in &module.implements {
+        for m in &imp.methods {
+            let subject = format!("{}.{}", imp.target_ty, m.name);
+            let mut refs = BTreeSet::new();
+            for c in &m.contracts {
+                if let Some(eid) = c.expr {
+                    collect_expr_call_targets(eid, &module.arena, &mut refs);
+                }
+                for &extra in &c.extra_exprs {
+                    collect_expr_call_targets(extra, &module.arena, &mut refs);
+                }
+            }
+            if let FnBody::Block(stmts) = &m.body {
+                collect_stmts_call_targets(stmts, &module.arena, &mut refs);
+            }
+            items.push((subject, refs));
+        }
+    }
+    let mut extra_refs = BTreeSet::new();
+    for pipe in &module.pipelines {
+        collect_stmts_call_targets(&pipe.steps, &module.arena, &mut extra_refs);
+    }
+    for ver in &module.verifies {
+        collect_stmts_call_targets(&ver.body, &module.arena, &mut extra_refs);
+    }
+    if !module.top_stmts.is_empty() {
+        collect_stmts_call_targets(&module.top_stmts, &module.arena, &mut extra_refs);
+    }
+    for mig in &module.migrations {
+        for c in &mig.contracts {
+            if let Some(eid) = c.expr {
+                collect_expr_call_targets(eid, &module.arena, &mut extra_refs);
+            }
+        }
+    }
+    let mut referenced = extra_refs;
+    for (owner, refs) in &items {
+        let short = owner.rsplit('.').next().unwrap_or(owner.as_str());
+        for target in refs {
+            if target != owner && target != short {
+                referenced.insert(target.clone());
+            }
+        }
+    }
+    referenced
+}
+
+fn push_callable_call_summary(
+    out: &mut String,
+    arena: &AstArena,
+    stmts: &[StmtId],
+    requires_targets: &BTreeSet<String>,
+) {
+    let mut callees = BTreeSet::new();
+    let mut req_calls = Vec::new();
+    collect_stmts_calls_and_req_sites(stmts, arena, requires_targets, &mut callees, &mut req_calls);
+    let _ = write!(out, "cg[{}](", callees.len());
+    for c in &callees {
+        push_len_str(out, c);
+    }
+    let _ = write!(out, ")reqcalls[{}](", req_calls.len());
+    for &(callee, args) in &req_calls {
+        push_expr(out, arena, callee);
+        let _ = write!(out, "[{}](", args.len());
+        for &arg in args {
+            push_expr(out, arena, arg);
+        }
+        out.push(')');
+    }
+    out.push(')');
+}
+
+fn collect_stmts_call_targets(stmts: &[StmtId], arena: &AstArena, out: &mut BTreeSet<String>) {
+    let empty_req = BTreeSet::new();
+    let mut unused = Vec::new();
+    collect_stmts_calls_and_req_sites(stmts, arena, &empty_req, out, &mut unused);
+}
+
+fn collect_expr_call_targets(expr_id: ExprId, arena: &AstArena, out: &mut BTreeSet<String>) {
+    let empty_req = BTreeSet::new();
+    let mut unused = Vec::new();
+    collect_expr_calls_and_req_sites(expr_id, arena, &empty_req, out, &mut unused);
+}
+
+fn collect_stmts_calls_and_req_sites<'a>(
+    stmts: &[StmtId],
+    arena: &'a AstArena,
+    requires_targets: &BTreeSet<String>,
+    callees: &mut BTreeSet<String>,
+    req_calls: &mut Vec<(ExprId, &'a [ExprId])>,
+) {
+    for &sid in stmts {
+        if let Some(lcontracts) = arena.loop_contracts.get(&sid) {
+            for c in lcontracts {
+                if let Some(eid) = c.expr {
+                    collect_expr_calls_and_req_sites(
+                        eid,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                for &extra in &c.extra_exprs {
+                    collect_expr_calls_and_req_sites(
+                        extra,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+            }
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => {
+                collect_expr_calls_and_req_sites(
+                    *init,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_expr_calls_and_req_sites(
+                    *target,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_expr_calls_and_req_sites(
+                    *value,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+                collect_expr_calls_and_req_sites(*e, arena, requires_targets, callees, req_calls);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_expr_calls_and_req_sites(
+                    *cond,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    then_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    else_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                collect_expr_calls_and_req_sites(
+                    *init,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    else_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                collect_expr_calls_and_req_sites(
+                    *scrutinee,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                for arm in arms {
+                    if let SwitchPattern::Expr(p) = arm.pattern {
+                        collect_expr_calls_and_req_sites(
+                            p,
+                            arena,
+                            requires_targets,
+                            callees,
+                            req_calls,
+                        );
+                    }
+                    collect_stmts_calls_and_req_sites(
+                        &arm.body,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+            }
+            Stmt::While { cond, body } => {
+                collect_expr_calls_and_req_sites(
+                    *cond,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_stmts_calls_and_req_sites(
+                        &[*i],
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                if let Some(c) = cond {
+                    collect_expr_calls_and_req_sites(
+                        *c,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                if let Some(s) = step {
+                    collect_stmts_calls_and_req_sites(
+                        &[*s],
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_calls_and_req_sites(
+                    *start,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_expr_calls_and_req_sites(*end, arena, requires_targets, callees, req_calls);
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Defer { body } | Stmt::Parallel(body) | Stmt::GhostBlock(body) => {
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Foreach {
+                region_expr, body, ..
+            }
+            | Stmt::Snapshot { region_expr, body } => {
+                collect_expr_calls_and_req_sites(
+                    *region_expr,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+                collect_stmts_calls_and_req_sites(
+                    body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn collect_expr_calls_and_req_sites<'a>(
+    expr_id: ExprId,
+    arena: &'a AstArena,
+    requires_targets: &BTreeSet<String>,
+    callees: &mut BTreeSet<String>,
+    req_calls: &mut Vec<(ExprId, &'a [ExprId])>,
+) {
+    match arena.expr(expr_id) {
+        Expr::Call { callee, args } => {
+            let target_name = match arena.expr(unwrap_proof_grouped(*callee, arena)) {
+                Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+                Expr::GenericInst { name, .. } => Some(arena.text.resolve(*name).to_string()),
+                Expr::Field { field, .. } | Expr::OptionalField { field, .. } => {
+                    Some(arena.text.resolve(*field).to_string())
+                }
+                _ => None,
+            };
+            if let Some(tname) = target_name {
+                if requires_targets.contains(&tname) {
+                    req_calls.push((*callee, args.as_slice()));
+                }
+                callees.insert(tname);
+            }
+            collect_expr_calls_and_req_sites(*callee, arena, requires_targets, callees, req_calls);
+            for &arg in args {
+                collect_expr_calls_and_req_sites(arg, arena, requires_targets, callees, req_calls);
+            }
+        }
+        Expr::Field { base, .. }
+        | Expr::OptionalField { base, .. }
+        | Expr::NumericConversion { receiver: base, .. }
+        | Expr::Grouped(base)
+        | Expr::Ref(base)
+        | Expr::Move(base)
+        | Expr::Unary { rhs: base, .. }
+        | Expr::Try(base)
+        | Expr::OkVal(Some(base))
+        | Expr::ErrVal(base)
+        | Expr::IsPattern {
+            scrutinee: base, ..
+        } => {
+            collect_expr_calls_and_req_sites(*base, arena, requires_targets, callees, req_calls);
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            collect_expr_calls_and_req_sites(*lhs, arena, requires_targets, callees, req_calls);
+            collect_expr_calls_and_req_sites(*rhs, arena, requires_targets, callees, req_calls);
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            collect_expr_calls_and_req_sites(*base, arena, requires_targets, callees, req_calls);
+            collect_expr_calls_and_req_sites(*hi, arena, requires_targets, callees, req_calls);
+            collect_expr_calls_and_req_sites(*lo, arena, requires_targets, callees, req_calls);
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, val) in fields {
+                collect_expr_calls_and_req_sites(val, arena, requires_targets, callees, req_calls);
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            collect_expr_calls_and_req_sites(
+                *scrutinee,
+                arena,
+                requires_targets,
+                callees,
+                req_calls,
+            );
+            for arm in arms {
+                if let SwitchPattern::Expr(p) = arm.pattern {
+                    collect_expr_calls_and_req_sites(
+                        p,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                collect_expr_calls_and_req_sites(
+                    arm.value,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+        }
+        Expr::Query { source, stages } => {
+            collect_expr_calls_and_req_sites(*source, arena, requires_targets, callees, req_calls);
+            for stage in stages {
+                if let Some(rhs) = stage.rhs_region {
+                    collect_expr_calls_and_req_sites(
+                        rhs,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+                collect_expr_calls_and_req_sites(
+                    stage.lambda_body,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let InterpPart::Expr(e) = part {
+                    collect_expr_calls_and_req_sites(
+                        *e,
+                        arena,
+                        requires_targets,
+                        callees,
+                        req_calls,
+                    );
+                }
+            }
+        }
+        Expr::Lambda { body, .. } => match body {
+            LambdaBody::Expr(e) => {
+                collect_expr_calls_and_req_sites(*e, arena, requires_targets, callees, req_calls);
+            }
+            LambdaBody::Block(stmts) => {
+                collect_stmts_calls_and_req_sites(
+                    stmts,
+                    arena,
+                    requires_targets,
+                    callees,
+                    req_calls,
+                );
+            }
+        },
+        Expr::Ident(sym) => {
+            // Also track bare function-value references passed to higher-order parameters.
+            callees.insert(arena.text.resolve(*sym).to_string());
+        }
+        Expr::IntLit(_)
+        | Expr::FloatLit(_)
+        | Expr::StrLit(_)
+        | Expr::CharLit(_, _)
+        | Expr::BoolLit(_)
+        | Expr::NoneLit
+        | Expr::GenericInst { .. }
+        | Expr::OutVar(_)
+        | Expr::OkVal(None) => {}
+    }
+}
+
+fn unwrap_proof_grouped(mut id: ExprId, arena: &AstArena) -> ExprId {
+    while let Expr::Grouped(inner) | Expr::Ref(inner) | Expr::Move(inner) = arena.expr(id) {
+        id = *inner;
+    }
+    id
+}
+
+fn proof_scalar_int_range(ty: &str) -> Option<(i128, i128)> {
+    match ty {
+        "u8" | "byte" => Some((0, u8::MAX.into())),
+        "u16" => Some((0, u16::MAX.into())),
+        "u32" => Some((0, u32::MAX.into())),
+        "u64" | "usize" => Some((0, u64::MAX.into())),
+        "i8" => Some((i8::MIN.into(), i8::MAX.into())),
+        "i16" => Some((i16::MIN.into(), i16::MAX.into())),
+        "i32" => Some((i32::MIN.into(), i32::MAX.into())),
+        "i64" | "isize" => Some((i64::MIN.into(), i64::MAX.into())),
+        _ => None,
+    }
+}
+
+fn proof_int_lit(id: ExprId, arena: &AstArena) -> Option<i128> {
+    match arena.expr(id) {
+        Expr::Grouped(inner) => proof_int_lit(*inner, arena),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            rhs,
+        } => proof_int_lit(*rhs, arena)?.checked_neg(),
+        Expr::IntLit(raw) => {
+            let clean: String = raw.chars().filter(|&c| c != '_').collect();
+            if let Some(hex) = clean
+                .strip_prefix("0x")
+                .or_else(|| clean.strip_prefix("0X"))
+            {
+                i128::from_str_radix(hex, 16).ok()
+            } else if let Some(bin) = clean
+                .strip_prefix("0b")
+                .or_else(|| clean.strip_prefix("0B"))
+            {
+                i128::from_str_radix(bin, 2).ok()
+            } else {
+                clean.parse::<i128>().ok()
+            }
+        }
+        _ => None,
+    }
+}
+
+fn proof_const_int(id: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    if let Some(v) = proof_int_lit(id, arena) {
+        return Some(v);
+    }
+    match arena.expr(id) {
+        Expr::Ident(sym) => match dir.const_values.get(arena.text.resolve(*sym)) {
+            Some(comptime::ConstValue::Int(n)) => Some(*n),
+            _ => None,
+        },
+        Expr::Field { base, field } => {
+            if let Expr::Ident(bsym) = arena.expr(*base) {
+                let (lo, hi) = proof_scalar_int_range(arena.text.resolve(*bsym))?;
+                match arena.text.resolve(*field) {
+                    "MinValue" => Some(lo),
+                    "MaxValue" => Some(hi),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Computes the `F6` liquid-type return refinement predicates synthesized from
+/// `callee_fn`'s body so `canonical_proof_interface_sha256` invalidates callers
+/// whenever a callee's synthesized return summary changes.
+fn proof_iface_synthesized_return_predicates(
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> Vec<String> {
+    let mut preds =
+        refinement::effective_refinement_predicates(&callee_fn.ret_ty, &dir.type_aliases);
+    if let Some(param_name) = proof_returned_parameter(callee_fn, arena, dir, normalize_zero_add) {
+        if let Some(param) = callee_fn.params.iter().find(|p| p.name == param_name) {
+            for pred in refinement::effective_refinement_predicates(&param.ty, &dir.type_aliases) {
+                if !preds.iter().any(|existing| existing == &pred) {
+                    preds.push(pred);
+                }
+            }
+        }
+    }
+    let base = refinement::unwrap_alias_type_ref(&callee_fn.ret_ty, &dir.type_aliases);
+    if base.optional || base.error_ty.is_some() || proof_scalar_int_range(&base.name).is_none() {
+        return preds;
+    }
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return preds;
+    };
+    let mut returns = Vec::new();
+    proof_collect_guarded_returns(stmts, arena, &[], &mut returns);
+    if returns.is_empty() {
+        return preds;
+    }
+    let mut candidates = vec![
+        "self != 0".to_string(),
+        "self > 0".to_string(),
+        "self >= 1".to_string(),
+    ];
+    let mut body_consts = Vec::new();
+    for &(expr, ref guards) in &returns {
+        if let Some(n) = proof_int_lit(expr, arena) {
+            body_consts.push(n);
+        }
+        for &(cond, _) in guards {
+            proof_collect_cond_consts(cond, arena, dir, &mut body_consts);
+        }
+    }
+    body_consts.sort_unstable();
+    body_consts.dedup();
+    for c in body_consts {
+        candidates.push(format!("self <= {c}"));
+        candidates.push(format!("self < {c}"));
+        candidates.push(format!("self >= {c}"));
+        candidates.push(format!("self == {c}"));
+    }
+    for param in &callee_fn.params {
+        let pbase = refinement::unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+        if proof_scalar_int_range(&pbase.name).is_some() {
+            candidates.push(format!("self == {}", param.name));
+            candidates.push(format!("self < {}", param.name));
+            candidates.push(format!("self <= {}", param.name));
+        }
+    }
+    candidates.retain(|pred| {
+        returns.iter().all(|(expr, guards)| {
+            proof_return_satisfies_pred(
+                *expr,
+                guards,
+                pred,
+                callee_fn,
+                arena,
+                dir,
+                normalize_zero_add,
+            )
+        })
+    });
+    for pred in candidates {
+        if !preds.iter().any(|existing| existing == &pred) {
+            preds.push(pred);
+        }
+    }
+    preds
+}
+
+fn proof_collect_guarded_returns(
+    stmts: &[StmtId],
+    arena: &AstArena,
+    guards: &[(ExprId, bool)],
+    out: &mut Vec<(ExprId, Vec<(ExprId, bool)>)>,
+) {
+    let mut live = guards.to_vec();
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => out.push((*expr, live.clone())),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let mut then_guards = live.clone();
+                then_guards.push((*cond, true));
+                proof_collect_guarded_returns(then_body, arena, &then_guards, out);
+                let mut else_guards = live.clone();
+                else_guards.push((*cond, false));
+                proof_collect_guarded_returns(else_body, arena, &else_guards, out);
+                let then_ret = proof_block_always_returns(then_body, arena);
+                let else_ret = proof_block_always_returns(else_body, arena);
+                if then_ret && else_ret {
+                    return;
+                }
+                if then_ret {
+                    live.push((*cond, false));
+                } else if else_ret {
+                    live.push((*cond, true));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn proof_block_always_returns(stmts: &[StmtId], arena: &AstArena) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(_) => return true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } if proof_block_always_returns(then_body, arena)
+                && proof_block_always_returns(else_body, arena) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn proof_collect_cond_consts(cond: ExprId, arena: &AstArena, dir: &DirModule, out: &mut Vec<i128>) {
+    match arena.expr(unwrap_proof_grouped(cond, arena)) {
+        Expr::Binary { lhs, rhs, .. } => {
+            if let Some(n) = proof_const_int(*lhs, arena, dir) {
+                out.push(n);
+            }
+            if let Some(n) = proof_const_int(*rhs, arena, dir) {
+                out.push(n);
+            }
+        }
+        Expr::Unary { rhs, .. } => proof_collect_cond_consts(*rhs, arena, dir, out),
+        _ => {}
+    }
+}
+
+fn proof_returned_ident(
+    expr: ExprId,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> Option<String> {
+    let u = unwrap_proof_grouped(expr, arena);
+    match arena.expr(u) {
+        Expr::Ident(sym) => Some(arena.text.resolve(*sym).to_string()),
+        Expr::Binary {
+            op: BinaryOp::Add,
+            lhs,
+            rhs,
+        } if normalize_zero_add => {
+            if proof_const_int(*rhs, arena, dir) == Some(0) {
+                proof_returned_ident(*lhs, arena, dir, true)
+            } else if proof_const_int(*lhs, arena, dir) == Some(0) {
+                proof_returned_ident(*rhs, arena, dir, true)
+            } else {
+                None
+            }
+        }
+        Expr::Binary {
+            op: BinaryOp::Sub,
+            lhs,
+            rhs,
+        } if normalize_zero_add && proof_const_int(*rhs, arena, dir) == Some(0) => {
+            proof_returned_ident(*lhs, arena, dir, true)
+        }
+        _ => None,
+    }
+}
+
+fn proof_returned_parameter(
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> Option<String> {
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return None;
+    };
+    let mut returns = Vec::new();
+    proof_collect_return_exprs(stmts, arena, &mut returns);
+    if returns.is_empty() {
+        return None;
+    }
+    let mut chosen: Option<String> = None;
+    for expr in returns {
+        let name = proof_returned_ident(expr, arena, dir, normalize_zero_add)?;
+        if !callee_fn.params.iter().any(|p| p.name == name) {
+            return None;
+        }
+        match &chosen {
+            None => chosen = Some(name),
+            Some(prev) if prev == &name => {}
+            Some(_) => return None,
+        }
+    }
+    let name = chosen?;
+    if proof_param_is_assigned(stmts, arena, &name) {
+        return None;
+    }
+    Some(name)
+}
+
+fn proof_collect_return_exprs(stmts: &[StmtId], arena: &AstArena, out: &mut Vec<ExprId>) {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Return(Some(expr)) => out.push(*expr),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                proof_collect_return_exprs(then_body, arena, out);
+                proof_collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body) => proof_collect_return_exprs(body, arena, out),
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                proof_collect_return_exprs(body, arena, out);
+                proof_collect_return_exprs(else_body, arena, out);
+            }
+            Stmt::Switch { arms, .. } => {
+                for arm in arms {
+                    proof_collect_return_exprs(&arm.body, arena, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn proof_param_is_assigned(stmts: &[StmtId], arena: &AstArena, name: &str) -> bool {
+    for &sid in stmts {
+        match arena.stmt(sid) {
+            Stmt::Assign { target, op, .. } => {
+                if matches!(
+                    op,
+                    AssignOp::Assign
+                        | AssignOp::AddAssign
+                        | AssignOp::SubAssign
+                        | AssignOp::MulAssign
+                        | AssignOp::DivAssign
+                ) && matches!(
+                    arena.expr(unwrap_proof_grouped(*target, arena)),
+                    Expr::Ident(sym) if arena.text.resolve(*sym) == name
+                ) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if proof_param_is_assigned(then_body, arena, name)
+                    || proof_param_is_assigned(else_body, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Parallel(body)
+            | Stmt::Foreach { body, .. }
+            | Stmt::Snapshot { body, .. }
+            | Stmt::GhostBlock(body) => {
+                if proof_param_is_assigned(body, arena, name) {
+                    return true;
+                }
+            }
+            Stmt::With {
+                body, else_body, ..
+            } => {
+                if proof_param_is_assigned(body, arena, name)
+                    || proof_param_is_assigned(else_body, arena, name)
+                {
+                    return true;
+                }
+            }
+            Stmt::Switch { arms, .. }
+                if arms
+                    .iter()
+                    .any(|arm| proof_param_is_assigned(&arm.body, arena, name)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn proof_return_satisfies_pred(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    pred: &str,
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+    normalize_zero_add: bool,
+) -> bool {
+    if let Some(n) = proof_int_lit(unwrap_proof_grouped(expr, arena), arena)
+        .or_else(|| proof_folded_const_arith(expr, arena, dir))
+    {
+        return proof_literal_satisfies_pred(n, pred);
+    }
+    if let Some(delta) = proof_bounded_increment(expr, guards, callee_fn, arena, dir) {
+        return delta > 0
+            && (pred == "self != 0"
+                || pred == "self > 0"
+                || pred == "self >= 1"
+                || pred == format!("self >= {delta}"));
+    }
+    let Some(name) = proof_returned_ident(expr, arena, dir, normalize_zero_add) else {
+        return false;
+    };
+    let FnBody::Block(stmts) = &callee_fn.body else {
+        return false;
+    };
+    if proof_param_is_assigned(stmts, arena, &name) {
+        return false;
+    }
+    if pred == format!("self == {name}") {
+        return true;
+    }
+    if let Some(param) = callee_fn.params.iter().find(|p| p.name == name) {
+        if refinement::effective_refinement_predicates(&param.ty, &dir.type_aliases)
+            .iter()
+            .any(|have| {
+                let h = have.replace(' ', "");
+                let w = pred.replace(' ', "");
+                h == w || h == w.replace("self", &name) || h.replace(&name, "self") == w
+            })
+        {
+            return true;
+        }
+    }
+    if callee_fn.contracts.iter().any(|contract| {
+        contract.kind == ContractKind::Requires
+            && contract.expr_text.replace(' ', "") == pred.replace(' ', "").replace("self", &name)
+    }) {
+        return true;
+    }
+    guards
+        .iter()
+        .any(|(cond, truth)| proof_guard_implies_pred(*cond, *truth, &name, pred, arena, dir))
+}
+
+fn proof_literal_satisfies_pred(n: i128, pred: &str) -> bool {
+    if pred == "self != 0" {
+        return n != 0;
+    }
+    if pred == "self > 0" || pred == "self >= 1" {
+        return n > 0;
+    }
+    if let Some(c) = pred.strip_prefix("self <= ").and_then(|s| s.parse().ok()) {
+        return n <= c;
+    }
+    if let Some(c) = pred.strip_prefix("self < ").and_then(|s| s.parse().ok()) {
+        return n < c;
+    }
+    if let Some(c) = pred.strip_prefix("self >= ").and_then(|s| s.parse().ok()) {
+        return n >= c;
+    }
+    if let Some(c) = pred.strip_prefix("self == ").and_then(|s| s.parse().ok()) {
+        return n == c;
+    }
+    false
+}
+
+fn proof_folded_const_arith(expr: ExprId, arena: &AstArena, dir: &DirModule) -> Option<i128> {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_proof_grouped(expr, arena)) else {
+        return None;
+    };
+    let l = proof_const_int(*lhs, arena, dir)?;
+    let r = proof_const_int(*rhs, arena, dir)?;
+    match op {
+        BinaryOp::Add => l.checked_add(r),
+        BinaryOp::Sub if l >= r => l.checked_sub(r),
+        BinaryOp::Mul => l.checked_mul(r),
+        _ => None,
+    }
+}
+
+fn proof_bounded_increment(
+    expr: ExprId,
+    guards: &[(ExprId, bool)],
+    callee_fn: &FnDecl,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> Option<i128> {
+    let Expr::Binary {
+        op: BinaryOp::Add,
+        lhs,
+        rhs,
+    } = arena.expr(unwrap_proof_grouped(expr, arena))
+    else {
+        return None;
+    };
+    let (name, delta) = if let Some(name) = proof_returned_ident(*lhs, arena, dir, false) {
+        (name, proof_const_int(*rhs, arena, dir)?)
+    } else {
+        let name = proof_returned_ident(*rhs, arena, dir, false)?;
+        (name, proof_const_int(*lhs, arena, dir)?)
+    };
+    if delta <= 0 {
+        return None;
+    }
+    let param = callee_fn.params.iter().find(|p| p.name == name)?;
+    let base = refinement::unwrap_alias_type_ref(&param.ty, &dir.type_aliases);
+    let (lo, hi) = proof_scalar_int_range(&base.name)?;
+    if lo != 0 {
+        return None;
+    }
+    let limit = hi.checked_sub(delta)?;
+    let mut bound_preds = refinement::effective_refinement_predicates(&param.ty, &dir.type_aliases);
+    for contract in &callee_fn.contracts {
+        if contract.kind == ContractKind::Requires {
+            bound_preds.push(contract.expr_text.clone());
+        }
+    }
+    let bounded = guards.iter().any(|(cond, truth)| {
+        proof_guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self <= {limit}"),
+            arena,
+            dir,
+        ) || proof_guard_implies_pred(
+            *cond,
+            *truth,
+            &name,
+            &format!("self < {}", limit + 1),
+            arena,
+            dir,
+        )
+    }) || bound_preds
+        .iter()
+        .any(|p| proof_pred_upper_bound(p, &name).is_some_and(|b| b <= limit));
+    bounded.then_some(delta)
+}
+
+fn proof_pred_upper_bound(pred: &str, name: &str) -> Option<i128> {
+    let compact = pred.replace(' ', "");
+    for prefix in [format!("{name}<="), "self<=".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            return rest.parse().ok();
+        }
+    }
+    for prefix in [format!("{name}<"), "self<".to_string()] {
+        if let Some(rest) = compact.strip_prefix(&prefix) {
+            return rest.parse::<i128>().ok()?.checked_sub(1);
+        }
+    }
+    None
+}
+
+fn proof_guard_implies_pred(
+    cond: ExprId,
+    truth: bool,
+    name: &str,
+    pred: &str,
+    arena: &AstArena,
+    dir: &DirModule,
+) -> bool {
+    let Expr::Binary { op, lhs, rhs } = arena.expr(unwrap_proof_grouped(cond, arena)) else {
+        return false;
+    };
+    let left = proof_returned_ident(*lhs, arena, dir, false);
+    let right = proof_returned_ident(*rhs, arena, dir, false);
+    let left_c = proof_const_int(*lhs, arena, dir);
+    let right_c = proof_const_int(*rhs, arena, dir);
+    if truth {
+        if left.as_deref() == Some(name) {
+            if let Some(other) = right.as_deref() {
+                if pred == format!("self < {other}") && *op == BinaryOp::Lt {
+                    return true;
+                }
+                if pred == format!("self <= {other}") && matches!(*op, BinaryOp::Lt | BinaryOp::Le)
+                {
+                    return true;
+                }
+            }
+        } else if right.as_deref() == Some(name) {
+            if let Some(other) = left.as_deref() {
+                if pred == format!("self < {other}") && *op == BinaryOp::Gt {
+                    return true;
+                }
+                if pred == format!("self <= {other}") && matches!(*op, BinaryOp::Gt | BinaryOp::Ge)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    let (konst, cmp_op) = if left.as_deref() == Some(name) {
+        (right_c, *op)
+    } else if right.as_deref() == Some(name) {
+        let flipped = match *op {
+            BinaryOp::Lt => BinaryOp::Gt,
+            BinaryOp::Le => BinaryOp::Ge,
+            BinaryOp::Gt => BinaryOp::Lt,
+            BinaryOp::Ge => BinaryOp::Le,
+            other => other,
+        };
+        (left_c, flipped)
+    } else {
+        return false;
+    };
+    match (pred, truth, cmp_op, konst) {
+        ("self != 0", true, BinaryOp::Ne, Some(0))
+        | ("self != 0", false, BinaryOp::Eq, Some(0))
+        | ("self != 0", true, BinaryOp::Gt, Some(0))
+        | ("self > 0" | "self >= 1", true, BinaryOp::Gt, Some(0))
+        | ("self > 0" | "self >= 1", true, BinaryOp::Ne, Some(0))
+        | ("self > 0" | "self >= 1", false, BinaryOp::Eq, Some(0)) => true,
+        (p, true, BinaryOp::Le, Some(c)) if p == format!("self <= {c}") => true,
+        (p, true, BinaryOp::Lt, Some(c)) if p == format!("self < {c}") => true,
+        (p, false, BinaryOp::Gt, Some(c)) if p == format!("self <= {c}") => true,
+        (p, false, BinaryOp::Ge, Some(c)) if p == format!("self < {c}") => true,
+        (p, true, BinaryOp::Eq, Some(c)) if p == format!("self == {c}") => true,
+        (p, true, BinaryOp::Ge, Some(c)) if p == format!("self >= {c}") => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -9756,5 +12068,274 @@ pub u64 QueryAndReduce(in Nodes n, in Orders o, Channel<OwnedId<Nodes>, ChanCap>
         assert!(skel.contains("reads(n.Key) writes(n.Score)"));
         assert!(skel.contains("lattice(MaxJoin) u64 Score;"));
         assert!(skel.contains("lattice u64 MaxJoin(u64 a, u64 b)"));
+    }
+
+    #[test]
+    fn max_solver_ms_module_policy_parses_and_rejects_malformed_dk_e709() {
+        let src = r#"
+[ModulePolicy(Deterministic = true, MaxSolverMs = 2_500)]
+namespace Policy.SolverMs;
+
+u64 Id(u64 x) {
+    return x;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("solver_ms.dk"));
+        assert_eq!(dir.policy.max_solver_ms, Some(2500));
+
+        let bad_src = r#"
+[ModulePolicy(MaxSolverMs = "invalid")]
+namespace Policy.BadSolverMs;
+
+u64 Id(u64 x) {
+    return x;
+}
+"#;
+        let mut bad_diags = DiagnosticBag::new();
+        let bad_mod = parse_module(bad_src, &mut bad_diags);
+        let _ = lower_to_dir(&bad_mod, &mut bad_diags);
+        assert!(
+            bad_diags
+                .items()
+                .iter()
+                .any(|d| d.code == "DK-E709" && d.message.contains("MaxSolverMs")),
+            "expected DK-E709 for malformed ModulePolicy MaxSolverMs, got:\n{}",
+            bad_diags.to_human("bad_solver_ms.dk")
+        );
+    }
+
+    #[test]
+    fn canonical_proof_interface_sha256_preserves_compositional_cache_and_invalidates_dependencies()
+    {
+        fn digest_dk(src: &str) -> String {
+            let mut diags = DiagnosticBag::new();
+            let module = parse_module(src, &mut diags);
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("proof_iface.dk"));
+            canonical_proof_interface_sha256(&module, &dir)
+        }
+
+        fn digest_bck(src: &str) -> String {
+            let mut diags = DiagnosticBag::new();
+            let module = dekker_front::parse_module_for_path(
+                std::path::Path::new("iface.bck"),
+                src,
+                &mut diags,
+            );
+            let dir = lower_to_dir(&module, &mut diags);
+            assert!(!diags.has_errors(), "{}", diags.to_human("iface.bck"));
+            canonical_proof_interface_sha256(&module, &dir)
+        }
+
+        // 1. Compositional stability (C5): editing the body of a contracted (`ensures`) callee
+        //    MUST NOT change `canonical_proof_interface_sha256`.
+        let base_contracted_v1 = r#"
+namespace Proof.Iface;
+
+[Endian(Big), Packed]
+wire struct FrameHdr {
+    u16 Magic;
+    u16 Len;
+}
+
+interface CounterOps {
+    u64 Bump(u64 x)
+        requires(x < 1000)
+        ensures(result > x);
+}
+
+region Items[64] {
+    [PackedBits(10)]
+    u16 Code;
+    u64 Total;
+}
+
+implement CounterOps for Items {
+    u64 Bump(u64 x)
+        requires(x < 1000)
+        ensures(result > x)
+    {
+        return x + 1;
+    }
+}
+
+ghost u64 SpecOffset(u64 x) {
+    return x + 1;
+}
+
+u64 Helper(u64 x)
+    requires(x < 1000)
+    ensures(result > x)
+{
+    return x + 1;
+}
+
+u64 NonZero() {
+    return 1;
+}
+
+f64 Scale(f64 v) {
+    return v * 0.5;
+}
+
+u64 Caller(u64 a)
+    requires(a < 500)
+{
+    return Helper(a);
+}
+"#;
+        let base_contracted_v2 = base_contracted_v1.replace(
+            "u64 Helper(u64 x)\n    requires(x < 1000)\n    ensures(result > x)\n{\n    return x + 1;\n}",
+            "u64 Helper(u64 x)\n    requires(x < 1000)\n    ensures(result > x)\n{\n    return x + 2;\n}",
+        );
+        assert_ne!(base_contracted_v1, base_contracted_v2);
+        let h_base = digest_dk(base_contracted_v1);
+        let h_contracted_body_edit = digest_dk(&base_contracted_v2);
+        assert_eq!(
+            h_base, h_contracted_body_edit,
+            "editing body of contracted (`requires`/`ensures`) callee must NOT change canonical_proof_interface_sha256"
+        );
+
+        // 2. Editing an `interface` contract MUST invalidate `canonical_proof_interface_sha256`.
+        let iface_edit =
+            base_contracted_v1.replace("ensures(result > x);", "ensures(result >= x);");
+        assert_ne!(iface_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&iface_edit),
+            "editing an interface contract must change canonical_proof_interface_sha256"
+        );
+
+        // 3. Editing a `ghost` function body MUST invalidate `canonical_proof_interface_sha256`.
+        let ghost_edit = base_contracted_v1.replace(
+            "ghost u64 SpecOffset(u64 x) {\n    return x + 1;\n}",
+            "ghost u64 SpecOffset(u64 x) {\n    return x + 2;\n}",
+        );
+        assert_ne!(ghost_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&ghost_edit),
+            "editing a ghost function body must change canonical_proof_interface_sha256"
+        );
+
+        // 4. Editing a contract-free helper body (`NonZero() { return 1; }` -> `{ return 0; }`)
+        //    MUST invalidate `canonical_proof_interface_sha256` (both standalone and with callers).
+        let nonzero_edit = base_contracted_v1.replace(
+            "u64 NonZero() {\n    return 1;\n}",
+            "u64 NonZero() {\n    return 0;\n}",
+        );
+        assert_ne!(nonzero_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&nonzero_edit),
+            "editing a contract-free helper body must change canonical_proof_interface_sha256"
+        );
+
+        // 5. Editing an `f64` helper body MUST invalidate `canonical_proof_interface_sha256`.
+        let f64_edit = base_contracted_v1.replace("return v * 0.5;", "return v * 0.25;");
+        assert_ne!(f64_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&f64_edit),
+            "editing an f64 helper body must change canonical_proof_interface_sha256"
+        );
+
+        // 6. Editing `[PackedBits]` column width MUST invalidate `canonical_proof_interface_sha256`.
+        let packed_edit = base_contracted_v1.replace("[PackedBits(10)]", "[PackedBits(12)]");
+        assert_ne!(packed_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&packed_edit),
+            "editing [PackedBits] column width must change canonical_proof_interface_sha256"
+        );
+
+        // 7. Editing `wire struct` endianness (`wire_layouts`) MUST invalidate.
+        let wire_edit =
+            base_contracted_v1.replace("[Endian(Big), Packed]", "[Endian(Little), Packed]");
+        assert_ne!(wire_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&wire_edit),
+            "editing wire_layouts must change canonical_proof_interface_sha256"
+        );
+
+        // 8. Editing `implement` method effects (`impl_method_effects`) MUST invalidate.
+        let impl_eff_edit = base_contracted_v1.replace(
+            "implement CounterOps for Items {\n    u64 Bump(u64 x)\n        requires(x < 1000)\n        ensures(result > x)\n    {\n        return x + 1;\n    }\n}",
+            "implement CounterOps for Items {\n    u64 Bump(u64 x)\n        requires(x < 1000)\n        ensures(result > x)\n    {\n        foreach (var e in self) { e.Total = 0; }\n        return x + 1;\n    }\n}",
+        );
+        assert_ne!(impl_eff_edit, base_contracted_v1);
+        assert_ne!(
+            h_base,
+            digest_dk(&impl_eff_edit),
+            "editing implement method effects must change canonical_proof_interface_sha256"
+        );
+
+        // 9. Editing Phase U1 `.bck` `profile`, `state`, `variant`, `effect`, `schema` invariant,
+        //    and parameter/return/function metadata MUST invalidate `canonical_proof_interface_sha256`.
+        let bck_base = r#"@profile(systems)
+module demo.iface exports [EscrowState, ParseErr, Clock, Account, check_bal]
+
+state EscrowState {
+    Created | Funded
+}
+
+variant ParseErr {
+    Truncated(needed : usize)
+    BadMagic
+}
+
+effect Clock {
+    fn now_ms() -> u64
+}
+
+schema Account {
+    balance : u64
+    invariant balance >= 10
+}
+
+fn check_bal(acc : val Account) -> secret u64 using [Clock] {
+    return acc.balance
+}
+"#;
+        let h_bck = digest_bck(bck_base);
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("@profile(systems)", "@profile(app)")),
+            "changing .bck @profile must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("Created | Funded", "Created | Funded | Released")),
+            "changing .bck state set must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("Truncated(needed : usize)", "Truncated(needed : u32)")),
+            "changing .bck variant arm field must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("fn now_ms() -> u64", "fn now_ms() -> u32")),
+            "changing .bck effect signature must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("invariant balance >= 10", "invariant balance >= 20")),
+            "changing .bck schema invariant must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("acc : val Account", "acc : mut Account")),
+            "changing .bck bck_param_meta ownership cap must change canonical_proof_interface_sha256"
+        );
+        assert_ne!(
+            h_bck,
+            digest_bck(&bck_base.replace("-> secret u64", "-> u64")),
+            "changing .bck bck_ret_meta secret qualifier must change canonical_proof_interface_sha256"
+        );
     }
 }

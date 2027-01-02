@@ -8,14 +8,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dekker_front::ast::{
-    format_expr_canonical, AstArena, Attr, AttrArg, ColumnDecl, ContractClause, EffectClause, Expr,
-    ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl, InterfaceDecl,
-    InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, LatticeColSpec, MigrateClause,
-    MigrateDecl, Module, ParamDecl, PhaseDecl, PipelineDecl, ProtocolDecl, QueryStage,
-    ReduceClause, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm, SwitchExprArm,
-    SwitchPattern, SymId, TypeAliasDecl, TypeRef, UnitDecl, VariantCaseDecl, WherePred,
+    format_expr_canonical, AstArena, Attr, AttrArg, ColumnDecl, ContractClause, EffectClause,
+    EffectDecl, Expr, ExprId, FieldDecl, FnBody, FnDecl, GenericParam, ImplementDecl,
+    InterfaceDecl, InterfaceMethodSig, InterpPart, LambdaBody, LambdaParam, LatticeColSpec,
+    MigrateClause, MigrateDecl, Module, ParamDecl, PhaseDecl, PipelineDecl, ProtocolDecl,
+    QueryStage, ReduceClause, RegionDecl, RegionMember, Stmt, StmtId, StructDecl, SwitchArm,
+    SwitchExprArm, SwitchPattern, SymId, SyntaxStyle, TypeAliasDecl, TypeRef, UnitDecl,
+    ValueVariantArm, ValueVariantDecl, VariantCaseDecl, VerifyBlockDecl, WherePred,
 };
-use dekker_front::diag::{is_builtin_type_name, DiagnosticBag, Span};
+use dekker_front::diag::{is_bck_builtin_type_name, is_builtin_type_name, DiagnosticBag, Span};
 use dekker_front::parser::{parse_standalone_expr, parse_standalone_type};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +153,11 @@ pub fn resolve_package_visibility(
     }
     // Validate unmangled module-constant canonical `PascalCase` before mangling so
     // synthetic `DkMod<n>__` prefixes cannot mask or falsely trigger `DK-E012`.
+    // Clean C-Brace (`.bck`) constants use `SCREAMING_SNAKE_CASE` (`DK-E159`) instead.
     for &(module, _) in ordered {
+        if module.syntax_style == SyntaxStyle::Clean {
+            continue;
+        }
         for decl in &module.consts {
             if !crate::is_canonical_pascal_case(&decl.name) {
                 diags.error(
@@ -290,11 +295,17 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
         for e in &m.enums {
             record_decl(&e.name);
         }
+        for v in &m.variants {
+            record_decl(&v.name);
+        }
         for s in &m.structs {
             record_decl(&s.name);
         }
         for c in &m.columns {
             record_decl(&c.name);
+        }
+        for eff in &m.effects {
+            record_decl(&eff.name);
         }
         for i in &m.interfaces {
             record_decl(&i.name);
@@ -361,8 +372,10 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
                 if !multi_module {
                     return name.to_string();
                 }
-                if name == "Main" && kind == ItemKind::Fn {
-                    return "Main".to_string();
+                if (name == "Main" || (m.syntax_style == SyntaxStyle::Clean && name == "main"))
+                    && kind == ItemKind::Fn
+                {
+                    return name.to_string();
                 }
                 let count = decl_module_counts.get(name).map_or(0, |mods| mods.len());
                 let tag_collision = also_tag
@@ -413,6 +426,11 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
             let merged = pick_decl_name(&e.name, e.is_pub, ItemKind::Enum, false);
             insert_decl(&e.name, e.is_pub, ItemKind::Enum, vars, merged);
         }
+        for v in &m.variants {
+            let arms = v.arms.iter().map(|a| a.name.clone()).collect();
+            let merged = pick_decl_name(&v.name, v.is_pub, ItemKind::Enum, false);
+            insert_decl(&v.name, v.is_pub, ItemKind::Enum, arms, merged);
+        }
         for s in &m.structs {
             let merged = pick_decl_name(&s.name, s.is_pub, ItemKind::Struct, false);
             insert_decl(&s.name, s.is_pub, ItemKind::Struct, BTreeSet::new(), merged);
@@ -423,6 +441,16 @@ fn build_package_index(ordered: &[(&Module, bool)]) -> PackageIndex {
                 &c.name,
                 c.is_pub,
                 ItemKind::Columns,
+                BTreeSet::new(),
+                merged,
+            );
+        }
+        for eff in &m.effects {
+            let merged = pick_decl_name(&eff.name, eff.is_pub, ItemKind::Interface, false);
+            insert_decl(
+                &eff.name,
+                eff.is_pub,
+                ItemKind::Interface,
                 BTreeSet::new(),
                 merged,
             );
@@ -730,6 +758,11 @@ impl<'a> ModuleRewriter<'a> {
         &self.index.namespaces[self.scope.mod_idx]
     }
 
+    fn is_builtin_type(&self, name: &str) -> bool {
+        is_builtin_type_or_container(name)
+            || (self.src.syntax_style == SyntaxStyle::Clean && is_bck_builtin_type_name(name))
+    }
+
     fn own_merged_unit_name(&self, orig: &str) -> String {
         self.index.module_units[self.scope.mod_idx]
             .get(orig)
@@ -744,11 +777,15 @@ impl<'a> ModuleRewriter<'a> {
 
     fn rewrite_module(&mut self) -> Module {
         let mut out = Module {
+            syntax_style: self.src.syntax_style,
+            profile: self.src.profile,
             policy: self.src.policy.clone(),
             policy_span: self.src.policy_span,
             namespace: self.src.namespace.clone(),
             namespace_span: self.src.namespace_span,
+            exports: self.src.exports.clone(),
             usings: self.src.usings.clone(),
+            states: self.src.states.clone(),
             ..Module::default()
         };
 
@@ -809,6 +846,42 @@ impl<'a> ModuleRewriter<'a> {
             }
             cloned.name = merged;
             out.enums.push(cloned);
+        }
+
+        for v in &self.src.variants {
+            let name = self.own_merged_decl_name(&v.name);
+            if name != v.name {
+                self.changed = true;
+            }
+            let mut v_tparams = BTreeSet::new();
+            for raw_tp in &v.type_params {
+                let head = raw_tp.split(':').next().unwrap_or(raw_tp).trim();
+                if !head.is_empty() {
+                    v_tparams.insert(head.to_string());
+                    v_tparams.insert(head.trim_start_matches('@').to_string());
+                }
+            }
+            let arms = v
+                .arms
+                .iter()
+                .map(|arm| ValueVariantArm {
+                    name: arm.name.clone(),
+                    fields: arm
+                        .fields
+                        .iter()
+                        .map(|(fname, fty)| (fname.clone(), self.rewrite_type_ref(fty, &v_tparams)))
+                        .collect(),
+                    span: arm.span,
+                })
+                .collect();
+            out.variants.push(ValueVariantDecl {
+                attrs: v.attrs.clone(),
+                is_pub: v.is_pub,
+                name,
+                type_params: v.type_params.clone(),
+                arms,
+                span: v.span,
+            });
         }
 
         for s in &self.src.structs {
@@ -878,6 +951,59 @@ impl<'a> ModuleRewriter<'a> {
                 name,
                 columns,
                 span: schema.span,
+            });
+        }
+
+        for eff in &self.src.effects {
+            let name = self.own_merged_decl_name(&eff.name);
+            if name != eff.name {
+                self.changed = true;
+            }
+            let mut eff_tparams = BTreeSet::new();
+            for raw_tp in &eff.type_params {
+                let head = raw_tp.split(':').next().unwrap_or(raw_tp).trim();
+                if !head.is_empty() {
+                    eff_tparams.insert(head.to_string());
+                    eff_tparams.insert(head.trim_start_matches('@').to_string());
+                }
+            }
+            let methods = eff
+                .methods
+                .iter()
+                .map(|m| {
+                    let mut locals: BTreeSet<String> =
+                        m.params.iter().map(|p| p.name.clone()).collect();
+                    locals.insert("self".to_string());
+                    let params: Vec<ParamDecl> = m
+                        .params
+                        .iter()
+                        .map(|p| ParamDecl {
+                            mode: p.mode,
+                            ty: self.rewrite_type_ref_with_locals(&p.ty, &eff_tparams, &locals),
+                            name: p.name.clone(),
+                            span: p.span,
+                        })
+                        .collect();
+                    let effects = self.rewrite_effects(&m.effects, &locals);
+                    let contracts = self.rewrite_contracts(&m.contracts, &locals, &eff_tparams);
+                    InterfaceMethodSig {
+                        attrs: self.rewrite_transition_attrs(&m.attrs),
+                        ret_ty: self.rewrite_type_ref_with_locals(&m.ret_ty, &eff_tparams, &locals),
+                        name: m.name.clone(),
+                        params,
+                        effects,
+                        contracts,
+                        span: m.span,
+                    }
+                })
+                .collect();
+            out.effects.push(EffectDecl {
+                attrs: eff.attrs.clone(),
+                is_pub: eff.is_pub,
+                name,
+                type_params: eff.type_params.clone(),
+                methods,
+                span: eff.span,
             });
         }
 
@@ -1039,7 +1165,7 @@ impl<'a> ModuleRewriter<'a> {
                 LookupContext::Interface,
                 imp.span,
             );
-            let target_ty = if is_builtin_type_or_container(&imp.target_ty) {
+            let target_ty = if self.is_builtin_type(&imp.target_ty) {
                 imp.target_ty.clone()
             } else {
                 self.resolve_dotted_or_simple(&imp.target_ty, LookupContext::Type, imp.span)
@@ -1181,9 +1307,44 @@ impl<'a> ModuleRewriter<'a> {
                             v.args = resolved;
                         }
                     }
+                } else if v.kind == "equivalence" {
+                    let parts: Vec<&str> = v.args.split(',').map(str::trim).collect();
+                    if parts.len() == 2
+                        && parts.iter().all(|p| {
+                            !p.is_empty()
+                                && p.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                        })
+                    {
+                        let r0 =
+                            self.resolve_dotted_or_simple(parts[0], LookupContext::FnOnly, v.span);
+                        let r1 =
+                            self.resolve_dotted_or_simple(parts[1], LookupContext::FnOnly, v.span);
+                        let joined = format!("{r0}, {r1}");
+                        if joined != v.args.trim() {
+                            self.changed = true;
+                            v.args = joined;
+                        }
+                    }
                 }
             }
             out.claims.push(cloned);
+        }
+
+        for ver in &self.src.verifies {
+            let mut ver_locals = empty_locals.clone();
+            let body = self.rewrite_stmt_block(&ver.body, &mut ver_locals, &empty_tparams);
+            out.verifies.push(VerifyBlockDecl {
+                name: ver.name.clone(),
+                body,
+                span: ver.span,
+            });
+        }
+
+        if !self.src.top_stmts.is_empty() {
+            let mut top_locals = empty_locals.clone();
+            out.top_stmts =
+                self.rewrite_stmt_block(&self.src.top_stmts, &mut top_locals, &empty_tparams);
         }
 
         out.arena = std::mem::take(&mut self.dst_arena);
@@ -1920,7 +2081,7 @@ impl<'a> ModuleRewriter<'a> {
             }
             out.unit = Some(rewritten_reg);
         } else {
-            if !tparams.contains(&ty.name) && !is_builtin_type_or_container(&ty.name) {
+            if !tparams.contains(&ty.name) && !self.is_builtin_type(&ty.name) {
                 let resolved =
                     self.resolve_dotted_or_simple(&ty.name, LookupContext::Type, ty.span);
                 if resolved != ty.name {
@@ -2243,12 +2404,11 @@ impl<'a> ModuleRewriter<'a> {
                     let u = self.rewrite_unit_expr(inner, span);
                     format!("{base}<{u}>")
                 } else {
-                    let base_resolved =
-                        if tparams.contains(base) || is_builtin_type_or_container(base) {
-                            base.to_string()
-                        } else {
-                            self.resolve_dotted_or_simple(base, LookupContext::Type, span)
-                        };
+                    let base_resolved = if tparams.contains(base) || self.is_builtin_type(base) {
+                        base.to_string()
+                    } else {
+                        self.resolve_dotted_or_simple(base, LookupContext::Type, span)
+                    };
                     let args: Vec<String> = split_top_level_args(inner)
                         .iter()
                         .map(|a| self.rewrite_type_str(a, tparams, span))
@@ -2264,7 +2424,7 @@ impl<'a> ModuleRewriter<'a> {
                 return rebuilt;
             }
         }
-        if tparams.contains(core) || is_builtin_type_or_container(core) {
+        if tparams.contains(core) || self.is_builtin_type(core) {
             return trimmed.to_string();
         }
         let resolved = self.resolve_dotted_or_simple(core, LookupContext::TypeOrConst, span);
@@ -2441,9 +2601,9 @@ impl<'a> ModuleRewriter<'a> {
             return entry.merged_name.clone();
         }
         match ctx {
-            LookupContext::Type if is_builtin_type_or_container(sym) => return sym.to_string(),
+            LookupContext::Type if self.is_builtin_type(sym) => return sym.to_string(),
             LookupContext::TypeOrConst
-                if is_builtin_type_or_container(sym) || is_builtin_value_name(sym) =>
+                if self.is_builtin_type(sym) || is_builtin_value_name(sym) =>
             {
                 return sym.to_string();
             }
@@ -2962,7 +3122,7 @@ impl<'a> ModuleRewriter<'a> {
             }
             Expr::GenericInst { name, type_args } => {
                 let raw_name = self.src.arena.text.resolve(*name);
-                let resolved_name = if is_builtin_type_or_container(raw_name) {
+                let resolved_name = if self.is_builtin_type(raw_name) {
                     raw_name.to_string()
                 } else {
                     self.resolve_dotted_or_simple(raw_name, LookupContext::Value, span)
@@ -3583,6 +3743,64 @@ u64 BadCall(u64 n)
             bad_diags.items().iter().any(|d| d.code == "DK-E313"),
             "expected DK-E313 for private ghost fn in typed contract:\n{}",
             bad_diags.to_human("bad.dk")
+        );
+    }
+
+    #[test]
+    fn classic_dk_user_struct_slice_resolves_across_modules_while_bck_keeps_builtin_slice() {
+        let lib_src = r#"
+namespace Coll.Lib;
+
+pub struct Slice {
+    u64 Len;
+}
+
+pub Slice MakeSlice(u64 len) {
+    return Slice { Len = len };
+}
+"#;
+        let app_src = r#"
+namespace Coll.App;
+
+using Coll.Lib;
+
+pub u64 UseSlice(Slice s) {
+    var local = MakeSlice(s.Len);
+    return local.Len;
+}
+"#;
+        let unimported_src = r#"
+namespace Coll.Missing;
+
+pub u64 BadUse(Slice s) {
+    return s.Len;
+}
+"#;
+
+        let mut diags = DiagnosticBag::new();
+        let m_lib = parse_module(lib_src, &mut diags);
+        let m_app = parse_module(app_src, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("parse.dk"));
+
+        let resolved = resolve_package_visibility(&[(&m_lib, false), (&m_app, false)], &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "Classic `.dk` `pub struct Slice` must resolve cleanly via `using`:\n{}",
+            diags.to_human("app.dk")
+        );
+        assert_eq!(resolved[0].structs[0].name, "Slice");
+        assert_eq!(resolved[1].functions[0].params[0].ty.name, "Slice");
+
+        // In Classic `.dk` WITHOUT `using Coll.Lib;`, `Slice` must NOT be treated as a `.bck`
+        // prelude builtin — it must fail closed with `DK-E302` pointing to `Coll.Lib`!
+        let mut bad_diags = DiagnosticBag::new();
+        let m_unimported = parse_module(unimported_src, &mut bad_diags);
+        let _ =
+            resolve_package_visibility(&[(&m_lib, false), (&m_unimported, false)], &mut bad_diags);
+        assert!(
+            bad_diags.items().iter().any(|d| d.code == "DK-E302"),
+            "Classic `.dk` unimported `Slice` must not be swallowed as a `.bck` builtin:\n{}",
+            bad_diags.to_human("missing.dk")
         );
     }
 }

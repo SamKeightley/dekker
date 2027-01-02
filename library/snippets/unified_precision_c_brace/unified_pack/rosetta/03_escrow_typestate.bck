@@ -1,0 +1,30 @@
+@profile(app)
+module Escrow.Ledger exports [EscrowState, Escrow, EscrowCard, Fund, Release]
+
+state EscrowState { Created | Funded | Released | Refunded }
+
+schema Escrow {
+    Id           : u64
+    Balance, Fee : i64[AudCents]
+    @since(2)
+    TaxCode      : u16 := 10
+    invariant (Balance >= 0[AudCents]) and (Fee >= 0[AudCents])
+}
+
+// 1-line zero-cost structural DTO projection lens
+schema EscrowCard := Escrow pick [Id, Balance, Fee]
+
+fn Fund(e : iso Escrow@Created, deposit : i64[AudCents], fee : i64[AudCents]) -> iso Escrow@Funded
+    require (deposit > 0[AudCents]) and (fee >= 0[AudCents]) and (fee < deposit)
+    ensure result.Balance == deposit - fee
+{
+    // Case-folded punning: '@Fee' automatically binds local 'fee'
+    return e@Funded(@Balance deposit - fee, @Fee)
+}
+
+fn Release(e : iso Escrow@Funded) -> Pair[iso Escrow@Released, i64[AudCents]]
+    require e.Balance > 0[AudCents]
+{
+    let payout := e.Balance
+    return Pair(e@Released(@Balance 0[AudCents]), payout)
+}

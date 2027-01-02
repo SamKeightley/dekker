@@ -27,10 +27,13 @@
 //!
 //! Unsupported constructs return `Unknown`, which is never treated as proven.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::io::Write as IoWrite;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use dekker_dir::comptime::ConstValue;
 use dekker_dir::refinement::{
@@ -45,17 +48,30 @@ use dekker_front::ast::{
 use dekker_front::diag::json_escape;
 
 pub mod budget;
+pub mod concolic;
+pub mod counterexample;
 pub mod crdt_vc;
+mod max_ulp;
+mod proof_cache;
 mod proofs;
 mod refinement;
 mod silicon_vc;
 pub mod solver;
+pub mod ssa_cfg;
+pub mod superopt;
+pub mod tier0_bounds;
+pub mod vc_kinds;
+pub mod wp_vcgen;
 
-pub use proofs::{emit_verified_proofs_json, emit_verified_proofs_json_with_deps};
+pub use proof_cache::{clear_memory_cache, enable_default_disk_cache};
+pub use proofs::{
+    compute_proof_merkle_roots, emit_verified_proofs_json, emit_verified_proofs_json_with_deps,
+};
+pub use tier0_bounds::check_module_tier0_wire_bounds;
 
 #[cfg(test)]
 use solver::bv_lia::interpret_smt2;
-use solver::bv_lia::{interpret_smt2_with_model, SmtAnswer};
+use solver::bv_lia::{interpret_smt2_with_model_deadline, SmtAnswer};
 
 /// Injectable external SMT-LIB2 solver callback (e.g., host `z3` process or test double).
 /// Returns `Some((true, None))` for `unsat`, `Some((false, model))` for `sat`,
@@ -71,7 +87,7 @@ pub enum SolverBackend {
 
 /// Resolved solver selection after probing for `z3`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SolverMode {
+pub(crate) enum SolverMode {
     Builtin,
     Z3,
     /// `--solver=z3` was requested but `z3` could not be invoked.
@@ -81,9 +97,55 @@ enum SolverMode {
 }
 
 #[derive(Clone, Copy)]
-struct SolverCtx<'a> {
-    mode: SolverMode,
-    z3_runner: Option<&'a ExternalZ3Fn>,
+pub(crate) struct SolverCtx<'a> {
+    pub(crate) mode: SolverMode,
+    pub(crate) z3_runner: Option<&'a ExternalZ3Fn>,
+    pub(crate) max_solver_ms: Option<u32>,
+}
+
+thread_local! {
+    static Z3_SOLVER_MS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub(crate) fn fuel_exhausted_message(max_solver_ms: u32) -> String {
+    format!("solver fuel exhausted (MaxSolverMs = {max_solver_ms})")
+}
+
+pub(crate) fn interpret_smt2_limited(
+    script: &str,
+    max_solver_ms: Option<u32>,
+) -> (SmtAnswer, Option<BTreeMap<String, String>>, bool) {
+    let Some(limit) = max_solver_ms else {
+        let (answer, model) = interpret_smt2_with_model_deadline(script, None);
+        return (answer, model, false);
+    };
+    if limit == 0 {
+        return (SmtAnswer::Unknown, None, true);
+    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(limit));
+    let (answer, model) = interpret_smt2_with_model_deadline(script, Some(deadline));
+    let timed_out = matches!(answer, SmtAnswer::Unknown) && Instant::now() >= deadline;
+    (answer, model, timed_out)
+}
+
+pub(crate) fn call_z3_limited(solver: SolverCtx<'_>, smt2: &str) -> Option<(bool, Option<String>)> {
+    let run = solver.z3_runner?;
+    if solver.max_solver_ms == Some(0) {
+        return None;
+    }
+    Z3_SOLVER_MS.with(|cell| cell.set(solver.max_solver_ms));
+    let result = run(smt2);
+    Z3_SOLVER_MS.with(|cell| cell.set(None));
+    result
+}
+
+fn solver_mode_tag(mode: SolverMode) -> &'static str {
+    match mode {
+        SolverMode::Builtin => "builtin",
+        SolverMode::Z3 => "z3",
+        SolverMode::Z3Missing => "z3-missing",
+        SolverMode::AutoZ3 => "auto-z3",
+    }
 }
 
 impl<'a> SolverCtx<'a> {
@@ -92,6 +154,7 @@ impl<'a> SolverCtx<'a> {
         Self {
             mode: SolverMode::Builtin,
             z3_runner: None,
+            max_solver_ms: None,
         }
     }
 
@@ -100,6 +163,7 @@ impl<'a> SolverCtx<'a> {
         Self {
             mode: SolverMode::Z3Missing,
             z3_runner: None,
+            max_solver_ms: None,
         }
     }
 }
@@ -161,6 +225,12 @@ pub struct VerificationReport {
     pub ast_sha256: String,
     pub mode: VerifyMode,
     pub obligations: Vec<ProofObligation>,
+    /// Number of function proofs reused from the AST-hash proof cache.
+    pub cache_hits: usize,
+    /// Number of module-level passes reused from the AST-hash proof cache.
+    pub module_cache_hits: usize,
+    /// Proof-unlocked trap elisions, division strength reductions, and certified rewrites (`P3.5`).
+    pub proven_ops: dekker_dir::proven_ops::ProvenOps,
 }
 
 impl VerificationReport {
@@ -236,6 +306,20 @@ impl VerificationReport {
             .iter()
             .filter(|o| o.status == ProofStatus::Unimplemented)
             .count();
+        if self.cache_hits > 0 {
+            let _ = writeln!(
+                out,
+                "Proof cache: {} function proof(s) reused",
+                self.cache_hits
+            );
+        }
+        if self.module_cache_hits > 0 {
+            let _ = writeln!(
+                out,
+                "Proof cache: {} module-level pass(es) reused",
+                self.module_cache_hits
+            );
+        }
         let _ = writeln!(
             out,
             "Status: {} [mode={}] ({} proven, {} trapped, {} failed, {} unimplemented) | ast_sha256={}",
@@ -264,6 +348,8 @@ impl VerificationReport {
         let _ = writeln!(out, "  \"canonical_ast_sha256\": \"{}\",", self.ast_sha256);
         let _ = writeln!(out, "  \"mode\": \"{}\",", self.mode.as_str());
         let _ = writeln!(out, "  \"status\": \"{}\",", self.overall_status());
+        let _ = writeln!(out, "  \"cache_hits\": {},", self.cache_hits);
+        let _ = writeln!(out, "  \"module_cache_hits\": {},", self.module_cache_hits);
         out.push_str("  \"obligations\": [");
         if !self.obligations.is_empty() {
             out.push('\n');
@@ -339,7 +425,7 @@ pub fn verify_module_with_mode(
             }
         }
     };
-    verify_module_with_external_solver(module, dir, backend, mode, runner)
+    verify_module_internal(module, dir, backend, mode, runner, true)
 }
 
 /// Runs formal SMT VCGen and verification using an optional injected external solver
@@ -350,6 +436,17 @@ pub fn verify_module_with_external_solver(
     backend: SolverBackend,
     mode: VerifyMode,
     z3_runner: Option<&ExternalZ3Fn>,
+) -> VerificationReport {
+    verify_module_internal(module, dir, backend, mode, z3_runner, false)
+}
+
+fn verify_module_internal(
+    module: &Module,
+    dir: &DirModule,
+    backend: SolverBackend,
+    mode: VerifyMode,
+    z3_runner: Option<&ExternalZ3Fn>,
+    use_cache: bool,
 ) -> VerificationReport {
     let module = dir.mono_module.as_ref().unwrap_or(module);
     let solver_mode = match backend {
@@ -373,100 +470,109 @@ pub fn verify_module_with_external_solver(
     let solver = SolverCtx {
         mode: solver_mode,
         z3_runner,
+        max_solver_ms: dir.policy.max_solver_ms,
     };
 
     let mut obligations: Vec<ProofObligation> = Vec::new();
     let mut fn_proven: BTreeMap<String, bool> = BTreeMap::new();
+    let mut cache_hits = 0usize;
+    let mut module_cache_hits = 0usize;
 
-    if let Some(limit) = dir.policy.max_stack_bytes {
-        let analysis = budget::analyze(module, dir);
-        let (bytes, chain) = if analysis.report.has_recursion {
-            analysis
-                .frames
-                .iter()
-                .max_by_key(|(_, size)| *size)
-                .map_or((0, Vec::new()), |(name, size)| (*size, vec![name.clone()]))
-        } else {
-            (analysis.report.peak_stack_bytes, analysis.peak_chain)
-        };
-        let status = if bytes <= u64::from(limit) {
-            ProofStatus::Proven
-        } else if mode == VerifyMode::Dev {
-            ProofStatus::CheckedTrap
-        } else {
-            ProofStatus::Failed
-        };
-        let description = format!(
-            "{}: {} bytes (MaxStackBytes = {}){}",
-            if analysis.report.has_recursion {
-                "largest individual frame"
-            } else {
-                "call chain"
-            },
-            bytes,
-            limit,
-            if chain.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", chain.join(" -> "))
-            }
-        );
-        push_obligation(
-            &mut obligations,
-            chain
-                .first()
-                .cloned()
-                .unwrap_or_else(|| module.namespace.clone()),
-            "stack_budget".to_string(),
-            description,
-            String::new(),
-            status,
-            "dekker_memory_budget".to_string(),
-            None,
-        );
-    }
+    budget::verify_memory_budgets(module, dir, solver, mode, &mut obligations);
 
     // 0. Verify module constants with refinement types (`const NonZeroU64 X = ...;`)
-    let empty_ref_env = refinement::RefinementEnv::default();
-    for c in &module.consts {
-        refinement::check_typed_value_refinements(
-            &c.name,
-            "refinement_const",
-            &format!("constant `{}`", c.name),
-            &c.ty,
-            c.init,
-            &module.arena,
-            &empty_ref_env,
+    replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
             dir,
-            solver,
+            "refinement_const",
+            backend,
             mode,
-            &mut obligations,
-        );
-    }
+            solver_mode_tag(solver.mode),
+            None,
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            let empty_ref_env = refinement::RefinementEnv::default();
+            for c in &module.consts {
+                refinement::check_typed_value_refinements(
+                    &c.name,
+                    "refinement_const",
+                    &format!("constant `{}`", c.name),
+                    &c.ty,
+                    c.init,
+                    &module.arena,
+                    module,
+                    &empty_ref_env,
+                    dir,
+                    solver,
+                    mode,
+                    obligations,
+                );
+            }
+        },
+    );
 
-    // Precompute module call graph & SCCs once for mutual-recursion `decreases(...)` checks.
+    // Precompute module call graph & SCCs once for mutual-recursion `decreases(...)` checks,
+    // and precompute the module proof interface hash once instead of per-function (O(F) vs O(F^2)).
     let call_graph = build_module_call_graph(module, dir);
+    let interface_sha = if use_cache {
+        dekker_dir::canonical_proof_interface_sha256(module, dir)
+    } else {
+        String::new()
+    };
 
     // 1. Verify every function's arithmetic guards & contracts
     for func in &module.functions {
         let start_len = obligations.len();
-        verify_function_with_call_graph(
-            func,
-            &func.name,
-            None,
-            Some(&call_graph),
-            module,
-            dir,
-            solver,
-            mode,
-            &mut obligations,
-        );
+        if use_cache {
+            let cache_key = proof_cache::function_cache_key(
+                module,
+                &interface_sha,
+                func,
+                &func.name,
+                backend,
+                mode,
+                solver_mode_tag(solver.mode),
+            );
+            if let Some(cached) = proof_cache::lookup(&cache_key) {
+                proof_cache::replay(&mut obligations, cached);
+                cache_hits += 1;
+            } else {
+                verify_function_with_call_graph(
+                    func,
+                    &func.name,
+                    None,
+                    Some(&call_graph),
+                    module,
+                    dir,
+                    solver,
+                    mode,
+                    &mut obligations,
+                );
+                proof_cache::store(cache_key, &obligations[start_len..]);
+            }
+        } else {
+            verify_function_with_call_graph(
+                func,
+                &func.name,
+                None,
+                Some(&call_graph),
+                module,
+                dir,
+                solver,
+                mode,
+                &mut obligations,
+            );
+        }
         let any_bad = obligations[start_len..]
             .iter()
             .any(|o| !matches!(o.status, ProofStatus::Proven));
         fn_proven.insert(
             func.name.clone(),
-            !any_bad && !matches!(func.body, FnBody::Todo),
+            !any_bad && (!matches!(func.body, FnBody::Todo) || is_dmeta_verified_extern(func)),
         );
     }
 
@@ -476,17 +582,46 @@ pub fn verify_module_with_external_solver(
         for method in &imp.methods {
             let subject = format!("{}.{}", imp.target_ty, method.name);
             let start_len = obligations.len();
-            verify_function_with_call_graph(
-                method,
-                &subject,
-                Some(imp.target_ty.as_str()),
-                Some(&call_graph),
-                module,
-                dir,
-                solver,
-                mode,
-                &mut obligations,
-            );
+            if use_cache {
+                let cache_key = proof_cache::function_cache_key(
+                    module,
+                    &interface_sha,
+                    method,
+                    &subject,
+                    backend,
+                    mode,
+                    solver_mode_tag(solver.mode),
+                );
+                if let Some(cached) = proof_cache::lookup(&cache_key) {
+                    proof_cache::replay(&mut obligations, cached);
+                    cache_hits += 1;
+                } else {
+                    verify_function_with_call_graph(
+                        method,
+                        &subject,
+                        Some(imp.target_ty.as_str()),
+                        Some(&call_graph),
+                        module,
+                        dir,
+                        solver,
+                        mode,
+                        &mut obligations,
+                    );
+                    proof_cache::store(cache_key, &obligations[start_len..]);
+                }
+            } else {
+                verify_function_with_call_graph(
+                    method,
+                    &subject,
+                    Some(imp.target_ty.as_str()),
+                    Some(&call_graph),
+                    module,
+                    dir,
+                    solver,
+                    mode,
+                    &mut obligations,
+                );
+            }
             let any_bad = obligations[start_len..]
                 .iter()
                 .any(|o| !matches!(o.status, ProofStatus::Proven));
@@ -552,31 +687,794 @@ pub fn verify_module_with_external_solver(
     }
 
     // 2b. Verify P2.7 M8 pipeline physical page overlays & F17 schema migrations
-    silicon_vc::verify_pipeline_overlays(dir, solver, &mut obligations);
-    silicon_vc::verify_migrations(module, dir, solver, &mut obligations);
+    replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
+            dir,
+            "silicon",
+            backend,
+            mode,
+            solver_mode_tag(solver.mode),
+            None,
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            silicon_vc::verify_pipeline_overlays(dir, solver, obligations);
+            silicon_vc::verify_migrations(module, dir, solver, obligations);
+        },
+    );
 
     // 2c. Verify P2.9 F22 CRDT join-semilattice laws (`lattice` join functions & `[Replicated]` columns)
-    crdt_vc::verify_crdt_lattices(module, dir, solver, mode, &mut fn_proven, &mut obligations);
+    let crdt_start = obligations.len();
+    let crdt_replayed = replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
+            dir,
+            "crdt",
+            backend,
+            mode,
+            solver_mode_tag(solver.mode),
+            None,
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            crdt_vc::verify_crdt_lattices(module, dir, solver, mode, &mut fn_proven, obligations);
+        },
+    );
+    if crdt_replayed {
+        restore_crdt_fn_proven(module, dir, &obligations[crdt_start..], &mut fn_proven);
+    }
 
-    // 3. Verify `claim` blocks (`verify policy(...)` and `verify static_proof(...)`)
+    // 2d. Discharge compositional `requires(...)` obligations when every in-module call site
+    //     has a proven SSA WP `call_requires` VC reachable from at least one caller whose own
+    //     preconditions are already proven (well-founded fixed point; uncalled cycles stay failed).
+    reconcile_compositional_call_requires(module, dir, &mut obligations, &mut fn_proven);
+
+    // 3. Verify `claim` blocks (`verify policy(...)`, `verify static_proof(...)`,
+    //    `verify equivalence(...)`) and `.bck` `verify { check equivalence(...) }` blocks.
+    replay_or_run_module_pass(
+        use_cache,
+        proof_cache::module_pass_cache_key(
+            module,
+            dir,
+            "claims",
+            backend,
+            mode,
+            solver_mode_tag(solver.mode),
+            Some(&fn_proven),
+        ),
+        &mut obligations,
+        &mut module_cache_hits,
+        |obligations| {
+            verify_claim_blocks(module, dir, solver, &fn_proven, obligations);
+            superopt::verify_bck_equivalence_blocks(module, dir, solver, obligations);
+        },
+    );
+
+    let mut proven_ops = dekker_dir::proven_ops::ProvenOps::default();
+    superopt::harvest_proven_ops_and_superopt(
+        module,
+        dir,
+        solver,
+        mode,
+        &obligations,
+        &mut proven_ops,
+    );
+
+    VerificationReport {
+        namespace: dir.namespace.clone(),
+        ast_sha256: dir.ast_sha256.clone(),
+        mode,
+        obligations,
+        cache_hits,
+        module_cache_hits,
+        proven_ops,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_call_sites_in_expr(
+    eid: ExprId,
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    arena: &AstArena,
+    dir: &DirModule,
+    count: &mut usize,
+    has_escaped_fn_ref: &mut bool,
+) {
+    match arena.expr(eid) {
+        Expr::Call { callee, args } => {
+            if call_matches_subject(*callee, subject, cur_self_ty, ptypes, arena, dir) {
+                *count += 1;
+            } else {
+                count_call_sites_in_expr(
+                    *callee,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            for &a in args {
+                count_call_sites_in_expr(
+                    a,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::Ident(sym) if !subject.contains('.') && arena.text.resolve(*sym) == subject => {
+            *has_escaped_fn_ref = true;
+        }
+        Expr::Lambda { body, .. } => match body {
+            dekker_front::ast::LambdaBody::Expr(e) => count_call_sites_in_expr(
+                *e,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            dekker_front::ast::LambdaBody::Block(stmts) => count_call_sites_in_stmts(
+                stmts,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+        },
+        Expr::Grouped(e)
+        | Expr::Field { base: e, .. }
+        | Expr::OptionalField { base: e, .. }
+        | Expr::Unary { rhs: e, .. }
+        | Expr::Try(e)
+        | Expr::Ref(e)
+        | Expr::Move(e)
+        | Expr::OkVal(Some(e))
+        | Expr::ErrVal(e)
+        | Expr::NumericConversion { receiver: e, .. }
+        | Expr::IsPattern { scrutinee: e, .. } => count_call_sites_in_expr(
+            *e,
+            subject,
+            cur_self_ty,
+            ptypes,
+            arena,
+            dir,
+            count,
+            has_escaped_fn_ref,
+        ),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::BitIndex {
+            base: lhs,
+            bit: rhs,
+        } => {
+            count_call_sites_in_expr(
+                *lhs,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            );
+            count_call_sites_in_expr(
+                *rhs,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            );
+        }
+        Expr::BitSlice { base, hi, lo } => {
+            for &e in &[*base, *hi, *lo] {
+                count_call_sites_in_expr(
+                    e,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for &(_, fe) in fields {
+                count_call_sites_in_expr(
+                    fe,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::Switch { scrutinee, arms } => {
+            count_call_sites_in_expr(
+                *scrutinee,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            );
+            for arm in arms {
+                count_call_sites_in_expr(
+                    arm.value,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+        }
+        Expr::InterpStr(parts) => {
+            for part in parts {
+                if let dekker_front::ast::InterpPart::Expr(e) = part {
+                    count_call_sites_in_expr(
+                        *e,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_call_sites_in_stmts(
+    stmts: &[StmtId],
+    subject: &str,
+    cur_self_ty: Option<&str>,
+    ptypes: &BTreeMap<String, String>,
+    arena: &AstArena,
+    dir: &DirModule,
+    count: &mut usize,
+    has_escaped_fn_ref: &mut bool,
+) {
+    for &sid in stmts {
+        if arena.ghost_stmts.contains(&sid) {
+            continue;
+        }
+        match arena.stmt(sid) {
+            Stmt::VarDecl { init, .. } => count_call_sites_in_expr(
+                *init,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            Stmt::Assign { target, value, .. } => {
+                count_call_sites_in_expr(
+                    *target,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_expr(
+                    *value,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => count_call_sites_in_expr(
+                *e,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                count_call_sites_in_expr(
+                    *cond,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    then_body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    else_body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::While { cond, body } => {
+                count_call_sites_in_expr(
+                    *cond,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    count_call_sites_in_stmts(
+                        &[*i],
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+                if let Some(c) = cond {
+                    count_call_sites_in_expr(
+                        *c,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+                if let Some(s) = step {
+                    count_call_sites_in_stmts(
+                        &[*s],
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                count_call_sites_in_expr(
+                    *start,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_expr(
+                    *end,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::With {
+                init,
+                body,
+                else_body,
+                ..
+            } => {
+                count_call_sites_in_expr(
+                    *init,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                count_call_sites_in_stmts(
+                    else_body,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+            }
+            Stmt::Switch { scrutinee, arms } => {
+                count_call_sites_in_expr(
+                    *scrutinee,
+                    subject,
+                    cur_self_ty,
+                    ptypes,
+                    arena,
+                    dir,
+                    count,
+                    has_escaped_fn_ref,
+                );
+                for arm in arms {
+                    count_call_sites_in_stmts(
+                        &arm.body,
+                        subject,
+                        cur_self_ty,
+                        ptypes,
+                        arena,
+                        dir,
+                        count,
+                        has_escaped_fn_ref,
+                    );
+                }
+            }
+            Stmt::Foreach { body, .. }
+            | Stmt::Parallel(body)
+            | Stmt::Snapshot { body, .. }
+            | Stmt::Defer { body } => count_call_sites_in_stmts(
+                body,
+                subject,
+                cur_self_ty,
+                ptypes,
+                arena,
+                dir,
+                count,
+                has_escaped_fn_ref,
+            ),
+            Stmt::GhostBlock(_) | Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn count_all_ast_call_sites(module: &Module, dir: &DirModule, subject: &str) -> (usize, bool) {
+    let mut count = 0usize;
+    let mut escaped = false;
+    for func in module.functions.iter().chain(module.lattices.iter()) {
+        if func.is_ghost {
+            continue;
+        }
+        let FnBody::Block(stmts) = &func.body else {
+            continue;
+        };
+        let mut ptypes = param_type_map(&func.params, dir);
+        collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+        count_call_sites_in_stmts(
+            stmts,
+            subject,
+            None,
+            &ptypes,
+            &module.arena,
+            dir,
+            &mut count,
+            &mut escaped,
+        );
+    }
+    for imp in &module.implements {
+        for method in &imp.methods {
+            if method.is_ghost {
+                continue;
+            }
+            let FnBody::Block(stmts) = &method.body else {
+                continue;
+            };
+            let mut ptypes = param_type_map(&method.params, dir);
+            collect_local_var_types(stmts, &module.arena, dir, &mut ptypes);
+            count_call_sites_in_stmts(
+                stmts,
+                subject,
+                Some(imp.target_ty.as_str()),
+                &ptypes,
+                &module.arena,
+                dir,
+                &mut count,
+                &mut escaped,
+            );
+        }
+    }
+    for pipe in &module.pipelines {
+        let mut ptypes = param_type_map(&pipe.params, dir);
+        collect_local_var_types(&pipe.steps, &module.arena, dir, &mut ptypes);
+        count_call_sites_in_stmts(
+            &pipe.steps,
+            subject,
+            None,
+            &ptypes,
+            &module.arena,
+            dir,
+            &mut count,
+            &mut escaped,
+        );
+    }
+    let empty_ptypes = BTreeMap::new();
+    for ver in &module.verifies {
+        count_call_sites_in_stmts(
+            &ver.body,
+            subject,
+            None,
+            &empty_ptypes,
+            &module.arena,
+            dir,
+            &mut count,
+            &mut escaped,
+        );
+    }
+    count_call_sites_in_stmts(
+        &module.top_stmts,
+        subject,
+        None,
+        &empty_ptypes,
+        &module.arena,
+        dir,
+        &mut count,
+        &mut escaped,
+    );
+    (count, escaped)
+}
+
+fn reconcile_compositional_call_requires(
+    module: &Module,
+    dir: &DirModule,
+    obligations: &mut [ProofObligation],
+    fn_proven: &mut BTreeMap<String, bool>,
+) {
+    let mut call_sites_by_key: BTreeMap<String, Vec<(String, ProofStatus)>> = BTreeMap::new();
+    for ob in obligations.iter() {
+        if ob.kind == "call_requires" {
+            if let Some(inner) = ob
+                .description
+                .strip_prefix("SSA WP check `")
+                .and_then(|s| s.strip_suffix('`'))
+            {
+                call_sites_by_key
+                    .entry(inner.to_string())
+                    .or_default()
+                    .push((ob.subject.clone(), ob.status));
+            }
+        }
+    }
+    if call_sites_by_key.is_empty() {
+        return;
+    }
+
+    let mut ast_counts: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    let mut upgraded_subjects: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let unproven_requires: BTreeSet<String> = obligations
+            .iter()
+            .filter(|o| o.kind == "requires" && o.status != ProofStatus::Proven)
+            .map(|o| o.subject.clone())
+            .collect();
+        let mut changed = false;
+        for ob in obligations.iter_mut() {
+            if ob.kind != "requires" || ob.status != ProofStatus::Failed {
+                continue;
+            }
+            let key = format!("{} {}", ob.subject, ob.description);
+            let Some(sites) = call_sites_by_key.get(&key) else {
+                continue;
+            };
+            let (total_ast_sites, escaped_fn_ref) = *ast_counts
+                .entry(ob.subject.clone())
+                .or_insert_with(|| count_all_ast_call_sites(module, dir, &ob.subject));
+            let all_sites_covered_and_proven = !escaped_fn_ref
+                && total_ast_sites > 0
+                && sites.len() == total_ast_sites
+                && sites.iter().all(|(_, st)| *st == ProofStatus::Proven);
+            let has_well_founded_caller = sites
+                .iter()
+                .any(|(caller, _)| !unproven_requires.contains(caller));
+            if all_sites_covered_and_proven && has_well_founded_caller {
+                ob.status = ProofStatus::Proven;
+                ob.counterexample = None;
+                upgraded_subjects.insert(ob.subject.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for subj in upgraded_subjects {
+        let all_ok = obligations
+            .iter()
+            .filter(|o| o.subject == subj && !o.kind.ends_with("_claim"))
+            .all(|o| o.status == ProofStatus::Proven);
+        fn_proven.insert(subj, all_ok);
+    }
+}
+
+fn replay_or_run_module_pass(
+    use_cache: bool,
+    key: String,
+    obligations: &mut Vec<ProofObligation>,
+    module_cache_hits: &mut usize,
+    run: impl FnOnce(&mut Vec<ProofObligation>),
+) -> bool {
+    if use_cache {
+        if let Some(cached) = proof_cache::lookup(&key) {
+            proof_cache::replay(obligations, cached);
+            *module_cache_hits += 1;
+            return true;
+        }
+    }
+    let start = obligations.len();
+    run(obligations);
+    if use_cache {
+        proof_cache::store(key, &obligations[start..]);
+    }
+    false
+}
+
+fn restore_crdt_fn_proven(
+    module: &Module,
+    dir: &DirModule,
+    replayed: &[ProofObligation],
+    fn_proven: &mut BTreeMap<String, bool>,
+) {
+    for lat in &module.lattices {
+        if matches!(lat.body, FnBody::Todo) {
+            fn_proven.insert(lat.name.clone(), false);
+            continue;
+        }
+        let any_bad = replayed
+            .iter()
+            .filter(|o| o.subject == lat.name)
+            .any(|o| !matches!(o.status, ProofStatus::Proven));
+        fn_proven.insert(lat.name.clone(), !any_bad);
+    }
+    for region in &dir.regions {
+        if !region.is_replicated {
+            continue;
+        }
+        let prefix = format!("{}.", region.name);
+        let region_ok = !replayed
+            .iter()
+            .any(|o| o.subject.starts_with(&prefix) && !matches!(o.status, ProofStatus::Proven));
+        fn_proven.entry(region.name.clone()).or_insert(region_ok);
+    }
+}
+
+fn verify_claim_blocks(
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    fn_proven: &BTreeMap<String, bool>,
+    obligations: &mut Vec<ProofObligation>,
+) {
     for cl in &module.claims {
         for v in &cl.verifies {
             match v.kind.as_str() {
                 "policy" => {
-                    verify_policy_claim(&cl.description, &v.args, dir, solver, &mut obligations);
+                    verify_policy_claim(&cl.description, &v.args, dir, solver, obligations);
                 }
                 "static_proof" => {
                     let target = v.args.trim();
                     let ok = fn_proven.get(target).copied().unwrap_or(false);
-                    let is_todo = dir
-                        .fn_index
-                        .get(target)
-                        .is_some_and(|&idx| dir.functions[idx].is_todo)
-                        || module
-                            .functions
-                            .iter()
-                            .chain(module.lattices.iter())
-                            .any(|f| f.name == target && matches!(f.body, FnBody::Todo));
+                    let is_todo = module
+                        .functions
+                        .iter()
+                        .chain(module.lattices.iter())
+                        .any(|f| {
+                            f.name == target
+                                && matches!(f.body, FnBody::Todo)
+                                && !is_dmeta_verified_extern(f)
+                        });
                     let smt2 = format!(
                         "; Dekker Claim: {}\n; verify static_proof({})\n(set-logic QF_UF)\n(declare-const all_vcs_proven Bool)\n(assert (= all_vcs_proven {}))\n(assert (not all_vcs_proven))\n(check-sat)\n",
                         sanitize_smt_comment(&cl.description),
@@ -587,13 +1485,13 @@ pub fn verify_module_with_external_solver(
                         None
                     } else {
                         Some(format!(
-                            "function `{}` has one or more unverified SMT obligations",
+                            "function {} has one or more unverified SMT obligations",
                             target
                         ))
                     };
                     if is_todo {
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             target.to_string(),
                             "static_proof_claim".to_string(),
                             cl.description.clone(),
@@ -607,13 +1505,13 @@ pub fn verify_module_with_external_solver(
                             solve_or_builtin(&smt2, ok, solver, || {
                                 cex.clone().unwrap_or_else(|| {
                                     format!(
-                                        "function `{}` has one or more unverified SMT obligations",
+                                        "function {} has one or more unverified SMT obligations",
                                         target
                                     )
                                 })
                             });
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             target.to_string(),
                             "static_proof_claim".to_string(),
                             cl.description.clone(),
@@ -624,19 +1522,29 @@ pub fn verify_module_with_external_solver(
                         );
                     }
                 }
+                "equivalence" => {
+                    superopt::verify_equivalence_claim(
+                        &cl.description,
+                        &v.args,
+                        module,
+                        dir,
+                        solver,
+                        obligations,
+                    );
+                }
                 other => {
-                    // Unknown verify kinds fail closed. A referenced `todo` function
+                    // Unknown verify kinds fail closed. A referenced 	odo function
                     // is Unimplemented; otherwise the claim is Failed, never Proven.
                     let target = v.args.split(',').next().unwrap_or("").trim();
-                    let is_todo = dir
-                        .fn_index
-                        .get(target)
-                        .is_some_and(|&idx| dir.functions[idx].is_todo)
-                        || module
-                            .functions
-                            .iter()
-                            .chain(module.lattices.iter())
-                            .any(|f| f.name == target && matches!(f.body, FnBody::Todo));
+                    let is_todo = module
+                        .functions
+                        .iter()
+                        .chain(module.lattices.iter())
+                        .any(|f| {
+                            f.name == target
+                                && matches!(f.body, FnBody::Todo)
+                                && !is_dmeta_verified_extern(f)
+                        });
                     let smt2 = format!(
                         "; Dekker Claim: {}\n; verify {}({})\n(set-logic QF_UF)\n(declare-const unknown_claim_holds Bool)\n(assert (= unknown_claim_holds false))\n(assert (not unknown_claim_holds))\n(check-sat)\n",
                         sanitize_smt_comment(&cl.description),
@@ -645,7 +1553,7 @@ pub fn verify_module_with_external_solver(
                     );
                     if is_todo {
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             dir.namespace.clone(),
                             format!("{}_claim", other),
                             cl.description.clone(),
@@ -663,7 +1571,7 @@ pub fn verify_module_with_external_solver(
                                 )
                             });
                         push_obligation(
-                            &mut obligations,
+                            obligations,
                             dir.namespace.clone(),
                             format!("{}_claim", other),
                             cl.description.clone(),
@@ -676,13 +1584,6 @@ pub fn verify_module_with_external_solver(
                 }
             }
         }
-    }
-
-    VerificationReport {
-        namespace: dir.namespace.clone(),
-        ast_sha256: dir.ast_sha256.clone(),
-        mode,
-        obligations,
     }
 }
 
@@ -724,6 +1625,9 @@ fn verify_function_with_call_graph(
 ) {
     let arena = &module.arena;
     let FnBody::Block(stmts) = &func.body else {
+        if is_dmeta_verified_extern(func) {
+            return;
+        }
         let smt2 = format!(
             "; Unimplemented contract hole `todo;` in `{}`\n(set-logic QF_LIA)\n",
             sanitize_smt_comment(subject)
@@ -911,7 +1815,10 @@ fn verify_function_with_call_graph(
         parallel_depth: 0,
         solver,
         mode,
+        p31_loop_invariant_spans: RefCell::new(BTreeSet::new()),
+        p31_arith_guard_spans: RefCell::new(BTreeMap::new()),
     };
+    let fn_ob_start = obligations.len();
     // Snapshot entry state BEFORE walking body so post-body dominating guards
     // (e.g. `if (x < 0) return 0;`) can never falsely discharge entry `decreases(...)`.
     let entry_walk_snap = if !walk.fn_decreases.is_empty() {
@@ -988,6 +1895,383 @@ fn verify_function_with_call_graph(
             }
         }
     }
+
+    max_ulp::verify_fn_max_ulp(func, subject, module, dir, solver, mode, obligations);
+    let p31_loop_inv = walk.p31_loop_invariant_spans.into_inner();
+    let p31_arith = walk.p31_arith_guard_spans.into_inner();
+    emit_ssa_wp_obligations(
+        func,
+        subject,
+        implement_self_region,
+        module,
+        dir,
+        solver,
+        mode,
+        fn_ob_start,
+        &p31_loop_inv,
+        &p31_arith,
+        obligations,
+    );
+}
+
+type LimitedSmtAnswer = (SmtAnswer, Option<BTreeMap<String, String>>, bool);
+
+fn solve_ssa_scripts(
+    scripts: &[Option<String>],
+    max_solver_ms: Option<u32>,
+) -> Vec<LimitedSmtAnswer> {
+    let solve_one = |script: &Option<String>| match script {
+        Some(text) => interpret_smt2_limited(text, max_solver_ms),
+        None => (SmtAnswer::Unsat, None, false),
+    };
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(scripts.len().max(1));
+    if workers <= 1 || scripts.len() < 4 {
+        return scripts.iter().map(solve_one).collect();
+    }
+    let mut solved = vec![(SmtAnswer::Unknown, None, false); scripts.len()];
+    std::thread::scope(|scope| {
+        let chunk = scripts.len().div_ceil(workers);
+        let mut rest = solved.as_mut_slice();
+        let mut start = 0usize;
+        while start < scripts.len() {
+            let end = (start + chunk).min(scripts.len());
+            let (head, tail) = rest.split_at_mut(end - start);
+            rest = tail;
+            let slice = &scripts[start..end];
+            scope.spawn(move || {
+                for (idx, script) in slice.iter().enumerate() {
+                    head[idx] = solve_one(script);
+                }
+            });
+            start = end;
+        }
+    });
+    solved
+}
+
+fn ssa_wp_builtin_result(
+    solved_answer: LimitedSmtAnswer,
+    vc: &vc_kinds::GeneratedVc,
+    module: &Module,
+    dir: &DirModule,
+    func: &FnDecl,
+    max_solver_ms: Option<u32>,
+) -> (ProofStatus, String, Option<String>) {
+    match solved_answer {
+        (_, _, true) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(fuel_exhausted_message(max_solver_ms.unwrap_or(0))),
+        ),
+        (SmtAnswer::Unsat, _, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
+        (SmtAnswer::Sat, model, _) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(match model {
+                Some(values) if !values.is_empty() => counterexample::format_vc_counterexample(
+                    module,
+                    dir,
+                    Some(func),
+                    &vc.subject,
+                    &vc.kind,
+                    format!("SSA WP counterexample for `{}`", vc.expr),
+                    &values,
+                    &vc.smt2,
+                ),
+                _ => format!("SSA WP counterexample for `{}`", vc.expr),
+            }),
+        ),
+        (SmtAnswer::Unknown, _, _) => (
+            ProofStatus::Unimplemented,
+            "dekker_smt_builtin".to_string(),
+            Some(format!(
+                "SSA WP encoding for `{}` returned unknown",
+                vc.expr
+            )),
+        ),
+    }
+}
+
+type P31ArithGuardSpanMap = BTreeMap<usize, (Vec<(u32, u32)>, String, bool)>;
+
+#[allow(clippy::too_many_arguments)]
+fn emit_ssa_wp_obligations(
+    func: &FnDecl,
+    subject: &str,
+    implement_self_region: Option<&str>,
+    module: &Module,
+    dir: &DirModule,
+    solver: SolverCtx<'_>,
+    mode: VerifyMode,
+    fn_ob_start: usize,
+    p31_loop_invariant_spans: &BTreeSet<((u32, u32), String)>,
+    p31_arith_guard_spans: &P31ArithGuardSpanMap,
+    obligations: &mut Vec<ProofObligation>,
+) {
+    let Some(cfg) = ssa_cfg::lower_fn_to_ssa_cfg(func, subject, implement_self_region, module, dir)
+    else {
+        return;
+    };
+    let arena = &module.arena;
+    let has_snapshot = fn_body_has_snapshot(func, arena);
+    let tier0 = tier0_bounds::analyze_tier0_bounds(&cfg);
+    let vcs = wp_vcgen::generate_ssa_wp_vcs(&cfg, &tier0);
+
+    let is_emitted_kind = |kind: &str| {
+        matches!(
+            kind,
+            "div_by_zero"
+                | "shift_bounds"
+                | "slice_bounds"
+                | "bit_bounds"
+                | "wire_bounds"
+                | "overflow_guard"
+                | "underflow_guard"
+                | "call_requires"
+                | "loop_invariant_entry"
+                | "loop_invariant_step"
+        )
+    };
+    let is_dup_p31_loop_inv = |vc: &vc_kinds::GeneratedVc| {
+        if !matches!(
+            vc.kind.as_str(),
+            "loop_invariant_entry" | "loop_invariant_step"
+        ) {
+            return false;
+        }
+        let Some(sp) = vc
+            .expr_id
+            .map(|e| arena.expr_span(e))
+            .or_else(|| vc.stmt_id.map(|s| arena.stmt_span(s)))
+        else {
+            return false;
+        };
+        p31_loop_invariant_spans.contains(&((sp.start, sp.end), vc.kind.clone()))
+    };
+
+    let pre_solved = if solver.mode == SolverMode::Builtin {
+        let scripts: Vec<Option<String>> = vcs
+            .iter()
+            .map(|vc| {
+                if !is_emitted_kind(&vc.kind) || is_dup_p31_loop_inv(vc) {
+                    return None;
+                }
+                if mode == VerifyMode::Dev && vc.tier0_discharged && solver.max_solver_ms != Some(0)
+                {
+                    None
+                } else {
+                    Some(vc.smt2.clone())
+                }
+            })
+            .collect();
+        Some(solve_ssa_scripts(&scripts, solver.max_solver_ms))
+    } else {
+        None
+    };
+
+    let ssa_start = obligations.len();
+    let mut covered_p31_arith_spans: BTreeSet<((u32, u32), String)> = BTreeSet::new();
+
+    for (idx, vc) in vcs.into_iter().enumerate() {
+        if !is_emitted_kind(&vc.kind) || is_dup_p31_loop_inv(&vc) {
+            continue;
+        }
+        let already = obligations.iter().any(|o| {
+            o.subject == vc.subject
+                && o.kind == vc.kind
+                && o.description == format!("SSA WP check `{}`", vc.expr)
+                && o.smt2_script == vc.smt2
+        });
+        if already {
+            continue;
+        }
+        let (mut status, solver_name, mut cex) = match solver.mode {
+            SolverMode::Builtin => {
+                let ans = pre_solved
+                    .as_ref()
+                    .and_then(|v| v.get(idx).cloned())
+                    .unwrap_or_else(|| interpret_smt2_limited(&vc.smt2, solver.max_solver_ms));
+                ssa_wp_builtin_result(ans, &vc, module, dir, func, solver.max_solver_ms)
+            }
+            SolverMode::Z3Missing => (
+                ProofStatus::Unimplemented,
+                "z3_missing".to_string(),
+                Some("`--solver=z3` was requested but z3 is not available".to_string()),
+            ),
+            SolverMode::Z3 => {
+                if solver.max_solver_ms == Some(0) {
+                    (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some(fuel_exhausted_message(0)),
+                    )
+                } else if let Some((is_unsat, model)) = call_z3_limited(solver, &vc.smt2) {
+                    if is_unsat {
+                        (ProofStatus::Proven, "z3_smtlib2".to_string(), None)
+                    } else {
+                        (
+                            ProofStatus::Failed,
+                            "z3_smtlib2".to_string(),
+                            Some(format_z3_ssa_wp_counterexample(
+                                module, dir, func, &vc, model,
+                            )),
+                        )
+                    }
+                } else if let Some(limit) = solver.max_solver_ms {
+                    (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some(fuel_exhausted_message(limit)),
+                    )
+                } else {
+                    (
+                        ProofStatus::Failed,
+                        "z3_smtlib2".to_string(),
+                        Some("z3 invocation failed".to_string()),
+                    )
+                }
+            }
+            SolverMode::AutoZ3 => {
+                if solver.max_solver_ms == Some(0) {
+                    (
+                        ProofStatus::Failed,
+                        "dekker_smt_builtin".to_string(),
+                        Some(fuel_exhausted_message(0)),
+                    )
+                } else if let Some((is_unsat, model)) = call_z3_limited(solver, &vc.smt2) {
+                    if is_unsat {
+                        (ProofStatus::Proven, "z3_smtlib2".to_string(), None)
+                    } else {
+                        (
+                            ProofStatus::Failed,
+                            "z3_smtlib2".to_string(),
+                            Some(format_z3_ssa_wp_counterexample(
+                                module, dir, func, &vc, model,
+                            )),
+                        )
+                    }
+                } else {
+                    let ans = interpret_smt2_limited(&vc.smt2, solver.max_solver_ms);
+                    ssa_wp_builtin_result(ans, &vc, module, dir, func, solver.max_solver_ms)
+                }
+            }
+        };
+        if mode == VerifyMode::Dev
+            && vc.dev_trappable
+            && solver.mode != SolverMode::Z3Missing
+            && matches!(status, ProofStatus::Failed | ProofStatus::Unimplemented)
+        {
+            status = ProofStatus::CheckedTrap;
+            cex = Some(format!(
+                "dev-mode runtime trap enabled ({}); add guard for --release proof",
+                cex.unwrap_or_default()
+            ));
+        }
+        if matches!(vc.kind.as_str(), "overflow_guard" | "underflow_guard")
+            && matches!(
+                status,
+                ProofStatus::Proven | ProofStatus::Failed | ProofStatus::CheckedTrap
+            )
+        {
+            if let Some(eid) = vc.expr_id {
+                let sp = arena.expr_span(eid);
+                let sp_pair = (sp.start, sp.end);
+                if has_snapshot
+                    && status == ProofStatus::Proven
+                    && p31_arith_guard_spans
+                        .iter()
+                        .any(|(&ob_idx, (spans, k, is_region_place))| {
+                            *is_region_place
+                                && k == &vc.kind
+                                && spans.contains(&sp_pair)
+                                && obligations
+                                    .get(ob_idx)
+                                    .is_some_and(|o| o.status == ProofStatus::Failed)
+                        })
+                {
+                    // Never allow SSA WP to erase a P3.1 region-invalidation failure across `snapshot`/`Rollback`.
+                    continue;
+                }
+                covered_p31_arith_spans.insert((sp_pair, vc.kind.clone()));
+            }
+        }
+        push_obligation(
+            obligations,
+            vc.subject,
+            vc.kind,
+            format!("SSA WP check `{}`", vc.expr),
+            vc.smt2,
+            status,
+            solver_name,
+            cex,
+        );
+    }
+
+    if !covered_p31_arith_spans.is_empty() && !p31_arith_guard_spans.is_empty() {
+        let mut removed_any = false;
+        let mut new_obs = Vec::with_capacity(obligations.len());
+        for (idx, ob) in obligations.drain(..).enumerate() {
+            if idx >= fn_ob_start && idx < ssa_start && ob.subject == subject {
+                if let Some((spans, kind, _)) = p31_arith_guard_spans.get(&idx) {
+                    if spans
+                        .iter()
+                        .any(|&sp| covered_p31_arith_spans.contains(&(sp, kind.clone())))
+                    {
+                        removed_any = true;
+                        continue;
+                    }
+                }
+            }
+            new_obs.push(ob);
+        }
+        if removed_any {
+            for (idx, ob) in new_obs.iter_mut().enumerate().skip(fn_ob_start) {
+                ob.id = format!("SMT-{:02}", idx + 1);
+            }
+        }
+        *obligations = new_obs;
+    }
+}
+
+fn fn_body_has_snapshot(func: &FnDecl, arena: &AstArena) -> bool {
+    let FnBody::Block(stmts) = &func.body else {
+        return false;
+    };
+    fn stmts_have_snapshot(stmts: &[StmtId], arena: &AstArena) -> bool {
+        stmts.iter().any(|&sid| match arena.stmt(sid) {
+            Stmt::Snapshot { .. } => true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => stmts_have_snapshot(then_body, arena) || stmts_have_snapshot(else_body, arena),
+            Stmt::With { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::Defer { body }
+            | Stmt::Foreach { body, .. }
+            | Stmt::GhostBlock(body) => stmts_have_snapshot(body, arena),
+            Stmt::For {
+                init, step, body, ..
+            } => {
+                init.is_some_and(|s| stmts_have_snapshot(&[s], arena))
+                    || step.is_some_and(|s| stmts_have_snapshot(&[s], arena))
+                    || stmts_have_snapshot(body, arena)
+            }
+            Stmt::Switch { arms, .. } => arms.iter().any(|a| stmts_have_snapshot(&a.body, arena)),
+            Stmt::Parallel(branches) => stmts_have_snapshot(branches, arena),
+            Stmt::VarDecl { .. }
+            | Stmt::Assign { .. }
+            | Stmt::ExprStmt(_)
+            | Stmt::Return(_)
+            | Stmt::Break
+            | Stmt::Continue => false,
+        })
+    }
+    stmts_have_snapshot(stmts, arena)
 }
 
 #[derive(Clone)]
@@ -1035,6 +2319,8 @@ struct FnWalk<'a> {
     parallel_depth: u32,
     solver: SolverCtx<'a>,
     mode: VerifyMode,
+    p31_loop_invariant_spans: RefCell<BTreeSet<((u32, u32), String)>>,
+    p31_arith_guard_spans: RefCell<P31ArithGuardSpanMap>,
 }
 
 impl FnWalk<'_> {
@@ -1178,6 +2464,7 @@ fn walk_expr(
                                 callee_fn,
                                 args,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -1217,6 +2504,7 @@ fn walk_expr(
                             &fn_ty,
                             args,
                             arena,
+                            walk.module,
                             &walk.ref_env,
                             dir,
                             walk.solver,
@@ -1410,6 +2698,7 @@ fn walk_expr(
                                 method,
                                 args,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -2391,6 +3680,7 @@ fn walk_stmt_inner(
                         ty,
                         *init,
                         arena,
+                        walk.module,
                         &walk.ref_env,
                         dir,
                         walk.solver,
@@ -2424,6 +3714,27 @@ fn walk_stmt_inner(
                             entry.1 = entry.1.min(hi);
                         }
                     }
+                    if let Expr::Call { callee, args } =
+                        arena.expr(refinement::unwrap_grouped(*init, arena))
+                    {
+                        if let Expr::Ident(sym) =
+                            arena.expr(refinement::unwrap_grouped(*callee, arena))
+                        {
+                            let cname = arena.text.resolve(*sym);
+                            if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                                let callee_fn =
+                                    &walk.module.functions[dir.functions[fn_idx].ast_index];
+                                walk.ref_env.assume_callee_return_refinements(
+                                    &vname,
+                                    callee_fn,
+                                    args,
+                                    walk.module,
+                                    arena,
+                                    dir,
+                                );
+                            }
+                        }
+                    }
                 }
             } else {
                 if let Expr::Call { callee, args } =
@@ -2441,7 +3752,12 @@ fn walk_stmt_inner(
                                 walk.var_types.insert(vname.clone(), base_ret.name.clone());
                                 if walk.parallel_depth == 0 {
                                     walk.ref_env.assume_callee_return_refinements(
-                                        &vname, callee_fn, args, arena, dir,
+                                        &vname,
+                                        callee_fn,
+                                        args,
+                                        walk.module,
+                                        arena,
+                                        dir,
                                     );
                                 }
                             } else {
@@ -2525,6 +3841,7 @@ fn walk_stmt_inner(
                     walk.ret_ty,
                     *expr,
                     arena,
+                    walk.module,
                     &walk.ref_env,
                     dir,
                     walk.solver,
@@ -3491,6 +4808,7 @@ fn handle_assign(
                                 &decl_ty,
                                 value,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -3581,6 +4899,7 @@ fn handle_assign(
                                 &col.ty,
                                 value,
                                 arena,
+                                walk.module,
                                 &walk.ref_env,
                                 dir,
                                 walk.solver,
@@ -3633,6 +4952,7 @@ fn handle_assign(
                                     &fld.ty,
                                     value,
                                     arena,
+                                    walk.module,
                                     &walk.ref_env,
                                     dir,
                                     walk.solver,
@@ -3685,9 +5005,16 @@ fn handle_assign(
     } else {
         resolve_walk_unsigned_target(unwrapped_target, arena, dir, walk)
     };
-    let mut skipped_unchecked_add_one = false;
     if let Some((col_ty, col_name, target_key)) = resolved {
         let val_key = expr_key(value, arena);
+        let mut t_spans = vec![(arena.expr_span(target).start, arena.expr_span(target).end)];
+        let usp = (
+            arena.expr_span(unwrapped_target).start,
+            arena.expr_span(unwrapped_target).end,
+        );
+        if !t_spans.contains(&usp) {
+            t_spans.push(usp);
+        }
         match op {
             AssignOp::SubAssign => {
                 emit_underflow_obligation(
@@ -3696,6 +5023,7 @@ fn handle_assign(
                     &target_key,
                     &val_key,
                     value,
+                    t_spans,
                     arena,
                     obligations,
                 );
@@ -3711,22 +5039,16 @@ fn handle_assign(
                 invalidate_location(walk, &target_key);
             }
             AssignOp::AddAssign => {
-                // Keep skipping overflow obligations only for `+= 1` (loop/index idiom,
-                // including ledger `src.Nonce += 1`). Every other addend is checked.
-                // Literals up to 1024 are no longer treated as overflow-safe.
-                if !is_uint_literal_one(value, arena) {
-                    emit_overflow_obligation(
-                        walk,
-                        &col_ty,
-                        &target_key,
-                        &val_key,
-                        value,
-                        arena,
-                        obligations,
-                    );
-                } else {
-                    skipped_unchecked_add_one = true;
-                }
+                emit_overflow_obligation(
+                    walk,
+                    &col_ty,
+                    &target_key,
+                    &val_key,
+                    value,
+                    t_spans,
+                    arena,
+                    obligations,
+                );
                 if let Some(cname) = col_name {
                     if walk.nest_depth > 0 {
                         walk.conservation_tainted.insert(cname.clone());
@@ -3831,9 +5153,6 @@ fn handle_assign(
         }
     }
     if let (Some(vname), Some((rhs_smt, mut rhs_vars))) = (ssa_target_name, pending_ssa) {
-        if skipped_unchecked_add_one {
-            walk.ref_env.unbounded_upper_vars.insert(vname.clone());
-        }
         rhs_vars.insert(vname.clone());
         walk.ref_env.premises.push(refinement::RefinementPremise {
             smt: format!("(= {} {})", refinement::smt_var_name(&vname), rhs_smt),
@@ -3847,16 +5166,39 @@ fn handle_assign(
                     walk.ref_env.assume_predicate_for_var(vname, &pred, dir);
                 }
             }
+            if matches!(op, AssignOp::Assign) {
+                if let Expr::Call { callee, args } =
+                    arena.expr(refinement::unwrap_grouped(value, arena))
+                {
+                    if let Expr::Ident(sym) = arena.expr(refinement::unwrap_grouped(*callee, arena))
+                    {
+                        let cname = arena.text.resolve(*sym);
+                        if let Some(&fn_idx) = dir.fn_index.get(cname) {
+                            let callee_fn = &walk.module.functions[dir.functions[fn_idx].ast_index];
+                            walk.ref_env.assume_callee_return_refinements(
+                                vname,
+                                callee_fn,
+                                args,
+                                walk.module,
+                                arena,
+                                dir,
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_underflow_obligation(
     walk: &FnWalk<'_>,
     col_ty: &str,
     target_key: &str,
     val_key: &str,
     value: ExprId,
+    target_spans: Vec<(u32, u32)>,
     arena: &AstArena,
     obligations: &mut Vec<ProofObligation>,
 ) {
@@ -3883,6 +5225,7 @@ fn emit_underflow_obligation(
     } else {
         (raw_status, raw_cex)
     };
+    let ob_idx = obligations.len();
     push_obligation(
         obligations,
         walk.subject.clone(),
@@ -3893,14 +5236,24 @@ fn emit_underflow_obligation(
         solver_name,
         cex,
     );
+    walk.p31_arith_guard_spans.borrow_mut().insert(
+        ob_idx,
+        (
+            target_spans,
+            "underflow_guard".to_string(),
+            target_key.contains('.') || target_key.contains('['),
+        ),
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_overflow_obligation(
     walk: &FnWalk<'_>,
     col_ty: &str,
     target_key: &str,
     val_key: &str,
     value: ExprId,
+    target_spans: Vec<(u32, u32)>,
     arena: &AstArena,
     obligations: &mut Vec<ProofObligation>,
 ) {
@@ -3928,6 +5281,7 @@ fn emit_overflow_obligation(
     } else {
         (raw_status, raw_cex)
     };
+    let ob_idx = obligations.len();
     push_obligation(
         obligations,
         walk.subject.clone(),
@@ -3937,6 +5291,14 @@ fn emit_overflow_obligation(
         status,
         solver_name,
         cex,
+    );
+    walk.p31_arith_guard_spans.borrow_mut().insert(
+        ob_idx,
+        (
+            target_spans,
+            "overflow_guard".to_string(),
+            target_key.contains('.') || target_key.contains('['),
+        ),
     );
 }
 
@@ -5880,7 +7242,7 @@ fn expr_calls_ok(
     }
 }
 
-fn sanitize_smt_comment(s: &str) -> String {
+pub(crate) fn sanitize_smt_comment(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_control()
@@ -6032,7 +7394,7 @@ fn emit_bv_add_smt2(fn_name: &str, lhs: &str, rhs: &str, bits: u32, guarded: boo
     s
 }
 
-fn solve_or_builtin<F>(
+pub(crate) fn solve_or_builtin<F>(
     smt2: &str,
     builtin_proven: bool,
     solver: SolverCtx<'_>,
@@ -6050,14 +7412,25 @@ where
             );
         }
         SolverMode::Z3 => {
-            if let Some((is_unsat, model)) = solver.z3_runner.and_then(|run| run(smt2)) {
-                if is_unsat {
-                    return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
-                }
+            if solver.max_solver_ms == Some(0) {
                 return (
                     ProofStatus::Failed,
                     "z3_smtlib2".to_string(),
-                    Some(model.unwrap_or_else(builtin_cex)),
+                    Some(fuel_exhausted_message(0)),
+                );
+            }
+            if let Some((is_unsat, model)) = call_z3_limited(solver, smt2) {
+                if is_unsat {
+                    return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+                }
+                let cex = format_z3_raw_counterexample(smt2, model, builtin_cex);
+                return (ProofStatus::Failed, "z3_smtlib2".to_string(), Some(cex));
+            }
+            if let Some(limit) = solver.max_solver_ms {
+                return (
+                    ProofStatus::Failed,
+                    "z3_smtlib2".to_string(),
+                    Some(fuel_exhausted_message(limit)),
                 );
             }
             return (
@@ -6067,15 +7440,14 @@ where
             );
         }
         SolverMode::AutoZ3 => {
-            if let Some((is_unsat, model)) = solver.z3_runner.and_then(|run| run(smt2)) {
-                if is_unsat {
-                    return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+            if solver.max_solver_ms != Some(0) {
+                if let Some((is_unsat, model)) = call_z3_limited(solver, smt2) {
+                    if is_unsat {
+                        return (ProofStatus::Proven, "z3_smtlib2".to_string(), None);
+                    }
+                    let cex = format_z3_raw_counterexample(smt2, model, builtin_cex);
+                    return (ProofStatus::Failed, "z3_smtlib2".to_string(), Some(cex));
                 }
-                return (
-                    ProofStatus::Failed,
-                    "z3_smtlib2".to_string(),
-                    Some(model.unwrap_or_else(builtin_cex)),
-                );
             }
             // Auto may fall back to the builtin SMT-LIB checker.
         }
@@ -6083,9 +7455,14 @@ where
     }
     // Builtin is a checker: interpret the SMT-LIB script once and fail closed on
     // anything it does not understand. The syntactic boolean is only a hint.
-    match interpret_smt2_with_model(smt2) {
-        (SmtAnswer::Unsat, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
-        (SmtAnswer::Sat, model) => {
+    match interpret_smt2_limited(smt2, solver.max_solver_ms) {
+        (_, _, true) => (
+            ProofStatus::Failed,
+            "dekker_smt_builtin".to_string(),
+            Some(fuel_exhausted_message(solver.max_solver_ms.unwrap_or(0))),
+        ),
+        (SmtAnswer::Unsat, _, _) => (ProofStatus::Proven, "dekker_smt_builtin".to_string(), None),
+        (SmtAnswer::Sat, model, _) => {
             let description = builtin_cex();
             let counterexample = match model {
                 Some(values) if !values.is_empty() => {
@@ -6099,7 +7476,7 @@ where
                 Some(counterexample),
             )
         }
-        (SmtAnswer::Unknown, _) => (
+        (SmtAnswer::Unknown, _, _) => (
             ProofStatus::Failed,
             "dekker_smt_builtin".to_string(),
             Some(if builtin_proven {
@@ -6111,7 +7488,7 @@ where
     }
 }
 
-fn format_counterexample_with_smt2(
+pub(crate) fn format_counterexample_with_smt2(
     description: String,
     values: &BTreeMap<String, String>,
     smt2: &str,
@@ -6203,6 +7580,20 @@ fn bv_snippet_value(value: &str, bits: u32) -> Option<String> {
             }
         }
     }
+    if let Some(inner) = value
+        .trim()
+        .strip_prefix("(_ bv")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let mut parts = inner.split_whitespace();
+        if let (Some(num_s), Some(width_s), None) = (parts.next(), parts.next(), parts.next()) {
+            if let (Ok(number), Ok(w)) = (num_s.parse::<u128>(), width_s.parse::<u32>()) {
+                if w == bits && (bits >= 128 || number < (1_u128 << bits)) {
+                    return Some(number.to_string());
+                }
+            }
+        }
+    }
     if let Ok(number) = value.parse::<u128>() {
         if bits < 128 && number >= (1_u128 << bits) {
             return None;
@@ -6221,29 +7612,111 @@ fn is_z3_available() -> bool {
         .is_ok()
 }
 
+fn is_dmeta_verified_extern(func: &FnDecl) -> bool {
+    dekker_dir::dmeta::is_dmeta_verified_extern(func)
+}
+
+fn format_z3_ssa_wp_counterexample(
+    module: &Module,
+    dir: &DirModule,
+    func: &FnDecl,
+    vc: &vc_kinds::GeneratedVc,
+    model: Option<String>,
+) -> String {
+    let desc = format!("SSA WP counterexample for `{}`", vc.expr);
+    match model {
+        Some(raw) => {
+            let parsed = counterexample::parse_z3_get_model(&raw);
+            if !parsed.is_empty() {
+                counterexample::format_vc_counterexample(
+                    module,
+                    dir,
+                    Some(func),
+                    &vc.subject,
+                    &vc.kind,
+                    desc,
+                    &parsed,
+                    &vc.smt2,
+                )
+            } else {
+                raw
+            }
+        }
+        None => desc,
+    }
+}
+
+fn format_z3_raw_counterexample<F>(smt2: &str, model: Option<String>, builtin_cex: F) -> String
+where
+    F: FnOnce() -> String,
+{
+    match model {
+        Some(raw) => {
+            let parsed = counterexample::parse_z3_get_model(&raw);
+            if !parsed.is_empty() {
+                format_counterexample_with_smt2(builtin_cex(), &parsed, smt2)
+            } else {
+                raw
+            }
+        }
+        None => builtin_cex(),
+    }
+}
+
 fn invoke_z3(smt2: &str) -> Option<(bool, Option<String>)> {
-    let mut child = Command::new("z3")
+    let limit = Z3_SOLVER_MS.with(Cell::get);
+    let mut command = Command::new("z3");
+    command
         .arg("-in")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    if let Some(ms) = limit {
+        command.arg(format!("-t:{ms}"));
+    }
+    let mut child = command.spawn().ok()?;
     if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(b"(set-option :produce-models true)\n");
         let _ = stdin.write_all(smt2.as_bytes());
+        if !smt2.ends_with('\n') {
+            let _ = stdin.write_all(b"\n");
+        }
+        let _ = stdin.write_all(b"(get-model)\n");
+    }
+    if let Some(ms) = limit {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(ms));
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(1)),
+                Err(_) => return None,
+            }
+        }
     }
     let output = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let first = text.lines().next()?.trim();
     match first {
         "unsat" => Some((true, None)),
-        "sat" => Some((false, None)),
+        "sat" => {
+            let rest = text
+                .split_once('\n')
+                .map(|(_, tail)| tail.trim())
+                .filter(|tail| !tail.is_empty() && !tail.starts_with("(error"))
+                .map(str::to_string);
+            Some((false, rest))
+        }
         _ => None,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_obligation(
+pub(crate) fn push_obligation(
     obligations: &mut Vec<ProofObligation>,
     subject: String,
     kind: String,
@@ -6368,10 +7841,6 @@ fn unsigned_bit_width(ty_name: &str) -> Option<u32> {
 
 fn is_zero_literal(expr_id: ExprId, arena: &AstArena) -> bool {
     matches!(arena.expr(expr_id), Expr::IntLit(raw) if raw.replace('_', "") == "0")
-}
-
-fn is_uint_literal_one(expr_id: ExprId, arena: &AstArena) -> bool {
-    matches!(arena.expr(expr_id), Expr::IntLit(raw) if raw.replace('_', "") == "1")
 }
 
 fn expr_key(expr_id: ExprId, arena: &AstArena) -> String {
@@ -7630,6 +9099,7 @@ fn verify_fn_ensures_at_exit(
     let mut ret_vars: BTreeSet<String> = BTreeSet::new();
     let mut extra_var_types: BTreeMap<String, String> = BTreeMap::new();
     let mut extra_var_is_bool: BTreeMap<String, bool> = BTreeMap::new();
+    let mut summary_premises: Vec<(String, BTreeSet<String>)> = Vec::new();
 
     let ctx = ContractLowerCtx {
         arena,
@@ -7699,6 +9169,16 @@ fn verify_fn_ensures_at_exit(
                     lower_contract_int_expr(unwrapped, &ctx, &empty, false, 0, &mut ret_vars)
                 {
                     subst.insert("result".to_string(), ContractSubst::Int(s));
+                } else if let Some(premises) = assume_call_summary(
+                    unwrapped,
+                    &ctx,
+                    &ret_base.name,
+                    &mut ret_vars,
+                    &mut extra_var_types,
+                    &mut extra_var_is_bool,
+                    &mut subst,
+                ) {
+                    summary_premises = premises;
                 } else {
                     let fresh = "__result".to_string();
                     ret_vars.insert(fresh.clone());
@@ -7726,7 +9206,7 @@ fn verify_fn_ensures_at_exit(
             ),
             goal_smt,
             &goal_vars,
-            &[],
+            &summary_premises,
             &extra_var_types,
             &extra_var_is_bool,
             walk,
@@ -7738,6 +9218,118 @@ fn verify_fn_ensures_at_exit(
         );
     }
     walk.ensures_checked.fill(true);
+}
+
+fn assume_call_summary(
+    ret_expr: ExprId,
+    ctx: &ContractLowerCtx<'_>,
+    ret_ty: &str,
+    ret_vars: &mut BTreeSet<String>,
+    extra_var_types: &mut BTreeMap<String, String>,
+    extra_var_is_bool: &mut BTreeMap<String, bool>,
+    subst: &mut BTreeMap<String, ContractSubst>,
+) -> Option<Vec<(String, BTreeSet<String>)>> {
+    let Expr::Call { callee, args } = ctx.arena.expr(ret_expr) else {
+        return None;
+    };
+    let (params, contracts) = callee_summary_contracts(ctx.module, ctx.dir, *callee)?;
+    if !contracts
+        .iter()
+        .any(|c| c.kind == ContractKind::Ensures && c.expr.is_some())
+    {
+        return None;
+    }
+    let fresh = "__call_result".to_string();
+    ret_vars.insert(fresh.clone());
+    extra_var_types.insert(fresh.clone(), ret_ty.to_string());
+    extra_var_is_bool.insert(fresh.clone(), false);
+    subst.insert(
+        "result".to_string(),
+        ContractSubst::Int(refinement::smt_var_name(&fresh)),
+    );
+
+    let mut callee_subst = BTreeMap::new();
+    callee_subst.insert(
+        "result".to_string(),
+        ContractSubst::Int(refinement::smt_var_name(&fresh)),
+    );
+    let empty = BTreeMap::new();
+    for (param, arg) in params.iter().zip(args.iter()) {
+        let mut arg_vars = BTreeSet::new();
+        if let Some(smt) = lower_contract_int_expr(*arg, ctx, &empty, false, 0, &mut arg_vars) {
+            ret_vars.extend(arg_vars);
+            callee_subst.insert(param.name.clone(), ContractSubst::Int(smt));
+        } else {
+            let smt = lower_contract_bool_expr(*arg, ctx, &empty, false, 0, &mut arg_vars)?;
+            ret_vars.extend(arg_vars);
+            callee_subst.insert(param.name.clone(), ContractSubst::Bool(smt));
+        }
+    }
+
+    let mut premises = Vec::new();
+    for contract in contracts {
+        if contract.kind != ContractKind::Ensures {
+            continue;
+        }
+        let Some(eid) = contract.expr else {
+            continue;
+        };
+        let mut vars = BTreeSet::new();
+        if let Some(pred) = lower_contract_bool_expr(eid, ctx, &callee_subst, false, 0, &mut vars) {
+            premises.push((pred, vars));
+        }
+    }
+    if premises.is_empty() {
+        None
+    } else {
+        Some(premises)
+    }
+}
+
+fn callee_summary_contracts(
+    module: &Module,
+    dir: &DirModule,
+    callee: ExprId,
+) -> Option<(Vec<ParamDecl>, Vec<ContractClause>)> {
+    match module.arena.expr(callee) {
+        Expr::Ident(sym) => {
+            let name = module.arena.text.resolve(*sym);
+            module
+                .functions
+                .iter()
+                .find(|f| f.name == name && !f.is_ghost)
+                .map(|f| (f.params.clone(), f.contracts.clone()))
+        }
+        Expr::Field { base, field } => {
+            let name = module.arena.text.resolve(*field);
+            let recv_ty = dir
+                .expr_types
+                .get(base)
+                .map(|t| t.name.trim_end_matches('?').to_string())?;
+            if let Some(&idx) = dir.interface_index.get(&recv_ty) {
+                let sig = module.interfaces[idx]
+                    .methods
+                    .iter()
+                    .find(|m| m.name == name)?;
+                return Some((sig.params.clone(), sig.contracts.clone()));
+            }
+            let mut matches = Vec::new();
+            for imp in &module.implements {
+                if imp.target_ty != recv_ty {
+                    continue;
+                }
+                if let Some(method) = imp.methods.iter().find(|m| m.name == name) {
+                    matches.push((method.params.clone(), method.contracts.clone()));
+                }
+            }
+            if matches.len() == 1 {
+                matches.pop()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 fn verify_recursive_decreases_call(
@@ -7993,6 +9585,10 @@ fn check_loop_invariants(
             ),
             obligations,
         );
+        let inv_span = inv.expr.map_or(inv.span, |e| arena.expr_span(e));
+        walk.p31_loop_invariant_spans
+            .borrow_mut()
+            .insert(((inv_span.start, inv_span.end), kind.to_string()));
         if status != ProofStatus::Proven {
             all_proven = false;
         }
@@ -10448,7 +12044,10 @@ fn call_args_discharge_typed_requires(
         return false;
     }
     let smt2 = format!("(set-logic QF_LIA)\n(assert (not {goal}))\n(check-sat)\n");
-    matches!(interpret_smt2_with_model(&smt2), (SmtAnswer::Unsat, _))
+    matches!(
+        interpret_smt2_limited(&smt2, dir.policy.max_solver_ms),
+        (SmtAnswer::Unsat, _, _)
+    )
 }
 
 #[cfg(test)]
@@ -10597,6 +12196,9 @@ TxReceipt ! TxErr Transfer(Accounts a, Id<Accounts> from, Id<Accounts> to, u64 a
         return err TxErr.InsufficientFunds;
     }
     if (dst.Balance > u64.MaxValue - amt) {
+        return err TxErr.Overflow;
+    }
+    if (src.Nonce == u64.MaxValue) {
         return err TxErr.Overflow;
     }
     src.Balance -= amt;
@@ -11128,6 +12730,8 @@ u32 Nested(u8 x) {
             call_graph: None,
             col_deltas: BTreeMap::new(),
             conservation_tainted: BTreeSet::new(),
+            p31_arith_guard_spans: RefCell::new(BTreeMap::new()),
+            p31_loop_invariant_spans: RefCell::new(BTreeSet::new()),
             nest_depth: 0,
             parallel_depth: 0,
             solver: SolverCtx::builtin(),
@@ -11322,7 +12926,7 @@ void NeedsPositive(u64 amt)
         let smt = r#"
 (set-logic QF_BV)
 (declare-const x (_ BitVec 8))
-(assert (= (bvudiv x #x02) #x01))
+(assert (= ((_ int2bv 8) 1) x))
 (check-sat)
 "#;
         assert_eq!(interpret_smt2(smt), SmtAnswer::Unknown);
@@ -12732,6 +14336,8 @@ void ConditionalCompactDepStmt(Nodes n, Edges e, bool flag) {
             call_graph: None,
             col_deltas: BTreeMap::new(),
             conservation_tainted: BTreeSet::new(),
+            p31_arith_guard_spans: RefCell::new(BTreeMap::new()),
+            p31_loop_invariant_spans: RefCell::new(BTreeSet::new()),
             nest_depth: 0,
             parallel_depth: 0,
             solver: SolverCtx::builtin(),
@@ -13468,6 +15074,7 @@ void CursorWritePreservesLiveCountGuard(
 namespace Proof.P31EnsuresOk;
 
 u64 Inc(u64 x)
+    requires(x < 100)
     ensures(result == x + 1)
 {
     return x + 1;
@@ -13483,6 +15090,7 @@ u64 ClampMin(u64 x)
 }
 
 u64 AddTwoOld(u64 x)
+    requires(x < 100)
     ensures(result == old(x) + 2)
 {
     x = x + 1;
@@ -13498,7 +15106,11 @@ u64 RequiresGuarded(u64 x)
 
 void Driver() {
     u64 v = RequiresGuarded(42);
+    u64 a = Inc(1);
+    u64 b = AddTwoOld(1);
     Print(v);
+    Print(a);
+    Print(b);
 }
 "#;
         let (module, dir) = parse_ok(ok_src);
@@ -13692,13 +15304,16 @@ ghost u64 Double(u64 v) {
 }
 
 u64 ComputeDoubleLoop(u64 n)
-    ensures(result == Double(n))
+    ensures(n <= 1000 => result == Double(n))
 {
+    if (n > 1000) {
+        return 0;
+    }
     u64 i = 0;
     u64 acc = 0;
     ghost u64 shadow = 0;
     while (i < n)
-        invariant(i <= n && shadow == i && acc == Double(shadow))
+        invariant(i <= n && shadow == i && acc == Double(shadow) && acc <= 2000)
         decreases(n - i)
     {
         i = i + 1;
@@ -13770,12 +15385,15 @@ u64 SumDown(u64 n)
     if (n == 0) {
         return 0;
     }
-    return n + SumDown(n - 1);
+    return n +% SumDown(n - 1);
 }
 
 u64 Ack(u64 m, u64 n)
     decreases(m, n)
 {
+    if (m >= 5 || n >= 5) {
+        return 0;
+    }
     if (m == 0) {
         return n + 1;
     }
@@ -13938,9 +15556,12 @@ u64 BreakCondExploit(u64 n)
 namespace Proof.P31W2C2Ok;
 
 u64 ForContinueOk(u64 n) {
+    if (n > 1000) {
+        return 0;
+    }
     u64 acc = 0;
     for (u64 i = 0; i < n; i += 1)
-        invariant(i <= n)
+        invariant(i <= n && acc <= i)
         decreases(n - i)
     {
         if (i == 0) {
@@ -14495,7 +16116,7 @@ enum MyErr : u8 { Bad = 1 }
 u64 ! MyErr SafeInc(u64 x)
     ensures(ok => result == x + 1)
 {
-    if (x == 0) {
+    if (x == 0 || x >= 100) {
         return err MyErr.Bad;
     }
     return ok (x + 1);
@@ -14593,5 +16214,639 @@ void ! TxErr BadCons(Accounts a)
             bad_report.to_human("l1_bad.dk")
         );
         assert_eq!(bad_report.overall_status(), "FAILED");
+    }
+
+    static PROOF_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn proof_cache_reuses_unchanged_functions_and_invalidates_edited_bodies() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_memory_cache();
+        let src = r#"
+namespace Proof.Cache;
+u64 Id(u64 x) {
+    return x;
+}
+u64 Also(u64 y) {
+    return y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("cache.dk"));
+        let first =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(first.cache_hits, 0);
+        assert!(!first.has_failures(), "{}", first.to_human("cache.dk"));
+
+        let second =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(second.cache_hits, 2, "{}", second.to_human("cache.dk"));
+        assert_eq!(second.obligations.len(), first.obligations.len());
+        assert!(!second.has_failures());
+
+        let edited = r#"
+namespace Proof.Cache;
+u64 Id(u64 x) {
+    return x;
+}
+u64 Also(u64 y) {
+    return y + 0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(edited, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("cache-edit.dk"));
+        let third =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(third.cache_hits, 1, "{}", third.to_human("cache-edit.dk"));
+        assert!(!third.has_failures(), "{}", third.to_human("cache-edit.dk"));
+    }
+
+    #[test]
+    fn proof_cache_reuses_module_level_passes_for_unchanged_module() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_memory_cache();
+        let src = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Proof.ModuleCache;
+type NonZeroU64 = u64 where self != 0;
+const NonZeroU64 DefaultDiv = 8;
+u64 Id(u64 x) {
+    return x;
+}
+claim "CACHE-01: Policy holds" {
+    verify policy(Proof.ModuleCache, Deterministic && NoDynamicGrowth);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("module-cache.dk"));
+        let first =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(first.module_cache_hits, 0);
+        assert!(
+            first
+                .obligations
+                .iter()
+                .any(|o| o.kind == "refinement_const" && o.status == ProofStatus::Proven),
+            "{}",
+            first.to_human("module-cache.dk")
+        );
+        assert!(
+            first.obligations.iter().any(|o| o.kind == "policy_claim"),
+            "{}",
+            first.to_human("module-cache.dk")
+        );
+
+        let second =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            second.module_cache_hits,
+            4,
+            "{}",
+            second.to_human("module-cache.dk")
+        );
+        assert_eq!(second.obligations.len(), first.obligations.len());
+        assert!(!second.has_failures() && !second.has_unimplemented());
+
+        let edited = r#"
+[ModulePolicy(Deterministic = true, NoDynamicGrowth = true)]
+namespace Proof.ModuleCache;
+type NonZeroU64 = u64 where self != 0;
+const NonZeroU64 DefaultDiv = 8;
+u64 Id(u64 x) {
+    return x;
+}
+claim "CACHE-02: Policy still holds" {
+    verify policy(Proof.ModuleCache, Deterministic && NoDynamicGrowth);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(edited, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("module-cache-edit.dk")
+        );
+        let third =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            third.module_cache_hits,
+            0,
+            "{}",
+            third.to_human("module-cache-edit.dk")
+        );
+        assert!(
+            third
+                .obligations
+                .iter()
+                .any(|o| o.kind == "policy_claim" && o.description.contains("CACHE-02")),
+            "{}",
+            third.to_human("module-cache-edit.dk")
+        );
+    }
+
+    #[test]
+    fn proof_cache_reuses_crdt_lattice_checks_and_keeps_static_proof() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_memory_cache();
+        let src = r#"
+namespace Proof.CrdtCache;
+pub lattice u64 MaxU64(u64 a, u64 b) {
+    if (a >= b) {
+        return a;
+    }
+    return b;
+}
+claim "CRDT-CACHE-01: Max join is proven" {
+    verify static_proof(MaxU64);
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("crdt-cache.dk"));
+        let first =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            first.obligations.iter().any(|o| {
+                o.subject == "MaxU64"
+                    && o.kind == "crdt_idempotence"
+                    && o.status == ProofStatus::Proven
+            }),
+            "{}",
+            first.to_human("crdt-cache.dk")
+        );
+        assert!(
+            first
+                .obligations
+                .iter()
+                .any(|o| { o.kind == "static_proof_claim" && o.status == ProofStatus::Proven }),
+            "{}",
+            first.to_human("crdt-cache.dk")
+        );
+
+        let second =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            second.module_cache_hits,
+            4,
+            "{}",
+            second.to_human("crdt-cache.dk")
+        );
+        assert!(
+            second
+                .obligations
+                .iter()
+                .any(|o| { o.kind == "static_proof_claim" && o.status == ProofStatus::Proven }),
+            "cached CRDT checks must still prove the lattice static_proof claim:\n{}",
+            second.to_human("crdt-cache.dk")
+        );
+        assert!(!second.has_failures() && !second.has_unimplemented());
+    }
+
+    #[test]
+    fn max_solver_ms_zero_fails_closed() {
+        let src = r#"
+[ModulePolicy(MaxSolverMs = 0)]
+namespace Proof.Fuel;
+u64 Id(u64 x)
+    ensures(result == x)
+{
+    return x;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("fuel.dk"));
+        assert_eq!(dir.policy.max_solver_ms, Some(0));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.has_failures(),
+            "MaxSolverMs = 0 must fail closed:\n{}",
+            report.to_human("fuel.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.status == ProofStatus::Failed
+                    && o.counterexample
+                        .as_deref()
+                        .is_some_and(|cex| cex.contains("solver fuel exhausted"))
+            }),
+            "fuel exhaustion should be reported:\n{}",
+            report.to_human("fuel.dk")
+        );
+    }
+
+    #[test]
+    fn max_solver_ms_generous_limit_still_proves() {
+        let src = r#"
+[ModulePolicy(MaxSolverMs = 5000)]
+namespace Proof.FuelOk;
+u64 Id(u64 x)
+    ensures(result == x)
+{
+    return x;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("fuel-ok.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            !report.has_failures() && !report.has_unimplemented(),
+            "a generous MaxSolverMs should still prove:\n{}",
+            report.to_human("fuel-ok.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_certifies_single_rounded_add() {
+        let src = r#"
+namespace Proof.UlpOk;
+[MaxUlp(1)]
+f64 Add(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return x + y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-ok.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Add" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a single rounded add should certify `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-ok.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_rejects_unbounded_or_excess_drift() {
+        let unbounded = r#"
+namespace Proof.UlpOpen;
+[MaxUlp(1)]
+f64 Add(f64 x, f64 y) {
+    return x + y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(unbounded, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-open.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Add" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "unbounded inputs must fail `[MaxUlp]` closed:\n{}",
+            report.to_human("ulp-open.dk")
+        );
+
+        let tight = r#"
+namespace Proof.UlpTight;
+[MaxUlp(0)]
+f64 Add(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return x + y;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(tight, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-tight.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Add" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "a rounded add must not certify `[MaxUlp(0)]`:\n{}",
+            report.to_human("ulp-tight.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_certifies_call_and_bounded_loop() {
+        let src = r#"
+namespace Proof.UlpCallLoop;
+[MaxUlp(1)]
+f64 Add(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return x + y;
+}
+[MaxUlp(1)]
+f64 UseAdd(f64 x, f64 y)
+    requires(x >= 1.0 && x <= 2.0 && y >= 1.0 && y <= 2.0)
+{
+    return Add(x, y);
+}
+[MaxUlp(2)]
+f64 Acc(f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    f64 s = 0.0;
+    for (var i in 0..2) {
+        s = s + x;
+    }
+    return s;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(src, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("ulp-call-loop.dk")
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "UseAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a call to a certified add should prove `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-call-loop.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "Acc" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a two-trip accumulation should prove `[MaxUlp(2)]`:\n{}",
+            report.to_human("ulp-call-loop.dk")
+        );
+    }
+
+    #[test]
+    fn max_ulp_certifies_bounded_region_column_read() {
+        let bounded = r#"
+namespace Proof.UlpRegion;
+[Monotonic]
+region Samples[4] {
+    f64 Value;
+}
+[MaxUlp(1)]
+f64 ReadAdd(in Samples samples, Id<Samples> id)
+    requires(samples.Value >= 1.0 && samples.Value <= 2.0)
+{
+    return samples[id].Value + 1.0;
+}
+[MaxUlp(1)]
+f64 StoreAdd(Samples samples, Id<Samples> id, f64 x)
+    requires(x >= 1.0 && x <= 2.0)
+{
+    samples[id].Value = x;
+    return samples[id].Value + 1.0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(bounded, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.to_human("ulp-region.dk"));
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "ReadAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a bounded region-column read should prove `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-region.dk")
+        );
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "StoreAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Proven
+            }),
+            "a write followed by a read of the same region slot should prove `[MaxUlp(1)]`:\n{}",
+            report.to_human("ulp-region.dk")
+        );
+
+        let unbounded = r#"
+namespace Proof.UlpRegionOpen;
+[Monotonic]
+region Samples[4] {
+    f64 Value;
+}
+[MaxUlp(1)]
+f64 ReadAdd(in Samples samples, Id<Samples> id) {
+    return samples[id].Value + 1.0;
+}
+"#;
+        let mut diags = DiagnosticBag::new();
+        let module = parse_module(unbounded, &mut diags);
+        let dir = lower_to_dir(&module, &mut diags);
+        assert!(
+            !diags.has_errors(),
+            "{}",
+            diags.to_human("ulp-region-open.dk")
+        );
+        let report =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            report.obligations.iter().any(|o| {
+                o.subject == "ReadAdd" && o.kind == "max_ulp" && o.status == ProofStatus::Failed
+            }),
+            "an unbounded region-column read must fail `[MaxUlp]` closed:\n{}",
+            report.to_human("ulp-region-open.dk")
+        );
+    }
+
+    #[test]
+    fn ssa_wp_routes_through_external_z3_and_auto_z3_even_when_tier0_discharged() {
+        let src = r#"
+namespace Proof.SsaWpZ3Parity;
+
+u64 SafeMulDiv(u64 price, u64 qty) {
+    if (qty == 0 || price > u64.MaxValue / qty) {
+        return 0;
+    }
+    return (price * qty) / 2;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+
+        let queries = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+        let queries_cl = std::rc::Rc::clone(&queries);
+        let prove_runner = move |smt: &str| {
+            queries_cl.borrow_mut().push(smt.to_string());
+            Some((true, None))
+        };
+        let z3_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            Some(&prove_runner),
+        );
+        assert_eq!(z3_rep.overall_status(), "VERIFIED");
+        assert!(
+            !queries.borrow().is_empty(),
+            "external Z3 callback must receive SSA WP queries even when tier0_discharged"
+        );
+        assert!(
+            z3_rep
+                .obligations
+                .iter()
+                .all(|o| o.solver == "z3_smtlib2" && o.status == ProofStatus::Proven),
+            "every SSA WP obligation under `--solver=z3` must use `z3_smtlib2`:\n{}",
+            z3_rep.to_human("z3_ssa.dk")
+        );
+
+        let missing_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Z3,
+            VerifyMode::Release,
+            None,
+        );
+        assert!(
+            missing_rep.obligations.iter().all(|o| {
+                o.solver == "z3_missing" && o.status == ProofStatus::Unimplemented
+            }),
+            "Z3Missing on SSA WP VCs must emit Unimplemented (`z3_missing`), never fallback to builtin:\n{}",
+            missing_rep.to_human("z3_missing_ssa.dk")
+        );
+
+        let auto_calls = std::rc::Rc::new(Cell::new(0usize));
+        let auto_calls_cl = std::rc::Rc::clone(&auto_calls);
+        let auto_runner = move |_: &str| {
+            auto_calls_cl.set(auto_calls_cl.get() + 1);
+            Some((true, None))
+        };
+        let auto_z3_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Auto,
+            VerifyMode::Release,
+            Some(&auto_runner),
+        );
+        assert!(
+            auto_calls.get() > 0,
+            "AutoZ3 must try Z3 first on SSA WP VCs"
+        );
+        assert!(auto_z3_rep
+            .obligations
+            .iter()
+            .all(|o| o.solver == "z3_smtlib2" && o.status == ProofStatus::Proven));
+
+        let failing_runner = |_: &str| None;
+        let auto_fb_rep = verify_module_with_external_solver(
+            &module,
+            &dir,
+            SolverBackend::Auto,
+            VerifyMode::Release,
+            Some(&failing_runner),
+        );
+        assert_eq!(auto_fb_rep.overall_status(), "VERIFIED");
+        assert!(auto_fb_rep
+            .obligations
+            .iter()
+            .all(|o| o.solver == "dekker_smt_builtin" && o.status == ProofStatus::Proven));
+    }
+
+    #[test]
+    fn ssa_wp_dedup_preserves_unrelated_failed_p31_underflow_obligations() {
+        let src = r#"
+namespace Proof.SsaDedupSpan;
+
+region Accounts[8] {
+    u64 Balance;
+}
+
+u64 MixedSub(Accounts a, Id<Accounts> id, u64 amt) {
+    if (!a.TryGet(id, out var cur)) {
+        return 0;
+    }
+    cur.Balance -= amt;
+    u64 localOk = 10;
+    localOk -= 1;
+    return localOk;
+}
+"#;
+        let (module, dir) = parse_ok(src);
+        let rep =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert_eq!(
+            rep.overall_status(),
+            "FAILED",
+            "proving `local_ok -= 1` must NEVER erase the failed `cur.Balance -= amt` guard:\n{}",
+            rep.to_human("ssa_dedup_span.dk")
+        );
+        assert!(
+            rep.obligations.iter().any(|o| {
+                o.subject == "MixedSub"
+                    && o.kind == "underflow_guard"
+                    && o.status == ProofStatus::Failed
+            }),
+            "expected Failed underflow_guard on `cur.Balance -= amt`:\n{}",
+            rep.to_human("ssa_dedup_span.dk")
+        );
+    }
+
+    #[test]
+    fn proof_cache_invalidates_claims_when_max_solver_ms_changes() {
+        let _guard = PROOF_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+[ModulePolicy(Deterministic = true)]
+namespace Proof.ClaimsCachePolicy;
+
+u64 Id(u64 x)
+    ensures(result == x)
+{
+    return x;
+}
+
+claim "CL-01: Id is formally proven" {
+    verify static_proof(Id);
+}
+"#;
+        let (module, mut dir) = parse_ok(src);
+        dir.policy.max_solver_ms = Some(5000);
+        let ok_rep =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            ok_rep
+                .obligations
+                .iter()
+                .any(|o| { o.kind == "static_proof_claim" && o.status == ProofStatus::Proven }),
+            "{}",
+            ok_rep.to_human("claims_ok.dk")
+        );
+
+        dir.policy.max_solver_ms = Some(0);
+        let zero_rep =
+            verify_module_with_mode(&module, &dir, SolverBackend::Builtin, VerifyMode::Release);
+        assert!(
+            zero_rep.obligations.iter().any(|o| {
+                o.kind == "static_proof_claim" && o.status == ProofStatus::Failed
+            }),
+            "changing MaxSolverMs to 0 must invalidate cached claims pass and fail static_proof:\n{}",
+            zero_rep.to_human("claims_zero.dk")
+        );
     }
 }

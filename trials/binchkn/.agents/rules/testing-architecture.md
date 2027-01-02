@@ -1,5 +1,5 @@
 ---
-description: Anti-theater testing standards enforcing Feathers characterization on untested code, Beck Red-Green TDD, risk-matched property oracles, mutation checks, deterministic fakes, and 4-quadrant coverage.
+description: Anti-theater testing standards enforcing Feathers characterization, Beck Red-Green TDD, risk-matched property oracles, t-way covering arrays, schedule-invariant counter PRNGs, mutation checks, deterministic fakes, and 4-quadrant coverage.
 ---
 
 # Testing Architecture Standards
@@ -14,6 +14,8 @@ description: Anti-theater testing standards enforcing Feathers characterization 
   - *Medium risk* (parsers, codecs, state machines, money/authz): add property-based checks (`proptest`, `fast-check`, `Hypothesis`, `go test -fuzz`) for round-trip, idempotence, and invariant preservation.
   - *High risk / no closed-form oracle* (compilers, ranking, DSP, simulations): add differential tests against a simple reference **or** metamorphic relations (permutation, scaling, monotonicity) with explicit tolerances.
   - Always pair property/mutation work with a shrinking or minimized counter-example checked into the suite.
+- **$t$-way combinatorial covering arrays:** When a function, CLI, parser, or configuration surface exposes $k \ge 4$ discrete flags/modes (arity $v$), replace 3 ad-hoc hand-picked examples or intractable $v^k$ Cartesian grids with a deterministic pairwise ($t=2$) or 3-way ($t=3$) Covering Array ($O(t v^t \log k)$ cases via `interlinked matrix` or deterministic IPOG) plus explicit invalid-combination tests.
+- **Schedule-invariant counter-based PRNGs:** Across parallel test workers, fuzzers, simulations, and data loaders, forbid `seed + worker_id` LCG/MT19937 offsetting (correlated streams) and un-reseeded `fork()` RNG state cloning; derive draws from stateless counter-based keyed PRNGs (`Philox`, `ChaCha`, or `SplitMix` keyed on `(root_seed, logical_item_id)`) so results stay bit-identical regardless of worker count, batch size, or execution order.
 - **Real fakes & determinism:** Keep pure logic mock-free. At I/O boundaries prefer in-memory fakes; run the same conformance suite against fake and real backends. Inject clocks, seeds, UUIDs, and temp dirs; forbid `sleep()`, shared mutable globals, and live third-party calls. Subscribe to events *before* issuing requests. Never save-and-restore the developer's clipboard or display.
 - **Visual regression (when UI pixels are the contract):** Prefer baseline-free invariants (repeatability, translation invariance) before golden PNGs. Vary one parameter per cell across `1x`/`1.25x`/`1.5x`/`2x` light and dark; keep baselines as ephemeral CI artifacts.
 - **4-quadrant coverage + hostile corpus:** Cover happy, boundary/empty, error, and concurrency/idempotency paths. Graduate every crash/parser bug into a permanent hostile-input sweep; keep large corpora out of Git via `corpus.lock`.

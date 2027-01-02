@@ -1,0 +1,39 @@
+@profile(systems)
+module Wire.Packet exports [PacketHeader, ParseErr, DecodePacket, VerifyMacCt]
+
+const MagicV1    : u32   := 0x4E4B_4342
+const MaxPayload : usize := 16_384
+
+schema PacketHeader {
+    Version, Flags : u8
+    Seq            : u64
+    Body           : Slice[u8]
+    invariant Body.Len <= 16_384
+}
+
+variant ParseErr {
+    Truncated(needed : usize, actual : usize)
+    BadMagic(found : u32)
+    Oversized(declared : usize)
+}
+
+// Total, panic-free binary cursor parser using value errors '! ParseErr' and 'must' fact promotion
+fn DecodePacket(buf : in Slice[u8]) -> PacketHeader ! ParseErr {
+    must buf.Len >= 16 else fail Truncated(16, buf.Len)
+    must buf.U32Le(0) == MagicV1 else fail BadMagic(buf.U32Le(0))
+
+    let version := buf.U8(4)
+    let flags   := buf.U8(5)
+    let bodyLen := buf.U16Le(6) as usize
+    must bodyLen <= MaxPayload else fail Oversized(bodyLen)
+    must 16 + bodyLen <= buf.Len else fail Truncated(16 + bodyLen, buf.Len)
+
+    let seq  := buf.U64Le(8)
+    let body := buf.Slice(16, bodyLen)
+    // Case-folded punning: @Version -> version, @Flags -> flags, @Seq -> seq, @Body -> body
+    return PacketHeader(@Version, @Flags, @Seq, @Body)
+}
+
+// Constant-time MAC tag check: 'secret' forbids branching/indexing & auto-zeroizes on exit
+fn VerifyMacCt(macKey : secret Slice[u8, 32], msg : in Slice[u8], expectedTag : in Slice[u8, 32]) -> bool =>
+    CtHmacBlake3Eq(secret macKey, msg, expectedTag)

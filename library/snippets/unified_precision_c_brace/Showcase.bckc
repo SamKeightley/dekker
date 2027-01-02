@@ -1,0 +1,262 @@
+// ============================================================================
+//  Showcase.bckc — Full C# Surface Skin over Binchkn Semantics
+// ============================================================================
+
+[Profile(Systems)]
+namespace Telemetry.Clearing;
+
+// ── 1. CONSTANTS, TYPESTATES, UNITS, BRANDS & SCHEMAS ───────────────────────
+
+public const u32   MagicBckn  = 0x4E4B_4342;
+public const usize MaxPayload = 16_384;
+
+public state EscrowState { Created, Funded, Settled, Aborted }
+
+public schema Particle
+{
+    public f32<m>         Px, Py;
+    public f32<m / s>     Vx, Vy;
+    public f32<m / (s*s)> Ax, Ay;
+}
+
+public schema Escrow<@Tenant>
+{
+    public u64            Id;
+    public i64<AudCents>  Principal, Fee;
+    public Instant<@Tai>  UpdatedAt;
+    [Since(2)] public u16 Tax = 10;
+
+    invariant (Principal >= 0<AudCents> && Fee >= 0<AudCents>);
+}
+
+public schema EscrowCard<@Tenant> = Escrow<@Tenant> pick { Id, Principal, Fee };
+
+public schema WireFrame
+{
+    public u8        Version, Flags;
+    public u64       Seq;
+    public Slice<u8> Body;
+
+    invariant (Body.Len <= 16_384);
+}
+
+public schema TaskNode
+{
+    public u8                    Prio;
+    public Option<Link<TaskNode, @G>> Next;
+}
+
+public variant OpsErr
+{
+    Truncated(usize needed, usize actual);
+    BadMagic(u32 found);
+    Oversized(usize declared);
+    BadMac;
+    PoolFull;
+    InsufficientFunds(i64<AudCents> have, i64<AudCents> need);
+    LinkFault(u16 code);
+}
+
+// ── 2. OBJECT-CAPABILITY ALGEBRAIC EFFECTS ──────────────────────────────────
+
+public effect ClearingPort
+{
+    [Tail] u64!OpsErr  PostEntry(u64 id, i64<AudCents> amount, i64<ms> timeout);
+    [Tail] Unit!OpsErr VoidEntry(u64 receipt);
+}
+
+public effect UnsafeHw
+{
+    [Tail] u32  ReadReg(Mmio<u32> reg);
+    [Tail] void WriteReg(Mmio<u32> reg, u32 val);
+}
+
+// ── 3. SIMD SoA KERNEL, SECOND-CLASS BORROWS & STRUCTURED LOOP CONTROL ──────
+
+public void StepParticles<usize N>(
+    inout Columnar<Particle, N> swarm,
+    in f32<s> dt,
+    usize limit)
+    requires (dt > 0.0<s> && limit <= N)
+{
+    var halfDt2 = 0.5 * dt * dt;
+    usize active = 0;
+
+    foreach (var p in swarm)
+    {
+        if (active >= limit) break;
+        if (p.Vx == 0.0<m / s> && p.Vy == 0.0<m / s>) continue;
+
+        p.Px += p.Vx * dt + p.Ax * halfDt2;
+        p.Py += p.Vy * dt + p.Ay * halfDt2;
+        p.Vx += p.Ax * dt;
+        p.Vy += p.Ay * dt;
+        active = active + 1;
+    }
+}
+
+void SwapAxes(inout f32<m> a, inout f32<m> b)
+{
+    var tmp = a;
+    a = b;
+    b = tmp;
+}
+
+// ── 4. BINARY WIRE PARSING, OPERATORS, PIPELINES & GRADUATED NARROW ─────────
+
+public WireFrame!OpsErr DecodeFrame(in Slice<u8> buf, usize rows, usize cols)
+{
+    must (buf.Len >= 16) else fail Truncated(needed: 16, actual: buf.Len);
+
+    var magic = buf.U32Le(0);
+    must (magic == MagicBckn) else fail BadMagic(found: magic);
+
+    var version = buf.U8(4);
+    var flags   = buf.U8(5);
+    var bodyN   = (usize)buf.U16Le(6);
+
+    must (((version >= 1) && (version <= 3)) || (flags == 0xFF)) else fail Oversized(declared: bodyN);
+    must ((bodyN <= MaxPayload) && (16 + bodyN <= buf.Len)) else fail Truncated(needed: 16 + bodyN, actual: buf.Len);
+
+    narrow ((rows * cols) <= bodyN) else fail Oversized(declared: rows * cols);
+
+    var seq  = buf.U64Le(8);
+    var body = buf.Slice(16, bodyN);
+    return new WireFrame(version: version, flags: flags, seq: seq, body: body);
+}
+
+u64!OpsErr SanitizeAndScore(in Slice<u8> raw, usize rows, usize cols)
+{
+    var frame = raw ?> DecodeFrame(rows: rows, cols: cols)?;
+    var score = frame.Body.ChecksumU64()
+        |> MixCrc(seed: frame.Seq)
+        |> ClampU64(lo: 1, hi: 999_999);
+    return score;
+}
+
+// ── 5. LINEAR 'iso' TYPESTATE TRANSITIONS & CONSTANT-TIME 'secret' ──────────
+
+public iso Escrow<@Tenant>@Funded!OpsErr FundEscrow<@Tenant>(
+    iso Escrow<@Tenant>@Created acct,
+    i64<AudCents> deposit,
+    i64<AudCents> fee)
+    requires (deposit > 0<AudCents> && fee >= 0<AudCents>)
+    ensures  (result.Principal == deposit - fee)
+{
+    must (deposit > fee) else fail InsufficientFunds(have: deposit, need: fee);
+    return acct@Funded(principal: deposit - fee, fee: fee);
+}
+
+public u8 AuthTagCt(secret Slice<u8> expected, secret Slice<u8> actual)
+{
+    secret u8 diff = 0;
+    for (usize i = 0; i < expected.Len; i++)
+    {
+        diff = diff | (expected.At(i) ^ actual.At(i));
+    }
+    secret bool isZero = (diff == 0);
+    return Select(isZero, 1, 0);
+}
+
+// ── 6. GENERATIONAL BRANDED TOPOLOGY POOLS ──────────────────────────────────
+
+public u8!OpsErr RunSchedulerPool()
+{
+    arena
+    {
+        topology<TaskNode, 64> @G as pool
+        {
+            Link<TaskNode, @G> h1 = pool.Mint(new TaskNode(prio: 1, next: None))?;
+            Link<TaskNode, @G> h2 = pool.Mint(new TaskNode(prio: 2, next: Some(h1)))?;
+
+            var pTop = h2~>Prio;
+            pool.Destroy(h1);
+
+            switch (pool.Get(h1))
+            {
+                case Some(var node): return node.Prio;
+                case None:           return pTop;
+            }
+        }
+    }
+}
+
+// ── 7. FREESTANDING BARE-METAL ISR & TYPED SYNTHESIS HOLE ───────────────────
+
+[Isr(MaxStack = 512)]
+public void DmaIrqHandler(Mmio<u32> statusReg, Mmio<u32> ackReg) using (UnsafeHw)
+{
+    var flags = UnsafeHw.ReadReg(statusReg);
+    if ((flags & 0x01) != 0) UnsafeHw.WriteReg(ackReg, 0x01);
+}
+
+i64<ms> PendingRetryBackoff(u32 attempt)
+    requires (attempt >= 1 && attempt <= 8)
+{
+    return ??;
+}
+
+// ── 8. INLINE VERIFICATION & DETERMINISTIC EFFECT SIMULATION ────────────────
+
+verify "escrow funding conservation and mocked clearing"
+{
+    var e0 = new Escrow<@Acme>(id: 42, principal: 0<AudCents>, fee: 0<AudCents>)@Created;
+    var e1 = FundEscrow(iso e0, 1000<AudCents>, 25<AudCents>)?;
+    check (e1.Principal == 975<AudCents> && !(e1.Fee == 0<AudCents>));
+
+    handle
+    {
+        var receipt = ClearingPort.PostEntry(e1.Id, e1.Principal, timeout: 50<ms>)?;
+        check (receipt == 9001);
+    }
+    with
+    {
+        case ClearingPort.PostEntry(id, amt, t) => resume(9001);
+        case ClearingPort.VoidEntry(rcpt)       => resume(Unit);
+    }
+}
+
+// ── PROPOSED FRONTIER MECHANISMS ────────────────────────────────────────────
+
+[Schedule(CpuSimd | GpuWarp64)]
+[Wcet(Cycles <= 128)]
+public f32 SpringPotential(f32<m> x, f32<m> target, f32 k)
+{
+    var d = x - target;
+    return 0.5 * k * d * d;
+}
+
+public f32 SpringForce(f32<m> x, f32<m> target, f32 k)
+{
+    return -grad(SpringPotential, wrt: x)(x, target, k);
+}
+
+[Version(1)] public schema AccountV1 { public u64 Id; public i64<AudCents> Balance; public u16 LegacyBranch; }
+[Version(2)] public schema AccountV2 { public u64 Id; public i64<AudCents> Balance; public u16 Currency; }
+
+public Pair<AccountV2, u16> MigrateV1ToV2(AccountV1 old)
+{
+    return morph old -> AccountV2(currency: 36) keeping { LegacyBranch };
+}
+
+[Homeostatic(MaxInflight <= 64)]
+public Pair<iso Escrow<@Tenant>@Settled, iso DiskPage@Synced>!OpsErr SettleAtomic<@Tenant>(
+    iso Escrow<@Tenant>@Funded acct,
+    iso DiskPage@Dirty wal) using (ClearingPort, Storage)
+{
+    var receipt = ClearingPort.PostEntry(acct.Id, acct.Principal, timeout: 100<ms>)?;
+    compensate
+    {
+        _ = ClearingPort.VoidEntry(receipt);
+    }
+
+    var syncedWal = Storage.Fsync(iso wal)?;
+    var settled   = acct@Settled(principal: 0<AudCents>);
+    return new Pair(settled, syncedWal);
+}
+
+i64<AudCents> FeeRoundingPolicy(i64<AudCents> gross, u16 bps)
+    fork witness(gross: 101<AudCents>, bps: 50) => { CeilCent }
+{
+    return synthesize ??;
+}

@@ -73,6 +73,8 @@ These names, arities, and return types are the type-checker's current builtin ta
 | `ConstantTime` | requires constant-time behavior |
 | `NoDynamicGrowth` | forbids dynamically growing storage |
 | `MaxStackBytes` | sets the maximum stack budget |
+| `MaxMemoryBytes` | sets the maximum total static + region + scratch + stack memory budget |
+| `MaxSolverMs` | sets the per-obligation SMT solver time limit in milliseconds |
 | `ForbidCapabilities` | denies listed ambient capabilities |
 
 ## Migration and type-check diagnostics
@@ -104,8 +106,10 @@ Guidance below is emitted by the compiler's diagnostic repair table. Keep codes 
 ## Tool workflow
 
 - `dekker check <file.dk|dekker.toml>` — parse and type-check.
+- `dekker build <target> [--release|--prove-elide] [--emit=c23|c-lib|dmeta]` — emit C23 or `.dmeta`.
 - `dekker fmt <file.dk>` / `dekker fmt --check <file.dk>` — format or verify canonical form.
 - `dekker doc <file.dk|dekker.toml>` — generate Markdown or HTML docs from doc comments.
 - `dekker prove <file.dk|dekker.toml> [--mode=dev|release]` — verify proof obligations.
+- `dekker fuzz --guided <target> [--seeds N] [--fn Name] [--json]` — SMT-guided concolic fuzzing.
 - `dekker0 spec --agent --write [path]` — regenerate this primer.
 - `dekker0 spec --agent --check [path]` — check byte-for-byte drift and token budget.

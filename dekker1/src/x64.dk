@@ -78,44 +78,44 @@ void X64EmitU32(Arena buf, u32 val) {
 }
 
 void X64EmitU64(Arena buf, u64 val) {
-    u32 lo = (val & 4_294_967_295).ProvenTo<u32>();
-    u32 hi = ((val / 4_294_967_296) & 4_294_967_295).ProvenTo<u32>();
+    u32 lo = (val & 4_294_967_295).ClampTo<u32>();
+    u32 hi = ((val / 4_294_967_296) & 4_294_967_295).ClampTo<u32>();
     X64EmitU32(buf, lo);
     X64EmitU32(buf, hi);
 }
 
 void X64PatchU32(Arena buf, u32 off, u32 val) {
     buf.SetByte(off, val & 255);
-    buf.SetByte(off + 1, (val / 256) & 255);
-    buf.SetByte(off + 2, (val / 65_536) & 255);
-    buf.SetByte(off + 3, (val / 16_777_216) & 255);
+    buf.SetByte(AddU32(off, 1), (val / 256) & 255);
+    buf.SetByte(AddU32(off, 2), (val / 65_536) & 255);
+    buf.SetByte(AddU32(off, 3), (val / 16_777_216) & 255);
 }
 
 u32 X64TwosComplementU32(u32 val) {
     if (val == 0) {
         return 0;
     }
-    u32 inv = u32.MaxValue - val;
-    return inv + 1;
+    u32 inv = SubU32(u32.MaxValue, val);
+    return AddU32(inv, 1);
 }
 
 void X64PatchRel32(Arena buf, u32 patchOff, u32 targetOff) {
-    u32 nextRip = patchOff + 4;
+    u32 nextRip = AddU32(patchOff, 4);
     if (targetOff >= nextRip) {
-        X64PatchU32(buf, patchOff, targetOff - nextRip);
+        X64PatchU32(buf, patchOff, SubU32(targetOff, nextRip));
     } else {
-        u32 backDist = nextRip - targetOff;
+        u32 backDist = SubU32(nextRip, targetOff);
         u32 negDisp = X64TwosComplementU32(backDist);
         X64PatchU32(buf, patchOff, negDisp);
     }
 }
 
 void X64EmitRipDisp32(Arena code, u32 textRva, u32 targetRva) {
-    u32 nextRipRva = textRva + code.UsedBytes + 4;
+    u32 nextRipRva = AddU32(AddU32(textRva, code.UsedBytes), 4);
     if (targetRva >= nextRipRva) {
-        X64EmitU32(code, targetRva - nextRipRva);
+        X64EmitU32(code, SubU32(targetRva, nextRipRva));
     } else {
-        u32 backDist = nextRipRva - targetRva;
+        u32 backDist = SubU32(nextRipRva, targetRva);
         X64EmitU32(code, X64TwosComplementU32(backDist));
     }
 }
@@ -127,11 +127,14 @@ void X64PadTo(Arena buf, u32 align) {
 }
 
 u32 X64AlignUp(u32 val, u32 align) {
+    if (align == 0) {
+        return val;
+    }
     u32 rem = val % align;
     if (rem == 0) {
         return val;
     }
-    return val + (align - rem);
+    return AddU32(val, SubU32(align, rem));
 }
 
 void X64EmitAsciiZ(Arena buf, str s) {
@@ -139,7 +142,9 @@ void X64EmitAsciiZ(Arena buf, str s) {
     u32 i = 0;
     while (i < len) {
         buf.AppendByte(StrByteAt(s, i));
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     buf.AppendByte(0);
 }
@@ -149,7 +154,9 @@ void X64EmitAsciiRaw(Arena buf, str s) {
     u32 i = 0;
     while (i < len) {
         buf.AppendByte(StrByteAt(s, i));
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -158,7 +165,9 @@ void X64AppendArenaBytes(Arena dst, in Arena src) {
     u32 i = 0;
     while (i < len) {
         dst.AppendByte(src.ByteAt(i));
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -174,7 +183,9 @@ u64 X64ParseIntLit(str raw, X64State xs) {
         while (i < len) {
             u8 b = StrByteAt(raw, i);
             if (b == 95) {
-                i += 1;
+                if (i < u32.MaxValue) {
+                    i += 1;
+                }
                 continue;
             }
             u64 dig = 0;
@@ -192,7 +203,9 @@ u64 X64ParseIntLit(str raw, X64State xs) {
                 return 0;
             }
             acc = acc * 16 + dig;
-            i += 1;
+            if (i < u32.MaxValue) {
+                i += 1;
+            }
         }
         return acc;
     }
@@ -201,7 +214,9 @@ u64 X64ParseIntLit(str raw, X64State xs) {
     while (j < len) {
         u8 c = StrByteAt(raw, j);
         if (c == 95) {
-            j += 1;
+            if (j < u32.MaxValue) {
+                j += 1;
+            }
             continue;
         }
         if (c < 48 || c > 57) {
@@ -213,7 +228,9 @@ u64 X64ParseIntLit(str raw, X64State xs) {
             return 0;
         }
         dec = dec * 10 + d;
-        j += 1;
+        if (j < u32.MaxValue) {
+            j += 1;
+        }
     }
     return dec;
 }
@@ -227,21 +244,23 @@ u32 X64InternString(X64Strs strs, Arena rdata, in Text text, TextId rawSym, X64S
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     u32 startOff = rdata.UsedBytes;
     var raw = text.Get(rawSym);
     u32 rawLen = StrLen(raw);
     u32 pos = 0;
     u32 endPos = rawLen;
-    if (rawLen >= 2 && StrByteAt(raw, 0) == 34 && StrByteAt(raw, rawLen - 1) == 34) {
+    if (rawLen >= 2 && StrByteAt(raw, 0) == 34 && StrByteAt(raw, SubU32(rawLen, 1)) == 34) {
         pos = 1;
-        endPos = rawLen - 1;
+        endPos = SubU32(rawLen, 1);
     }
     while (pos < endPos) {
         u8 ch = StrByteAt(raw, pos);
-        if (ch == 92 && pos + 1 < endPos) {
-            u8 nxt = StrByteAt(raw, pos + 1);
+        if (ch == 92 && AddU32(pos, 1) < endPos) {
+            u8 nxt = StrByteAt(raw, AddU32(pos, 1));
             if (nxt == 110) {
                 rdata.AppendByte(10);
             } else if (nxt == 114) {
@@ -252,7 +271,7 @@ u32 X64InternString(X64Strs strs, Arena rdata, in Text text, TextId rawSym, X64S
                 rdata.AppendByte(nxt);
             }
             if (pos > u32.MaxValue - 2) {
-                u32 byteLenStop = rdata.UsedBytes - startOff;
+                u32 byteLenStop = SubU32(rdata.UsedBytes, startOff);
                 rdata.AppendByte(0);
                 var sIdStop = strs.Spawn();
                 if (strs.TryGet(sIdStop, out var stStop)) {
@@ -265,13 +284,17 @@ u32 X64InternString(X64Strs strs, Arena rdata, in Text text, TextId rawSym, X64S
                 return sIdStop.Slot;
             }
 
-            pos += 2;
+            if (pos <= u32.MaxValue - 2) {
+                pos += 2;
+            }
         } else {
             rdata.AppendByte(ch);
-            pos += 1;
+            if (pos < u32.MaxValue) {
+                pos += 1;
+            }
         }
     }
-    u32 byteLen = rdata.UsedBytes - startOff;
+    u32 byteLen = SubU32(rdata.UsedBytes, startOff);
     rdata.AppendByte(0);
     var sId = strs.Spawn();
     if (strs.TryGet(sId, out var st)) {
@@ -345,7 +368,9 @@ void X64BuildRdata(in Exprs exprs, in Text text, X64Strs strs, X64State xs, Aren
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -562,12 +587,16 @@ u32 X64FindOrAllocLocal(X64Locals locals, X64State xs, TextId nameSym) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     u32 off = 8;
     if (xs.TryGetAt(0, out var st)) {
         off = st.NextFrameOff;
-        st.NextFrameOff += 8;
+        if (st.NextFrameOff <= u32.MaxValue - 8) {
+            st.NextFrameOff += 8;
+        }
     }
     var lId = locals.Spawn();
     if (locals.TryGet(lId, out var nl)) {
@@ -590,7 +619,9 @@ void X64SetLocalType(X64Locals locals, TextId nameSym, TextId typeSym) {
                 return;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -604,7 +635,9 @@ TextId X64FindLocalType(in X64Locals locals, TextId nameSym) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -635,7 +668,9 @@ u32 X64FindLocalOff(in X64Locals locals, TextId nameSym) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -684,7 +719,9 @@ bool X64LookupEnumVal(
                 }
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -737,7 +774,9 @@ u32 X64GetArgAt(in ArgLinks args, u32 head, u32 idx) {
                 return al.ExprSlot;
             }
 
-            pos += 1;
+            if (pos < u32.MaxValue) {
+                pos += 1;
+            }
             cur = al.NextArg;
         } else {
             break;
@@ -767,7 +806,9 @@ TextId X64FindFnRetType(in Decls decls, TextId nameSym) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -781,7 +822,9 @@ bool X64HasUserFn(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -1244,7 +1287,9 @@ void X64EmitExpr(
                                     break;
                                 }
                             }
-                            si += 1;
+                            if (si < u32.MaxValue) {
+                                si += 1;
+                            }
                         }
                     }
                 }
@@ -1270,7 +1315,9 @@ void X64EmitExpr(
                                     break;
                                 }
                             }
-                            si += 1;
+                            if (si < u32.MaxValue) {
+                                si += 1;
+                            }
                         }
                     }
                 }
@@ -1350,7 +1397,9 @@ void X64EmitExpr(
                     );
 
                     X64EmitU8(code, 80);
-                    pushed += 1;
+                    if (pushed < u32.MaxValue) {
+                        pushed += 1;
+                    }
                     curA = al.NextArg;
                 } else {
                     break;
@@ -1358,7 +1407,7 @@ void X64EmitExpr(
             }
             u32 popIdx = pushed;
             while (popIdx > 0) {
-                popIdx = popIdx - 1;
+                popIdx = SubU32(popIdx, 1);
                 if (popIdx == 5) {
                     X64EmitU8(code, 65);
                     X64EmitU8(code, 89);
@@ -1408,7 +1457,9 @@ void X64PatchLoopJumps(X64Breaks breaks, Arena code, u32 myDepth, u32 breakTarge
                 br.LoopDepth = 0;
             }
         }
-        bi += 1;
+        if (bi < u32.MaxValue) {
+            bi += 1;
+        }
     }
 }
 
@@ -1616,7 +1667,7 @@ void X64EmitStmt(
             }
 
             u32 topOff = code.UsedBytes;
-            u32 myDepth = prevDepth + 1;
+            u32 myDepth = AddU32(prevDepth, 1);
             if (xs.TryGetAt(0, out var stPush)) {
                 stPush.LoopDepth = myDepth;
                 stPush.LoopContOff = topOff;
@@ -1699,7 +1750,7 @@ void X64EmitStmt(
             }
 
             u32 condOff = code.UsedBytes;
-            u32 myDepth = prevDepth + 1;
+            u32 myDepth = AddU32(prevDepth, 1);
             if (xs.TryGetAt(0, out var stPush)) {
                 stPush.LoopDepth = myDepth;
                 stPush.LoopContOff = condOff;
@@ -1797,7 +1848,9 @@ void X64EmitStmt(
             u32 scrOff = 8;
             if (xs.TryGetAt(0, out var stSc)) {
                 scrOff = stSc.NextFrameOff;
-                stSc.NextFrameOff += 8;
+                if (stSc.NextFrameOff <= u32.MaxValue - 8) {
+                    stSc.NextFrameOff += 8;
+                }
             }
             X64EmitStoreLocal(code, scrOff);
             u32 swTag = 10_000 + stmtSlot;
@@ -1897,7 +1950,9 @@ void X64EmitStmt(
                         sbr2.LoopDepth = 0;
                     }
                 }
-                sbi += 1;
+                if (sbi < u32.MaxValue) {
+                    sbi += 1;
+                }
             }
         }
         case StmtsTag.ReturnStmt: {
@@ -2104,7 +2159,9 @@ void X64EmitFunction(
                 X64EmitU8(code, 141);
             }
             X64EmitU32(code, X64TwosComplementU32(pOff));
-            pIdx += 1;
+            if (pIdx < u32.MaxValue) {
+                pIdx += 1;
+            }
             curP = p.NextParam;
         } else {
             break;
@@ -2137,7 +2194,7 @@ void X64EmitFunction(
     X64EmitU8(code, 195);
     u32 usedFrame = 16;
     if (xs.TryGetAt(0, out var stFin)) {
-        usedFrame = X64AlignUp(stFin.NextFrameOff + 16, 16);
+        usedFrame = X64AlignUp(AddU32(stFin.NextFrameOff, 16), 16);
     }
     X64PatchU32(code, framePatch, usedFrame);
 }
@@ -2153,7 +2210,7 @@ void X64EmitPeHeaderAndSections(in Arena rdata, in Arena code, u32 textRva, Aren
     if (codeFSize < 512) {
         codeFSize = 512;
     }
-    u32 sizeOfImage = X64AlignUp(textRva + codeVSize, 4096);
+    u32 sizeOfImage = X64AlignUp(AddU32(textRva, codeVSize), 4096);
 
     // 1. DOS Header (128 bytes): "MZ", e_lfanew = 0x80 at offset 0x3C
     X64EmitU8(outBin, 77);
@@ -2161,13 +2218,17 @@ void X64EmitPeHeaderAndSections(in Arena rdata, in Arena code, u32 textRva, Aren
     u32 padDos = 2;
     while (padDos < 60) {
         outBin.AppendByte(0);
-        padDos += 1;
+        if (padDos < u32.MaxValue) {
+            padDos += 1;
+        }
     }
     X64EmitU32(outBin, 128);
     padDos = 64;
     while (padDos < 128) {
         outBin.AppendByte(0);
-        padDos += 1;
+        if (padDos < u32.MaxValue) {
+            padDos += 1;
+        }
     }
 
     // 2. PE Signature ("PE\0\0") + COFF File Header (20 bytes)
@@ -2226,7 +2287,9 @@ void X64EmitPeHeaderAndSections(in Arena rdata, in Arena code, u32 textRva, Aren
             X64EmitU32(outBin, 0);
             X64EmitU32(outBin, 0);
         }
-        ddIdx += 1;
+        if (ddIdx < u32.MaxValue) {
+            ddIdx += 1;
+        }
     }
 
     // 4. Section 0: `.rdata` (RVA 0x1000, file offset 0x200, R+W+InitData = 0xC0000040)
@@ -2282,7 +2345,9 @@ void X64EmitElfHeaderAndSections(in Arena rdata, in Arena code, u32 textRva, Are
     u32 padId = 0;
     while (padId < 8) {
         outBin.AppendByte(0);
-        padId += 1;
+        if (padId < u32.MaxValue) {
+            padId += 1;
+        }
     }
     X64EmitU16(outBin, 2);
     X64EmitU16(outBin, 62);
@@ -2347,7 +2412,9 @@ bool X64IsEnumType(in Decls decls, TextId ty) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -2416,6 +2483,16 @@ void X64CheckExpr(
                 e.OpKind == TokenKind.Coalesce
                 || e.OpKind == TokenKind.WrapOp
                 || e.OpKind == TokenKind.SatOp
+                || e.OpKind == TokenKind.WrapAdd
+                || e.OpKind == TokenKind.WrapSub
+                || e.OpKind == TokenKind.WrapMul
+            ) {
+                X64BumpError(xs);
+            }
+            if (
+                e.OpKind == TokenKind.SatAdd
+                || e.OpKind == TokenKind.SatSub
+                || e.OpKind == TokenKind.SatMul
             ) {
                 X64BumpError(xs);
             }
@@ -2679,7 +2756,9 @@ void X64ValidateModule(
                 X64BumpError(xs);
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -2755,7 +2834,9 @@ pub bool CompileToX64Binary(
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 
     // 4. Patch `_start -> Main` and all user function `call rel32` sites
@@ -2770,7 +2851,9 @@ pub bool CompileToX64Binary(
                 break;
             }
         }
-        fi += 1;
+        if (fi < u32.MaxValue) {
+            fi += 1;
+        }
     }
     if (!foundMain) {
         return false;
@@ -2789,13 +2872,17 @@ pub bool CompileToX64Binary(
                         break;
                     }
                 }
-                fj += 1;
+                if (fj < u32.MaxValue) {
+                    fj += 1;
+                }
             }
             if (!patched) {
                 X64BumpError(xs);
             }
         }
-        ci += 1;
+        if (ci < u32.MaxValue) {
+            ci += 1;
+        }
     }
     if (X64ErrorCount(xs) > 0) {
         return false;

@@ -10,7 +10,7 @@ Periodic entropy sweep: retire expired items, refresh stale evidence, and ship a
 ## Steps
 
 1. **Run harness diagnostics:**
-   - Execute `interlinked doctor --target .` (Python fallback: `python interlinked.py doctor --target .`) to surface a prioritized health score and concrete findings.
+   - Execute `interlinked doctor --target .` to surface a prioritized health score and concrete findings.
 
 2. **Sweep bounded entropy:**
    - **Retire expired landmines and tombstones:** Delete or resolve `[retire-when: ...]` items whose trigger date or version has passed across `AGENTS.md`, sharded `AGENTS.md`, `.agents/rules/`, and `docs/decisions/TOMBSTONES.md`.

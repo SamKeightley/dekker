@@ -2,74 +2,66 @@
 
 > [← Documentation Hub](../docs/README.md) · [Stage 0 Bootstrap (`dekker0`)](../compiler/README.md) · [Roadmap](../docs/ROADMAP.md)
 
-`dekker1` is the **self-hosting** Stage 1 compiler for **Dekker**, written 100% in native `.dk` with zero `malloc` across 12 Struct-of-Arrays (SoA) modules. It provides:
+`dekker1` is the **self-hosting** Stage 1 compiler for **Dekker**, written 100% in native `.dk` with zero `malloc` across 36 Struct-of-Arrays (SoA) modules in the forward-only DAG declared in [`dekker.toml`](./dekker.toml). It provides:
 
-- **Full Tier-2 C23 parity** — compiles all Dekker examples and itself to a bit-exact 3-stage fixpoint (`sha256(dekker2.c) == sha256(dekker3.c)`).
-- **Native formal verification (`prove`)** — proves arithmetic bounds and `[ModulePolicy]`/`static_proof` claims directly in `src/smt.dk` and emits `dekker.proofs.json`.
-- **Tier-1 Direct x86-64 Machine-Code Backend (`build-pe` / `build-elf`)** — emits standalone Windows PE32+ `.exe` and Linux ELF64 binaries directly in memory with **zero external C compiler, assembler, or linker**.
-- **Stage 1 formatting and documentation** — provides `fmt`, `fmt --check`, and `doc` commands in native Dekker.
+- **Dual `.dk` / `.bck` Frontends & Full `DIR` Parity** — lexes, parses, and semantically verifies both Classic `.dk` and Clean C-Brace `.bck` (`k=1` `LL(1)`) modules, bounded slab-backed `Dyn<Proto, @G>` / `Dyn[Proto @G]` handles, `dekker.toml` capability/policy ceilings, `DKMETA01` binary `.dmeta` codecs, and `.bcki` outlines (`165/165` Stage 1 conformance PASS, `0` XFAILs).
+- **16-Byte `BCAST` RVSDG & Flat SoA SSA `LIR` (`--emit=bcast|bcast-bin|lir`, `inspect`)** — lowers `.dk`/`.bck`/manifests into 16-byte LE `BCAST128` RVSDG nodes (`GAMMA`/`THETA` with isolated `THETA_COND`/`OMEGA_SIMD`/`STRATUM` S0..S3/`DPS`/`DYN_DISPATCH`, `B3`/`C7` dead/ghost stripping, `U1` streaming stores, `U5` SMT trap elision) and flat SoA SSA `LIR` verified fail-closed by `LirVerifyModule` (V1–V8: CFG, CHK dominators, SSA, S0 non-escape, dead stripping, and `Dyn` closure).
+- **Full Tier-2 C11/C23 Parity (`build` / `build-pkg` / `--emit=c-lib`)** — compiles all Core `.dk` and `.bck` programs (including zero-heap static-`switch` `Dyn` dispatchers) and itself to a cross-compiler bit-exact 3-stage fixpoint (`sha256(dekker2.c) == sha256(dekker3.c)` across Clang `-Werror` and MSVC `/std:c11`).
+- **Native SSA WP + CDCL(T) Formal Verification (`prove`)** — verifies checked arithmetic, contracts, loop invariants, refinements, `[MaxUlp]`, static WCMC `MaxMemoryBytes`/`MaxStackBytes`, `verify equivalence`, and `[ModulePolicy]` claims natively with RFC-6962 `proof_merkle_root` `dekker.proofs.json` output.
+- **Full AST-Based `fmt`, Bidirectional `view`, and DIR-Backed `doc`** — matches `dekker0 fmt`, `dekker0 view --style=classic|clean`, and `dekker0 doc` (Markdown, HTML, `search-index.json`, inferred column effects, SoA/TMR tables, Kahn pipeline waves, multi-module sidebars, XSS-hardened links).
+- **Tier-1 Direct x86-64 Subset (`build-pe` / `build-elf`)** — emits standalone Windows PE32+ `.exe` and Linux ELF64 binaries directly in memory for the scalar integer demo subset (`examples/native_x64.dk`), failing closed on unsupported constructs.
 
-`check`, `prove`, `build`, `build-pe`, `build-elf`, `fmt`, and `doc` fail closed on lex/parse errors. Tier 1 accepts the scalar x86-64 subset used by `examples/native_x64.dk` and rejects regions, methods, `T ! E`, `query`, floats, `Text`, `Arena`, unknown calls, and other unsupported constructs.
-Tier-2 C23 builds support explicit numeric conversions (`ClampTo`, `TryTo`, and `ProvenTo`);
-Tier-1 builds reject them.
+`check`, `inspect`, `prove`, `build`, `build-pkg`, `build-pe`, `build-elf`, `outline`, `fmt`, `view`, and `doc` fail closed on lex/parse, DIR, IR verification, capacity, or buffer-overflow errors.
 
-## Architecture (12 Native `.dk` Modules, Zero Global Heap)
+## Architecture (36 Native `.dk` Modules, Zero Global Heap) {#architecture}
 
-| Module | Namespace | Role |
+| Layer | Modules | Role |
 |---|---|---|
-| `src/token.dk` | `Dekker1.Token` | `TokenKind` enum + `[Static] region Tokens[32_768]` SoA token slab + `LexStats` |
-| `src/lexer.dk` | `Dekker1.Lexer` | Pure zero-capability UTF-8 lexer (line & nested block comments, keywords, foreign-idiom guard, literals, operators) |
-| `src/ast.dk` | `Dekker1.Ast` | Full-fidelity SoA `variant region` AST arenas (`Decls`, `Stmts`, `Exprs`, `Params`, `Members`, `ArgLinks`, `SwitchArms`) |
-| `src/parser.dk` | `Dekker1.Parser` | Recursive-descent parser for all Dekker constructs (`T ! E`, `?`, `is ok/err`, `columns`/`include`, `where P : has`, `implement`, `pipeline`, `query \|>`, `claim`) |
-| `src/diag.dk` | `Dekker1.Diag` | Structured diagnostics, human and JSON rendering, and diagnostic explanations |
-| `src/dir.dk` | `Dekker1.Dir` | Semantic checker (`DK-E012` `camelCase`, `DK-E214` duplicate columns, `DK-E706` `[Capability(Fs)]`) + `context` skeleton emitter |
-| `src/smt.dk` | `Dekker1.Smt` | Native formal prover (underflow/overflow dominating guards + `[ModulePolicy]`/`static_proof` claims) + `dekker.proofs.json` emitter |
-| `src/c23.dk` | `Dekker1.C23` | Tier-2 C23 backend (`[Tmr]` voting, `T ! E`, `columns`/`include`, `where P : has` monomorphization, `implement`, `pipeline`, fused `query \|>`, RAII) |
-| `src/x64.dk` | `Dekker1.X64` | **Tier 1 Direct x86-64 Machine-Code Compiler** + standalone Windows PE32+ (`KERNEL32.dll` IAT) and Linux ELF64 syscall binary emitters |
-| `src/fmt.dk` | `Dekker1.Fmt` | Token-and-comment canonical formatter (`fmt` / `fmt --check`): UTF-8/LF, 4-space indent, same-line `{`, operator spacing, preserved `//!` / `///` |
-| `src/doc.dk` | `Dekker1.Doc` | Documentation generator (`doc`): extracts `//!` / `///`, reprints item signatures, emits Markdown or HTML with intra-doc `[Name]` anchors |
-| `src/main.dk` | `Dekker1.App` | `[Capability(Fs)]` CLI driver (`check`, `context`, `prove`, `build`, `build-pkg`, `build-pe`, `build-elf`, `fmt`, `doc`) + self-test |
+| **Frontend & Diagnostics** | `token.dk`, `diag.dk`, `lexer.dk`, `bck_lexer.dk`, `ast.dk`, `parser.dk`, `bck_parser.dk` | SoA token/AST slabs, `120` `DK-*` + `40` `E_*` diagnostics (`human`/`--json`/`--agent-diag`), $O(1)$ arena Classic `.dk` & Clean `.bck` lexers/parsers (incl. `Dyn<Proto, @G>` / `Dyn[Proto @G]`) |
+| **DIR, `.dmeta` & Manifest** | `dir_types.dk`, `dir_memory.dk`, `dir_effects.dk`, `bck_check.dk`, `dir.dk`, `dmeta.dk`, `manifest.dk` | Strict typing, unforgeable `Dyn` & brand checks, `M1`–`M24` memory/silicon safety, column effects, Kahn waves, Freeze 0.2 `.bck` checker + `--hole-json`, `DKMETA01` codec + `.bcki` outlines, `dekker.toml` ceilings |
+| **Native SMT Prover** | `smt_core.dk`, `smt_solver.dk`, `smt_ssa.dk`, `smt_check.dk`, `smt_spec.dk`, `smt.dk` | Zero-heap CDCL(T) (`QF_BOOL`/`QF_UF`/`QF_LIA`/`QF_BV`), SSA WP VCGen, `R036` elision, `F6`/`F17`/`F20`/`F22`/`M12`/`F1`, runnable `.dk`/`.bck` counterexamples, RFC-6962 `dekker.proofs.json` |
+| **16B `BCAST` RVSDG & SSA `LIR`** | `bcast_ir.dk`, `bcast.dk`, `lir_ir.dk`, `lir.dk`, `lir_verify.dk` | Exact 16-byte `BcastNode16` + `BCAST128` codec, `B3`/`C7` stripping, `S0..S3`/`DPS`/`OMEGA_SIMD`/`THETA_COND`/`Dyn` tables, flat SoA SSA `LIR` (`LirFns`/`LirBlocks`/`LirInsts`/`LirOps`), fail-closed V1–V8 verifier & CHK dominators |
+| **Codegen Backends** | `c23_helpers.dk`, `c23_mem.dk`, `c23_par.dk`, `c23_bck.dk`, `c23_clib.dk`, `c23.dk`, `x64.dk` | Full Tier-2 C11/C23 `.dk`/`.bck` + `--emit=c-lib` + zero-heap static-`switch` `Dyn` dispatchers, `B3` dead-fn/col stripping, `B4`/`F24` Size-Class Polymorphism, `R036` trap elision; Tier-1 scalar x86-64 PE/ELF subset |
+| **Formatting, Views & Docs** | `canon_ast.dk`, `fmt.dk`, `doc.dk` | Lossless canonical AST, 100-col AST `fmt` + `.bck` `--heal` + `--convert=classic\|clean` + `view`, DIR-backed Markdown/HTML/`search-index.json` API docs |
+| **CLI Driver** | `main.dk` | Sole `[Capability(Fs)]` boundary (`check`, `inspect`, `context`, `outline`, `prove`, `build`, `build-pkg`, `build-pe`, `build-elf`, `fmt`, `view`, `doc`) |
 
-## `fmt` and `doc`
+## `fmt`, `view`, and `doc` {#fmt-view-doc}
 
 ```powershell
-dekker1 fmt path\to\file.dk
-dekker1 fmt --check path\to\file.dk
-dekker1 doc path\to\file.dk -o path\to\out.md
-dekker1 doc path\to\file.dk -o path\to\out.html
+dekker1 fmt [--check|--stdout] <file.dk|file.bck|dekker.toml|dir>...
+dekker1 fmt --heal [--stdout] <file.bck>
+dekker1 fmt --convert=classic|clean [--write] <file.dk|file.bck>
+dekker1 view --style=classic|clean <file.dk|file.bck|dekker.toml>
+dekker1 doc <file.dk|file.bck|dekker.toml> [--format=html|md] [-o <out_dir|out.html|out.md>]
 ```
 
-`fmt` rewrites one `.dk` file in place. `--check` exits 1 when the file is not already canonical. The formatter is a lexer/token rewriter (not a full AST reprint): it normalizes whitespace, indentation, same-line braces, binary/unary spacing, and comment text, and it is intended to be idempotent on its own output.
+- **`fmt` & `view`:** Parses `.dk` into the lossless canonical AST (`canon_ast.dk`), formats with `MAX_WIDTH = 100`, 3-group sorted/deduped `using`, grouped integer literals, trailing commas on multi-line lists, strict LF output, and preserved `//!`/`///`/`//` comments; supports `.bck` `--heal`, `--convert=classic|clean [--write]`, and merged-manifest `view`.
+- **`doc`:** Lowers Classic `.dk` and Clean `.bck` single files or `dekker.toml` packages into Markdown, self-contained HTML with DOM-only client-side search, and `search-index.json` including inferred `(R, W, S+, S-)` column effects, SoA/TMR/silicon layout tables, Kahn pipeline waves, `dekker-ast-v2` SHA-256 hashes, and XSS-hardened intra-doc links.
 
-`doc` fail-closes on parse errors and writes Markdown by default. An `-o` path ending in `.html` / `.htm` emits HTML. If `-o` names an existing directory, `index.md` or `index.html` is written inside it.
+### Scope Boundaries (What `dekker1` Does Not Guarantee Yet) {#scope-boundaries}
 
-### Remaining gaps versus `dekker0`
+- **Tier 1 native backend (`src/x64.dk`):** Covers only the scalar integer subset (`examples/native_x64.dk`) and fails closed on regions, floats, and complex constructs until Phase 5 (`v1.0.0` native self-compile).
+- **External Z3 invocation (`--solver=z3`):** Fails closed in `dekker1` by policy (`ForbidCapabilities = [Capability.Ffi]`); use the builtin zero-heap CDCL(T) prover or Stage 0 `dekker0 --solver=z3`.
+- **Pipeline wave dispatch in Tier-2 C23:** Emits deterministic sequential wave dispatch until the static work-stealing parallel wave runtime integration lands.
 
-- `check` reports structured human diagnostics for parameter naming errors; other DIR
-  and frontend errors still use summary counts. `check --json` is not supported.
-- `ProvenTo` currently proves only unambiguously bound integer parameter widening;
-  floating-point and other conversion proof obligations fail closed.
-- `fmt` does not yet reprint from the AST, so it does not sort/group `using` imports, insert grouped numeric separators (`4096` → `4_096`), force trailing commas on every multi-line list, or wrap every long signature/call/`&&` chain at 100 columns. Wrapping is limited to commas once a line already exceeds 100 characters.
-- `fmt` currently formats one file per invocation (no `dekker.toml` package walk, no `--stdout`).
-- `doc` does not yet attach DIR-inferred column effects, TMR/SoA layout tables, Kahn pipeline waves, search-index JSON, or multi-module package sidebars. Signatures are reprinted from tokens on the item's declaration line, so attributes on earlier lines are omitted from the signature block.
-- Intra-doc `[Name]` links become `#name` anchors; they are not resolved across modules.
-
-## CLI Subcommands
+## CLI Subcommands {#cli-subcommands}
 
 | Command | Description |
 |---|---|
-| `dekker1 check <file.dk>` | Lex, parse, and run semantic checks (`DIR`) |
-| `dekker1 --explain <code>` | Explain a diagnostic code |
+| `dekker1 check [--json\|--agent-diag\|--hole-json] <target>` | Lex, parse, and run full `DIR` / Freeze 0.2 `.bck` checks |
+| `dekker1 inspect <target> [--bcast\|--lir\|--dyn\|--json\|--prove-elide\|--release\|--emit=c-lib]` | Lower to 16B `BCAST` RVSDG + flat SoA SSA `LIR`, run fail-closed `LirVerifyModule`, and print IR or JSON telemetry |
+| `dekker1 --explain <code>` | Explain a `DK-*` or Binchkn `E_*` diagnostic code |
 | `dekker1 context <file.dk>` | Emit token-packed semantic skeleton (signatures, column effects, waves) |
-| `dekker1 prove <file.dk> <out.proofs.json>` | Run native formal prover (`smt.dk`) and write proof manifest |
-| `dekker1 build <file.dk> <out.c>` | Compile a single module via Tier-2 C23 backend |
+| `dekker1 outline <file.dk\|file.bck\|file.dmeta>` | Emit `.bcki` agent-compact interface outline |
+| `dekker1 prove [--mode=dev\|release] [--json] <target> [--out <file>]` | Run native CDCL(T) formal prover and emit `dekker.proofs.json` |
+| `dekker1 build [--release\|--prove-elide\|--emit=c23\|c-lib\|dmeta\|bcast\|bcast-bin\|lir] <target> [-o] <out>` | Compile via Tier-2 C23 or emit `.dmeta`, `BCAST` text/binary (`BCAST128`), or verified SSA `LIR` |
 | `dekker1 build-pkg <dekker.toml> <out.c>` | Compile a multi-module package via Tier-2 C23 backend |
-| `dekker1 build-pe <file.dk> <out.exe>` | Compile directly to a Windows x86-64 PE32+ executable (Tier-1, no C compiler) |
-| `dekker1 build-elf <file.dk> <out>` | Compile directly to a Linux x86-64 ELF64 executable (Tier-1, no C compiler) |
-| `dekker1 fmt [--check] <file.dk>` | Format one module or verify its canonical formatting |
-| `dekker1 doc <file.dk> -o <out.md|out.html>` | Generate Markdown or HTML API documentation |
+| `dekker1 build-pe\|build-elf <file.dk> <out>` | Compile scalar x86-64 subset directly to Windows PE32+ or Linux ELF64 |
+| `dekker1 fmt [--check\|--stdout\|--heal\|--convert=classic\|clean] <targets...>` | Canonical AST formatting, `.bck` healing, and dual-syntax conversion |
+| `dekker1 view --style=classic\|clean <file\|dekker.toml>` | Project a module or merged package into Classic `.dk` or Clean `.bck` |
+| `dekker1 doc [--format=html\|md] [-o <path>] <file\|dekker.toml>` | Generate DIR-backed Markdown/HTML/`search-index.json` documentation |
 
-## Quickstart: 3-Stage Self-Hosting Fixpoint & Tier-1 Direct x86-64
+## Quickstart: 3-Stage Self-Hosting Fixpoint & Tier-1 Direct x86-64 {#quickstart}
 
 Run these commands from the repository root.
 
@@ -80,16 +72,16 @@ cd compiler
 mkdir -p build_stage1
 CC_BIN=$(command -v clang || command -v gcc)
 
-# 1. 3-Stage Bit-Exact Self-Hosting Fixpoint (12 modules)
-cargo run --bin dekker0 -- build ../dekker1/dekker.toml -o build_stage1/dekker1.c
+# 1. 3-Stage Bit-Exact Self-Hosting Fixpoint (36 modules)
+cargo run --release --bin dekker0 -- build ../dekker1/dekker.toml -o build_stage1/dekker1.c
 "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I ../poc build_stage1/dekker1.c -o build_stage1/dekker1
 ./build_stage1/dekker1 build-pkg ../dekker1/dekker.toml build_stage1/dekker2.c
 "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I ../poc build_stage1/dekker2.c -o build_stage1/dekker2
 ./build_stage1/dekker2 build-pkg ../dekker1/dekker.toml build_stage1/dekker3.c
 cmp build_stage1/dekker2.c build_stage1/dekker3.c && echo "Fixpoint verified: dekker2.c == dekker3.c"
-python3 ../dekker1/tests/test_conversions.py build_stage1/dekker2
+python3 ../dekker1/tests/test_p5a_bcast_lir.py build_stage1/dekker2
 
-# 2. Tier-1 Direct x86-64 Linux ELF64 Build (zero C compiler, assembler, or linker)
+# 2. Tier-1 Direct x86-64 Linux ELF64 Build (scalar subset; zero C compiler, assembler, or linker)
 ./build_stage1/dekker2 build-elf examples/native_x64.dk build_stage1/native_x64
 chmod +x build_stage1/native_x64
 ./build_stage1/native_x64
@@ -101,15 +93,15 @@ chmod +x build_stage1/native_x64
 cd compiler
 New-Item -ItemType Directory -Force -Path build_stage1 | Out-Null
 
-# 1. 3-Stage Bit-Exact Self-Hosting Fixpoint (12 modules)
-cargo run --bin dekker0 -- build ../dekker1/dekker.toml -o build_stage1/dekker1.c
+# 1. 3-Stage Bit-Exact Self-Hosting Fixpoint (36 modules)
+cargo run --release --bin dekker0 -- build ../dekker1/dekker.toml -o build_stage1/dekker1.c
 clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I ../poc build_stage1/dekker1.c -o build_stage1/dekker1.exe
 .\build_stage1\dekker1.exe build-pkg ../dekker1/dekker.toml build_stage1/dekker2.c
 clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I ../poc build_stage1/dekker2.c -o build_stage1/dekker2.exe
 .\build_stage1\dekker2.exe build-pkg ../dekker1/dekker.toml build_stage1/dekker3.c
 (Get-FileHash build_stage1/dekker2.c).Hash -eq (Get-FileHash build_stage1/dekker3.c).Hash
 
-# 2. Tier-1 Direct x86-64 Windows PE32+ Build (zero C compiler, assembler, or linker)
+# 2. Tier-1 Direct x86-64 Windows PE32+ Build (scalar subset; zero C compiler, assembler, or linker)
 .\build_stage1\dekker2.exe build-pe examples/native_x64.dk build_stage1/native_x64.exe
 .\build_stage1\native_x64.exe
 ```

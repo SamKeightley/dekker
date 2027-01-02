@@ -21,7 +21,10 @@ Produce clean, bisectable commit histories and fast-to-review Draft PRs. DORA: s
    - Write a Conventional Commit subject (`<type>(<scope>): <imperative summary <=72 chars>`) plus a brief *why* body for non-trivial changes. Never use `--no-verify`.
 3. **Check PR scope isolation & invariant review cost (`<= 400` LOC heuristic):**
    - Run `interlinked pr-check --target .` and `git diff --stat <upstream-default>...HEAD` before opening a Draft PR to verify scope isolation (no mixed `.github/workflows/*` edits, mixed pure renames/pin bumps, mixed test deletions/quarantines, or modified committed migrations alongside behavioral changes) and the non-lockfile LOC heuristic (`<= 400` LOC).
-   - Frame true review cost by **invariant and reasoning complexity** (state machines, concurrency, auth/data boundaries) rather than raw LOC alone. If logic exceeds ~400 lines, packs multiple tricky invariants, or mixes isolated concerns, split into dedicated or **Stacked PRs** along vertical slices (e.g., PR 1: schema/types → PR 2: core logic + tests → PR 3: UI/CLI wiring).
+   - Frame true review cost by **invariant and reasoning complexity** (state machines, concurrency, auth/data boundaries) rather than raw LOC alone. If logic exceeds ~400 lines, packs multiple tricky invariants, or mixes isolated concerns, split into dedicated or **Stacked PRs** ordered bottom-up so each layer reviews independently:
+     - **PR 1 (Foundation):** Characterization/approval tests, schemas, or narrow seams/interfaces (zero behavior change).
+     - **PR 2 (Mechanical):** Pure moves, file splits, renames, or AST codemods (`refactor:`; never mixed with features).
+     - **PR 3 (Behavior):** New API, feature logic, or UI/CLI wiring (`feat:`/`fix:`) built cleanly on top.
 4. **Push & open a Draft PR (Change Guide format):**
    - Push to the discovered fork/target remote (`git push -u <remote> <branch>` or `jj git push -b <bookmark>`).
    - Open a **Draft PR** (`gh pr create --draft`) with a Conventional Commit title and this 5-section reviewer-first body (matching `.github/pull_request_template.md`):
@@ -30,6 +33,7 @@ Produce clean, bisectable commit histories and fast-to-review Draft PRs. DORA: s
      3. **Blast Radius, Invariants & Risk** (downstream callers/APIs/schemas touched, key invariants/reasoning complexity, rollback note if Tier 3).
      4. **Verification Evidence** (explicit **`Checks Ran`** with exact commands and observed results vs. **`Checks Not Run (reason)`**—never omit skipped checks or imply they passed).
      5. **Reviewer Focus Areas** (explicitly point to the 1–3 trickiest invariants/decisions needing human judgment).
-5. **Hand off to human review & CI/merge etiquette:**
+5. **Hand off to Two-Tier human review & CI/merge etiquette:**
    - Avoid the `gh pr checks --required --watch` race right after push (required check runs may not be registered yet): watch all checks first (`gh pr checks --watch --interval 60`; stop on rate limits), then verify `--required` on the exact pushed commit SHA (`git rev-parse HEAD`).
+   - Follow **Two-Tier Review**: open as a Draft PR assigned first to the **agent invoker** (Tier 1: confirm intent, scope, and invariants before spending team review bandwidth), who then marks it Ready for peer or `CODEOWNERS` review (Tier 2).
    - Share the PR URL, CI status, and Reviewer Focus Areas. Never mark ready or merge autonomously unless explicitly instructed; when a maintainer explicitly asks to enqueue in a merge queue, lock the commit SHA (`expectedHeadOid`) so unreviewed pushes cannot slip in.

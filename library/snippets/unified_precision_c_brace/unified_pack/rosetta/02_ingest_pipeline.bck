@@ -1,0 +1,32 @@
+@profile(systems)
+module Telemetry.Ingest exports [Net, Store, Clock, IngestBatch]
+
+effect Net {
+    fn RecvBounded(maxBytes : usize, timeout : i64[ms]) -> Slice[u8] ! NetErr
+}
+
+effect Store {
+    fn AppendBatch(key : Str, payload : in Slice[u8]) -> u64 ! StoreErr
+}
+
+effect Clock {
+    @tail
+    fn NowMono() -> i64[ms]
+}
+
+// Capability-sandboxed concurrent pipeline: value errors '! AppErr', zero function coloring
+fn IngestBatch(primaryKey : Str, backupKey : Str, deadline : i64[ms]) -> u64 ! AppErr using [Net, Store, Clock]
+    require deadline > 0[ms]
+{
+    let budget := deadline - Clock.NowMono()
+    must budget > 0[ms] else fail Expired
+
+    arena scratch {
+        let frame := Net.RecvBounded(@maxBytes 65_536, @timeout budget) ?> ValidateChecksum(@region scratch)
+        par {
+            branch seqA := Store.AppendBatch(@key primaryKey, @payload in frame)
+            branch seqB := Store.AppendBatch(@key backupKey, @payload in frame)
+            return seqA? + seqB?
+        }
+    }
+}

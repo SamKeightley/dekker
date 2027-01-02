@@ -8,7 +8,11 @@
 namespace Dekker1.Dir;
 
 using Dekker1.Ast;
+using Dekker1.BckCheck;
 using Dekker1.Diag;
+using Dekker1.DirEffects;
+using Dekker1.DirMemory;
+using Dekker1.DirTypes;
 using Dekker1.Token;
 
 struct DirSummary {
@@ -56,6 +60,14 @@ region DirFnCtx[16] {
     TextId TypeParam;
     TextId HasSchema;
     TextId ImplTarget;
+    u32 GenericFirst;
+    u32 LocalCount;
+}
+
+struct DirAliasRes {
+    TextId Target;
+    u32 IsOpt;
+    u32 IsCycle;
 }
 
 // Lexical bindings for the function currently being checked
@@ -89,18 +101,68 @@ bool IsCamelCaseName(str word) {
         if (StrByteAt(word, idx) == 95) {
             return false;
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     return true;
+}
+
+u32 DirDiagLine(u32 line) {
+    if (line == 0) {
+        return 1;
+    }
+    return line;
+}
+
+void EmitDirDiag(
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str message,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount >= 256) {
+        return;
+    }
+    EmitDiag(diags, text, code, category, DirDiagLine(line), 1, 0, 1, message, hint, repair);
+}
+
+void EmitDirDiagSym(
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str prefix,
+    TextId nameSym,
+    str suffix,
+    str hint,
+    str repair,
+) {
+    if (diags.LiveCount >= 256) {
+        return;
+    }
+    using var msgBuf = Arena.Scratch(1.KB);
+    msgBuf.AppendStr(prefix);
+    if (nameSym != 0) {
+        msgBuf.AppendStr(text.Get(nameSym));
+    }
+    msgBuf.AppendStr(suffix);
+    EmitDiag(diags, text, code, category, DirDiagLine(line), 1, 0, 1, msgBuf.AsStr(), hint, repair);
 }
 
 void CheckExprCapabilities(
     in Exprs exprs,
     in ArgLinks args,
-    in Text text,
+    Text text,
     u32 exprSlot,
     u32 hasCapFs,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     if (exprSlot == u32.MaxValue) {
         return;
@@ -120,17 +182,32 @@ void CheckExprCapabilities(
                             || StrEq(cname, "FsWriteArena")
                         ) {
                             if (dc.TryGetAt(0, out var st)) {
-                                st.CapErrors += 1;
+                                if (st.CapErrors < u32.MaxValue) {
+                                    st.CapErrors += 1;
+                                }
                             }
+                            EmitDirDiagSym(
+                                diags,
+                                text,
+                                "DK-E706",
+                                "capability",
+                                e.Line,
+                                "ambient authority violation: call to `",
+                                ce.Sym,
+                                "` requires `[Capability(Fs)]`",
+                                "add `[Capability(Fs)]` to the function, and allow `Fs` in `[ModulePolicy]`",
+                                "add `[Capability(Fs)]` before the function declaration",
+                            );
                         }
                     }
                 }
             }
-            CheckExprCapabilities(exprs, args, text, e.CalleeExpr, hasCapFs, dc);
+
+            CheckExprCapabilities(exprs, args, text, e.CalleeExpr, hasCapFs, dc, diags);
             u32 curA = e.ArgFirst;
             while (curA != u32.MaxValue) {
                 if (args.TryGetAt(curA, out var al)) {
-                    CheckExprCapabilities(exprs, args, text, al.ExprSlot, hasCapFs, dc);
+                    CheckExprCapabilities(exprs, args, text, al.ExprSlot, hasCapFs, dc, diags);
                     curA = al.NextArg;
                 } else {
                     break;
@@ -138,23 +215,23 @@ void CheckExprCapabilities(
             }
         }
         case ExprsTag.Field: {
-            CheckExprCapabilities(exprs, args, text, e.BaseExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.BaseExpr, hasCapFs, dc, diags);
         }
         case ExprsTag.NumericConversion: {
-            CheckExprCapabilities(exprs, args, text, e.ConversionSource, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.ConversionSource, hasCapFs, dc, diags);
         }
         case ExprsTag.Unary: {
-            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc, diags);
         }
         case ExprsTag.Binary: {
-            CheckExprCapabilities(exprs, args, text, e.LhsExpr, hasCapFs, dc);
-            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.LhsExpr, hasCapFs, dc, diags);
+            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc, diags);
         }
         case ExprsTag.StructLit: {
             u32 curF = e.FieldFirst;
             while (curF != u32.MaxValue) {
                 if (args.TryGetAt(curF, out var fl)) {
-                    CheckExprCapabilities(exprs, args, text, fl.ExprSlot, hasCapFs, dc);
+                    CheckExprCapabilities(exprs, args, text, fl.ExprSlot, hasCapFs, dc, diags);
                     curF = fl.NextArg;
                 } else {
                     break;
@@ -162,19 +239,43 @@ void CheckExprCapabilities(
             }
         }
         case ExprsTag.OkVal: {
-            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc, diags);
         }
         case ExprsTag.ErrVal: {
-            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc, diags);
         }
         case ExprsTag.TryOp: {
-            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc, diags);
         }
         case ExprsTag.IsPat: {
-            CheckExprCapabilities(exprs, args, text, e.ScrutineeExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.ScrutineeExpr, hasCapFs, dc, diags);
         }
         case ExprsTag.Query: {
-            CheckExprCapabilities(exprs, args, text, e.SourceExpr, hasCapFs, dc);
+            CheckExprCapabilities(exprs, args, text, e.SourceExpr, hasCapFs, dc, diags);
+            if (e.JoinTarget != u32.MaxValue) {
+                CheckExprCapabilities(exprs, args, text, e.JoinTarget, hasCapFs, dc, diags);
+            }
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 curAf = e.FieldFirst;
+            while (curAf != u32.MaxValue) {
+                if (args.TryGetAt(curAf, out var afl)) {
+                    CheckExprCapabilities(exprs, args, text, afl.ExprSlot, hasCapFs, dc, diags);
+                    curAf = afl.NextArg;
+                } else {
+                    break;
+                }
+            }
+        }
+        case ExprsTag.MoveExpr: {
+            CheckExprCapabilities(exprs, args, text, e.InnerExpr, hasCapFs, dc, diags);
+        }
+        case ExprsTag.IndexExpr: {
+            CheckExprCapabilities(exprs, args, text, e.LhsExpr, hasCapFs, dc, diags);
+            CheckExprCapabilities(exprs, args, text, e.RhsExpr, hasCapFs, dc, diags);
+        }
+        case ExprsTag.OptField: {
+            CheckExprCapabilities(exprs, args, text, e.BaseExpr, hasCapFs, dc, diags);
         }
         default: {
             return;
@@ -187,10 +288,11 @@ void CheckStmtChain(
     in Exprs exprs,
     in ArgLinks args,
     in SwitchArms arms,
-    in Text text,
+    Text text,
     u32 firstStmt,
     u32 hasCapFs,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     u32 cur = firstStmt;
     while (cur != u32.MaxValue) {
@@ -201,29 +303,55 @@ void CheckStmtChain(
             case StmtsTag.VarDecl: {
                 if (!IsCamelCaseName(text.Get(s.VarName))) {
                     if (dc.TryGetAt(0, out var st)) {
-                        st.NamingErrors += 1;
+                        if (st.NamingErrors < u32.MaxValue) {
+                            st.NamingErrors += 1;
+                        }
                     }
+                    EmitDirDiagSym(
+                        diags,
+                        text,
+                        "DK-E012",
+                        "naming",
+                        s.Line,
+                        "local variable `",
+                        s.VarName,
+                        "` must use camelCase",
+                        "rename the local variable to use camelCase",
+                        "rename the local variable and its references to camelCase",
+                    );
                 }
-                CheckExprCapabilities(exprs, args, text, s.InitExpr, hasCapFs, dc);
+
+                CheckExprCapabilities(exprs, args, text, s.InitExpr, hasCapFs, dc, diags);
             }
             case StmtsTag.Assign: {
-                CheckExprCapabilities(exprs, args, text, s.TargetExpr, hasCapFs, dc);
-                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.TargetExpr, hasCapFs, dc, diags);
+                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc, diags);
             }
             case StmtsTag.ExprStmt: {
-                CheckExprCapabilities(exprs, args, text, s.ExprSlot, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.ExprSlot, hasCapFs, dc, diags);
             }
             case StmtsTag.IfStmt: {
-                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc);
-                CheckStmtChain(stmts, exprs, args, arms, text, s.ThenFirst, hasCapFs, dc);
-                CheckStmtChain(stmts, exprs, args, arms, text, s.ElseFirst, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.ThenFirst, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.ElseFirst, hasCapFs, dc, diags);
             }
             case StmtsTag.SwitchStmt: {
-                CheckExprCapabilities(exprs, args, text, s.ScrutineeExpr, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.ScrutineeExpr, hasCapFs, dc, diags);
                 u32 curArm = s.ArmFirst;
                 while (curArm != u32.MaxValue) {
                     if (arms.TryGetAt(curArm, out var arm)) {
-                        CheckStmtChain(stmts, exprs, args, arms, text, arm.BodyFirst, hasCapFs, dc);
+                        CheckStmtChain(
+                            stmts,
+                            exprs,
+                            args,
+                            arms,
+                            text,
+                            arm.BodyFirst,
+                            hasCapFs,
+                            dc,
+                            diags,
+                        );
+
                         curArm = arm.NextArm;
                     } else {
                         break;
@@ -231,28 +359,60 @@ void CheckStmtChain(
                 }
             }
             case StmtsTag.WhileStmt: {
-                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc);
-                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
             }
             case StmtsTag.ForStmt: {
-                CheckStmtChain(stmts, exprs, args, arms, text, s.InitStmt, hasCapFs, dc);
-                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc);
-                CheckStmtChain(stmts, exprs, args, arms, text, s.StepStmt, hasCapFs, dc);
-                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.InitStmt, hasCapFs, dc, diags);
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.StepStmt, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
             }
             case StmtsTag.ForeachStmt: {
                 if (!IsCamelCaseName(text.Get(s.LoopVar))) {
                     if (dc.TryGetAt(0, out var st)) {
-                        st.NamingErrors += 1;
+                        if (st.NamingErrors < u32.MaxValue) {
+                            st.NamingErrors += 1;
+                        }
                     }
+                    EmitDirDiagSym(
+                        diags,
+                        text,
+                        "DK-E012",
+                        "naming",
+                        s.Line,
+                        "loop variable `",
+                        s.LoopVar,
+                        "` must use camelCase",
+                        "rename the loop variable to use camelCase",
+                        "rename the loop variable and its references to camelCase",
+                    );
                 }
-                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
             }
             case StmtsTag.ParallelStmt: {
-                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
             }
             case StmtsTag.ReturnStmt: {
-                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc);
+                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc, diags);
+            }
+            case StmtsTag.RangeForStmt: {
+                CheckExprCapabilities(exprs, args, text, s.CondExpr, hasCapFs, dc, diags);
+                CheckExprCapabilities(exprs, args, text, s.ValueExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
+            }
+            case StmtsTag.WithStmt: {
+                CheckExprCapabilities(exprs, args, text, s.InitExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.ElseFirst, hasCapFs, dc, diags);
+            }
+            case StmtsTag.DeferStmt: {
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
+            }
+            case StmtsTag.SnapshotStmt: {
+                CheckExprCapabilities(exprs, args, text, s.RegionExpr, hasCapFs, dc, diags);
+                CheckStmtChain(stmts, exprs, args, arms, text, s.BodyFirst, hasCapFs, dc, diags);
             }
             default: {
                 u32 noop = 0;
@@ -263,7 +423,13 @@ void CheckStmtChain(
     }
 }
 
-void CheckRegionDuplicateCols(in Members members, u32 memberFirst, DirCounters dc) {
+void CheckRegionDuplicateCols(
+    in Members members,
+    u32 memberFirst,
+    Text text,
+    DirCounters dc,
+    Diagnostics diags,
+) {
     u32 cur = memberFirst;
     while (cur != u32.MaxValue) {
         if (!members.TryGetAt(cur, out var m)) {
@@ -277,8 +443,23 @@ void CheckRegionDuplicateCols(in Members members, u32 memberFirst, DirCounters d
                 }
                 if (om.IsCase == 0 && om.IsInclude == 0 && om.Name == m.Name) {
                     if (dc.TryGetAt(0, out var st)) {
-                        st.DupErrors += 1;
+                        if (st.DupErrors < u32.MaxValue) {
+                            st.DupErrors += 1;
+                        }
                     }
+                    EmitDirDiagSym(
+                        diags,
+                        text,
+                        "DK-E214",
+                        "schema",
+                        om.Line,
+                        "duplicate column `",
+                        om.Name,
+                        "` in region",
+                        "rename the duplicate column or remove the conflicting `include`",
+                        "rename or remove the duplicate column declaration",
+                    );
+
                     break;
                 }
                 other = om.NextMember;
@@ -291,8 +472,42 @@ void CheckRegionDuplicateCols(in Members members, u32 memberFirst, DirCounters d
 
 void BumpTypeError(DirCounters dc) {
     if (dc.TryGetAt(0, out var st)) {
-        st.TypeErrors += 1;
+        if (st.TypeErrors < u32.MaxValue) {
+            st.TypeErrors += 1;
+        }
     }
+}
+
+void BumpTypeErrorDiag(
+    DirCounters dc,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str message,
+    str hint,
+    str repair,
+) {
+    BumpTypeError(dc);
+    EmitDirDiag(diags, text, code, category, line, message, hint, repair);
+}
+
+void BumpTypeErrorSym(
+    DirCounters dc,
+    Diagnostics diags,
+    Text text,
+    str code,
+    str category,
+    u32 line,
+    str prefix,
+    TextId nameSym,
+    str suffix,
+    str hint,
+    str repair,
+) {
+    BumpTypeError(dc);
+    EmitDirDiagSym(diags, text, code, category, line, prefix, nameSym, suffix, hint, repair);
 }
 
 DirTy MakeTy(u32 kind, TextId name) {
@@ -308,7 +523,7 @@ bool DirTypeEndsOptional(str s) {
     if (len == 0) {
         return false;
     }
-    return StrByteAt(s, len - 1) == 63;
+    return StrByteAt(s, SubU32(len, 1)) == 63;
 }
 
 bool StrStartsUpper(str s) {
@@ -328,13 +543,13 @@ bool StrEndsWithTag(str s) {
     if (len < 3) {
         return false;
     }
-    if (StrByteAt(s, len - 3) != 84) {
+    if (StrByteAt(s, SubU32(len, 3)) != 84) {
         return false;
     }
-    if (StrByteAt(s, len - 2) != 97) {
+    if (StrByteAt(s, SubU32(len, 2)) != 97) {
         return false;
     }
-    if (StrByteAt(s, len - 1) != 103) {
+    if (StrByteAt(s, SubU32(len, 1)) != 103) {
         return false;
     }
     return true;
@@ -370,7 +585,58 @@ bool TypeBaseEq(str a, str b) {
         if (ca != cb) {
             return false;
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+    }
+    return false;
+}
+
+bool StrQualTailEq(str candidate, str baseTarget) {
+    if (TypeBaseEq(candidate, baseTarget)) {
+        return true;
+    }
+    u32 cLen = StrLen(candidate);
+    u32 lastDot = u32.MaxValue;
+    u32 idx = 0;
+    while (idx < cLen && idx < 256) {
+        u8 ch = StrByteAt(candidate, idx);
+        if (ch == 60 || ch == 63) {
+            break;
+        }
+        if (ch == 46) {
+            lastDot = idx;
+        }
+        idx = AddU32(idx, 1);
+    }
+    if (lastDot == u32.MaxValue) {
+        return false;
+    }
+    u32 start = AddU32(lastDot, 1);
+    u32 bLen = StrLen(baseTarget);
+    u32 i = 0;
+    while (i < 256) {
+        u32 ci = AddU32(start, i);
+        u8 ca = 0;
+        u8 cb = 0;
+        if (ci < cLen) {
+            ca = StrByteAt(candidate, ci);
+        }
+        if (i < bLen) {
+            cb = StrByteAt(baseTarget, i);
+        }
+        bool aEnd = ci >= cLen || ca == 60 || ca == 63;
+        bool bEnd = i >= bLen || cb == 60 || cb == 63;
+        if (aEnd && bEnd) {
+            return true;
+        }
+        if (aEnd || bEnd) {
+            return false;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i = AddU32(i, 1);
     }
     return false;
 }
@@ -399,13 +665,145 @@ bool IsPrimTypeName(str s) {
     if (TypeBaseEq(s, "f32") || TypeBaseEq(s, "f64")) {
         return true;
     }
-    if (TypeBaseEq(s, "Text") || TypeBaseEq(s, "Arena") || TypeBaseEq(s, "TextId")) {
+    if (
+        TypeBaseEq(s, "Text")
+        || TypeBaseEq(s, "Arena")
+        || TypeBaseEq(s, "TextId")
+        || TypeBaseEq(s, "Dyn")
+    ) {
         return true;
     }
-    if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId") || TypeBaseEq(s, "SliceRange")) {
+    if (
+        TypeBaseEq(s, "Id")
+        || TypeBaseEq(s, "OwnedId")
+        || TypeBaseEq(s, "ProvenId")
+        || TypeBaseEq(s, "SliceRange")
+    ) {
+        return true;
+    }
+    if (TypeBaseEq(s, "fn") || TypeBaseEq(s, "Fn") || TypeBaseEq(s, "OwnedRegion")) {
+        return true;
+    }
+    if (
+        TypeBaseEq(s, "Span")
+        || TypeBaseEq(s, "ReadOnlySpan")
+        || TypeBaseEq(s, "ChunkPool")
+        || TypeBaseEq(s, "ChunkRange")
+    ) {
+        return true;
+    }
+    if (TypeBaseEq(s, "SliceBuilder") || TypeBaseEq(s, "Channel") || TypeBaseEq(s, "AutoF64x2")) {
         return true;
     }
     return false;
+}
+
+bool IsStaticBuiltinTypeName(str s) {
+    if (StrEq(s, "Text") || StrEq(s, "Arena") || StrEq(s, "SliceRange")) {
+        return true;
+    }
+    if (
+        StrEq(s, "OwnedRegion")
+        || StrEq(s, "ChunkPool")
+        || StrEq(s, "ChunkRange")
+        || StrEq(s, "SliceBuilder")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(s, "Channel")
+        || StrEq(s, "Span")
+        || StrEq(s, "ReadOnlySpan")
+        || StrEq(s, "AutoF64x2")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool HasGenericTypeParam(in TypeNodes typeNodes, u32 genericFirst, in Text text, str name) {
+    u32 cur = genericFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 64) {
+        if (!typeNodes.TryGetAt(cur, out var tn)) {
+            break;
+        }
+        if ((tn.Flags & 32) == 0 && TypeBaseEq(name, text.Get(tn.Name))) {
+            return true;
+        }
+        cur = tn.NextType;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool HasGenericConstParam(in TypeNodes typeNodes, u32 genericFirst, in Text text, str name) {
+    u32 cur = genericFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 64) {
+        if (!typeNodes.TryGetAt(cur, out var tn)) {
+            break;
+        }
+        if ((tn.Flags & 32) != 0 && StrEq(name, text.Get(tn.Name))) {
+            return true;
+        }
+        cur = tn.NextType;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+u32 FindConstDeclSlot(in Decls decls, TextId nameSym) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ConstDecl && d.Name == nameSym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+TextId FindTypeAliasTargetByBase(in Decls decls, in Text text, str baseName) {
+    u32 count = decls.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.TypeAliasDecl && StrQualTailEq(baseName, text.Get(d.Name))) {
+                if (d.TargetType != 0) {
+                    return d.TargetType;
+                }
+                return d.RetType;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+DirAliasRes ResolveTypeAliasChain(in Decls decls, in Text text, TextId tySym) {
+    u32 isOpt = 0;
+    TextId cur = tySym;
+    u32 hops = 0;
+    while (hops < 16 && cur != 0) {
+        var curStr = text.Get(cur);
+        if (DirTypeEndsOptional(curStr)) {
+            isOpt = 1;
+        }
+        TextId nxt = FindTypeAliasTargetByBase(decls, text, curStr);
+        if (nxt == 0) {
+            return DirAliasRes { Target = cur, IsOpt = isOpt, IsCycle = 0 };
+        }
+        cur = nxt;
+        hops = AddU32(hops, 1);
+    }
+    if (hops >= 16) {
+        return DirAliasRes { Target = cur, IsOpt = isOpt, IsCycle = 1 };
+    }
+    return DirAliasRes { Target = cur, IsOpt = isOpt, IsCycle = 0 };
 }
 
 bool HasUsingsFlag(DirCounters dc) {
@@ -432,7 +830,9 @@ bool IsDeclaredEnumName(in Decls decls, in Text text, TextId nameSym) {
                 }
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     if (StrEndsWithTag(nameStr)) {
         return true;
@@ -443,13 +843,13 @@ bool IsDeclaredEnumName(in Decls decls, in Text text, TextId nameSym) {
 bool StrEqualsDirTag(str candidate, str baseName) {
     u32 cLen = StrLen(candidate);
     u32 bLen = StrLen(baseName);
-    if (cLen != bLen + 3) {
+    if (cLen != AddU32(bLen, 3)) {
         return false;
     }
     if (
         StrByteAt(candidate, bLen) != 84
-        || StrByteAt(candidate, bLen + 1) != 97
-        || StrByteAt(candidate, bLen + 2) != 103
+        || StrByteAt(candidate, AddU32(bLen, 1)) != 97
+        || StrByteAt(candidate, AddU32(bLen, 2)) != 103
     ) {
         return false;
     }
@@ -458,7 +858,9 @@ bool StrEqualsDirTag(str candidate, str baseName) {
         if (StrByteAt(candidate, idx) != StrByteAt(baseName, idx)) {
             return false;
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     return true;
 }
@@ -472,7 +874,9 @@ bool IsDeclaredStructName(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -486,7 +890,9 @@ bool IsDeclaredRegionName(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -500,7 +906,9 @@ bool IsDeclaredColumnsName(in Decls decls, TextId nameSym) {
                 return true;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return false;
 }
@@ -514,7 +922,9 @@ u32 FindRegionDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -528,7 +938,9 @@ u32 FindStructDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -542,7 +954,9 @@ u32 FindColumnsDeclSlotDir(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -556,7 +970,9 @@ u32 FindFnDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -570,7 +986,9 @@ u32 FindPipelineDeclSlot(in Decls decls, TextId nameSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -584,7 +1002,9 @@ u32 FindImplMethodSlot(in Decls decls, TextId targetSym, TextId methodSym) {
                 return i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return u32.MaxValue;
 }
@@ -595,13 +1015,15 @@ TextId FindRegionNameByBase(in Decls decls, in Text text, str baseName) {
     while (i < count) {
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.RegionDecl) {
-                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                if (StrQualTailEq(baseName, text.Get(d.Name))) {
                     return d.Name;
                 }
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -612,13 +1034,15 @@ TextId FindStructNameByBase(in Decls decls, in Text text, str baseName) {
     while (i < count) {
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.StructDecl) {
-                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                if (StrQualTailEq(baseName, text.Get(d.Name))) {
                     return d.Name;
                 }
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
@@ -629,7 +1053,7 @@ TextId FindEnumNameByBase(in Decls decls, in Text text, str baseName) {
     while (i < count) {
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.EnumDecl) {
-                if (TypeBaseEq(text.Get(d.Name), baseName)) {
+                if (StrQualTailEq(baseName, text.Get(d.Name))) {
                     return d.Name;
                 }
             }
@@ -641,20 +1065,37 @@ TextId FindEnumNameByBase(in Decls decls, in Text text, str baseName) {
             }
         }
 
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return 0;
 }
 
-bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam, DirCounters dc) {
+bool TypeNameKnown(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId tySym,
+    TextId typeParam,
+    u32 genericFirst,
+    DirCounters dc,
+) {
     if (tySym == 0) {
         return true;
     }
-    var s = text.Get(tySym);
+    var aliasRes = ResolveTypeAliasChain(decls, text, tySym);
+    if (aliasRes.IsCycle == 1) {
+        return false;
+    }
+    var s = text.Get(aliasRes.Target);
     if (IsPrimTypeName(s)) {
         return true;
     }
-    if (typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
+    if (HasGenericTypeParam(typeNodes, genericFirst, text, s)) {
+        return true;
+    }
+    if (genericFirst == u32.MaxValue && typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
         return true;
     }
     if (FindRegionNameByBase(decls, text, s) != 0) {
@@ -673,14 +1114,16 @@ bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam,
     u32 ci = 0;
     while (ci < colCount) {
         if (decls.TryGetAt(ci, out var cd)) {
-            if (cd.Tag == DeclsTag.ColumnsDecl && TypeBaseEq(text.Get(cd.Name), s)) {
+            if (cd.Tag == DeclsTag.ColumnsDecl && StrQualTailEq(s, text.Get(cd.Name))) {
                 return true;
             }
-            if (cd.Tag == DeclsTag.InterfaceDecl && TypeBaseEq(text.Get(cd.Name), s)) {
+            if (cd.Tag == DeclsTag.InterfaceDecl && StrQualTailEq(s, text.Get(cd.Name))) {
                 return true;
             }
         }
-        ci += 1;
+        if (ci < u32.MaxValue) {
+            ci += 1;
+        }
     }
     if (HasUsingsFlag(dc) && StrStartsUpper(s)) {
         return true;
@@ -688,45 +1131,83 @@ bool TypeNameKnown(in Decls decls, in Text text, TextId tySym, TextId typeParam,
     return false;
 }
 
-DirTy ResolveTypeSym(in Decls decls, in Text text, TextId tySym, TextId typeParam) {
+DirTy ResolveTypeSym(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId tySym,
+    TextId typeParam,
+    u32 genericFirst,
+) {
     if (tySym == 0) {
         return MakeUnknownTy();
     }
-    var s = text.Get(tySym);
-    bool opt = DirTypeEndsOptional(s);
+    var aliasRes = ResolveTypeAliasChain(decls, text, tySym);
+    bool opt = aliasRes.IsOpt == 1;
+    if (aliasRes.IsCycle == 1) {
+        return MakeUnknownTy();
+    }
+    TextId effSym = aliasRes.Target;
+    var s = text.Get(effSym);
     DirTy base = MakeUnknownTy();
     if (TypeBaseEq(s, "void")) {
-        base = MakeTy(1, tySym);
+        base = MakeTy(1, effSym);
     } else if (TypeBaseEq(s, "bool")) {
-        base = MakeTy(2, tySym);
+        base = MakeTy(2, effSym);
     } else if (TypeBaseEq(s, "str")) {
-        base = MakeTy(5, tySym);
+        base = MakeTy(5, effSym);
     } else if (TypeBaseEq(s, "Text")) {
-        base = MakeTy(6, tySym);
+        base = MakeTy(6, effSym);
     } else if (TypeBaseEq(s, "Arena")) {
-        base = MakeTy(7, tySym);
+        base = MakeTy(7, effSym);
     } else if (TypeBaseEq(s, "TextId")) {
-        base = MakeTy(8, tySym);
-    } else if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId")) {
-        base = MakeTy(9, tySym);
+        base = MakeTy(8, effSym);
+    } else if (TypeBaseEq(s, "Id") || TypeBaseEq(s, "OwnedId") || TypeBaseEq(s, "ProvenId")) {
+        base = MakeTy(9, effSym);
     } else if (TypeBaseEq(s, "SliceRange")) {
-        base = MakeTy(10, tySym);
+        base = MakeTy(10, effSym);
+    } else if (TypeBaseEq(s, "OwnedRegion")) {
+        base = MakeTy(13, effSym);
+    } else if (TypeBaseEq(s, "fn") || TypeBaseEq(s, "Fn")) {
+        base = MakeUnknownTy();
+    } else if (
+        TypeBaseEq(s, "Span")
+        || TypeBaseEq(s, "ReadOnlySpan")
+        || TypeBaseEq(s, "ChunkPool")
+        || TypeBaseEq(s, "ChunkRange")
+    ) {
+        base = MakeUnknownTy();
+    } else if (
+        TypeBaseEq(s, "SliceBuilder")
+        || TypeBaseEq(s, "Channel")
+        || TypeBaseEq(s, "AutoF64x2")
+    ) {
+        base = MakeUnknownTy();
     } else if (TypeBaseEq(s, "f32") || TypeBaseEq(s, "f64")) {
-        base = MakeTy(4, tySym);
+        base = MakeTy(4, effSym);
     } else if (
         TypeBaseEq(s, "u8")
         || TypeBaseEq(s, "byte")
         || TypeBaseEq(s, "u16")
         || TypeBaseEq(s, "u32")
         || TypeBaseEq(s, "u64")
-        || TypeBaseEq(s, "i8")
+    ) {
+        base = MakeTy(3, effSym);
+    } else if (
+        TypeBaseEq(s, "i8")
         || TypeBaseEq(s, "i16")
         || TypeBaseEq(s, "i32")
         || TypeBaseEq(s, "i64")
     ) {
-        base = MakeTy(3, tySym);
-    } else if (typeParam != 0 && TypeBaseEq(s, text.Get(typeParam))) {
-        base = MakeTy(13, tySym);
+        base = MakeTy(3, effSym);
+    } else if (HasGenericTypeParam(typeNodes, genericFirst, text, s)) {
+        base = MakeTy(0, effSym);
+    } else if (
+        genericFirst == u32.MaxValue
+        && typeParam != 0
+        && TypeBaseEq(s, text.Get(typeParam))
+    ) {
+        base = MakeTy(13, effSym);
     } else {
         var rName = FindRegionNameByBase(decls, text, s);
         if (rName != 0) {
@@ -738,9 +1219,9 @@ DirTy ResolveTypeSym(in Decls decls, in Text text, TextId tySym, TextId typePara
             } else {
                 var eName = FindEnumNameByBase(decls, text, s);
                 if (eName != 0 || StrEndsWithTag(s)) {
-                    base = MakeTy(11, tySym);
+                    base = MakeTy(11, effSym);
                 } else if (StrStartsUpper(s)) {
-                    base = MakeTy(13, tySym);
+                    base = MakeTy(13, effSym);
                 } else {
                     base = MakeUnknownTy();
                 }
@@ -756,8 +1237,16 @@ DirTy ResolveTypeSym(in Decls decls, in Text text, TextId tySym, TextId typePara
     return base;
 }
 
-DirTy ResolveFnRetTy(in Decls decls, in Text text, TextId retTy, TextId retErr, TextId typeParam) {
-    DirTy okTy = ResolveTypeSym(decls, text, retTy, typeParam);
+DirTy ResolveFnRetTy(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in Text text,
+    TextId retTy,
+    TextId retErr,
+    TextId typeParam,
+    u32 genericFirst,
+) {
+    DirTy okTy = ResolveTypeSym(decls, typeNodes, text, retTy, typeParam, genericFirst);
     if (retErr != 0) {
         DirTy r = MakeTy(16, retTy);
         r.InnerKind = okTy.Kind;
@@ -860,9 +1349,19 @@ u32 CtxScopeDepth(DirFnCtx ctx) {
     return 1;
 }
 
+u32 CtxGenericFirst(DirFnCtx ctx) {
+    if (ctx.TryGetAt(0, out var st)) {
+        return st.GenericFirst;
+    }
+
+    return u32.MaxValue;
+}
+
 void PushScope(DirFnCtx ctx) {
     if (ctx.TryGetAt(0, out var st)) {
-        st.ScopeDepth += 1;
+        if (st.ScopeDepth < u32.MaxValue) {
+            st.ScopeDepth += 1;
+        }
     }
 }
 
@@ -876,27 +1375,53 @@ void PopScope(DirFnCtx ctx, DirLocals locals) {
                 loc.Active = 0;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     if (ctx.TryGetAt(0, out var st)) {
         if (st.ScopeDepth > 0) {
-            st.ScopeDepth = st.ScopeDepth - 1;
+            st.ScopeDepth = SubU32(st.ScopeDepth, 1);
         }
     }
 }
 
 void BindLocal(DirLocals locals, DirFnCtx ctx, TextId name, DirTy ty, u32 isIn, u32 mutableRegion) {
-    var id = locals.Spawn();
-    if (locals.TryGet(id, out var loc)) {
-        loc.Name = name;
-        loc.TypeKind = ty.Kind;
-        loc.TypeName = ty.Name;
-        loc.ErrName = ty.ErrName;
-        loc.InnerKind = ty.InnerKind;
-        loc.IsIn = isIn;
-        loc.MutableRegion = mutableRegion;
-        loc.Depth = CtxScopeDepth(ctx);
-        loc.Active = 1;
+    u32 pos = 0;
+    if (ctx.TryGetAt(0, out var stRead)) {
+        pos = stRead.LocalCount;
+    }
+    if (pos >= 32_768) {
+        return;
+    }
+    if (pos < locals.LiveCount) {
+        if (locals.TryGetAt(pos, out var reused)) {
+            reused.Name = name;
+            reused.TypeKind = ty.Kind;
+            reused.TypeName = ty.Name;
+            reused.ErrName = ty.ErrName;
+            reused.InnerKind = ty.InnerKind;
+            reused.IsIn = isIn;
+            reused.MutableRegion = mutableRegion;
+            reused.Depth = CtxScopeDepth(ctx);
+            reused.Active = 1;
+        }
+    } else if (locals.LiveCount < 32_768) {
+        var id = locals.Spawn();
+        if (locals.TryGet(id, out var loc)) {
+            loc.Name = name;
+            loc.TypeKind = ty.Kind;
+            loc.TypeName = ty.Name;
+            loc.ErrName = ty.ErrName;
+            loc.InnerKind = ty.InnerKind;
+            loc.IsIn = isIn;
+            loc.MutableRegion = mutableRegion;
+            loc.Depth = CtxScopeDepth(ctx);
+            loc.Active = 1;
+        }
+    }
+    if (ctx.TryGetAt(0, out var stUpd)) {
+        stUpd.LocalCount = AddU32(pos, 1);
     }
 }
 
@@ -910,7 +1435,9 @@ u32 FindLocalSlot(in DirLocals locals, TextId name) {
                 found = i;
             }
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
     return found;
 }
@@ -925,14 +1452,22 @@ DirTy LocalTyAt(in DirLocals locals, u32 localIdx) {
     return MakeUnknownTy();
 }
 
-void ClearLocals(DirLocals locals) {
+void ClearLocals(DirFnCtx ctx, DirLocals locals) {
     u32 n = locals.LiveCount;
+    if (ctx.TryGetAt(0, out var st)) {
+        if (st.LocalCount < n) {
+            n = st.LocalCount;
+        }
+        st.LocalCount = 0;
+    }
     u32 i = 0;
     while (i < n) {
         if (locals.TryGetAt(i, out var loc)) {
             loc.Active = 0;
         }
-        i += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
     }
 }
 
@@ -1019,7 +1554,9 @@ u32 GetArgExprAtDir(in ArgLinks args, u32 head, u32 targetIdx) {
                 return al.ExprSlot;
             }
 
-            idx += 1;
+            if (idx < u32.MaxValue) {
+                idx += 1;
+            }
             cur = al.NextArg;
         } else {
             break;
@@ -1032,7 +1569,9 @@ u32 CountArgLinks(in ArgLinks args, u32 head) {
     u32 n = 0;
     u32 cur = head;
     while (cur != u32.MaxValue) {
-        n += 1;
+        if (n < u32.MaxValue) {
+            n += 1;
+        }
         if (args.TryGetAt(cur, out var al)) {
             cur = al.NextArg;
         } else {
@@ -1044,11 +1583,14 @@ u32 CountArgLinks(in ArgLinks args, u32 head) {
 
 bool IsBuiltinName(str name) {
     if (
-        StrEq(name, "PrintStr")
+        StrEq(name, "Print")
+        || StrEq(name, "PrintLn")
+        || StrEq(name, "PrintStr")
         || StrEq(name, "PrintU64")
-        || StrEq(name, "PrintI64")
-        || StrEq(name, "PrintF32")
     ) {
+        return true;
+    }
+    if (StrEq(name, "PrintI64") || StrEq(name, "PrintF32")) {
         return true;
     }
     if (
@@ -1068,7 +1610,21 @@ bool IsBuiltinName(str name) {
     return false;
 }
 
-DirTy BuiltinReturnTy(str name, u32 argc, DirCounters dc) {
+DirTy BuiltinReturnTy(
+    Text text,
+    TextId nameSym,
+    u32 argc,
+    u32 line,
+    DirCounters dc,
+    Diagnostics diags,
+) {
+    var name = text.Get(nameSym);
+    if (StrEq(name, "Print") && argc == 1) {
+        return MakeTy(1, 0);
+    }
+    if (StrEq(name, "PrintLn") && (argc == 0 || argc == 1)) {
+        return MakeTy(1, 0);
+    }
     if (StrEq(name, "PrintStr") && argc == 1) {
         return MakeTy(1, 0);
     }
@@ -1103,7 +1659,20 @@ DirTy BuiltinReturnTy(str name, u32 argc, DirCounters dc) {
         return MakeTy(5, 0);
     }
     if (IsBuiltinName(name)) {
-        BumpTypeError(dc);
+        BumpTypeErrorSym(
+            dc,
+            diags,
+            text,
+            "DK-E304",
+            "type",
+            line,
+            "wrong argument count for builtin `",
+            nameSym,
+            "`",
+            "pass the number of arguments declared by the function",
+            "pass every declared argument, in order",
+        );
+
         return MakeUnknownTy();
     }
     return MakeTy(99, 0);
@@ -1140,8 +1709,12 @@ TextId FindTextIdByStr(in Text text, str word) {
         if (StrEq(text.Get(i), word)) {
             return i;
         }
-        i += 1;
-        idx += 1;
+        if (i < u32.MaxValue) {
+            i += 1;
+        }
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     return 0;
 }
@@ -1167,13 +1740,28 @@ bool StmtChainReturns(in Stmts stmts, in SwitchArms arms, u32 firstStmt) {
                 return true;
             }
         }
+        if (s.Tag == StmtsTag.WithStmt && s.ElseFirst != u32.MaxValue) {
+            if (
+                StmtChainReturns(stmts, arms, s.BodyFirst)
+                && StmtChainReturns(stmts, arms, s.ElseFirst)
+            ) {
+                return true;
+            }
+        }
+        if (s.Tag == StmtsTag.SnapshotStmt) {
+            if (StmtChainReturns(stmts, arms, s.BodyFirst)) {
+                return true;
+            }
+        }
         if (s.Tag == StmtsTag.SwitchStmt && s.ArmFirst != u32.MaxValue) {
             bool allRet = true;
             u32 armCount = 0;
             u32 curArm = s.ArmFirst;
             while (curArm != u32.MaxValue) {
                 if (arms.TryGetAt(curArm, out var arm)) {
-                    armCount += 1;
+                    if (armCount < u32.MaxValue) {
+                        armCount += 1;
+                    }
                     if (!StmtChainReturns(stmts, arms, arm.BodyFirst)) {
                         allRet = false;
                     }
@@ -1190,6 +1778,52 @@ bool StmtChainReturns(in Stmts stmts, in SwitchArms arms, u32 firstStmt) {
     }
 
     return false;
+}
+
+u32 FindCallOutVarArg(in Exprs exprs, in ArgLinks args, u32 argFirst) {
+    u32 cur = argFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 8) {
+        if (!args.TryGetAt(cur, out var al)) {
+            break;
+        }
+        if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+            if (oe.Tag == ExprsTag.OutVar) {
+                return al.ExprSlot;
+            }
+        }
+        cur = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
+    return u32.MaxValue;
+}
+
+void BindStructTryDecodeOutVars(
+    in Exprs exprs,
+    in ArgLinks args,
+    u32 argFirst,
+    TextId structSym,
+    DirLocals locals,
+    DirFnCtx ctx,
+) {
+    u32 cur = argFirst;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 8) {
+        if (!args.TryGetAt(cur, out var al)) {
+            break;
+        }
+        if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+            if (oe.Tag == ExprsTag.OutVar) {
+                DirTy stTy = MakeUnknownTy();
+                if (structSym != 0) {
+                    stTy = MakeTy(12, structSym);
+                }
+                BindLocal(locals, ctx, oe.Sym, stTy, 0, 1);
+            }
+        }
+        cur = al.NextArg;
+        steps = AddU32(steps, 1);
+    }
 }
 
 u32 ExtractTryGetOut(in Exprs exprs, in ArgLinks args, in Text text, u32 condExpr, DirCounters dc) {
@@ -1219,6 +1853,9 @@ u32 ExtractTryGetOut(in Exprs exprs, in ArgLinks args, in Text text, u32 condExp
     }
 
     var method = text.Get(cal.FieldName);
+    if (StrEq(method, "TryDecode")) {
+        return FindCallOutVarArg(exprs, args, ie.ArgFirst);
+    }
     if (!StrEq(method, "TryGet") && !StrEq(method, "TryGetAt")) {
         return u32.MaxValue;
     }
@@ -1271,6 +1908,9 @@ TextId TryGetRegionVar(in Exprs exprs, u32 condExpr) {
                         if (be.Tag == ExprsTag.Ident) {
                             return be.Sym;
                         }
+                        if (be.Tag == ExprsTag.Field) {
+                            return be.FieldName;
+                        }
                     }
                 }
             }
@@ -1280,42 +1920,283 @@ TextId TryGetRegionVar(in Exprs exprs, u32 condExpr) {
     return 0;
 }
 
+bool TryGetIsTryDecode(in Exprs exprs, in Text text, u32 condExpr) {
+    u32 inner = condExpr;
+    if (exprs.TryGetAt(condExpr, out var ce)) {
+        if (ce.Tag == ExprsTag.Unary && ce.OpKind == TokenKind.Bang) {
+            inner = ce.RhsExpr;
+        }
+    }
+    if (exprs.TryGetAt(inner, out var ie)) {
+        if (ie.Tag == ExprsTag.Call) {
+            if (exprs.TryGetAt(ie.CalleeExpr, out var cal)) {
+                if (cal.Tag == ExprsTag.Field) {
+                    return StrEq(text.Get(cal.FieldName), "TryDecode");
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool IsQualNamespacePrefixChain(
+    in Decls decls,
+    in Exprs exprs,
+    in DirLocals locals,
+    in Text text,
+    u32 exprSlot,
+) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            if (FindLocalSlot(locals, e.Sym) != u32.MaxValue) {
+                return false;
+            }
+            var s = text.Get(e.Sym);
+            if (!StrStartsUpper(s)) {
+                return false;
+            }
+            if (
+                IsPrimTypeName(s)
+                || IsDeclaredRegionName(decls, e.Sym)
+                || IsDeclaredStructName(decls, e.Sym)
+                || IsDeclaredEnumName(decls, text, e.Sym)
+            ) {
+                return false;
+            }
+            if (FindConstDeclSlot(decls, e.Sym) != u32.MaxValue) {
+                return false;
+            }
+            return true;
+        }
+        if (e.Tag == ExprsTag.Field) {
+            if (!StrStartsUpper(text.Get(e.FieldName))) {
+                return false;
+            }
+            cur = e.BaseExpr;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool IsColumnNameMethod(str method) {
+    return StrEq(method, "Sum") || StrEq(method, "ColumnSpan") || StrEq(method, "AdviseCold");
+}
+
+bool IsVoidRegionMethod(str method) {
+    if (
+        StrEq(method, "FlipFrame")
+        || StrEq(method, "Compact")
+        || StrEq(method, "Release")
+        || StrEq(method, "PageFlip")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(method, "PageFlipSwap")
+        || StrEq(method, "FreezeBase")
+        || StrEq(method, "DiscardDeltas")
+        || StrEq(method, "Freeze")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(method, "Reclaim")
+        || StrEq(method, "AdviseCold")
+        || StrEq(method, "MigrateTo")
+        || StrEq(method, "Merge")
+    ) {
+        return true;
+    }
+    if (
+        StrEq(method, "Rollback")
+        || StrEq(method, "Drop")
+        || StrEq(method, "Send")
+        || StrEq(method, "Push")
+    ) {
+        return true;
+    }
+    if (StrEq(method, "Clear") || StrEq(method, "Reset")) {
+        return true;
+    }
+    return false;
+}
+
+DirTy CheckDirectFnCall(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in TypeNodes typeNodes,
+    Text text,
+    u32 fnSlot,
+    TextId callNameSym,
+    u32 argFirst,
+    u32 argc,
+    u32 callLine,
+    DirLocals locals,
+    DirFnCtx ctx,
+    DirCounters dc,
+    Diagnostics diags,
+) {
+    if (!decls.TryGetAt(fnSlot, out var fd)) {
+        return MakeUnknownTy();
+    }
+    u32 expect = fd.ParamCount;
+    if (argc != expect) {
+        BumpTypeErrorSym(
+            dc,
+            diags,
+            text,
+            "DK-E304",
+            "type",
+            callLine,
+            "wrong argument count in call to `",
+            callNameSym,
+            "`",
+            "pass the number of arguments declared by the function",
+            "pass every declared argument, in order",
+        );
+    } else {
+        u32 pCur = fd.ParamFirst;
+        u32 ai = 0;
+        while (pCur != u32.MaxValue && ai < argc) {
+            if (params.TryGetAt(pCur, out var p)) {
+                u32 aExpr = GetArgExprAtDir(args, argFirst, ai);
+                DirTy argTy = CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    aExpr,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+
+                DirTy pt = ResolveTypeSym(
+                    decls,
+                    typeNodes,
+                    text,
+                    p.TypeName,
+                    fd.TypeParam,
+                    fd.GenericFirst,
+                );
+
+                if (!TypesCompatible(text, pt, argTy)) {
+                    u32 argLine = callLine;
+                    if (exprs.TryGetAt(aExpr, out var argNode)) {
+                        argLine = argNode.Line;
+                    }
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        argLine,
+                        "argument type mismatch in call to `",
+                        callNameSym,
+                        "`",
+                        "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                        "change the argument so its type matches the declared parameter type",
+                    );
+                }
+
+                pCur = p.NextParam;
+                if (ai < u32.MaxValue) {
+                    ai += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    if (fd.Tag == DeclsTag.PipelineDecl) {
+        return MakeTy(1, 0);
+    }
+    return ResolveFnRetTy(
+        decls,
+        typeNodes,
+        text,
+        fd.RetType,
+        fd.RetErrType,
+        fd.TypeParam,
+        fd.GenericFirst,
+    );
+}
+
 DirTy CheckCall(
     in Decls decls,
     in Params params,
     in Members members,
     in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
     in Exprs exprs,
-    in Text text,
+    in TypeNodes typeNodes,
+    Text text,
     u32 exprSlot,
     DirLocals locals,
     DirFnCtx ctx,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     if (!exprs.TryGetAt(exprSlot, out var callE)) {
         return MakeUnknownTy();
     }
+    bool skipArg0Ident = false;
+    if (exprs.TryGetAt(callE.CalleeExpr, out var peekCallee)) {
+        if (peekCallee.Tag == ExprsTag.Field) {
+            if (IsColumnNameMethod(text.Get(peekCallee.FieldName))) {
+                skipArg0Ident = true;
+            }
+        }
+    }
     u32 argc = callE.ArgCount;
     u32 curA = callE.ArgFirst;
+    u32 argIdx = 0;
     while (curA != u32.MaxValue) {
         if (args.TryGetAt(curA, out var al)) {
             if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
-                if (ae.Tag != ExprsTag.OutVar) {
+                bool isColArg = skipArg0Ident && argIdx == 0 && ae.Tag == ExprsTag.Ident;
+                if (ae.Tag != ExprsTag.OutVar && !isColArg) {
                     CheckExpr(
                         decls,
                         params,
                         members,
                         args,
+                        arms,
+                        stmts,
                         exprs,
+                        typeNodes,
                         text,
                         al.ExprSlot,
                         locals,
                         ctx,
                         dc,
+                        diags,
                     );
                 }
             }
 
+            argIdx = AddU32(argIdx, 1);
             curA = al.NextArg;
         } else {
             break;
@@ -1326,6 +2207,35 @@ DirTy CheckCall(
     }
     if (callee.Tag == ExprsTag.Field) {
         var method = text.Get(callee.FieldName);
+        if (IsQualNamespacePrefixChain(decls, exprs, locals, text, callee.BaseExpr)) {
+            u32 qFnSlot = FindFnDeclSlot(decls, callee.FieldName);
+            if (qFnSlot == u32.MaxValue) {
+                qFnSlot = FindPipelineDeclSlot(decls, callee.FieldName);
+            }
+            if (qFnSlot != u32.MaxValue) {
+                return CheckDirectFnCall(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    qFnSlot,
+                    callee.FieldName,
+                    callE.ArgFirst,
+                    argc,
+                    callE.Line,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+            }
+        }
+
         DirTy recv = MakeUnknownTy();
         bool recvIsTypeName = false;
         TextId recvTypeName = 0;
@@ -1334,10 +2244,9 @@ DirTy CheckCall(
                 var bname = text.Get(baseE.Sym);
                 if (FindLocalSlot(locals, baseE.Sym) == u32.MaxValue) {
                     if (
-                        StrEq(bname, "Text")
-                        || StrEq(bname, "Arena")
-                        || StrEq(bname, "SliceRange")
-                        || IsDeclaredRegionName(decls, baseE.Sym)
+                        IsStaticBuiltinTypeName(bname)
+                        || FindRegionNameByBase(decls, text, bname) != 0
+                        || FindStructNameByBase(decls, text, bname) != 0
                         || (HasUsingsFlag(dc) && StrStartsUpper(bname))
                     ) {
                         recvIsTypeName = true;
@@ -1353,12 +2262,16 @@ DirTy CheckCall(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 callee.BaseExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
         }
 
@@ -1373,20 +2286,146 @@ DirTy CheckCall(
             if (StrEq(tn, "SliceRange") && StrEq(method, "New")) {
                 return MakeTy(10, recvTypeName);
             }
+            if (StrEq(tn, "OwnedRegion") && StrEq(method, "Init")) {
+                return MakeTy(13, recvTypeName);
+            }
+            if (IsStaticBuiltinTypeName(tn)) {
+                return MakeUnknownTy();
+            }
+            TextId stName = FindStructNameByBase(decls, text, tn);
+            if (stName != 0) {
+                if (StrEq(method, "Encode")) {
+                    return MakeTy(2, 0);
+                }
+                if (StrEq(method, "TryDecode")) {
+                    BindStructTryDecodeOutVars(exprs, args, callE.ArgFirst, stName, locals, ctx);
+                    return MakeTy(2, 0);
+                }
+            }
             if (StrEq(method, "Init")) {
-                if (IsDeclaredRegionName(decls, recvTypeName) || HasUsingsFlag(dc)) {
+                TextId regName = FindRegionNameByBase(decls, text, tn);
+                if (regName != 0) {
+                    return MakeTy(13, regName);
+                }
+                if (HasUsingsFlag(dc)) {
                     return MakeTy(13, recvTypeName);
                 }
             }
             return MakeUnknownTy();
+        }
+        if (recv.Kind == 12 && recv.Name != 0) {
+            if (StrEq(method, "Encode")) {
+                return MakeTy(2, 0);
+            }
+            if (StrEq(method, "TryDecode")) {
+                BindStructTryDecodeOutVars(exprs, args, callE.ArgFirst, recv.Name, locals, ctx);
+                return MakeTy(2, 0);
+            }
         }
         if (recv.Kind == 13 || recv.Kind == 0) {
             if (StrEq(method, "Init")) {
                 return MakeTy(13, recv.Name);
             }
 
-            if (StrEq(method, "Spawn")) {
+            if (
+                StrEq(method, "Spawn")
+                || StrEq(method, "SpawnDefault")
+                || StrEq(method, "AcquireOwned")
+                || StrEq(method, "Intern")
+            ) {
                 return MakeTy(9, recv.Name);
+            }
+            if (
+                StrEq(method, "TrySpawn")
+                || StrEq(method, "TrySpawnDefault")
+                || StrEq(method, "TryAcquireOwned")
+                || StrEq(method, "TryIntern")
+                || StrEq(method, "Find")
+            ) {
+                DirTy optId = MakeTy(15, recv.Name);
+                optId.InnerKind = 9;
+                optId.ErrName = recv.Name;
+                return optId;
+            }
+            if (StrEq(method, "Get")) {
+                if (recv.Kind == 13) {
+                    DirTy optCur = MakeTy(15, recv.Name);
+                    optCur.InnerKind = 14;
+                    optCur.ErrName = recv.Name;
+                    return optCur;
+                }
+                DirTy optAny = MakeTy(15, 0);
+                optAny.InnerKind = 0;
+                optAny.ErrName = 0;
+                return optAny;
+            }
+            if (StrEq(method, "TryRecv")) {
+                DirTy optRecv = MakeTy(15, 0);
+                optRecv.InnerKind = 0;
+                optRecv.ErrName = 0;
+                return optRecv;
+            }
+            if (StrEq(method, "Sum")) {
+                if (recv.Kind == 13 && recv.Name != 0) {
+                    u32 colArgE = GetArgExprAtDir(args, callE.ArgFirst, 0);
+                    if (colArgE != u32.MaxValue) {
+                        if (exprs.TryGetAt(colArgE, out var colNode)) {
+                            if (colNode.Tag == ExprsTag.Ident) {
+                                TextId sumColTy = LookupRegionColTypeName(
+                                    decls,
+                                    members,
+                                    recv.Name,
+                                    colNode.Sym,
+                                );
+
+                                if (sumColTy != 0) {
+                                    u32 rSlot = FindRegionDeclSlot(decls, recv.Name);
+                                    u32 rGen = u32.MaxValue;
+                                    if (rSlot != u32.MaxValue) {
+                                        if (decls.TryGetAt(rSlot, out var rDecl)) {
+                                            rGen = rDecl.GenericFirst;
+                                        }
+                                    }
+                                    return ResolveTypeSym(
+                                        decls,
+                                        typeNodes,
+                                        text,
+                                        sumColTy,
+                                        0,
+                                        rGen,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return MakeTy(3, 0);
+            }
+            if (
+                StrEq(method, "ColumnSpan")
+                || StrEq(method, "Iter")
+                || StrEq(method, "Build")
+                || StrEq(method, "Finish")
+            ) {
+                return MakeUnknownTy();
+            }
+            if (StrEq(method, "AsSliceRange")) {
+                return MakeTy(10, 0);
+            }
+            if (
+                StrEq(method, "SweepOrphans")
+                || StrEq(method, "FlushDeltas")
+                || StrEq(method, "DeltaCount")
+                || StrEq(method, "RetiredCount")
+            ) {
+                return MakeTy(3, 0);
+            }
+            if (StrEq(method, "TrySend")) {
+                return MakeTy(2, 0);
+            }
+            if (IsVoidRegionMethod(method)) {
+                return MakeTy(1, 0);
             }
 
             if (StrEq(method, "Destroy")) {
@@ -1396,25 +2435,59 @@ DirTy CheckCall(
                         if (ls != u32.MaxValue) {
                             if (locals.TryGetAt(ls, out var loc)) {
                                 if (loc.IsIn == 1 || loc.MutableRegion == 0) {
-                                    BumpTypeError(dc);
+                                    BumpTypeErrorSym(
+                                        dc,
+                                        diags,
+                                        text,
+                                        "DK-E306",
+                                        "effects",
+                                        callE.Line,
+                                        "cannot call `Destroy` on read-only `in` region `",
+                                        rb.Sym,
+                                        "`",
+                                        "remove the write, or take the region without `in`",
+                                        "remove the write, or declare the region parameter without `in`",
+                                    );
                                 }
                             }
                         }
                     }
                 }
+
                 return MakeTy(1, 0);
             }
             if (StrEq(method, "TryGet") || StrEq(method, "TryGetAt")) {
                 if (argc != 2) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E304",
+                        "type",
+                        callE.Line,
+                        "method `",
+                        callee.FieldName,
+                        "` expects 2 arguments",
+                        "pass the number of arguments declared by the function",
+                        "pass the id/index and `out var` cursor arguments",
+                    );
                 }
+
                 return MakeTy(2, 0);
             }
             if (recv.Kind == 13 && recv.Name != 0) {
                 u32 implSlot = FindImplMethodSlot(decls, recv.Name, callee.FieldName);
                 if (implSlot != u32.MaxValue) {
                     if (decls.TryGetAt(implSlot, out var im)) {
-                        return ResolveFnRetTy(decls, text, im.RetType, im.RetErrType, im.TypeParam);
+                        return ResolveFnRetTy(
+                            decls,
+                            typeNodes,
+                            text,
+                            im.RetType,
+                            im.RetErrType,
+                            im.TypeParam,
+                            im.GenericFirst,
+                        );
                     }
                 }
 
@@ -1423,7 +2496,20 @@ DirTy CheckCall(
                     && IsDeclaredRegionName(decls, recv.Name)
                     && !HasUsingsFlag(dc)
                 ) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E308",
+                        "type",
+                        callE.Line,
+                        "unknown method `",
+                        callee.FieldName,
+                        "` on region",
+                        "use a field, column, or method that exists on the receiver",
+                        "replace with a method that exists on this region",
+                    );
+
                     return MakeUnknownTy();
                 }
             }
@@ -1439,32 +2525,65 @@ DirTy CheckCall(
             if (StrEq(method, "Len")) {
                 return MakeTy(3, 0);
             }
-            BumpTypeError(dc);
+            BumpTypeErrorSym(
+                dc,
+                diags,
+                text,
+                "DK-E308",
+                "type",
+                callE.Line,
+                "unknown method `",
+                callee.FieldName,
+                "` on `Text`",
+                "use a field, column, or method that exists on the receiver",
+                "use a valid `Text` method",
+            );
+
             return MakeUnknownTy();
         }
         if (recv.Kind == 7) {
-            if (StrEq(method, "PushU64") || StrEq(method, "AllocBytes")) {
+            if (
+                StrEq(method, "PushU64")
+                || StrEq(method, "AllocBytes")
+                || StrEq(method, "Mark")
+                || StrEq(method, "CapacityBytes")
+            ) {
                 return MakeTy(3, 0);
             }
-            if (StrEq(method, "GetU64")) {
+            if (StrEq(method, "GetU64") || StrEq(method, "ByteAt")) {
                 return MakeTy(3, 0);
             }
-            if (StrEq(method, "ByteAt")) {
-                return MakeTy(3, 0);
-            }
-            if (StrEq(method, "AsStr")) {
+            if (StrEq(method, "AsStr") || StrEq(method, "Format")) {
                 return MakeTy(5, 0);
+            }
+            if (StrEq(method, "AsBytes")) {
+                return MakeUnknownTy();
             }
             if (
                 StrEq(method, "AppendByte")
                 || StrEq(method, "SetByte")
                 || StrEq(method, "AppendStr")
                 || StrEq(method, "AppendU64")
-                || StrEq(method, "Reset")
             ) {
                 return MakeTy(1, 0);
             }
-            BumpTypeError(dc);
+            if (StrEq(method, "Reset") || StrEq(method, "Restore") || StrEq(method, "Append")) {
+                return MakeTy(1, 0);
+            }
+            BumpTypeErrorSym(
+                dc,
+                diags,
+                text,
+                "DK-E308",
+                "type",
+                callE.Line,
+                "unknown method `",
+                callee.FieldName,
+                "` on `Arena`",
+                "use a field, column, or method that exists on the receiver",
+                "use a valid `Arena` method",
+            );
+
             return MakeUnknownTy();
         }
         if (IsMutatingMethod(method)) {
@@ -1474,13 +2593,26 @@ DirTy CheckCall(
                     if (ls2 != u32.MaxValue) {
                         if (locals.TryGetAt(ls2, out var loc2)) {
                             if (loc2.IsIn == 1) {
-                                BumpTypeError(dc);
+                                BumpTypeErrorSym(
+                                    dc,
+                                    diags,
+                                    text,
+                                    "DK-E306",
+                                    "effects",
+                                    callE.Line,
+                                    "cannot call mutating method `",
+                                    callee.FieldName,
+                                    "` on read-only `in` binding",
+                                    "remove the write, or take the region without `in`",
+                                    "remove the write, or declare the parameter without `in`",
+                                );
                             }
                         }
                     }
                 }
             }
         }
+
         return MakeUnknownTy();
     }
     if (callee.Tag == ExprsTag.Ident) {
@@ -1491,63 +2623,91 @@ DirTy CheckCall(
         }
 
         if (fnSlot != u32.MaxValue) {
-            if (decls.TryGetAt(fnSlot, out var fd)) {
-                u32 expect = fd.ParamCount;
-                if (fd.Tag == DeclsTag.PipelineDecl) {
-                    expect = fd.ParamCount;
-                }
-
-                if (argc != expect) {
-                    BumpTypeError(dc);
-                } else {
-                    u32 pCur = fd.ParamFirst;
-                    u32 ai = 0;
-                    while (pCur != u32.MaxValue && ai < argc) {
-                        if (params.TryGetAt(pCur, out var p)) {
-                            u32 aExpr = GetArgExprAtDir(args, callE.ArgFirst, ai);
-                            DirTy argTy = CheckExpr(
-                                decls,
-                                params,
-                                members,
-                                args,
-                                exprs,
-                                text,
-                                aExpr,
-                                locals,
-                                ctx,
-                                dc,
-                            );
-
-                            DirTy pt = ResolveTypeSym(decls, text, p.TypeName, fd.TypeParam);
-                            if (!TypesCompatible(text, pt, argTy)) {
-                                BumpTypeError(dc);
-                            }
-                            pCur = p.NextParam;
-                            ai += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                if (fd.Tag == DeclsTag.PipelineDecl) {
-                    return MakeTy(1, 0);
-                }
-                return ResolveFnRetTy(decls, text, fd.RetType, fd.RetErrType, fd.TypeParam);
-            }
+            return CheckDirectFnCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                fnSlot,
+                callee.Sym,
+                callE.ArgFirst,
+                argc,
+                callE.Line,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
         }
 
-        DirTy bret = BuiltinReturnTy(fname, argc, dc);
+        if (FindLocalSlot(locals, callee.Sym) != u32.MaxValue) {
+            return MakeUnknownTy();
+        }
+        if (StrEq(fname, "DynPack")) {
+            return MakeUnknownTy();
+        }
+
+        DirTy bret = BuiltinReturnTy(text, callee.Sym, argc, callE.Line, dc, diags);
         if (bret.Kind != 99) {
             return bret;
         }
         if (HasUsingsFlag(dc) && StrStartsUpper(fname)) {
             return MakeUnknownTy();
         }
-        BumpTypeError(dc);
+        BumpTypeErrorSym(
+            dc,
+            diags,
+            text,
+            "DK-E302",
+            "name",
+            callE.Line,
+            "unknown function `",
+            callee.Sym,
+            "`",
+            "declare the name before use, or check the spelling",
+            "declare the missing name before use",
+        );
+
         return MakeUnknownTy();
     }
-    CheckExpr(decls, params, members, args, exprs, text, callE.CalleeExpr, locals, ctx, dc);
+    CheckExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        callE.CalleeExpr,
+        locals,
+        ctx,
+        dc,
+        diags,
+    );
+
     return MakeUnknownTy();
+}
+
+void BindSwitchArmVar(DirLocals locals, DirFnCtx ctx, DirTy scrTy, u32 patKind, TextId bindVar) {
+    if (bindVar == 0) {
+        return;
+    }
+    DirTy bty = MakeUnknownTy();
+    if (patKind == 4 && scrTy.Kind == 15 && scrTy.InnerKind != 0) {
+        bty = MakeTy(scrTy.InnerKind, scrTy.ErrName);
+    } else if (patKind == 2 && scrTy.Kind == 16 && scrTy.InnerKind != 0) {
+        bty = MakeTy(scrTy.InnerKind, scrTy.Name);
+    } else if (patKind == 3 && scrTy.Kind == 16 && scrTy.ErrName != 0) {
+        bty = MakeTy(11, scrTy.ErrName);
+    }
+    BindLocal(locals, ctx, bindVar, bty, 0, 1);
 }
 
 DirTy CheckExpr(
@@ -1555,12 +2715,16 @@ DirTy CheckExpr(
     in Params params,
     in Members members,
     in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
     in Exprs exprs,
-    in Text text,
+    in TypeNodes typeNodes,
+    Text text,
     u32 exprSlot,
     DirLocals locals,
     DirFnCtx ctx,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     if (exprSlot == u32.MaxValue) {
         return MakeUnknownTy();
@@ -1572,10 +2736,16 @@ DirTy CheckExpr(
         case ExprsTag.IntLit: {
             return MakeTy(17, 0);
         }
+        case ExprsTag.CharLit: {
+            return MakeTy(17, 0);
+        }
         case ExprsTag.FloatLit: {
             return MakeTy(18, 0);
         }
         case ExprsTag.StrLit: {
+            return MakeTy(5, 0);
+        }
+        case ExprsTag.InterpStr: {
             return MakeTy(5, 0);
         }
         case ExprsTag.BoolLit: {
@@ -1589,6 +2759,15 @@ DirTy CheckExpr(
             u32 ls = FindLocalSlot(locals, e.Sym);
             if (ls != u32.MaxValue) {
                 return LocalTyAt(locals, ls);
+            }
+            u32 constSlot = FindConstDeclSlot(decls, e.Sym);
+            if (constSlot != u32.MaxValue) {
+                if (decls.TryGetAt(constSlot, out var cd)) {
+                    return ResolveTypeSym(decls, typeNodes, text, cd.RetType, 0, u32.MaxValue);
+                }
+            }
+            if (HasGenericConstParam(typeNodes, CtxGenericFirst(ctx), text, name)) {
+                return MakeTy(3, e.Sym);
             }
             if (StrEq(name, "Text")) {
                 return MakeTy(6, e.Sym);
@@ -1627,7 +2806,20 @@ DirTy CheckExpr(
             if (HasUsingsFlag(dc) && StrStartsUpper(name)) {
                 return MakeUnknownTy();
             }
-            BumpTypeError(dc);
+            BumpTypeErrorSym(
+                dc,
+                diags,
+                text,
+                "DK-E302",
+                "name",
+                e.Line,
+                "unknown identifier `",
+                e.Sym,
+                "`",
+                "declare the name before use, or check the spelling",
+                "declare the missing name before use",
+            );
+
             return MakeUnknownTy();
         }
         case ExprsTag.OutVar: {
@@ -1645,8 +2837,19 @@ DirTy CheckExpr(
                             return MakeTy(11, be.Sym);
                         }
 
-                        if (StrEq(fname, "MaxValue") || StrEq(fname, "KB") || StrEq(fname, "MB")) {
+                        if (
+                            StrEq(fname, "MaxValue")
+                            || StrEq(fname, "MinValue")
+                            || StrEq(fname, "KB")
+                            || StrEq(fname, "MB")
+                        ) {
                             return MakeTy(17, 0);
+                        }
+                        if (
+                            StrEq(fname, "WireSize")
+                            && FindStructNameByBase(decls, text, text.Get(be.Sym)) != 0
+                        ) {
+                            return MakeTy(3, 0);
                         }
                     }
                 }
@@ -1656,17 +2859,39 @@ DirTy CheckExpr(
                     }
                 }
             }
+            if (IsQualNamespacePrefixChain(decls, exprs, locals, text, e.BaseExpr)) {
+                u32 qConst = FindConstDeclSlot(decls, e.FieldName);
+                if (qConst != u32.MaxValue) {
+                    if (decls.TryGetAt(qConst, out var qcd)) {
+                        return ResolveTypeSym(decls, typeNodes, text, qcd.RetType, 0, u32.MaxValue);
+                    }
+                }
+
+                if (FindRegionDeclSlot(decls, e.FieldName) != u32.MaxValue) {
+                    return MakeTy(13, e.FieldName);
+                }
+                if (FindStructDeclSlot(decls, e.FieldName) != u32.MaxValue) {
+                    return MakeTy(12, e.FieldName);
+                }
+                if (IsDeclaredEnumName(decls, text, e.FieldName)) {
+                    return MakeTy(11, e.FieldName);
+                }
+            }
             DirTy bty = CheckExpr(
                 decls,
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.BaseExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (bty.Kind == 14) {
@@ -1681,11 +2906,20 @@ DirTy CheckExpr(
                     TextId colTy = LookupRegionColTypeName(decls, members, bty.Name, e.FieldName);
                     if (colTy != 0) {
                         TextId tp = 0;
+                        u32 gf = CtxGenericFirst(ctx);
                         if (ctx.TryGetAt(0, out var cst)) {
                             tp = cst.TypeParam;
                         }
+                        u32 rSlot = FindRegionDeclSlot(decls, bty.Name);
+                        if (rSlot != u32.MaxValue) {
+                            if (decls.TryGetAt(rSlot, out var rd)) {
+                                if (rd.GenericFirst != u32.MaxValue) {
+                                    gf = rd.GenericFirst;
+                                }
+                            }
+                        }
 
-                        return ResolveTypeSym(decls, text, colTy, tp);
+                        return ResolveTypeSym(decls, typeNodes, text, colTy, tp, gf);
                     }
                     if (ctx.TryGetAt(0, out var hst)) {
                         if (hst.HasSchema != 0) {
@@ -1698,9 +2932,11 @@ DirTy CheckExpr(
                                             if (sm.Name == e.FieldName) {
                                                 return ResolveTypeSym(
                                                     decls,
+                                                    typeNodes,
                                                     text,
                                                     sm.TypeName,
                                                     hst.TypeParam,
+                                                    hst.GenericFirst,
                                                 );
                                             }
 
@@ -1714,27 +2950,68 @@ DirTy CheckExpr(
                         }
                     }
                     if (IsDeclaredRegionName(decls, bty.Name) && !HasUsingsFlag(dc)) {
-                        BumpTypeError(dc);
+                        BumpTypeErrorSym(
+                            dc,
+                            diags,
+                            text,
+                            "DK-E308",
+                            "type",
+                            e.Line,
+                            "unknown column `",
+                            e.FieldName,
+                            "` on region cursor",
+                            "use a field, column, or method that exists on the receiver",
+                            "replace with a column declared on this region",
+                        );
                     }
                 }
+
                 return MakeUnknownTy();
             }
             if (bty.Kind == 12) {
+                if (StrEq(fname, "WireSize")) {
+                    return MakeTy(3, 0);
+                }
                 TextId fty = LookupStructFieldTypeName(decls, members, bty.Name, e.FieldName);
                 if (fty != 0) {
                     TextId tp2 = 0;
+                    u32 gf2 = CtxGenericFirst(ctx);
                     if (ctx.TryGetAt(0, out var cst2)) {
                         tp2 = cst2.TypeParam;
                     }
+                    u32 sSlot = FindStructDeclSlot(decls, bty.Name);
+                    if (sSlot != u32.MaxValue) {
+                        if (decls.TryGetAt(sSlot, out var sDecl)) {
+                            if (sDecl.GenericFirst != u32.MaxValue) {
+                                gf2 = sDecl.GenericFirst;
+                            }
+                        }
+                    }
 
-                    return ResolveTypeSym(decls, text, fty, tp2);
+                    return ResolveTypeSym(decls, typeNodes, text, fty, tp2, gf2);
                 }
                 if (IsDeclaredStructName(decls, bty.Name) && !HasUsingsFlag(dc)) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E308",
+                        "type",
+                        e.Line,
+                        "unknown field `",
+                        e.FieldName,
+                        "` on struct",
+                        "use a field, column, or method that exists on the receiver",
+                        "replace with a field declared on this struct",
+                    );
                 }
+
                 return MakeUnknownTy();
             }
-            if (bty.Kind == 13 && StrEq(fname, "LiveCount")) {
+            if (
+                bty.Kind == 13
+                && (StrEq(fname, "LiveCount") || StrEq(fname, "DeltaCount") || StrEq(fname, "RetiredCount") || StrEq(fname, "Capacity"))
+            ) {
                 return MakeTy(3, 0);
             }
             if (bty.Kind == 6 && (StrEq(fname, "Count"))) {
@@ -1752,7 +3029,22 @@ DirTy CheckExpr(
             return MakeUnknownTy();
         }
         case ExprsTag.Call: {
-            return CheckCall(decls, params, members, args, exprs, text, exprSlot, locals, ctx, dc);
+            return CheckCall(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                exprSlot,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
         }
         case ExprsTag.NumericConversion: {
             DirTy source = CheckExpr(
@@ -1760,20 +3052,42 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.ConversionSource,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
-            DirTy target = ResolveTypeSym(decls, text, e.ConversionTarget, 0);
-            if (
-                (source.Kind != 3 && source.Kind != 4 && source.Kind != 17 && source.Kind != 18)
-                || (target.Kind != 3 && target.Kind != 4)
-            ) {
-                BumpTypeError(dc);
+            DirTy target = ResolveTypeSym(
+                decls,
+                typeNodes,
+                text,
+                e.ConversionTarget,
+                0,
+                CtxGenericFirst(ctx),
+            );
+
+            bool srcOk = source.Kind == 0 || source.Kind == 3 || source.Kind == 4 || source.Kind == 17 || source.Kind == 18;
+            bool dstOk = target.Kind == 3 || target.Kind == 4;
+            if (!srcOk || !dstOk) {
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    e.Line,
+                    "numeric conversion requires numeric source and target types",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "use a numeric source expression and numeric target type",
+                );
+
                 return MakeUnknownTy();
             }
             if (e.ConversionKind == 2) {
@@ -1790,12 +3104,16 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.RhsExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (e.OpKind == TokenKind.Bang) {
@@ -1809,12 +3127,16 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.LhsExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             DirTy rt = CheckExpr(
@@ -1822,20 +3144,35 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.RhsExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (e.OpKind == TokenKind.Coalesce) {
                 if (lt.Kind == 15) {
                     DirTy inner = MakeTy(lt.InnerKind, lt.ErrName);
                     if (lt.InnerKind != 0 && !TypesCompatible(text, inner, rt) && rt.Kind != 15) {
-                        BumpTypeError(dc);
+                        BumpTypeErrorDiag(
+                            dc,
+                            diags,
+                            text,
+                            "DK-E303",
+                            "type",
+                            e.Line,
+                            "null-coalescing `??` fallback type does not match optional inner type",
+                            "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                            "change the fallback expression to match the optional inner type",
+                        );
                     }
+
                     if (lt.InnerKind == 0) {
                         return rt;
                     }
@@ -1844,7 +3181,18 @@ DirTy CheckExpr(
                 if (lt.Kind == 0) {
                     return rt;
                 }
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    e.Line,
+                    "null-coalescing `??` requires an optional `T?` left-hand operand",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "use an optional `T?` expression on the left of `??`",
+                );
+
                 return lt;
             }
             if (
@@ -1852,7 +3200,11 @@ DirTy CheckExpr(
                 || e.OpKind == TokenKind.NotEq
                 || e.OpKind == TokenKind.Le
                 || e.OpKind == TokenKind.Ge
-                || e.OpKind == TokenKind.AndAnd
+            ) {
+                return MakeTy(2, 0);
+            }
+            if (
+                e.OpKind == TokenKind.AndAnd
                 || e.OpKind == TokenKind.OrOr
                 || e.OpKind == TokenKind.LAngle
                 || e.OpKind == TokenKind.RAngle
@@ -1861,6 +3213,32 @@ DirTy CheckExpr(
             }
             if (e.OpKind == TokenKind.LBracket) {
                 return MakeTy(2, 0);
+            }
+            if (
+                e.OpKind == TokenKind.WrapAdd
+                || e.OpKind == TokenKind.WrapSub
+                || e.OpKind == TokenKind.WrapMul
+            ) {
+                if (lt.Kind == 3) {
+                    return lt;
+                }
+                if (rt.Kind == 3) {
+                    return rt;
+                }
+                return MakeTy(17, 0);
+            }
+            if (
+                e.OpKind == TokenKind.SatAdd
+                || e.OpKind == TokenKind.SatSub
+                || e.OpKind == TokenKind.SatMul
+            ) {
+                if (lt.Kind == 3) {
+                    return lt;
+                }
+                if (rt.Kind == 3) {
+                    return rt;
+                }
+                return MakeTy(17, 0);
             }
             if (lt.Kind == 4 || lt.Kind == 18 || rt.Kind == 4 || rt.Kind == 18) {
                 return MakeTy(4, 0);
@@ -1874,12 +3252,38 @@ DirTy CheckExpr(
             return MakeTy(17, 0);
         }
         case ExprsTag.StructLit: {
+            TextId resolvedStruct = FindStructNameByBase(decls, text, text.Get(e.TypeName));
             if (
-                !IsDeclaredStructName(decls, e.TypeName)
+                resolvedStruct == 0
                 && !(HasUsingsFlag(dc) && StrStartsUpper(text.Get(e.TypeName)))
             ) {
-                BumpTypeError(dc);
+                BumpTypeErrorSym(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E301",
+                    "type",
+                    e.Line,
+                    "unknown struct type `",
+                    e.TypeName,
+                    "`",
+                    "use a declared type, or import the module that defines it",
+                    "replace the unknown type with a declared struct type",
+                );
             }
+
+            u32 litGenFirst = CtxGenericFirst(ctx);
+            if (resolvedStruct != 0) {
+                u32 litSlot = FindStructDeclSlot(decls, resolvedStruct);
+                if (litSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(litSlot, out var litDecl)) {
+                        if (litDecl.GenericFirst != u32.MaxValue) {
+                            litGenFirst = litDecl.GenericFirst;
+                        }
+                    }
+                }
+            }
+
             u32 curF = e.FieldFirst;
             while (curF != u32.MaxValue) {
                 if (args.TryGetAt(curF, out var fl)) {
@@ -1888,38 +3292,372 @@ DirTy CheckExpr(
                         params,
                         members,
                         args,
+                        arms,
+                        stmts,
                         exprs,
+                        typeNodes,
                         text,
                         fl.ExprSlot,
                         locals,
                         ctx,
                         dc,
+                        diags,
                     );
 
-                    TextId fty = LookupStructFieldTypeName(
-                        decls,
-                        members,
-                        e.TypeName,
-                        fl.FieldName,
-                    );
+                    TextId fty = 0;
+                    if (resolvedStruct != 0) {
+                        fty = LookupStructFieldTypeName(
+                            decls,
+                            members,
+                            resolvedStruct,
+                            fl.FieldName,
+                        );
+                    }
 
                     if (fty != 0) {
-                        DirTy ft = ResolveTypeSym(decls, text, fty, 0);
+                        DirTy ft = ResolveTypeSym(decls, typeNodes, text, fty, 0, litGenFirst);
                         if (!TypesCompatible(text, ft, vt)) {
-                            BumpTypeError(dc);
+                            BumpTypeErrorSym(
+                                dc,
+                                diags,
+                                text,
+                                "DK-E303",
+                                "type",
+                                e.Line,
+                                "field `",
+                                fl.FieldName,
+                                "` initializer type mismatch in struct literal",
+                                "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                                "change the value so its type matches the expected field type",
+                            );
                         }
-                    } else if (IsDeclaredStructName(decls, e.TypeName) && !HasUsingsFlag(dc)) {
-                        BumpTypeError(dc);
+                    } else if (resolvedStruct != 0 && !HasUsingsFlag(dc)) {
+                        BumpTypeErrorSym(
+                            dc,
+                            diags,
+                            text,
+                            "DK-E308",
+                            "type",
+                            e.Line,
+                            "unknown field `",
+                            fl.FieldName,
+                            "` in struct literal",
+                            "use a field, column, or method that exists on the receiver",
+                            "replace with a field declared on this struct",
+                        );
                     }
+
                     curF = fl.NextArg;
                 } else {
                     break;
                 }
             }
-            if (IsDeclaredStructName(decls, e.TypeName)) {
-                return MakeTy(12, e.TypeName);
+            if (resolvedStruct != 0) {
+                return MakeTy(12, resolvedStruct);
             }
 
+            return MakeUnknownTy();
+        }
+        case ExprsTag.AnonStructLit: {
+            u32 curAf = e.FieldFirst;
+            while (curAf != u32.MaxValue) {
+                if (args.TryGetAt(curAf, out var afl)) {
+                    CheckExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        text,
+                        afl.ExprSlot,
+                        locals,
+                        ctx,
+                        dc,
+                        diags,
+                    );
+
+                    curAf = afl.NextArg;
+                } else {
+                    break;
+                }
+            }
+            return MakeUnknownTy();
+        }
+        case ExprsTag.MoveExpr: {
+            return CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                e.InnerExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+        }
+        case ExprsTag.IndexExpr: {
+            DirTy lhsTy = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                e.LhsExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                e.RhsExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            if (lhsTy.Kind == 13) {
+                return MakeTy(14, lhsTy.Name);
+            }
+            return MakeUnknownTy();
+        }
+        case ExprsTag.OptField: {
+            DirTy optBase = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                e.BaseExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            if (optBase.Kind == 15 && optBase.InnerKind == 14 && optBase.ErrName != 0) {
+                TextId colTy = LookupRegionColTypeName(
+                    decls,
+                    members,
+                    optBase.ErrName,
+                    e.FieldName,
+                );
+
+                if (colTy != 0) {
+                    u32 rGen = u32.MaxValue;
+                    u32 rSlot = FindRegionDeclSlot(decls, optBase.ErrName);
+                    if (rSlot != u32.MaxValue) {
+                        if (decls.TryGetAt(rSlot, out var rd)) {
+                            rGen = rd.GenericFirst;
+                        }
+                    }
+                    DirTy inner = ResolveTypeSym(decls, typeNodes, text, colTy, 0, rGen);
+                    DirTy wrapped = MakeTy(15, colTy);
+                    wrapped.InnerKind = inner.Kind;
+                    wrapped.ErrName = inner.Name;
+                    return wrapped;
+                }
+            }
+            if (optBase.Kind == 15 && optBase.InnerKind == 12 && optBase.ErrName != 0) {
+                TextId fldTy = LookupStructFieldTypeName(
+                    decls,
+                    members,
+                    optBase.ErrName,
+                    e.FieldName,
+                );
+
+                if (fldTy != 0) {
+                    u32 sGen = u32.MaxValue;
+                    u32 sSlot = FindStructDeclSlot(decls, optBase.ErrName);
+                    if (sSlot != u32.MaxValue) {
+                        if (decls.TryGetAt(sSlot, out var sd)) {
+                            sGen = sd.GenericFirst;
+                        }
+                    }
+                    DirTy innerS = ResolveTypeSym(decls, typeNodes, text, fldTy, 0, sGen);
+                    DirTy wrappedS = MakeTy(15, fldTy);
+                    wrappedS.InnerKind = innerS.Kind;
+                    wrappedS.ErrName = innerS.Name;
+                    return wrappedS;
+                }
+            }
+            DirTy optUnk = MakeTy(15, 0);
+            optUnk.InnerKind = 0;
+            optUnk.ErrName = 0;
+            return optUnk;
+        }
+        case ExprsTag.SwitchExpr: {
+            DirTy scrTy = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                e.ScrutineeExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            bool sawNone = false;
+            DirTy resTy = MakeUnknownTy();
+            u32 curArm = e.ArgFirst;
+            while (curArm != u32.MaxValue) {
+                if (arms.TryGetAt(curArm, out var arm)) {
+                    if (arm.PatExpr != u32.MaxValue && arm.PatKind == 1) {
+                        CheckExpr(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            typeNodes,
+                            text,
+                            arm.PatExpr,
+                            locals,
+                            ctx,
+                            dc,
+                            diags,
+                        );
+                    }
+
+                    PushScope(ctx);
+                    BindSwitchArmVar(locals, ctx, scrTy, arm.PatKind, arm.BindVar);
+                    DirTy armTy = CheckExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        typeNodes,
+                        text,
+                        arm.BodyFirst,
+                        locals,
+                        ctx,
+                        dc,
+                        diags,
+                    );
+
+                    PopScope(ctx, locals);
+                    if (armTy.Kind == 19) {
+                        sawNone = true;
+                    } else if (resTy.Kind == 0 && armTy.Kind != 0) {
+                        resTy = armTy;
+                    }
+                    curArm = arm.NextArm;
+                } else {
+                    break;
+                }
+            }
+            if (sawNone) {
+                if (resTy.Kind == 15) {
+                    return resTy;
+                }
+                DirTy optRes = MakeTy(15, resTy.Name);
+                optRes.InnerKind = resTy.Kind;
+                optRes.ErrName = resTy.Name;
+                return optRes;
+            }
+            return resTy;
+        }
+        case ExprsTag.LambdaExpr: {
+            PushScope(ctx);
+            u32 curLp = e.ArgFirst;
+            while (curLp != u32.MaxValue) {
+                if (args.TryGetAt(curLp, out var lp)) {
+                    if (lp.FieldName != 0) {
+                        BindLocal(locals, ctx, lp.FieldName, MakeUnknownTy(), 0, 1);
+                    }
+                    curLp = lp.NextArg;
+                } else {
+                    break;
+                }
+            }
+            u32 savedRetKind = 0;
+            u32 savedLoop = 0;
+            if (ctx.TryGetAt(0, out var lSave)) {
+                savedRetKind = lSave.RetKind;
+                savedLoop = lSave.LoopDepth;
+                lSave.RetKind = 0;
+                lSave.LoopDepth = 0;
+            }
+            if ((e.ExprFlags & 1) != 0) {
+                CheckStmtChainTy(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    e.InnerExpr,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+            } else if (e.InnerExpr != u32.MaxValue) {
+                CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    e.InnerExpr,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+            }
+
+            if (ctx.TryGetAt(0, out var lRest)) {
+                lRest.RetKind = savedRetKind;
+                lRest.LoopDepth = savedLoop;
+            }
+            PopScope(ctx, locals);
             return MakeUnknownTy();
         }
         case ExprsTag.OkVal: {
@@ -1930,12 +3668,16 @@ DirTy CheckExpr(
                     params,
                     members,
                     args,
+                    arms,
+                    stmts,
                     exprs,
+                    typeNodes,
                     text,
                     e.InnerExpr,
                     locals,
                     ctx,
                     dc,
+                    diags,
                 );
             }
 
@@ -1955,12 +3697,16 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.InnerExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (ctx.TryGetAt(0, out var est)) {
@@ -1979,12 +3725,16 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.InnerExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (innerT.Kind == 16) {
@@ -1994,7 +3744,18 @@ DirTy CheckExpr(
             if (innerT.Kind == 0) {
                 return MakeUnknownTy();
             }
-            BumpTypeError(dc);
+            BumpTypeErrorDiag(
+                dc,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                e.Line,
+                "`?` requires a `T ! E` result value",
+                "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                "apply `?` only to a `T ! E` result expression",
+            );
+
             return MakeUnknownTy();
         }
         case ExprsTag.IsPat: {
@@ -2003,17 +3764,32 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.ScrutineeExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (e.PatKind == 3 && st.Kind != 15 && st.Kind != 0) {
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    e.Line,
+                    "`is some` pattern requires an optional `T?` value",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "use an optional `T?` value with `is some`",
+                );
             }
+
             return MakeTy(2, 0);
         }
         case ExprsTag.Query: {
@@ -2022,13 +3798,73 @@ DirTy CheckExpr(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 e.SourceExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
+
+            DirTy joinSrc = MakeUnknownTy();
+            if (e.JoinTarget != u32.MaxValue) {
+                joinSrc = CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    e.JoinTarget,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+            }
+
+            if (e.JoinPred != u32.MaxValue) {
+                PushScope(ctx);
+                DirTy curL = MakeTy(14, src.Name);
+                if (src.Kind != 13) {
+                    curL = MakeUnknownTy();
+                }
+                DirTy curR = MakeTy(14, joinSrc.Name);
+                if (joinSrc.Kind != 13) {
+                    curR = MakeUnknownTy();
+                }
+                if (e.JoinParamL != 0) {
+                    BindLocal(locals, ctx, e.JoinParamL, curL, 0, 0);
+                }
+                if (e.JoinParamR != 0) {
+                    BindLocal(locals, ctx, e.JoinParamR, curR, 0, 0);
+                }
+                CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    e.JoinPred,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+
+                PopScope(ctx, locals);
+            }
 
             DirTy last = MakeUnknownTy();
             if (e.WhereBody != u32.MaxValue) {
@@ -2038,7 +3874,23 @@ DirTy CheckExpr(
                     curTy = MakeUnknownTy();
                 }
                 BindLocal(locals, ctx, e.WhereParam, curTy, 0, 0);
-                CheckExpr(decls, params, members, args, exprs, text, e.WhereBody, locals, ctx, dc);
+                CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    e.WhereBody,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+
                 PopScope(ctx, locals);
             }
             if (e.AggBody != u32.MaxValue) {
@@ -2048,20 +3900,34 @@ DirTy CheckExpr(
                     curTy2 = MakeUnknownTy();
                 }
                 BindLocal(locals, ctx, e.AggParam, curTy2, 0, 0);
+                if (e.AggParamR != 0) {
+                    DirTy curTyR = MakeTy(14, joinSrc.Name);
+                    if (joinSrc.Kind != 13) {
+                        curTyR = MakeUnknownTy();
+                    }
+                    BindLocal(locals, ctx, e.AggParamR, curTyR, 0, 0);
+                }
                 last = CheckExpr(
                     decls,
                     params,
                     members,
                     args,
+                    arms,
+                    stmts,
                     exprs,
+                    typeNodes,
                     text,
                     e.AggBody,
                     locals,
                     ctx,
                     dc,
+                    diags,
                 );
 
                 PopScope(ctx, locals);
+            }
+            if (e.AggOp != 0 && StrEq(text.Get(e.AggOp), "count")) {
+                return MakeTy(17, 0);
             }
             DirTy opt = MakeTy(15, last.Name);
             opt.InnerKind = last.Kind;
@@ -2075,7 +3941,14 @@ DirTy CheckExpr(
     return MakeUnknownTy();
 }
 
-void CheckWritable(in Exprs exprs, in Text text, u32 targetExpr, DirLocals locals, DirCounters dc) {
+void CheckWritable(
+    in Exprs exprs,
+    Text text,
+    u32 targetExpr,
+    DirLocals locals,
+    DirCounters dc,
+    Diagnostics diags,
+) {
     if (!exprs.TryGetAt(targetExpr, out var t)) {
         return;
     }
@@ -2084,18 +3957,32 @@ void CheckWritable(in Exprs exprs, in Text text, u32 targetExpr, DirLocals local
         if (ls != u32.MaxValue) {
             if (locals.TryGetAt(ls, out var loc)) {
                 if (loc.IsIn == 1 || loc.MutableRegion == 0) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E306",
+                        "effects",
+                        t.Line,
+                        "cannot mutate read-only `in` binding `",
+                        t.Sym,
+                        "`",
+                        "remove the write, or take the region without `in`",
+                        "remove the write, or declare the region parameter without `in`",
+                    );
                 }
             }
         }
+
         return;
     }
     if (t.Tag == ExprsTag.Field) {
-        CheckWritable(exprs, text, t.BaseExpr, locals, dc);
+        CheckWritable(exprs, text, t.BaseExpr, locals, dc, diags);
     }
 }
 
 void BindTryGetCursor(
+    in Decls decls,
     in Exprs exprs,
     in ArgLinks args,
     in Text text,
@@ -2114,6 +4001,17 @@ void BindTryGetCursor(
     }
 
     TextId regVar = TryGetRegionVar(exprs, condExpr);
+    if (TryGetIsTryDecode(exprs, text, condExpr)) {
+        DirTy stTy = MakeUnknownTy();
+        if (regVar != 0) {
+            TextId sSym = FindStructNameByBase(decls, text, text.Get(regVar));
+            if (sSym != 0) {
+                stTy = MakeTy(12, sSym);
+            }
+        }
+        BindLocal(locals, ctx, outName, stTy, 0, 1);
+        return;
+    }
     DirTy cursor = MakeUnknownTy();
     u32 mut = 1;
     if (regVar != 0) {
@@ -2153,11 +4051,13 @@ void CheckStmt(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
-    in Text text,
+    in TypeNodes typeNodes,
+    Text text,
     u32 stmtSlot,
     DirLocals locals,
     DirFnCtx ctx,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     if (stmtSlot == u32.MaxValue) {
         return;
@@ -2172,32 +4072,74 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.InitExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             DirTy bindTy = initTy;
             if (s.VarType != 0) {
                 TextId tp = 0;
+                u32 gf = CtxGenericFirst(ctx);
                 if (ctx.TryGetAt(0, out var cst)) {
                     tp = cst.TypeParam;
                 }
 
-                if (!TypeNameKnown(decls, text, s.VarType, tp, dc)) {
-                    BumpTypeError(dc);
+                if (!TypeNameKnown(decls, typeNodes, text, s.VarType, tp, gf, dc)) {
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E301",
+                        "type",
+                        s.Line,
+                        "unknown type `",
+                        s.VarType,
+                        "`",
+                        "use a declared type, or import the module that defines it",
+                        "replace the unknown type with a declared type such as `u64`",
+                    );
                 }
-                DirTy declTy = ResolveTypeSym(decls, text, s.VarType, tp);
+
+                DirTy declTy = ResolveTypeSym(decls, typeNodes, text, s.VarType, tp, gf);
                 if (!TypesCompatible(text, declTy, initTy)) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorSym(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "initializer type does not match declared type `",
+                        s.VarType,
+                        "`",
+                        "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                        "change the value so its type matches the expected type",
+                    );
                 }
+
                 bindTy = declTy;
             } else if (initTy.Kind == 19) {
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    s.Line,
+                    "cannot infer type of `none` initializer without an explicit `T?` type",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "replace `var` with an explicit optional type such as `i32?`",
+                );
             }
+
             u32 mut = 1;
             if (bindTy.Kind == 13 || bindTy.Kind == 6 || bindTy.Kind == 7) {
                 mut = 1;
@@ -2210,12 +4152,16 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.TargetExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             DirTy rt = CheckExpr(
@@ -2223,46 +4169,104 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ValueExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
-            CheckWritable(exprs, text, s.TargetExpr, locals, dc);
+            CheckWritable(exprs, text, s.TargetExpr, locals, dc, diags);
             if (s.AssignOp != TokenKind.Assign && !KindIsNumeric(lt.Kind) && lt.Kind != 0) {
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    s.Line,
+                    "compound assignment requires a numeric target",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "use `=` or assign to a numeric variable",
+                );
             }
+
             if (s.AssignOp == TokenKind.Assign && !TypesCompatible(text, lt, rt)) {
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    s.Line,
+                    "assignment value type does not match target type",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "change the value so its type matches the expected type",
+                );
             }
         }
         case StmtsTag.ExprStmt: {
-            CheckExpr(decls, params, members, args, exprs, text, s.ExprSlot, locals, ctx, dc);
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.ExprSlot,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
         }
         case StmtsTag.IfStmt: {
+            if ((s.StmtFlags & 4) != 0) {
+                return;
+            }
             DirTy ct = CheckExpr(
                 decls,
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.CondExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (ct.Kind != 2 && ct.Kind != 0) {
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    s.Line,
+                    "`if` condition must have type `bool`",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "change the `if` condition to a `bool` expression",
+                );
             }
+
             bool negated = TryGetIsNegated(exprs, s.CondExpr);
             PushScope(ctx);
             if (!negated) {
-                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+                BindTryGetCursor(decls, exprs, args, text, s.CondExpr, locals, ctx, dc);
             }
             BindIsPat(exprs, s.CondExpr, locals, ctx);
             CheckStmtChainTy(
@@ -2273,20 +4277,22 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ThenFirst,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             PopScope(ctx, locals);
             if (negated && StmtChainReturns(stmts, arms, s.ThenFirst)) {
-                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+                BindTryGetCursor(decls, exprs, args, text, s.CondExpr, locals, ctx, dc);
             }
             PushScope(ctx);
             if (negated) {
-                BindTryGetCursor(exprs, args, text, s.CondExpr, locals, ctx, dc);
+                BindTryGetCursor(decls, exprs, args, text, s.CondExpr, locals, ctx, dc);
             }
             CheckStmtChainTy(
                 decls,
@@ -2296,36 +4302,59 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.ElseFirst,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             PopScope(ctx, locals);
         }
         case StmtsTag.SwitchStmt: {
-            CheckExpr(decls, params, members, args, exprs, text, s.ScrutineeExpr, locals, ctx, dc);
+            DirTy scrTy = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.ScrutineeExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
             u32 curArm = s.ArmFirst;
             while (curArm != u32.MaxValue) {
                 if (arms.TryGetAt(curArm, out var arm)) {
-                    if (arm.PatExpr != u32.MaxValue) {
+                    if (arm.PatExpr != u32.MaxValue && arm.PatKind == 1) {
                         CheckExpr(
                             decls,
                             params,
                             members,
                             args,
+                            arms,
+                            stmts,
                             exprs,
+                            typeNodes,
                             text,
                             arm.PatExpr,
                             locals,
                             ctx,
                             dc,
+                            diags,
                         );
                     }
 
                     PushScope(ctx);
+                    BindSwitchArmVar(locals, ctx, scrTy, arm.PatKind, arm.BindVar);
                     CheckStmtChainTy(
                         decls,
                         params,
@@ -2334,11 +4363,13 @@ void CheckStmt(
                         arms,
                         stmts,
                         exprs,
+                        typeNodes,
                         text,
                         arm.BodyFirst,
                         locals,
                         ctx,
                         dc,
+                        diags,
                     );
 
                     PopScope(ctx, locals);
@@ -2354,19 +4385,36 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.CondExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (wt.Kind != 2 && wt.Kind != 0) {
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    s.Line,
+                    "`while` condition must have type `bool`",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "change the `while` condition to a `bool` expression",
+                );
             }
+
             if (ctx.TryGetAt(0, out var wst)) {
-                wst.LoopDepth += 1;
+                if (wst.LoopDepth < u32.MaxValue) {
+                    wst.LoopDepth += 1;
+                }
             }
             PushScope(ctx);
             CheckStmtChainTy(
@@ -2377,23 +4425,27 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             PopScope(ctx, locals);
             if (ctx.TryGetAt(0, out var wst2)) {
                 if (wst2.LoopDepth > 0) {
-                    wst2.LoopDepth = wst2.LoopDepth - 1;
+                    wst2.LoopDepth = SubU32(wst2.LoopDepth, 1);
                 }
             }
         }
         case StmtsTag.ForStmt: {
             if (ctx.TryGetAt(0, out var fst)) {
-                fst.LoopDepth += 1;
+                if (fst.LoopDepth < u32.MaxValue) {
+                    fst.LoopDepth += 1;
+                }
             }
             PushScope(ctx);
             CheckStmt(
@@ -2404,16 +4456,34 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.InitStmt,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (s.CondExpr != u32.MaxValue) {
-                CheckExpr(decls, params, members, args, exprs, text, s.CondExpr, locals, ctx, dc);
+                CheckExpr(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    s.CondExpr,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
             }
+
             CheckStmt(
                 decls,
                 params,
@@ -2422,11 +4492,13 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.StepStmt,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             CheckStmtChainTy(
@@ -2437,19 +4509,225 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             PopScope(ctx, locals);
             if (ctx.TryGetAt(0, out var fst2)) {
                 if (fst2.LoopDepth > 0) {
-                    fst2.LoopDepth = fst2.LoopDepth - 1;
+                    fst2.LoopDepth = SubU32(fst2.LoopDepth, 1);
                 }
             }
+        }
+        case StmtsTag.RangeForStmt: {
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.CondExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.ValueExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            if (ctx.TryGetAt(0, out var rfst)) {
+                if (rfst.LoopDepth < u32.MaxValue) {
+                    rfst.LoopDepth += 1;
+                }
+            }
+            PushScope(ctx);
+            BindLocal(locals, ctx, s.LoopVar, MakeTy(3, 0), 0, 1);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
+            if (ctx.TryGetAt(0, out var rfst2)) {
+                if (rfst2.LoopDepth > 0) {
+                    rfst2.LoopDepth = SubU32(rfst2.LoopDepth, 1);
+                }
+            }
+        }
+        case StmtsTag.WithStmt: {
+            DirTy wInitTy = CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.InitExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            DirTy wBindTy = MakeUnknownTy();
+            if (wInitTy.Kind == 15 && wInitTy.InnerKind != 0) {
+                wBindTy = MakeTy(wInitTy.InnerKind, wInitTy.ErrName);
+            }
+            u32 wMut = 1;
+            TextId wRegVar = TryGetRegionVar(exprs, s.InitExpr);
+            if (wRegVar != 0) {
+                u32 wLs = FindLocalSlot(locals, wRegVar);
+                if (wLs != u32.MaxValue) {
+                    if (locals.TryGetAt(wLs, out var wLoc)) {
+                        if (wLoc.IsIn == 1 || wLoc.MutableRegion == 0) {
+                            wMut = 0;
+                        }
+                    }
+                }
+            }
+            PushScope(ctx);
+            BindLocal(locals, ctx, s.LoopVar, wBindTy, 0, wMut);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
+            if (s.ElseFirst != u32.MaxValue) {
+                PushScope(ctx);
+                CheckStmtChainTy(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    text,
+                    s.ElseFirst,
+                    locals,
+                    ctx,
+                    dc,
+                    diags,
+                );
+
+                PopScope(ctx, locals);
+            }
+        }
+        case StmtsTag.DeferStmt: {
+            PushScope(ctx);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
+        }
+        case StmtsTag.GhostBlock: {
+            return;
+        }
+        case StmtsTag.SnapshotStmt: {
+            CheckExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.RegionExpr,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PushScope(ctx);
+            CheckStmtChainTy(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                typeNodes,
+                text,
+                s.BodyFirst,
+                locals,
+                ctx,
+                dc,
+                diags,
+            );
+
+            PopScope(ctx, locals);
         }
         case StmtsTag.ForeachStmt: {
             DirTy rty = CheckExpr(
@@ -2457,22 +4735,42 @@ void CheckStmt(
                 params,
                 members,
                 args,
+                arms,
+                stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.RegionExpr,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             if (rty.Kind != 13 && rty.Kind != 0) {
-                BumpTypeError(dc);
+                BumpTypeErrorDiag(
+                    dc,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    s.Line,
+                    "`foreach` target must be a region",
+                    "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                    "iterate over a declared region binding",
+                );
             }
+
             if (ctx.TryGetAt(0, out var fest)) {
-                fest.LoopDepth += 1;
+                if (fest.LoopDepth < u32.MaxValue) {
+                    fest.LoopDepth += 1;
+                }
             }
             PushScope(ctx);
-            DirTy cur = MakeTy(14, rty.Name);
+            DirTy cur = MakeUnknownTy();
+            if (rty.Kind == 13 || rty.Name != 0) {
+                cur = MakeTy(14, rty.Name);
+            }
             u32 mutR = 1;
             if (exprs.TryGetAt(s.RegionExpr, out var re)) {
                 if (re.Tag == ExprsTag.Ident) {
@@ -2495,17 +4793,19 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             PopScope(ctx, locals);
             if (ctx.TryGetAt(0, out var fest2)) {
                 if (fest2.LoopDepth > 0) {
-                    fest2.LoopDepth = fest2.LoopDepth - 1;
+                    fest2.LoopDepth = SubU32(fest2.LoopDepth, 1);
                 }
             }
         }
@@ -2519,11 +4819,13 @@ void CheckStmt(
                 arms,
                 stmts,
                 exprs,
+                typeNodes,
                 text,
                 s.BodyFirst,
                 locals,
                 ctx,
                 dc,
+                diags,
             );
 
             PopScope(ctx, locals);
@@ -2538,7 +4840,17 @@ void CheckStmt(
 
             if (s.ValueExpr == u32.MaxValue) {
                 if (retWant.Kind != 1 && retWant.Kind != 16 && retWant.Kind != 0) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorDiag(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "`return;` is invalid in a function returning a value",
+                        "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                        "return a value matching the function's declared return type",
+                    );
                 }
             } else {
                 DirTy got = CheckExpr(
@@ -2546,12 +4858,16 @@ void CheckStmt(
                     params,
                     members,
                     args,
+                    arms,
+                    stmts,
                     exprs,
+                    typeNodes,
                     text,
                     s.ValueExpr,
                     locals,
                     ctx,
                     dc,
+                    diags,
                 );
 
                 bool okRet = TypesCompatible(text, retWant, got);
@@ -2566,21 +4882,51 @@ void CheckStmt(
                     }
                 }
                 if (!okRet) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorDiag(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E303",
+                        "type",
+                        s.Line,
+                        "return value type does not match function return type",
+                        "make the value type match the expected type, or unwrap `T?` / `T ! E` first",
+                        "return a value matching the function's declared return type",
+                    );
                 }
             }
         }
         case StmtsTag.BreakStmt: {
             if (ctx.TryGetAt(0, out var bst)) {
                 if (bst.LoopDepth == 0) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorDiag(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E309",
+                        "control-flow",
+                        s.Line,
+                        "`break` used outside of a loop",
+                        "move `break` or `continue` inside a loop",
+                        "move `break;` or `continue;` inside `while` / `for` / `foreach`",
+                    );
                 }
             }
         }
         case StmtsTag.ContinueStmt: {
             if (ctx.TryGetAt(0, out var cstn)) {
                 if (cstn.LoopDepth == 0) {
-                    BumpTypeError(dc);
+                    BumpTypeErrorDiag(
+                        dc,
+                        diags,
+                        text,
+                        "DK-E309",
+                        "control-flow",
+                        s.Line,
+                        "`continue` used outside of a loop",
+                        "move `break` or `continue` inside a loop",
+                        "move `break;` or `continue;` inside `while` / `for` / `foreach`",
+                    );
                 }
             }
         }
@@ -2599,34 +4945,68 @@ void CheckStmtChainTy(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
-    in Text text,
+    in TypeNodes typeNodes,
+    Text text,
     u32 firstStmt,
     DirLocals locals,
     DirFnCtx ctx,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     u32 cur = firstStmt;
     while (cur != u32.MaxValue) {
         if (!stmts.TryGetAt(cur, out var s)) {
             break;
         }
-        CheckStmt(decls, params, members, args, arms, stmts, exprs, text, cur, locals, ctx, dc);
+        CheckStmt(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            text,
+            cur,
+            locals,
+            ctx,
+            dc,
+            diags,
+        );
+
         cur = s.NextStmt;
     }
 }
 
 void CheckUnknownTypeSym(
     in Decls decls,
-    in Text text,
+    in TypeNodes typeNodes,
+    Text text,
     TextId tySym,
     TextId typeParam,
+    u32 genericFirst,
+    u32 line,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     if (tySym == 0) {
         return;
     }
-    if (!TypeNameKnown(decls, text, tySym, typeParam, dc)) {
-        BumpTypeError(dc);
+    if (!TypeNameKnown(decls, typeNodes, text, tySym, typeParam, genericFirst, dc)) {
+        BumpTypeErrorSym(
+            dc,
+            diags,
+            text,
+            "DK-E301",
+            "type",
+            line,
+            "unknown type `",
+            tySym,
+            "`",
+            "use a declared type, or import the module that defines it",
+            "replace the unknown type with a declared type such as `u64`",
+        );
     }
 }
 
@@ -2638,23 +5018,55 @@ void CheckFnBodyTypes(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
-    in Text text,
+    in TypeNodes typeNodes,
+    Text text,
     u32 declSlot,
     DirLocals locals,
     DirFnCtx ctx,
     DirCounters dc,
+    Diagnostics diags,
 ) {
     if (!decls.TryGetAt(declSlot, out var d)) {
         return;
     }
-    ClearLocals(locals);
+    ClearLocals(ctx, locals);
     DirTy retTy = MakeTy(1, 0);
     if (d.Tag == DeclsTag.FnDecl) {
-        CheckUnknownTypeSym(decls, text, d.RetType, d.TypeParam, dc);
+        CheckUnknownTypeSym(
+            decls,
+            typeNodes,
+            text,
+            d.RetType,
+            d.TypeParam,
+            d.GenericFirst,
+            d.Line,
+            dc,
+            diags,
+        );
+
         if (d.RetErrType != 0) {
-            CheckUnknownTypeSym(decls, text, d.RetErrType, d.TypeParam, dc);
+            CheckUnknownTypeSym(
+                decls,
+                typeNodes,
+                text,
+                d.RetErrType,
+                d.TypeParam,
+                d.GenericFirst,
+                d.Line,
+                dc,
+                diags,
+            );
         }
-        retTy = ResolveFnRetTy(decls, text, d.RetType, d.RetErrType, d.TypeParam);
+
+        retTy = ResolveFnRetTy(
+            decls,
+            typeNodes,
+            text,
+            d.RetType,
+            d.RetErrType,
+            d.TypeParam,
+            d.GenericFirst,
+        );
     }
 
     if (ctx.TryGetAt(0, out var st)) {
@@ -2667,6 +5079,7 @@ void CheckFnBodyTypes(
         st.TypeParam = 0;
         st.HasSchema = 0;
         st.ImplTarget = 0;
+        st.GenericFirst = d.GenericFirst;
         if (d.Tag == DeclsTag.FnDecl) {
             st.TypeParam = d.TypeParam;
             st.HasSchema = d.HasSchema;
@@ -2689,8 +5102,19 @@ void CheckFnBodyTypes(
                 tp = d.TypeParam;
             }
 
-            CheckUnknownTypeSym(decls, text, p.TypeName, tp, dc);
-            DirTy pty = ResolveTypeSym(decls, text, p.TypeName, tp);
+            CheckUnknownTypeSym(
+                decls,
+                typeNodes,
+                text,
+                p.TypeName,
+                tp,
+                d.GenericFirst,
+                p.Line,
+                dc,
+                diags,
+            );
+
+            DirTy pty = ResolveTypeSym(decls, typeNodes, text, p.TypeName, tp, d.GenericFirst);
             u32 mut = 1;
             if (p.IsIn == 1) {
                 mut = 0;
@@ -2713,17 +5137,31 @@ void CheckFnBodyTypes(
         arms,
         stmts,
         exprs,
+        typeNodes,
         text,
         d.BodyFirst,
         locals,
         ctx,
         dc,
+        diags,
     );
 
     PopScope(ctx, locals);
     if (d.Tag == DeclsTag.FnDecl && retTy.Kind != 1) {
         if (!StmtChainReturns(stmts, arms, d.BodyFirst)) {
-            BumpTypeError(dc);
+            BumpTypeErrorSym(
+                dc,
+                diags,
+                text,
+                "DK-E305",
+                "type",
+                d.Line,
+                "function `",
+                d.Name,
+                "` must return a value on every path",
+                "return a value of the function's declared type on every path",
+                "add `return <value>;` on every path",
+            );
         }
     }
 }
@@ -2736,10 +5174,12 @@ void TypeCheckModule(
     in SwitchArms arms,
     in Stmts stmts,
     in Exprs exprs,
-    in Text text,
+    in TypeNodes typeNodes,
+    Text text,
     DirCounters dc,
     DirLocals locals,
     DirFnCtx ctx,
+    Diagnostics diags,
 ) {
     u32 declCount = decls.LiveCount;
     u32 idx = 0;
@@ -2751,7 +5191,9 @@ void TypeCheckModule(
                 }
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     idx = 0;
     while (idx < declCount) {
@@ -2760,7 +5202,18 @@ void TypeCheckModule(
                 u32 curF = d2.MemberFirst;
                 while (curF != u32.MaxValue) {
                     if (members.TryGetAt(curF, out var f)) {
-                        CheckUnknownTypeSym(decls, text, f.TypeName, 0, dc);
+                        CheckUnknownTypeSym(
+                            decls,
+                            typeNodes,
+                            text,
+                            f.TypeName,
+                            0,
+                            d2.GenericFirst,
+                            f.Line,
+                            dc,
+                            diags,
+                        );
+
                         curF = f.NextMember;
                     } else {
                         break;
@@ -2771,8 +5224,19 @@ void TypeCheckModule(
                 while (curM != u32.MaxValue) {
                     if (members.TryGetAt(curM, out var m)) {
                         if (m.IsCase == 0 && m.IsInclude == 0) {
-                            CheckUnknownTypeSym(decls, text, m.TypeName, 0, dc);
+                            CheckUnknownTypeSym(
+                                decls,
+                                typeNodes,
+                                text,
+                                m.TypeName,
+                                0,
+                                d2.GenericFirst,
+                                m.Line,
+                                dc,
+                                diags,
+                            );
                         }
+
                         curM = m.NextMember;
                     } else {
                         break;
@@ -2780,7 +5244,9 @@ void TypeCheckModule(
                 }
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     idx = 0;
     while (idx < declCount) {
@@ -2794,16 +5260,20 @@ void TypeCheckModule(
                     arms,
                     stmts,
                     exprs,
+                    typeNodes,
                     text,
                     idx,
                     locals,
                     ctx,
                     dc,
+                    diags,
                 );
             }
         }
 
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 }
 
@@ -2842,6 +5312,104 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
     Text text,
     Diagnostics diags,
 ) {
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var fnEffects = DeffFnEffects.Init();
+    using var fnHashes = DeffFnHashes.Init();
+    using var reachable = DeffReachable.Init();
+    using var waves = DeffWaves.Init();
+    using var holes = BchkHoles.Init();
+    return AnalyzeModuleDirFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        0,
+        0,
+        0,
+        0,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        holes,
+        text,
+        diags,
+    );
+}
+
+pub DirSummary AnalyzeModuleDirFull(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    u32 syntaxKind,
+    TextId profileName,
+    u32 policyNoDynGrowth,
+    u32 policyDeterministic,
+    DeffFnEffects fnEffects,
+    DeffFnHashes fnHashes,
+    DeffReachable reachable,
+    DeffWaves waves,
+    BchkHoles holes,
+    Text text,
+    Diagnostics diags,
+) {
+    if (syntaxKind == 1) {
+        u32 bckFnCount = 0;
+        u32 bckRegCount = 0;
+        u32 bi = 0;
+        while (bi < decls.LiveCount) {
+            if (decls.TryGetAt(bi, out var bd)) {
+                if (bd.Tag == DeclsTag.FnDecl) {
+                    bckFnCount = AddU32(bckFnCount, 1);
+                } else if (bd.Tag == DeclsTag.RegionDecl || bd.Tag == DeclsTag.SchemaDecl) {
+                    bckRegCount = AddU32(bckRegCount, 1);
+                }
+            }
+            bi = AddU32(bi, 1);
+        }
+        u32 bckErrs = BchkCheckModule(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            profileName,
+            holes,
+            text,
+            diags,
+        );
+
+        return DirSummary {
+            ErrorCount = bckErrs,
+            NamingErrors = 0,
+            CapErrors = 0,
+            DupErrors = 0,
+            TypeErrors = bckErrs,
+            RegionCount = bckRegCount,
+            FnCount = bckFnCount,
+        };
+    }
+
     using var dc = DirCounters.Init();
     var cId = dc.Spawn();
     if (dc.TryGet(cId, out var initSt)) {
@@ -2859,35 +5427,43 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
         if (decls.TryGetAt(idx, out var d)) {
             if (d.Tag == DeclsTag.RegionDecl) {
                 if (dc.TryGetAt(0, out var st)) {
-                    st.RegionCount += 1;
+                    if (st.RegionCount < u32.MaxValue) {
+                        st.RegionCount += 1;
+                    }
                 }
                 if (d.IsVariant == 0) {
-                    CheckRegionDuplicateCols(members, d.MemberFirst, dc);
+                    CheckRegionDuplicateCols(members, d.MemberFirst, text, dc, diags);
                 }
             } else if (d.Tag == DeclsTag.FnDecl) {
                 if (dc.TryGetAt(0, out var st)) {
-                    st.FnCount += 1;
+                    if (st.FnCount < u32.MaxValue) {
+                        st.FnCount += 1;
+                    }
                 }
                 u32 curP = d.ParamFirst;
                 while (curP != u32.MaxValue) {
                     if (params.TryGetAt(curP, out var p)) {
                         if (!IsCamelCaseName(text.Get(p.Name))) {
                             if (dc.TryGetAt(0, out var stN)) {
-                                stN.NamingErrors += 1;
+                                if (stN.NamingErrors < u32.MaxValue) {
+                                    stN.NamingErrors += 1;
+                                }
                             }
-                            EmitDiag(
-                                diags,
-                                text,
-                                "DK-E012",
-                                "naming",
-                                p.NameLine,
-                                p.NameCol,
-                                p.NameOffset,
-                                p.NameOffset + p.NameLen,
-                                "parameter name must use camelCase",
-                                "rename the parameter to use camelCase",
-                                "rename the parameter and its references to camelCase",
-                            );
+                            if (diags.LiveCount < 256) {
+                                EmitDiag(
+                                    diags,
+                                    text,
+                                    "DK-E012",
+                                    "naming",
+                                    p.NameLine,
+                                    p.NameCol,
+                                    p.NameOffset,
+                                    AddU32(p.NameOffset, p.NameLen),
+                                    "parameter name must use camelCase",
+                                    "rename the parameter to use camelCase",
+                                    "rename the parameter and its references to camelCase",
+                                );
+                            }
                         }
 
                         curP = p.NextParam;
@@ -2896,11 +5472,24 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
                     }
                 }
                 if (d.IsTodo == 0) {
-                    CheckStmtChain(stmts, exprs, args, arms, text, d.BodyFirst, d.HasCapFs, dc);
+                    CheckStmtChain(
+                        stmts,
+                        exprs,
+                        args,
+                        arms,
+                        text,
+                        d.BodyFirst,
+                        d.HasCapFs,
+                        dc,
+                        diags,
+                    );
                 }
             }
         }
-        idx += 1;
+
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
     using var locals = DirLocals.Init();
     using var ctx = DirFnCtx.Init();
@@ -2915,16 +5504,92 @@ pub DirSummary AnalyzeModuleDirWithDiagnostics(
         ctxInit.TypeParam = 0;
         ctxInit.HasSchema = 0;
         ctxInit.ImplTarget = 0;
+        ctxInit.GenericFirst = u32.MaxValue;
+        ctxInit.LocalCount = 0;
     }
-    TypeCheckModule(decls, params, members, args, arms, stmts, exprs, text, dc, locals, ctx);
+    TypeCheckModule(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        typeNodes,
+        text,
+        dc,
+        locals,
+        ctx,
+        diags,
+    );
+
+    u32 dtypErrs = DtypAnalyzeTypes(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        text,
+        diags,
+    );
+
+    u32 dmemErrs = DmemAnalyzeMemory(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        policyNoDynGrowth,
+        policyDeterministic,
+        text,
+        diags,
+    );
+
+    u32 deffErrs = DeffAnalyzeEffects(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        text,
+        diags,
+    );
+
+    u32 extraErrs = AddU32(AddU32(dtypErrs, dmemErrs), deffErrs);
+
     if (dc.TryGetAt(0, out var fin)) {
-        u32 totalErr = fin.NamingErrors + fin.CapErrors + fin.DupErrors + fin.TypeErrors;
+        u32 baseErr = AddU32(
+            AddU32(fin.NamingErrors, fin.CapErrors),
+            AddU32(fin.DupErrors, fin.TypeErrors),
+        );
+
+        u32 totalErr = AddU32(baseErr, extraErrs);
+
         return DirSummary {
             ErrorCount = totalErr,
             NamingErrors = fin.NamingErrors,
             CapErrors = fin.CapErrors,
             DupErrors = fin.DupErrors,
-            TypeErrors = fin.TypeErrors,
+            TypeErrors = AddU32(fin.TypeErrors, extraErrs),
             RegionCount = fin.RegionCount,
             FnCount = fin.FnCount,
         };
@@ -2972,7 +5637,9 @@ pub void EmitContextSkeleton(
                             outBuf.AppendStr(", ");
                         }
                         outBuf.AppendStr(text.Get(v.Name));
-                        vIdx += 1;
+                        if (vIdx < u32.MaxValue) {
+                            vIdx += 1;
+                        }
                         curV = v.NextMember;
                     } else {
                         break;
@@ -3061,7 +5728,9 @@ pub void EmitContextSkeleton(
                         outBuf.AppendStr(text.Get(p.TypeName));
                         outBuf.AppendStr(" ");
                         outBuf.AppendStr(text.Get(p.Name));
-                        pIdx += 1;
+                        if (pIdx < u32.MaxValue) {
+                            pIdx += 1;
+                        }
                         curP = p.NextParam;
                     } else {
                         break;
@@ -3083,6 +5752,8 @@ pub void EmitContextSkeleton(
                 outBuf.AppendByte(10);
             }
         }
-        idx += 1;
+        if (idx < u32.MaxValue) {
+            idx += 1;
+        }
     }
 }

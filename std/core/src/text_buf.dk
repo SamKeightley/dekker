@@ -152,7 +152,7 @@ pub void AppendHexU64(Arena buf, u64 val) {
     bool started = false;
     u8 zeroCh = '0';
     u8 aCh = 'a';
-    while (true) {
+    while (shift <= 60) {
         u32 nib = ((val >> shift) & 15).ClampTo<u32>();
         if (nib != 0 || started || shift == 0) {
             started = true;
