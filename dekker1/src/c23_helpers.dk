@@ -988,7 +988,14 @@ C23hEvalRes C23hEvalExprDepth(
                 }
                 return C23hEvalNone();
             }
-            if (lhs.Kind == 4 && rhs.Kind == 4 && lhs.IntVal >= 0 && rhs.IntVal >= 0) {
+            if (
+                lhs.Kind == 4
+                && rhs.Kind == 4
+                && lhs.IntVal >= 0
+                && rhs.IntVal >= 0
+                && lhs.IntVal <= 4_294_967_295
+                && rhs.IntVal <= 4_294_967_295
+            ) {
                 u32 lSlot = lhs.IntVal.ProvenTo<u32>();
                 u32 rSlot = rhs.IntVal.ProvenTo<u32>();
                 if (exprs.TryGetAt(lSlot, out var leStr)) {

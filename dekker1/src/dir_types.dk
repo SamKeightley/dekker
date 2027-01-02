@@ -3635,7 +3635,7 @@ DtypEvalRes DtypEvalConstExpr(
         }
         case ExprsTag.CharLit: {
             var cp = DtypParseCharLit(text.Get(e.Raw));
-            if (cp.Valid == 1) {
+            if (cp.Valid == 1 && cp.Mag <= 9_223_372_036_854_775_807) {
                 return DtypEvalInt(cp.Mag.ProvenTo<i64>());
             }
             return DtypEvalNone();

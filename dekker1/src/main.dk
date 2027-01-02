@@ -23,6 +23,7 @@ using Dekker1.Lexer;
 using Dekker1.Manifest;
 using Dekker1.Parser;
 using Dekker1.Smt;
+using Dekker1.SmtCore;
 using Dekker1.Token;
 using Dekker1.X64;
 
@@ -289,9 +290,6 @@ AppU64Parse AppParsePositiveDecU64(str raw) {
     bool saw = false;
     while (i < n) {
         u8 ch = StrByteAt(raw, i);
-        if (ch == 60) {
-            break;
-        }
         if (ch != 95) {
             if (ch < 48 || ch > 57) {
                 return AppU64Parse { Valid = false, Value = 0 };
@@ -335,92 +333,288 @@ void AppAddProvenElide(
     }
 }
 
-// Deterministic, fail-closed R036 proof-driven trap elision, division strength reduction & superopt
-void AppPopulateProvenElide(in Exprs exprs, in Text text, C23hProvenElide elide) {
-    u32 n = exprs.LiveCount;
+void AppBridgeSmtElide(in SmtcElide srcElide, C23hProvenElide dstElide) {
     u32 i = 0;
-    while (i < n && elide.LiveCount < 4096) {
-        if (exprs.TryGetAt(i, out var e)) {
-            if (e.Tag == ExprsTag.Binary) {
-                if (e.OpKind == TokenKind.Minus) {
-                    if (exprs.TryGetAt(e.LhsExpr, out var le)) {
-                        if (exprs.TryGetAt(e.RhsExpr, out var re)) {
-                            if (
-                                le.Tag == ExprsTag.Ident
-                                && re.Tag == ExprsTag.Ident
-                                && le.Sym == re.Sym
-                            ) {
-                                AppAddProvenElide(elide, i, u32.MaxValue, 2, 0, 0, 0, 0, 2);
-                            }
-                        }
-                    }
-                } else if (e.OpKind == TokenKind.Star) {
-                    if (exprs.TryGetAt(e.LhsExpr, out var le)) {
-                        if (exprs.TryGetAt(e.RhsExpr, out var re)) {
-                            var rp = AppParsePositiveDecU64(text.Get(re.Raw));
-                            var lp = AppParsePositiveDecU64(text.Get(le.Raw));
-                            if (
-                                le.Tag == ExprsTag.Ident
-                                && re.Tag == ExprsTag.IntLit
-                                && rp.Valid
-                                && rp.Value == 0
-                            ) {
-                                AppAddProvenElide(elide, i, u32.MaxValue, 4, 0, 0, 0, 0, 3);
-                            } else if (
-                                re.Tag == ExprsTag.Ident
-                                && le.Tag == ExprsTag.IntLit
-                                && lp.Valid
-                                && lp.Value == 0
-                            ) {
-                                AppAddProvenElide(elide, i, u32.MaxValue, 4, 0, 0, 0, 0, 3);
-                            }
-                        }
-                    }
-                } else if (e.OpKind == TokenKind.Slash || e.OpKind == TokenKind.Percent) {
-                    if (exprs.TryGetAt(e.RhsExpr, out var re)) {
-                        var dp = AppParsePositiveDecU64(text.Get(re.Raw));
-                        u64 d = dp.Value;
-                        if (re.Tag == ExprsTag.IntLit && dp.Valid && d > 0) {
-                            if (d == 1) {
-                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 0, 0, 0, 1, 0);
-                            } else if ((d & (d - 1)) == 0 && d <= 1_073_741_824) {
-                                u32 k = AppCountTrailingZerosU64(d);
-                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 1, k, 0, d, 0);
-                            } else if (d >= 3 && d <= 2_147_483_647) {
-                                u64 one = 1;
-                                u32 l = 1;
-                                while (l < 31 && (one << l.ProvenTo<u64>()) <= d) {
-                                    l = AddU32(l, 1);
-                                }
-                                u64 sh32 = AddU32(32, l).ProvenTo<u64>();
-                                u64 shL = l.ProvenTo<u64>();
-                                u64 numLo = one << sh32;
-                                u64 numHi = numLo + (one << shL);
-                                u64 low = numLo / d;
-                                u64 high = numHi / d;
-                                while (l > 0 && (low >> 1) < (high >> 1)) {
-                                    low = low >> 1;
-                                    high = high >> 1;
-                                    l = SubU32(l, 1);
-                                }
-                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 2, l, high, d, 0);
-                            } else {
-                                AppAddProvenElide(elide, i, u32.MaxValue, 8, 0, 0, 0, d, 0);
-                            }
-                        }
-                    }
-                } else if (e.OpKind == TokenKind.Shr) {
-                    if (exprs.TryGetAt(e.RhsExpr, out var re)) {
-                        var sp = AppParsePositiveDecU64(text.Get(re.Raw));
-                        if (re.Tag == ExprsTag.IntLit && sp.Valid && sp.Value < 8) {
-                            AppAddProvenElide(elide, i, u32.MaxValue, 16, 0, 0, 0, 0, 0);
-                        }
-                    }
-                }
-            }
+    while (i < srcElide.LiveCount && dstElide.LiveCount < 4096) {
+        if (srcElide.TryGetAt(i, out var se)) {
+            AppAddProvenElide(
+                dstElide,
+                se.ExprSlot,
+                se.StmtSlot,
+                se.TrapMask,
+                se.DivPlanKind,
+                se.DivShiftOrPost,
+                se.DivMagic,
+                se.DivDivisor,
+                se.SuperoptKind,
+            );
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
+void AppPopulateProvenElideFromSmt(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in MfstPackage pkg,
+    u32 syntaxKind,
+    u32 moduleCount,
+    Text text,
+    TextId nsSym,
+    C23hProvenElide dstElide,
+) {
+    using var obs = SmtcObligations.Init();
+    using var fnProven = SmtcFnProven.Init();
+    using var smtElide = SmtcElide.Init();
+    using var scratchModel = SmtcModel.Init();
+    SmtcOptions opts = SmtcDefaultOptions(0, syntaxKind);
+    opts.EmitElide = 1;
+    if (moduleCount > 0) {
+        opts.ModuleCount = moduleCount;
+    }
+    var pr = ProveModuleFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        waves,
+        pkg,
+        opts,
+        text,
+        nsSym,
+        obs,
+        fnProven,
+        smtElide,
+        scratchModel,
+    );
+
+    if (pr.ProvenCount == u32.MaxValue) {
+        return;
+    }
+    AppBridgeSmtElide(smtElide, dstElide);
+}
+
+bool AppExtractFlagValue(str arg, str prefix, Arena outBuf) {
+    u32 n = StrLen(arg);
+    u32 pLen = StrLen(prefix);
+    if (n <= pLen) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < pLen) {
+        if (StrByteAt(arg, i) != StrByteAt(prefix, i)) {
+            return false;
         }
         i = AddU32(i, 1);
     }
+    outBuf.Reset();
+    u32 cap = outBuf.CapacityBytes;
+    while (i < n && AddU32(outBuf.UsedBytes, 1) < cap) {
+        outBuf.AppendByte(StrByteAt(arg, i));
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool AppAppendModHash(in Arena srcBuf, Arena modHashesBuf) {
+    using var modDig32 = Arena.Scratch(1.KB);
+    DmtaSha256Arena(srcBuf, srcBuf.UsedBytes, modDig32);
+    u32 cap = modHashesBuf.CapacityBytes;
+    if (cap <= 32 || modHashesBuf.UsedBytes > SubU32(cap, 33)) {
+        return false;
+    }
+    u32 k = 0;
+    while (k < 32 && k < modDig32.UsedBytes) {
+        modHashesBuf.AppendByte(modDig32.ByteAt(k));
+        k = AddU32(k, 1);
+    }
+    return true;
+}
+
+void AppHashArenaHex(in Arena srcBuf, Arena outHex) {
+    using var dig32 = Arena.Scratch(1.KB);
+    DmtaSha256Arena(srcBuf, srcBuf.UsedBytes, dig32);
+    DmtaHexDigest(dig32, outHex);
+}
+
+[Capability(Fs)]
+i32 AppRunProveReport(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in MfstPackage pkg,
+    in MfstDeps deps,
+    SmtcOptions baseOpts,
+    u32 proveJson,
+    str displayPath,
+    str pkgName,
+    str envName,
+    str astShaHex,
+    str outPath,
+    Text text,
+    TextId nsSym,
+) {
+    using var obs = SmtcObligations.Init();
+    using var fnProven = SmtcFnProven.Init();
+    using var smtElide = SmtcElide.Init();
+    using var scratchModel = SmtcModel.Init();
+
+    SmtcOptions effOpts = SmtcExtractModulePolicy(decls, attrs, pkg, text, baseOpts);
+    var pr = ProveModuleFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        waves,
+        pkg,
+        effOpts,
+        text,
+        nsSym,
+        obs,
+        fnProven,
+        smtElide,
+        scratchModel,
+    );
+
+    if (StrLen(outPath) > 0) {
+        using var ownRootHex = Arena.Scratch(1.KB);
+        using var pkgRootHex = Arena.Scratch(1.KB);
+        SmtcComputeMerkleRoots(obs, astShaHex, deps, text, ownRootHex, pkgRootHex);
+        using var proofBuf = Arena.Scratch(1.MB);
+        SmtcEmitProofsJson(
+            decls,
+            members,
+            attrs,
+            pkg,
+            deps,
+            obs,
+            effOpts,
+            pr.Budget,
+            pkgName,
+            envName,
+            astShaHex,
+            astShaHex,
+            ownRootHex.AsStr(),
+            pkgRootHex.AsStr(),
+            text,
+            proofBuf,
+        );
+
+        if (AppBufTruncated(proofBuf)) {
+            PrintStr("[ERROR] dekker.proofs.json output buffer exceeded");
+            return 1;
+        }
+        if (!WriteOutputFile(outPath, proofBuf.AsStr())) {
+            PrintStr("[ERROR] Failed to write dekker.proofs.json");
+            return 1;
+        }
+    }
+
+    if (proveJson != 0) {
+        using var repBuf = Arena.Scratch(4.MB);
+        SmtcEmitReportJson(obs, effOpts, displayPath, text.Get(nsSym), astShaHex, text, repBuf);
+
+        if (AppBufTruncated(repBuf)) {
+            PrintStr("[ERROR] JSON proof report buffer exceeded (fail-closed)");
+            return 1;
+        }
+        PrintStr(repBuf.AsStr());
+        if (pr.FailedCount > 0 || pr.UnimplementedCount > 0) {
+            return 1;
+        }
+        return 0;
+    }
+
+    PrintStr("=== dekker1 v0.4.0 Native Formal Verification Report ===");
+    PrintStr(displayPath);
+    PrintStr(text.Get(nsSym));
+    PrintU64("Underflow checks", pr.UnderflowChecks);
+    PrintU64("Overflow checks", pr.OverflowChecks);
+    PrintU64("Claims checked", pr.ClaimCount);
+    PrintU64("Obligations proven", pr.ProvenCount);
+    PrintU64("Obligations trapped", pr.TrappedCount);
+    PrintU64("Obligations failed", pr.FailedCount);
+
+    if (pr.FailedCount > 0 || pr.UnimplementedCount > 0) {
+        u32 oi = 0;
+        u32 shown = 0;
+        while (oi < obs.LiveCount && shown < 32) {
+            if (obs.TryGetAt(oi, out var ob)) {
+                if (ob.Status == 2 || ob.Status == 3) {
+                    using var lineBuf = Arena.Scratch(4.KB);
+                    if (ob.Status == 3) {
+                        SmtcPushStr(lineBuf, "[UNIMPLEMENTED] ");
+                    } else {
+                        SmtcPushStr(lineBuf, "[FAILED] ");
+                    }
+                    SmtcPushStr(lineBuf, text.Get(ob.Subject));
+                    SmtcPushStr(lineBuf, " (");
+                    SmtcPushStr(lineBuf, text.Get(ob.Kind));
+                    SmtcPushStr(lineBuf, "): ");
+                    SmtcPushStr(lineBuf, text.Get(ob.Desc));
+                    PrintStr(lineBuf.AsStr());
+                    str cexStr = text.Get(ob.CexText);
+                    if (StrLen(cexStr) > 0) {
+                        using var cexLine = Arena.Scratch(4.KB);
+                        SmtcPushStr(cexLine, "  counterexample: ");
+                        SmtcPushStr(cexLine, cexStr);
+                        PrintStr(cexLine.AsStr());
+                    }
+                    shown = AddU32(shown, 1);
+                }
+            }
+            oi = AddU32(oi, 1);
+        }
+    }
+
+    if (pr.FailedCount > 0) {
+        PrintStr("[FAIL] FAILED: Formal verification obligations failed!");
+        return 1;
+    }
+    if (pr.UnimplementedCount > 0) {
+        PrintStr("[FAIL] UNIMPLEMENTED: Formal verification targets contain todo!");
+        return 1;
+    }
+    if (pr.TrappedCount > 0 && effOpts.Mode == 1) {
+        PrintStr("[PASS] DEV_TRAPPED natively by dekker1!");
+        return 0;
+    }
+    PrintStr("[PASS] VERIFIED natively by dekker1!");
+    return 0;
 }
 
 bool AppBufTruncated(in Arena buf) {
@@ -1208,7 +1402,7 @@ u32 AppLoadAndVerifyDep(
 }
 
 // Unified multi-module package pipeline:
-// mode: 0 = check, 1 = build-pkg (C23), 2 = build --emit=dmeta (DKMETA01)
+// mode: 0 = check, 1 = build-pkg (C23), 2 = build --emit=dmeta (DKMETA01), 3 = prove
 [Capability(Fs)]
 i32 AppProcessPackageEx(
     str manifestPath,
@@ -1220,6 +1414,8 @@ i32 AppProcessPackageEx(
     u32 singleThreadDet,
     u32 optSize,
     u32 proveElide,
+    SmtcOptions proveOpts,
+    u32 proveJson,
 ) {
     using var manifestBuf = Arena.Scratch(64.KB);
     if (!ReadSourceFile(manifestPath, manifestBuf)) {
@@ -1259,6 +1455,13 @@ i32 AppProcessPackageEx(
     using var dirPrefix = Arena.Scratch(4.KB);
     using var modPathBuf = Arena.Scratch(4.KB);
     using var srcBuf = Arena.Scratch(2.MB);
+    using var modHashesBuf = Arena.Scratch(16.KB);
+    if (mode == 3) {
+        if (!AppAppendModHash(manifestBuf, modHashesBuf)) {
+            PrintStr("[ERROR] Package hash accumulator buffer exceeded");
+            return 1;
+        }
+    }
     if (!ExtractDirPrefix(manifestPath, dirPrefix)) {
         AppEmitPkgErr(
             pkgDiags,
@@ -1365,6 +1568,12 @@ i32 AppProcessPackageEx(
                 PrintStr("[ERROR] Failed to read module source file");
                 PrintStr(fullPath);
                 return 1;
+            }
+            if (mode == 3) {
+                if (!AppAppendModHash(srcBuf, modHashesBuf)) {
+                    PrintStr("[ERROR] Package hash accumulator buffer exceeded");
+                    return 1;
+                }
             }
             using var tokens = Tokens.Init();
             using var modDiags = Diagnostics.Init();
@@ -1609,12 +1818,73 @@ i32 AppProcessPackageEx(
         return 0;
     }
 
+    if (mode == 3) {
+        str pkgNameP = "pkg";
+        str envNameP = "Std.Env.Sys";
+        if (pkg.TryGetAt(0, out var pMeta)) {
+            if (pMeta.Name != 0) {
+                pkgNameP = text.Get(pMeta.Name);
+            }
+            if (pMeta.Environment != 0) {
+                envNameP = text.Get(pMeta.Environment);
+            }
+        }
+        using var pkgHashHex = Arena.Scratch(1.KB);
+        AppHashArenaHex(modHashesBuf, pkgHashHex);
+        SmtcOptions pkgProveOpts = proveOpts;
+        pkgProveOpts.ModuleCount = modCount;
+        return AppRunProveReport(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            pkg,
+            deps,
+            pkgProveOpts,
+            proveJson,
+            manifestPath,
+            pkgNameP,
+            envNameP,
+            pkgHashHex.AsStr(),
+            outPath,
+            text,
+            lastNs,
+        );
+    }
+
     using var c23Opts = C23hOpts.Init();
     u32 pkgHasMain = AppHasMainFn(decls, attrs, text, 0);
     C23hInitOpts(c23Opts, libraryMode, singleThreadDet, optSize, proveElide, 0, pkgHasMain);
     using var provenElide = C23hProvenElide.Init();
     if (proveElide != 0) {
-        AppPopulateProvenElide(exprs, text, provenElide);
+        AppPopulateProvenElideFromSmt(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            pkg,
+            0,
+            modCount,
+            text,
+            lastNs,
+            provenElide,
+        );
     }
 
     using var c23Buf = Arena.Scratch(32.MB);
@@ -1692,11 +1962,35 @@ i32 AppProcessPackageEx(
 }
 
 i32 AppProcessPackage(str manifestPath, str outPath, u32 mode, u32 diagFormat) {
-    return AppProcessPackageEx(manifestPath, outPath, "", mode, diagFormat, 0, 0, 0, 0);
+    return AppProcessPackageEx(
+        manifestPath,
+        outPath,
+        "",
+        mode,
+        diagFormat,
+        0,
+        0,
+        0,
+        0,
+        SmtcDefaultOptions(0, 0),
+        0,
+    );
 }
 
 i32 BuildPackage(str manifestPath, str outPath) {
-    return AppProcessPackageEx(manifestPath, outPath, "", 1, 0, 0, 0, 0, 0);
+    return AppProcessPackageEx(
+        manifestPath,
+        outPath,
+        "",
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        SmtcDefaultOptions(0, 0),
+        0,
+    );
 }
 
 [Capability(Fs)]
@@ -2016,7 +2310,7 @@ void PrintCliUsage() {
     PrintStr("  dekker1 --explain <code>");
     PrintStr("  dekker1 explain <code>");
     PrintStr("  dekker1 context <file.dk>");
-    PrintStr("  dekker1 prove <file.dk> [out.proofs.json]");
+    PrintStr("  dekker1 prove <file.dk|file.bck|dekker.toml> [--mode=dev|--mode=release] [--solver=builtin|--solver=auto] [--max-solver-ms <N>] [--out <dekker.proofs.json>] [--json]");
     PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
     PrintStr("  dekker1 build-pkg <dekker.toml> <out.c>");
     PrintStr("  dekker1 build-pe <file.dk> <out.exe>");
@@ -2036,6 +2330,8 @@ i32 RunCliModeEx(
     u32 singleThreadDet,
     u32 optSize,
     u32 proveElide,
+    SmtcOptions proveOpts,
+    u32 proveJson,
 ) {
     if (AppPathEndsWithToml(filePath)) {
         if (StrEq(cmd, "check")) {
@@ -2044,6 +2340,22 @@ i32 RunCliModeEx(
         if (StrEq(cmd, "build-dmeta")) {
             return AppProcessPackage(filePath, outPath, 2, diagFormat);
         }
+        if (StrEq(cmd, "prove")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                3,
+                diagFormat,
+                0,
+                0,
+                0,
+                0,
+                proveOpts,
+                proveJson,
+            );
+        }
+
         if (StrEq(cmd, "build")) {
             return AppProcessPackageEx(
                 filePath,
@@ -2055,6 +2367,8 @@ i32 RunCliModeEx(
                 singleThreadDet,
                 optSize,
                 proveElide,
+                proveOpts,
+                proveJson,
             );
         }
     }
@@ -2249,6 +2563,55 @@ i32 RunCliModeEx(
         return 0;
     }
 
+    if (StrEq(cmd, "prove")) {
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+            if (diagFormat == 0) {
+                PrintStr("[ERROR] Cannot prove: DIR errors");
+                PrintU64("DIR errors", dir.ErrorCount);
+            }
+            return 1;
+        }
+        using var emptyPkg = MfstPackage.Init();
+        using var emptyDeps = MfstDeps.Init();
+        using var astH32 = Arena.Scratch(1.KB);
+        using var astHHex = Arena.Scratch(1.KB);
+        DmtaSha256Arena(srcBuf, srcBuf.UsedBytes, astH32);
+        DmtaHexDigest(astH32, astHHex);
+        SmtcOptions fileOpts = proveOpts;
+        if (isBck) {
+            fileOpts.SyntaxKind = 1;
+        } else {
+            fileOpts.SyntaxKind = 0;
+        }
+        fileOpts.ModuleCount = 1;
+        return AppRunProveReport(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            emptyPkg,
+            emptyDeps,
+            fileOpts,
+            proveJson,
+            filePath,
+            text.Get(ast.Namespace),
+            "Std.Env.Sys",
+            astHHex.AsStr(),
+            outPath,
+            text,
+            ast.Namespace,
+        );
+    }
+
     if (isBck) {
         if (StrEq(cmd, "check")) {
             if (diagFormat == 3) {
@@ -2301,6 +2664,30 @@ i32 RunCliModeEx(
             C23hInitOpts(bckOpts, libraryMode, singleThreadDet, optSize, proveElide, 1, bckHasMain);
 
             using var bckElide = C23hProvenElide.Init();
+            if (proveElide != 0) {
+                using var bckEmptyPkg = MfstPackage.Init();
+                AppPopulateProvenElideFromSmt(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    attrs,
+                    typeNodes,
+                    contracts,
+                    fnEffects,
+                    waves,
+                    bckEmptyPkg,
+                    1,
+                    1,
+                    text,
+                    ast.Namespace,
+                    bckElide,
+                );
+            }
+
             using var bckC23Buf = Arena.Scratch(4.MB);
             EmitC23ModuleFull(
                 decls,
@@ -2380,56 +2767,6 @@ i32 RunCliModeEx(
         PrintStr(ctxBuf.AsStr());
         return 0;
     }
-    if (StrEq(cmd, "prove")) {
-        if (dir.ErrorCount > 0) {
-            PrintStr("[ERROR] Cannot prove: DIR errors");
-            PrintU64("DIR errors", dir.ErrorCount);
-            return 1;
-        }
-        var pr = ProveModule(
-            decls,
-            params,
-            members,
-            stmts,
-            exprs,
-            text,
-            ast.PolicyDeterministic,
-            ast.PolicyNoDynGrowth,
-        );
-
-        PrintStr("=== dekker1 v0.4.0 Native Formal Verification Report ===");
-        PrintStr(filePath);
-        PrintStr(text.Get(ast.Namespace));
-        PrintU64("Underflow checks", pr.UnderflowChecks);
-        PrintU64("Overflow checks", pr.OverflowChecks);
-        PrintU64("Claims checked", pr.ClaimCount);
-        PrintU64("Obligations proven", pr.ProvenCount);
-        PrintU64("Obligations failed", pr.FailedCount);
-        if (StrLen(outPath) > 0) {
-            using var proofBuf = Arena.Scratch(32.KB);
-            EmitProofsManifestJson(
-                decls,
-                text,
-                ast.Namespace,
-                ast.PolicyDeterministic,
-                ast.PolicyNoDynGrowth,
-                pr.ProvenCount,
-                pr.FailedCount,
-                proofBuf,
-            );
-
-            if (!WriteOutputFile(outPath, proofBuf.AsStr())) {
-                PrintStr("[ERROR] Failed to write dekker.proofs.json");
-                return 1;
-            }
-        }
-        if (pr.FailedCount > 0) {
-            PrintStr("[FAIL] Formal verification obligations failed!");
-            return 1;
-        }
-        PrintStr("[PASS] VERIFIED natively by dekker1!");
-        return 0;
-    }
     if (StrEq(cmd, "build-pe") || StrEq(cmd, "build-elf")) {
         if (lexStats.UnknownCount > 0 || ast.ErrorCount > 0 || dir.ErrorCount > 0) {
             PrintStr("[ERROR] Cannot emit Tier 1 x86-64 binary: source has lex/parse/DIR errors");
@@ -2486,8 +2823,29 @@ i32 RunCliModeEx(
 
         using var provenElide = C23hProvenElide.Init();
         if (proveElide != 0) {
-            AppPopulateProvenElide(exprs, text, provenElide);
+            using var modEmptyPkg = MfstPackage.Init();
+            AppPopulateProvenElideFromSmt(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                waves,
+                modEmptyPkg,
+                0,
+                1,
+                text,
+                ast.Namespace,
+                provenElide,
+            );
         }
+
         using var c23Buf = Arena.Scratch(4.MB);
         EmitC23ModuleFull(
             decls,
@@ -2593,7 +2951,19 @@ i32 RunCliModeEx(
 }
 
 i32 RunCliMode(str cmd, str filePath, str outPath, u32 diagFormat) {
-    return RunCliModeEx(cmd, filePath, outPath, "", diagFormat, 0, 0, 0, 0);
+    return RunCliModeEx(
+        cmd,
+        filePath,
+        outPath,
+        "",
+        diagFormat,
+        0,
+        0,
+        0,
+        0,
+        SmtcDefaultOptions(0, 0),
+        0,
+    );
 }
 
 [Capability(Fs)]
@@ -2806,10 +3176,145 @@ i32 Main() {
         return RunCliMode("context", CliArgAt(2), "", 0);
     }
     if (StrEq(arg1, "prove") && argc >= 3) {
-        if (argc >= 4) {
-            return RunCliMode("prove", CliArgAt(2), CliArgAt(3), 0);
+        SmtcOptions pOpts = SmtcDefaultOptions(0, 0);
+        u32 pJson = 0;
+        str pIn = "";
+        str pOut = "";
+        using var flagValBuf = Arena.Scratch(4.KB);
+        using var outEqBuf = Arena.Scratch(4.KB);
+        u32 pi = 2;
+        while (pi < argc) {
+            var pa = CliArgAt(pi);
+            if (StrEq(pa, "--mode")) {
+                if (AddU32(pi, 1) < argc) {
+                    var mv = CliArgAt(AddU32(pi, 1));
+                    if (StrEq(mv, "dev")) {
+                        pOpts.Mode = 1;
+                    } else if (StrEq(mv, "release")) {
+                        pOpts.Mode = 0;
+                    } else {
+                        PrintStr("[ERROR] Unknown --mode value (expected dev or release)");
+                        return 1;
+                    }
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+                PrintStr("[ERROR] Missing value for --mode");
+                return 1;
+            } else if (StrEq(pa, "--mode=")) {
+                PrintStr("[ERROR] Unknown --mode value (expected dev or release)");
+                return 1;
+            } else if (AppExtractFlagValue(pa, "--mode=", flagValBuf)) {
+                var mvEq = flagValBuf.AsStr();
+                if (StrEq(mvEq, "dev")) {
+                    pOpts.Mode = 1;
+                } else if (StrEq(mvEq, "release")) {
+                    pOpts.Mode = 0;
+                } else {
+                    PrintStr("[ERROR] Unknown --mode value (expected dev or release)");
+                    return 1;
+                }
+            } else if (StrEq(pa, "--solver=builtin") || StrEq(pa, "--solver=auto")) {
+                pi = AddU32(pi, 1);
+                continue;
+            } else if (StrEq(pa, "--solver=z3")) {
+                PrintStr("[ERROR] External z3 solver is not supported in zero-Ffi dekker1 (fail-closed)");
+                return 1;
+            } else if (StrEq(pa, "--solver=")) {
+                PrintStr("[ERROR] Missing value for --solver");
+                return 1;
+            } else if (StrEq(pa, "--solver")) {
+                if (AddU32(pi, 1) < argc) {
+                    var sv = CliArgAt(AddU32(pi, 1));
+                    if (!StrEq(sv, "builtin") && !StrEq(sv, "auto")) {
+                        PrintStr("[ERROR] Requested solver backend unavailable (fail-closed)");
+                        return 1;
+                    }
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+                PrintStr("[ERROR] Missing value for --solver");
+                return 1;
+            } else if (AppExtractFlagValue(pa, "--solver=", flagValBuf)) {
+                PrintStr("[ERROR] Requested solver backend unavailable (fail-closed)");
+                return 1;
+            } else if (StrEq(pa, "--max-solver-ms")) {
+                if (AddU32(pi, 1) < argc) {
+                    var msParsed = AppParsePositiveDecU64(CliArgAt(AddU32(pi, 1)));
+                    if (!msParsed.Valid) {
+                        PrintStr("[ERROR] Invalid integer for --max-solver-ms");
+                        return 1;
+                    }
+                    pOpts.MaxSolverMs = msParsed.Value.ClampTo<u32>();
+                    pOpts.HasMaxSolverMs = 1;
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+                PrintStr("[ERROR] Missing value for --max-solver-ms");
+                return 1;
+            } else if (StrEq(pa, "--max-solver-ms=")) {
+                PrintStr("[ERROR] Missing value for --max-solver-ms");
+                return 1;
+            } else if (AppExtractFlagValue(pa, "--max-solver-ms=", flagValBuf)) {
+                if (AppBufTruncated(flagValBuf)) {
+                    PrintStr("[ERROR] Invalid integer for --max-solver-ms");
+                    return 1;
+                }
+                var msParsed2 = AppParsePositiveDecU64(flagValBuf.AsStr());
+                if (!msParsed2.Valid) {
+                    PrintStr("[ERROR] Invalid integer for --max-solver-ms");
+                    return 1;
+                }
+                pOpts.MaxSolverMs = msParsed2.Value.ClampTo<u32>();
+                pOpts.HasMaxSolverMs = 1;
+            } else if (StrEq(pa, "--out") || StrEq(pa, "-o") || StrEq(pa, "--output")) {
+                if (AddU32(pi, 1) < argc) {
+                    var outArg = CliArgAt(AddU32(pi, 1));
+                    if (StrLen(outArg) == 0 || StrByteAt(outArg, 0) == 45) {
+                        PrintStr("[ERROR] Missing path for --out");
+                        return 1;
+                    }
+                    pOut = outArg;
+                    pi = AddU32(pi, 2);
+                    continue;
+                }
+                PrintStr("[ERROR] Missing path for --out");
+                return 1;
+            } else if (StrEq(pa, "--out=") || StrEq(pa, "--output=")) {
+                PrintStr("[ERROR] Missing path for --out");
+                return 1;
+            } else if (AppExtractFlagValue(pa, "--out=", outEqBuf)) {
+                if (AppBufTruncated(outEqBuf)) {
+                    PrintStr("[ERROR] Output path exceeds 4 KB buffer");
+                    return 1;
+                }
+                pOut = outEqBuf.AsStr();
+            } else if (AppExtractFlagValue(pa, "--output=", outEqBuf)) {
+                if (AppBufTruncated(outEqBuf)) {
+                    PrintStr("[ERROR] Output path exceeds 4 KB buffer");
+                    return 1;
+                }
+                pOut = outEqBuf.AsStr();
+            } else if (StrEq(pa, "--json")) {
+                pJson = 1;
+            } else if (StrLen(pa) > 0 && StrByteAt(pa, 0) == 45) {
+                PrintStr("[ERROR] Unknown prove flag");
+                return 1;
+            } else if (StrLen(pIn) == 0) {
+                pIn = pa;
+            } else if (StrLen(pOut) == 0) {
+                pOut = pa;
+            } else {
+                PrintStr("[ERROR] Unexpected positional argument for prove");
+                return 1;
+            }
+            pi = AddU32(pi, 1);
         }
-        return RunCliMode("prove", CliArgAt(2), "", 0);
+        if (StrLen(pIn) == 0) {
+            PrintCliUsage();
+            return 1;
+        }
+        return RunCliModeEx("prove", pIn, pOut, "", 0, 0, 0, 0, 0, pOpts, pJson);
     }
     if (StrEq(arg1, "build") && argc >= 4) {
         bool emitDmeta = false;
@@ -2874,6 +3379,8 @@ i32 Main() {
             singleThread,
             optSize,
             proveElide,
+            SmtcDefaultOptions(0, 0),
+            0,
         );
     }
 
@@ -2941,6 +3448,8 @@ i32 Main() {
             singleThreadPkg,
             optSizePkg,
             proveElidePkg,
+            SmtcDefaultOptions(0, 0),
+            0,
         );
     }
 
