@@ -2685,6 +2685,12 @@ void LirlLowerLeafScalar(
         } else if (rawTy == LirTyVoid) {
             outTy = LirlGetVRegTy(stInsts, vSrc);
         }
+        u8 opFl = baseFl;
+        if (n16.InC == 14) {
+            opFl = (opFl | LirIflagErrRet).ClampTo<u8>();
+        } else if (n16.InC == 15) {
+            opFl = (opFl | LirIflagTryProp).ClampTo<u8>();
+        }
         u32 dOp = LirlEmitValInst(
             st,
             stBlks,
@@ -2698,7 +2704,7 @@ void LirlLowerLeafScalar(
             0,
             0,
             strat,
-            baseFl,
+            opFl,
             0,
         );
 
@@ -3291,6 +3297,17 @@ void LirlLowerLeafMemCall(
                 return;
             }
         }
+        u8 retFl = baseFl;
+        if (n16.InB == 1) {
+            retFl = (retFl | LirIflagErrRet).ClampTo<u8>();
+        }
+        if (n16.InA != u32.MaxValue && n16.InA < nodes.LiveCount) {
+            if (nodes.TryGetAt(n16.InA, out var rn)) {
+                if (rn.Opcode == BcastOpOp && rn.InC == 14) {
+                    retFl = (retFl | LirIflagErrRet).ClampTo<u8>();
+                }
+            }
+        }
         if (fnRetTy == LirTyVoid) {
             LirlEmitVoidInst(
                 st,
@@ -3305,7 +3322,7 @@ void LirlLowerLeafMemCall(
                 0,
                 0,
                 strat,
-                baseFl,
+                retFl,
                 n16.InC,
             );
         } else {
@@ -3354,7 +3371,7 @@ void LirlLowerLeafMemCall(
                 0,
                 0,
                 strat,
-                baseFl,
+                retFl,
                 n16.InC,
             );
         }

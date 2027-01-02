@@ -278,12 +278,18 @@ pub u32 OptChaseCopy(in LirVRegs vregs, in LirInsts insts, u32 useBlock, u32 vre
             break;
         }
         u8 op = 0;
+        u8 ifl = 0;
         u32 src = u32.MaxValue;
         if (insts.TryGetAt(di, out var ins)) {
             op = ins.Op;
+            ifl = ins.Flags;
             src = ins.SrcA;
         }
-        if (op != LirOpCopy || src >= vregs.LiveCount) {
+        if (
+            op != LirOpCopy
+            || src >= vregs.LiveCount
+            || (ifl & (LirIflagErrRet | LirIflagTryProp)) != 0
+        ) {
             break;
         }
         u8 srcDk = 0;
