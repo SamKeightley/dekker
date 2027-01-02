@@ -43,9 +43,7 @@ pub region NatLoopStk[32] {
 
 void SStkSet(NatStmtStk stk, u32 idx, u32 stSlot, u8 kind, u32 a0, u32 a1, u32 a2, u32 sLoc, u32 sRaii, u32 sFrm) {
     if (idx >= 512) { return; }
-    while (stk.LiveCount <= idx) {
-        if (stk.Spawn().Slot == u32.MaxValue) { return; }
-    }
+    while (stk.LiveCount <= idx) { if (stk.Spawn().Slot == u32.MaxValue) { return; } }
     if (stk.TryGetAt(idx, out var s)) {
         s.StmtSlot = stSlot; s.Kind = kind; s.Aux0 = a0; s.Aux1 = a1; s.Aux2 = a2;
         s.SaveLoc = sLoc; s.SaveRaii = sRaii; s.SaveFrame = sFrm;
@@ -54,22 +52,14 @@ void SStkSet(NatStmtStk stk, u32 idx, u32 stSlot, u8 kind, u32 a0, u32 a1, u32 a
 
 void LStkSet(NatLoopStk lstk, u32 idx, u32 contOff, u32 brkHead, u32 raiiBase) {
     if (idx >= 32) { return; }
-    while (lstk.LiveCount <= idx) {
-        if (lstk.Spawn().Slot == u32.MaxValue) { return; }
-    }
-    if (lstk.TryGetAt(idx, out var l)) {
-        l.ContOff = contOff; l.BreakHead = brkHead; l.RaiiBase = raiiBase;
-    }
+    while (lstk.LiveCount <= idx) { if (lstk.Spawn().Slot == u32.MaxValue) { return; } }
+    if (lstk.TryGetAt(idx, out var l)) { l.ContOff = contOff; l.BreakHead = brkHead; l.RaiiBase = raiiBase; }
 }
 
 u8 SysVInReg(u32 idx) {
     switch (idx) {
-        case 0: return 7;
-        case 1: return 6;
-        case 2: return 2;
-        case 3: return 1;
-        case 4: return 8;
-        default: return 9;
+        case 0: return 7; case 1: return 6; case 2: return 2;
+        case 3: return 1; case 4: return 8; default: return 9;
     }
 }
 
@@ -85,10 +75,6 @@ TokenKind AssignToBinOp(TokenKind op) {
     return TokenKind.Assign;
 }
 
-bool IsLargeOrHandle(NatValTy ty) {
-    return (ty.Kind == NatTyStruct && ty.ByteSize > 8) || ty.Kind == NatTyArena || ty.Kind == NatTyText || ty.Kind == NatTyRegion;
-}
-
 void PatchListLocal(Arena c, in NatPatches patches, u32 head, u32 targetOff) {
     u32 cur = head;
     u32 guard = 0;
@@ -101,36 +87,13 @@ void PatchListLocal(Arena c, in NatPatches patches, u32 head, u32 targetOff) {
 }
 
 pub u32 NatEmitFnBody(
-    Arena c,
-    NatRelocs rels,
-    NatRtOffs rt,
-    u32 fnIdx,
-    u8 targetId,
-    in Text text,
-    in Decls decls,
-    in Stmts stmts,
-    in SwitchArms arms,
-    in Exprs exprs,
-    in ArgLinks argLinks,
-    in NatEnums enums,
-    in NatEnumVals enumVals,
-    in NatConsts consts,
-    in NatStructs structs,
-    in NatStructFields sFields,
-    in NatRegions regs,
-    in NatRegionCols rCols,
-    in NatFns fns,
-    in NatFnParams fnParams,
-    X64RdataStrs rdataStrs,
-    Arena symMap,
-    NatLocals locals,
-    NatRaii raii,
-    NatPatches patches,
-    NatCallArgs callArgs,
-    NatExprStk exprStk,
-    NatLvalChain lvalChain,
-    NatStmtStk sStk,
-    NatLoopStk lStk,
+    Arena c, NatRelocs rels, NatRtOffs rt, u32 fnIdx, u8 targetId,
+    in Text text, in Decls decls, in Stmts stmts, in SwitchArms arms, in Exprs exprs, in ArgLinks argLinks,
+    in NatEnums enums, in NatEnumVals enumVals, in NatConsts consts,
+    in NatStructs structs, in NatStructFields sFields, in NatRegions regs, in NatRegionCols rCols,
+    in NatFns fns, in NatFnParams fnParams, X64RdataStrs rdataStrs, Arena symMap,
+    NatLocals locals, NatRaii raii, NatPatches patches, NatCallArgs callArgs,
+    NatExprStk exprStk, NatLvalChain lvalChain, NatStmtStk sStk, NatLoopStk lStk,
 ) {
     if (!fns.TryGetAt(fnIdx, out var fn)) { return 1; }
     if (fn.Reachable == 0) { return 0; }
