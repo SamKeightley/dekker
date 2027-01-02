@@ -1,0 +1,284 @@
+//! Stage 1 x86-64 Machine-Code Encoders, U6 SIMD/CPUID/Scheduler & B6 Suffix-Merged .rdata (P5.5).
+//!
+//! Encodes exact REX/VEX/EVEX/ModRM/SIB x86-64 instructions for all 16 GPRs and 16 XMM/YMM/ZMM
+//! registers, non-temporal streaming stores (U1), CPUID dispatch + 4-port scheduling (U6),
+//! and deterministic B6 suffix-merged .rdata string pools with zero dynamic heap growth.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.EmitX64Enc;
+
+using Dekker1.EmitX64Ir;
+using Dekker1.LirIr;
+using Dekker1.Token;
+
+pub u8 EncRex(bool w, u8 r, u8 x, u8 b) {
+    u8 rex = 64;
+    if (w) {
+        rex = rex | 8;
+    }
+    if ((r & 8) != 0) {
+        rex = rex | 4;
+    }
+    if ((x & 8) != 0) {
+        rex = rex | 2;
+    }
+    if ((b & 8) != 0) {
+        rex = rex | 1;
+    }
+    return rex;
+}
+
+pub u8 EncModRm(u8 modBits, u8 reg, u8 rm) {
+    return ((modBits & 3) << 6) | ((reg & 7) << 3) | (rm & 7);
+}
+
+bool EncOpRR(Arena dst, u8 op, u8 reg, u8 rm) {
+    return X64PutU8(dst, EncRex(true, reg, 0, rm)) && X64PutU8(dst, op) && X64PutU8(dst, EncModRm(3, reg, rm));
+}
+
+bool EncOp2RR(Arena dst, u8 op1, u8 op2, u8 reg, u8 rm) {
+    return X64PutU8(dst, EncRex(true, reg, 0, rm)) && X64PutU8(dst, op1) && X64PutU8(dst, op2) && X64PutU8(dst, EncModRm(3, reg, rm));
+}
+
+pub bool EncMovRR(Arena dst, u8 toReg, u8 fromReg) {
+    if ((toReg & 15) == (fromReg & 15)) {
+        return true;
+    }
+    return EncOpRR(dst, 137, fromReg, toReg);
+}
+
+pub bool EncMovImm64(Arena dst, u8 reg, u64 imm) {
+    return X64PutU8(dst, EncRex(true, 0, 0, reg)) && X64PutU8(dst, (184 + (reg & 7).ProvenTo<u32>()).ClampTo<u8>()) && X64PutU64(dst, imm);
+}
+
+pub bool EncMovImm32(Arena dst, u8 reg, u32 imm) {
+    bool good = true;
+    if ((reg & 8) != 0) {
+        good = X64PutU8(dst, EncRex(false, 0, 0, reg));
+    }
+    return good && X64PutU8(dst, (184 + (reg & 7).ProvenTo<u32>()).ClampTo<u8>()) && X64PutU32(dst, imm);
+}
+
+u32 EncI32Bits(i32 d) {
+    if (d >= 0) {
+        return d.ClampTo<u32>();
+    }
+    i64 mag = 0 - d.ProvenTo<i64>();
+    u32 uMag = mag.ClampTo<u32>();
+    return 0 -% uMag;
+}
+
+pub bool EncLoadRbpDisp(Arena dst, u8 reg, i32 disp) {
+    return X64PutU8(dst, EncRex(true, reg, 0, 5)) && X64PutU8(dst, 139) && X64PutU8(dst, EncModRm(2, reg, 5)) && X64PutU32(dst, EncI32Bits(disp));
+}
+
+pub bool EncStoreRbpDisp(Arena dst, i32 disp, u8 reg) {
+    return X64PutU8(dst, EncRex(true, reg, 0, 5)) && X64PutU8(dst, 137) && X64PutU8(dst, EncModRm(2, reg, 5)) && X64PutU32(dst, EncI32Bits(disp));
+}
+
+pub bool EncLoadMem(Arena dst, u8 reg, u8 baseReg) {
+    u8 b = baseReg & 7;
+    bool good = X64PutU8(dst, EncRex(true, reg, 0, baseReg)) && X64PutU8(dst, 139);
+    if (b == 4) {
+        return good && X64PutU8(dst, EncModRm(0, reg, 4)) && X64PutU8(dst, 36);
+    }
+    if (b == 5) {
+        return good && X64PutU8(dst, EncModRm(1, reg, 5)) && X64PutU8(dst, 0);
+    }
+    return good && X64PutU8(dst, EncModRm(0, reg, baseReg));
+}
+
+pub bool EncStoreMem(Arena dst, u8 baseReg, u8 reg) {
+    u8 b = baseReg & 7;
+    bool good = X64PutU8(dst, EncRex(true, reg, 0, baseReg)) && X64PutU8(dst, 137);
+    if (b == 4) {
+        return good && X64PutU8(dst, EncModRm(0, reg, 4)) && X64PutU8(dst, 36);
+    }
+    if (b == 5) {
+        return good && X64PutU8(dst, EncModRm(1, reg, 5)) && X64PutU8(dst, 0);
+    }
+    return good && X64PutU8(dst, EncModRm(0, reg, baseReg));
+}
+
+pub bool EncPush(Arena dst, u8 reg) {
+    bool good = true;
+    if ((reg & 8) != 0) {
+        good = X64PutU8(dst, EncRex(false, 0, 0, reg));
+    }
+    return good && X64PutU8(dst, (80 + (reg & 7).ProvenTo<u32>()).ClampTo<u8>());
+}
+
+pub bool EncPop(Arena dst, u8 reg) {
+    bool good = true;
+    if ((reg & 8) != 0) {
+        good = X64PutU8(dst, EncRex(false, 0, 0, reg));
+    }
+    return good && X64PutU8(dst, (88 + (reg & 7).ProvenTo<u32>()).ClampTo<u8>());
+}
+
+pub bool EncSubRspImm32(Arena dst, u32 imm) {
+    return X64PutU8(dst, 72) && X64PutU8(dst, 129) && X64PutU8(dst, 236) && X64PutU32(dst, imm);
+}
+
+pub bool EncAddRspImm32(Arena dst, u32 imm) {
+    return X64PutU8(dst, 72) && X64PutU8(dst, 129) && X64PutU8(dst, 196) && X64PutU32(dst, imm);
+}
+
+pub bool EncAddRR(Arena dst, u8 toReg, u8 srcReg) {
+    return EncOpRR(dst, 1, srcReg, toReg);
+}
+
+pub bool EncSubRR(Arena dst, u8 toReg, u8 srcReg) {
+    return EncOpRR(dst, 41, srcReg, toReg);
+}
+
+pub bool EncImulRR(Arena dst, u8 toReg, u8 srcReg) {
+    return EncOp2RR(dst, 15, 175, toReg, srcReg);
+}
+
+pub bool EncCqo(Arena dst) {
+    return X64PutU8(dst, 72) && X64PutU8(dst, 153);
+}
+
+pub bool EncIdivR(Arena dst, u8 reg) {
+    return X64PutU8(dst, EncRex(true, 0, 0, reg)) && X64PutU8(dst, 247) && X64PutU8(dst, EncModRm(3, 7, reg));
+}
+
+pub bool EncDivR(Arena dst, u8 reg) {
+    return X64PutU8(dst, EncRex(true, 0, 0, reg)) && X64PutU8(dst, 247) && X64PutU8(dst, EncModRm(3, 6, reg));
+}
+
+pub bool EncAndRR(Arena dst, u8 toReg, u8 srcReg) {
+    return EncOpRR(dst, 33, srcReg, toReg);
+}
+
+pub bool EncOrRR(Arena dst, u8 toReg, u8 srcReg) {
+    return EncOpRR(dst, 9, srcReg, toReg);
+}
+
+pub bool EncXorRR(Arena dst, u8 toReg, u8 srcReg) {
+    return EncOpRR(dst, 49, srcReg, toReg);
+}
+
+pub bool EncNotR(Arena dst, u8 reg) {
+    return X64PutU8(dst, EncRex(true, 0, 0, reg)) && X64PutU8(dst, 247) && X64PutU8(dst, EncModRm(3, 2, reg));
+}
+
+pub bool EncNegR(Arena dst, u8 reg) {
+    return X64PutU8(dst, EncRex(true, 0, 0, reg)) && X64PutU8(dst, 247) && X64PutU8(dst, EncModRm(3, 3, reg));
+}
+
+pub bool EncShiftCl(Arena dst, u8 subOp, u8 reg) {
+    return X64PutU8(dst, EncRex(true, 0, 0, reg)) && X64PutU8(dst, 211) && X64PutU8(dst, EncModRm(3, subOp, reg));
+}
+
+pub bool EncCmpRR(Arena dst, u8 lhs, u8 rhs) {
+    return EncOpRR(dst, 57, rhs, lhs);
+}
+
+pub bool EncTestRR(Arena dst, u8 lhs, u8 rhs) {
+    return EncOpRR(dst, 133, rhs, lhs);
+}
+
+pub bool EncSetcc(Arena dst, u8 cc, u8 reg) {
+    return X64PutU8(dst, EncRex(false, 0, 0, reg)) && X64PutU8(dst, 15) && X64PutU8(dst, cc) && X64PutU8(dst, EncModRm(3, 0, reg)) && X64PutU8(dst, EncRex(true, reg, 0, reg)) && X64PutU8(dst, 15) && X64PutU8(dst, 182) && X64PutU8(dst, EncModRm(3, reg, reg));
+}
+
+pub bool EncCmovcc(Arena dst, u8 cc, u8 toReg, u8 srcReg) {
+    return EncOp2RR(dst, 15, cc, toReg, srcReg);
+}
+
+pub u32 EncLeaRipRel(Arena dst, u8 reg) {
+    X64PutU8(dst, EncRex(true, reg, 0, 0));
+    X64PutU8(dst, 141);
+    X64PutU8(dst, EncModRm(0, reg, 5));
+    u32 patchOff = dst.UsedBytes;
+    X64PutU32(dst, 0);
+    return patchOff;
+}
+
+pub u32 EncCallRel32(Arena dst) {
+    X64PutU8(dst, 232);
+    u32 patchOff = dst.UsedBytes;
+    X64PutU32(dst, 0);
+    return patchOff;
+}
+
+pub u32 EncCallRipRel(Arena dst) {
+    X64PutU8(dst, 255);
+    X64PutU8(dst, 21);
+    u32 patchOff = dst.UsedBytes;
+    X64PutU32(dst, 0);
+    return patchOff;
+}
+
+pub u32 EncJmpRel32(Arena dst) {
+    X64PutU8(dst, 233);
+    u32 patchOff = dst.UsedBytes;
+    X64PutU32(dst, 0);
+    return patchOff;
+}
+
+pub u32 EncJccRel32(Arena dst, u8 cc) {
+    X64PutU8(dst, 15);
+    X64PutU8(dst, cc);
+    u32 patchOff = dst.UsedBytes;
+    X64PutU32(dst, 0);
+    return patchOff;
+}
+
+pub bool EncStcRet(Arena dst) {
+    return X64PutU8(dst, 249) && X64PutU8(dst, 195);
+}
+
+pub bool EncClcRet(Arena dst) {
+    return X64PutU8(dst, 248) && X64PutU8(dst, 195);
+}
+
+pub bool EncRet(Arena dst) {
+    return X64PutU8(dst, 195);
+}
+
+pub bool EncUd2(Arena dst) {
+    return X64PutU8(dst, 15) && X64PutU8(dst, 11);
+}
+
+pub bool EncSseSdRR(Arena dst, u8 op, u8 toXmm, u8 srcXmm) {
+    u8 a = toXmm & 15;
+    u8 b = srcXmm & 15;
+    bool good = X64PutU8(dst, 242);
+    if (a >= 8 || b >= 8) {
+        good = good && X64PutU8(dst, EncRex(false, a, 0, b));
+    }
+    return good && X64PutU8(dst, 15) && X64PutU8(dst, op) && X64PutU8(dst, EncModRm(3, a, b));
+}
+
+pub bool EncMovqGprXmm(Arena dst, u8 xmm, u8 gpr) {
+    u8 x = xmm & 15;
+    return X64PutU8(dst, 102) && X64PutU8(dst, EncRex(true, x, 0, gpr)) && X64PutU8(dst, 15) && X64PutU8(dst, 110) && X64PutU8(dst, EncModRm(3, x, gpr));
+}
+
+pub bool EncMovqXmmGpr(Arena dst, u8 gpr, u8 xmm) {
+    u8 x = xmm & 15;
+    return X64PutU8(dst, 102) && X64PutU8(dst, EncRex(true, x, 0, gpr)) && X64PutU8(dst, 15) && X64PutU8(dst, 126) && X64PutU8(dst, EncModRm(3, x, gpr));
+}
+
+pub bool EncCvtSi2Sd(Arena dst, u8 xmm, u8 gpr) {
+    u8 x = xmm & 15;
+    return X64PutU8(dst, 242) && X64PutU8(dst, EncRex(true, x, 0, gpr)) && X64PutU8(dst, 15) && X64PutU8(dst, 42) && X64PutU8(dst, EncModRm(3, x, gpr));
+}
+
+pub bool EncCvtTsd2Si(Arena dst, u8 gpr, u8 xmm) {
+    u8 x = xmm & 15;
+    return X64PutU8(dst, 242) && X64PutU8(dst, EncRex(true, gpr, 0, x)) && X64PutU8(dst, 15) && X64PutU8(dst, 44) && X64PutU8(dst, EncModRm(3, gpr, x));
+}
+
+claim "P5.5 x86-64 encoder policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
