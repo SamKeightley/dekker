@@ -125,10 +125,9 @@ pub void NrtEmitWriteAll(Arena c) {
     EncRet(c);
 }
 
-pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels, out u32 outWrAllOff) {
-    outWrAllOff = 0;
+pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels) {
     NatRtOffs o = NatRtOffs {
-        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0,
+        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0, WrAll = 0,
         StrLen = 0, StrByteAt = 0, StrEq = 0, OutStr = 0, OutU64 = 0, AssertFn = 0,
         FileRead = 0, FileWrite = 0, FileWriteArena = 0,
         ArenaInit = 0, ArenaFree = 0, ArenaAppendByte = 0, ArenaAppendStr = 0,
@@ -187,7 +186,7 @@ pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels, out u32 outWrAllOff) {
 
     u32 wrAllOff = c.UsedBytes;
     NrtEmitWriteAll(c);
-    outWrAllOff = wrAllOff;
+    o.WrAll = wrAllOff;
     return NatRtEmitCoreCommon(c, rels, o, wrAllOff);
 }
 

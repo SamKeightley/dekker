@@ -18,9 +18,9 @@ using Dekker1.NatIr;
 using Dekker1.NatRtX64;
 using Dekker1.Token;
 
-void NrwCallIat(Arena c, NatRelocs rels, u32 slot) {
+void NrwCallIat(Arena c, NatRelocs rels, u32 iatSlot) {
     NrtB2(c, 255, 21);
-    NatAddReloc(rels, c.UsedBytes, NatRelocIat, slot, 0);
+    NatAddReloc(rels, c.UsedBytes, NatRelocIat, iatSlot, 0);
     X64PutU32(c, 0);
 }
 
@@ -52,9 +52,9 @@ void NrwEpilogue72(Arena c) {
 }
 
 // Emits Win64 _start, Trap, VmAlloc, VmFree, wrAllOff, FileRead, FileWriteArena
-pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels, out u32 outWrAllOff) {
+pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels) {
     NatRtOffs o = NatRtOffs {
-        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0,
+        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0, WrAll = 0,
         StrLen = 0, StrByteAt = 0, StrEq = 0, OutStr = 0, OutU64 = 0, AssertFn = 0,
         FileRead = 0, FileWrite = 0, FileWriteArena = 0,
         ArenaInit = 0, ArenaFree = 0, ArenaAppendByte = 0, ArenaAppendStr = 0,
@@ -309,7 +309,7 @@ pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels, out u32 outWrAllOff) {
     NrtPatchJ8(c, jFwOk, c.UsedBytes);
     NrwEpilogue72(c);
 
-    outWrAllOff = wrAllOff;
+    o.WrAll = wrAllOff;
     return o;
 }
 

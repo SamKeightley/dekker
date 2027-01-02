@@ -30,6 +30,11 @@ using Dekker1.ObjPe;
 using Dekker1.OptIr;
 using Dekker1.Token;
 
+struct NatRdataRes {
+    u32 Bytes;
+    u32 Saved;
+}
+
 u8 HexVal(u8 ch) {
     if (ch >= 48 && ch <= 57) { return (ch.ProvenTo<u32>() - 48).ClampTo<u8>(); }
     if (ch >= 65 && ch <= 70) { return (ch.ProvenTo<u32>() - 55).ClampTo<u8>(); }
@@ -75,8 +80,8 @@ bool SuffixEqAt(in Arena rdata, u32 tailOff, in Arena dec) {
     return rdata.ByteAt(AddU32(tailOff, dLen)) == 0;
 }
 
-u32 BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isWin64, out u32 outSaved) {
-    outSaved = 0;
+NatRdataRes BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isWin64) {
+    NatRdataRes res = NatRdataRes { Bytes = 0, Saved = 0 };
     rdata.Reset();
     if (isWin64) {
         u32 z = 0;
@@ -102,7 +107,7 @@ u32 BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isWin64, ou
                         u32 tOff = AddU32(pr.MergedOff, SubU32(pr.RawLen, dLen));
                         if (SuffixEqAt(rdata, tOff, dec)) {
                             off = tOff; merged = 1;
-                            outSaved = AddU32(outSaved, AddU32(dLen, 1));
+                            res.Saved = AddU32(res.Saved, AddU32(dLen, 1));
                             break;
                         }
                     }
@@ -122,7 +127,8 @@ u32 BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isWin64, ou
         i = AddU32(i, 1);
     }
     X64PadArena(rdata, 16, 0);
-    return rdata.UsedBytes;
+    res.Bytes = rdata.UsedBytes;
+    return res;
 }
 
 void ZeroSymMap(Arena symMap) {
@@ -183,9 +189,8 @@ pub NatReport NatEmitModuleX64(
     }
 
     bool isWin64 = cfg.TargetId == RegTargetWin64;
-    u32 wrAll = 0;
     NatRtOffs rt = NatRtOffs {
-        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0,
+        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0, WrAll = 0,
         StrLen = 0, StrByteAt = 0, StrEq = 0, OutStr = 0, OutU64 = 0, AssertFn = 0,
         FileRead = 0, FileWrite = 0, FileWriteArena = 0,
         ArenaInit = 0, ArenaFree = 0, ArenaAppendByte = 0, ArenaAppendStr = 0,
@@ -195,13 +200,13 @@ pub NatReport NatEmitModuleX64(
         RegInit = 0, RegFree = 0, RegSpawn = 0, RegSpawnTag = 0, RegTryGet = 0, RegTryGetAt = 0,
     };
     if (isWin64) {
-        rt = NatRtEmitWin64Os(code, rels, out wrAll);
-        rt = NatRtEmitCoreCommon(code, rels, rt, wrAll);
+        rt = NatRtEmitWin64Os(code, rels);
+        rt = NatRtEmitCoreCommon(code, rels, rt, rt.WrAll);
         rt = NatRtEmitWin64FileWrite(code, rels, rt);
     } else {
-        rt = NatRtEmitLinuxCore(code, rels, out wrAll);
+        rt = NatRtEmitLinuxCore(code, rels);
     }
-    rt = NatRtEmitLinuxData(code, rels, rt, wrAll);
+    rt = NatRtEmitLinuxData(code, rels, rt, rt.WrAll);
     rt = NatRtEmitLinuxTr(code, rels, rt);
 
     u32 mainFnIdx = u32.MaxValue;
@@ -228,8 +233,9 @@ pub NatReport NatEmitModuleX64(
         rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
         return rep;
     }
-    u32 saved = 0;
-    u32 rdataBytes = BuildNatRdata(text, rdataStrs, rdata, isWin64, out saved);
+    NatRdataRes rdRes = BuildNatRdata(text, rdataStrs, rdata, isWin64);
+    u32 rdataBytes = rdRes.Bytes;
+    u32 saved = rdRes.Saved;
     u32 rdataAddr = ObjElfRdataVaddr();
     u32 textAddr = ObjElfTextVaddr(rdataBytes);
     u32 bssAddr = ObjElfBssVaddr(rdataBytes, code.UsedBytes);
