@@ -88,7 +88,10 @@ pub u32 NatFindConst(in NatConsts consts, TextId name) {
 
 pub u32 NatFindEnumVal(in NatEnums enums, in NatEnumVals vals, u32 enumIdx, TextId vName, out u64 outVal) {
     outVal = 0;
-    if (enumIdx >= enums.LiveCount || !enums.TryGetAt(enumIdx, out var e)) {
+    if (enumIdx >= enums.LiveCount) {
+        return 0;
+    }
+    if (!enums.TryGetAt(enumIdx, out var e)) {
         return 0;
     }
     u32 i = 0;
@@ -105,7 +108,10 @@ pub u32 NatFindEnumVal(in NatEnums enums, in NatEnumVals vals, u32 enumIdx, Text
 }
 
 pub u32 NatFindStructField(in NatStructs structs, in NatStructFields fields, u32 sIdx, TextId fName) {
-    if (sIdx >= structs.LiveCount || !structs.TryGetAt(sIdx, out var s)) {
+    if (sIdx >= structs.LiveCount) {
+        return u32.MaxValue;
+    }
+    if (!structs.TryGetAt(sIdx, out var s)) {
         return u32.MaxValue;
     }
     u32 i = 0;
@@ -122,7 +128,10 @@ pub u32 NatFindStructField(in NatStructs structs, in NatStructFields fields, u32
 }
 
 pub u32 NatFindRegCol(in NatRegions regs, in NatRegionCols cols, u32 rIdx, TextId cName) {
-    if (rIdx >= regs.LiveCount || !regs.TryGetAt(rIdx, out var r)) {
+    if (rIdx >= regs.LiveCount) {
+        return u32.MaxValue;
+    }
+    if (!regs.TryGetAt(rIdx, out var r)) {
         return u32.MaxValue;
     }
     u32 i = 0;
@@ -186,9 +195,11 @@ pub NatTyRef NatResolveTy(
     if (sIdx != u32.MaxValue) {
         u32 bsz = 8;
         u32 aln = 8;
-        if (structs.TryGetAt(sIdx, out var st) && st.ByteSize > 0) {
-            bsz = st.ByteSize;
-            aln = st.Align;
+        if (structs.TryGetAt(sIdx, out var st)) {
+            if (st.ByteSize > 0) {
+                bsz = st.ByteSize;
+                aln = st.Align;
+            }
         }
         return NatTyRef { Kind = NatTyStruct, Idx = sIdx, ByteSize = bsz, Align = aln };
     }
@@ -231,8 +242,12 @@ pub u32 NatParseCap(in Text text, in NatConsts consts, TextId capSym) {
         return v.ClampTo<u32>();
     }
     u32 ci = NatFindConst(consts, capSym);
-    if (ci != u32.MaxValue && consts.TryGetAt(ci, out var c) && c.Val > 0) {
-        return c.Val.ClampTo<u32>();
+    if (ci != u32.MaxValue) {
+        if (consts.TryGetAt(ci, out var c)) {
+            if (c.Val > 0) {
+                return c.Val.ClampTo<u32>();
+            }
+        }
     }
     return 64;
 }
