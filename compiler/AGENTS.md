@@ -1,6 +1,6 @@
 # `compiler/` — Stage 0 Rust Compiler (`dekker0`)
 
-6-crate Rust 2021 workspace (`dekker-front`, `dekker-dir`, `dekker-smt`, `dekker-c23`, `dekker-cli`, `dekker-fuzz-smoke` in [`Cargo.toml`](./Cargo.toml)). Standalone [`fuzz/`](./fuzz/) is excluded from the workspace and is the sole consumer of `libfuzzer-sys`.
+6-crate Rust 2021 workspace (`dekker-front`, `dekker-dir`, `dekker-smt`, `dekker-c23`, `dekker-cli`, `dekker-fuzz-smoke` in [`Cargo.toml`](./Cargo.toml)). Standalone [`fuzz/`](./fuzz/) is excluded from the workspace and is the sole consumer of `libfuzzer-sys`. Stage 0 (`dekker0`) is feature-frozen as the Core reference oracle until M4.
 
 ## Local Invariants
 

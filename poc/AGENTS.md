@@ -1,6 +1,6 @@
 # `poc/` — Tier 2 C11/C23 Guard-Paged Runtime
 
-[`dekker_region.h`](./dekker_region.h) is the live Tier 2 C runtime header linked by **both** `dekker0` and `dekker1` (`-I poc`), alongside 7 zero-`malloc` companion headers ([`dekker_region_par.h`](./dekker_region_par.h), [`dekker_compress.h`](./dekker_compress.h), [`dekker_hardening.h`](./dekker_hardening.h), [`dekker_interned.h`](./dekker_interned.h), [`dekker_replay.h`](./dekker_replay.h), [`dekker_sandbox.h`](./dekker_sandbox.h), [`dekker_tasks.h`](./dekker_tasks.h)) and matching `test_*.c` harnesses.
+[`dekker_region.h`](./dekker_region.h) is the live Tier 2 C runtime header linked by **both** `dekker0` and `dekker1` (`-I poc`), alongside 10 zero-`malloc` companion headers ([`dekker_region_par.h`](./dekker_region_par.h), [`dekker_compress.h`](./dekker_compress.h), [`dekker_hardening.h`](./dekker_hardening.h), [`dekker_interned.h`](./dekker_interned.h), [`dekker_pageflip.h`](./dekker_pageflip.h), [`dekker_replay.h`](./dekker_replay.h), [`dekker_sandbox.h`](./dekker_sandbox.h), [`dekker_silicon.h`](./dekker_silicon.h), [`dekker_tasks.h`](./dekker_tasks.h), [`dekker_trace.h`](./dekker_trace.h)) and 11 matching `test_*.c` harnesses.
 
 ## Local Invariants
 
