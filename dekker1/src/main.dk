@@ -22,6 +22,9 @@ using Dekker1.Dir;
 using Dekker1.DirEffects;
 using Dekker1.Dmeta;
 using Dekker1.Doc;
+using Dekker1.EmitArm64;
+using Dekker1.EmitArm64Ir;
+using Dekker1.EmitWasm;
 using Dekker1.EmitX64;
 using Dekker1.EmitX64Enc;
 using Dekker1.EmitX64Ir;
@@ -32,6 +35,7 @@ using Dekker1.LirIr;
 using Dekker1.LirVerify;
 using Dekker1.Manifest;
 using Dekker1.ObjElf;
+using Dekker1.ObjMacho;
 using Dekker1.ObjPe;
 using Dekker1.Opt;
 using Dekker1.OptIr;
@@ -2547,6 +2551,181 @@ X64Report AppRunX64Stage(
             rep.Ok = false;
             rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
         }
+    }
+    return rep;
+}
+
+// Frame-isolated Stage 1 ARM64 artifact writer (P5.6 / R054 / S2)
+[Capability(Fs)]
+i32 AppWriteArm64Artifact(
+    str labelPath,
+    str outPath,
+    Arm64Config cfg,
+    Arm64Report rep,
+    in X64FnOffsets fnOffs,
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    in X64LineMap lines,
+    in Text text,
+    Arena rdata,
+    Arena code,
+) {
+    using var outBuf = Arena.Scratch(20.MB);
+    if (cfg.OutKind == Arm64OutAsm) {
+        if (!Arm64FormatAsm(cfg, rep, fnOffs, text, outBuf) || AppBufTruncated(outBuf)) {
+            PrintStr("[ERROR] ARM64 --emit=asm output failed");
+            return 1;
+        }
+        if (!WriteOutputFile(outPath, outBuf.AsStr())) {
+            PrintStr("[ERROR] Failed to write ARM64 assembly output");
+            return 1;
+        }
+    } else if (cfg.OutKind == Arm64OutElf64) {
+        if (!ObjElfArm64BuildExecutable(cfg, relocs, strs, lines, rdata, code, outBuf)) {
+            PrintStr("[ERROR] Direct ARM64 ELF64 emission failed (fail-closed)");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, outBuf)) {
+            PrintStr("[ERROR] Failed to write ARM64 ELF64 binary output");
+            return 1;
+        }
+    } else {
+        if (!ObjMachoBuildExecutable(cfg, relocs, strs, lines, rdata, code, outBuf)) {
+            PrintStr("[ERROR] Direct macOS ARM64 Mach-O emission failed (fail-closed)");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, outBuf)) {
+            PrintStr("[ERROR] Failed to write macOS ARM64 Mach-O binary output");
+            return 1;
+        }
+    }
+    PrintStr("=== dekker1 v0.4.0 Native ARM64 Backend (P5.6) ===");
+    PrintStr(labelPath);
+    PrintStr(outPath);
+    PrintU64("arm64 fns", rep.FnCount);
+    PrintU64("arm64 inst bytes", rep.InstBytes);
+    PrintU64("arm64 output bytes", outBuf.UsedBytes);
+    PrintStr("[PASS] dekker1 emitted native ARM64 artifact cleanly!");
+    return 0;
+}
+
+// Frame-isolated Stage 1 ARM64 codegen stage (P5.6)
+[Capability(Fs)]
+Arm64Report AppRunArm64Stage(
+    str labelPath,
+    str outPath,
+    Arm64Config cfg,
+    bool doWrite,
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirConsts lConsts,
+    in Text text,
+) {
+    using var aStrs = X64RdataStrs.Init();
+    using var aFns = X64FnOffsets.Init();
+    using var aRelocs = X64Relocs.Init();
+    using var aLines = X64LineMap.Init();
+    using var aBlks = X64BlockOffs.Init();
+    using var aRdata = Arena.Scratch(1.MB);
+    using var aCode = Arena.Scratch(16.MB);
+    Arm64Report rep = Arm64EmitModule(
+        cfg,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lConsts,
+        text,
+        aStrs,
+        aFns,
+        aRelocs,
+        aLines,
+        aBlks,
+        aRdata,
+        aCode,
+    );
+
+    if (doWrite && rep.Ok && rep.VerifyErrors == 0) {
+        if (AppWriteArm64Artifact(labelPath, outPath, cfg, rep, aFns, aRelocs, aStrs, aLines, text, aRdata, aCode) != 0) {
+            rep.Ok = false;
+            rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+        }
+    }
+    return rep;
+}
+
+// Frame-isolated Stage 1 Wasm32 codegen & artifact stage (P5.6)
+[Capability(Fs)]
+WasmReport AppRunWasmStage(
+    str labelPath,
+    str outPath,
+    WasmConfig cfg,
+    bool doWrite,
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirConsts lConsts,
+    in Text text,
+) {
+    using var wStrs = X64RdataStrs.Init();
+    using var wFns = X64FnOffsets.Init();
+    using var wRdata = Arena.Scratch(1.MB);
+    using var wBin = Arena.Scratch(16.MB);
+    WasmReport rep = WasmEmitModule(
+        cfg,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lConsts,
+        text,
+        wStrs,
+        wFns,
+        wRdata,
+        wBin,
+    );
+
+    if (doWrite && rep.Ok && rep.VerifyErrors == 0) {
+        if (cfg.OutKind == WasmOutWat) {
+            using var watBuf = Arena.Scratch(2.MB);
+            if (
+                !WasmFormatWat(cfg, rep, wFns, text, watBuf)
+                || AppBufTruncated(watBuf)
+                || !WriteOutputFile(outPath, watBuf.AsStr())
+            ) {
+                PrintStr("[ERROR] Failed to write Wasm32 .wat output");
+                rep.Ok = false;
+                rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+                return rep;
+            }
+        } else if (!WriteBinaryFile(outPath, wBin)) {
+            PrintStr("[ERROR] Failed to write Wasm32 binary output");
+            rep.Ok = false;
+            rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+            return rep;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native Wasm32 Backend (P5.6) ===");
+        PrintStr(labelPath);
+        PrintStr(outPath);
+        PrintU64("wasm fns", rep.FnCount);
+        PrintU64("wasm imports", rep.ImportCount);
+        PrintU64("wasm output bytes", rep.TotalBinBytes);
+        PrintStr("[PASS] dekker1 emitted native Wasm32 artifact cleanly!");
     }
     return rep;
 }
