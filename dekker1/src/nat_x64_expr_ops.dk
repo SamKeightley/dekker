@@ -197,26 +197,26 @@ pub void NatEmitUnaryOp(Arena c, TokenKind opKind, NatValTy ty) {
 }
 
 // Emits binary op with lhs=rax, rhs=rcx; result in rax
-pub void NatEmitBinaryOp(Arena c, NatRelocs rels, NatRtOffs rt, TokenKind opKind, NatValTy lTy, NatValTy rTy, out NatValTy outTy) {
-    outTy = lTy;
+pub NatValTy NatEmitBinaryOp(Arena c, NatRelocs rels, NatRtOffs rt, TokenKind opKind, NatValTy lTy, NatValTy rTy) {
+    NatValTy outTy = lTy;
     bool sg = NatTyIsSigned(lTy.Kind) || NatTyIsSigned(rTy.Kind);
     u32 sz = NatTyScalarBytes(lTy.Kind);
-    if (opKind == TokenKind.WrapAdd) { EncAddRR(c, 0, 1); EmitTruncMask(c, lTy.Kind); return; }
-    if (opKind == TokenKind.WrapSub) { EncSubRR(c, 0, 1); EmitTruncMask(c, lTy.Kind); return; }
-    if (opKind == TokenKind.WrapMul) { EncImulRR(c, 0, 1); EmitTruncMask(c, lTy.Kind); return; }
+    if (opKind == TokenKind.WrapAdd) { EncAddRR(c, 0, 1); EmitTruncMask(c, lTy.Kind); return outTy; }
+    if (opKind == TokenKind.WrapSub) { EncSubRR(c, 0, 1); EmitTruncMask(c, lTy.Kind); return outTy; }
+    if (opKind == TokenKind.WrapMul) { EncImulRR(c, 0, 1); EmitTruncMask(c, lTy.Kind); return outTy; }
     if (opKind == TokenKind.Plus) {
         EncAddRR(c, 0, 1);
         if (sz >= 8 && sg) { NrtJccRt(c, rels, 128, rt.Trap); }
         else if (sz >= 8) { NrtJccRt(c, rels, 130, rt.Trap); }
         else { EmitTrapIfOutOfWidth(c, rels, rt, lTy.Kind); }
-        return;
+        return outTy;
     }
     if (opKind == TokenKind.Minus) {
         EncSubRR(c, 0, 1);
         if (sz >= 8 && sg) { NrtJccRt(c, rels, 128, rt.Trap); }
         else if (sz >= 8) { NrtJccRt(c, rels, 130, rt.Trap); }
         else { EmitTrapIfOutOfWidth(c, rels, rt, lTy.Kind); }
-        return;
+        return outTy;
     }
     if (opKind == TokenKind.Star) {
         if (sz >= 8 && !sg) {
@@ -227,7 +227,7 @@ pub void NatEmitBinaryOp(Arena c, NatRelocs rels, NatRtOffs rt, TokenKind opKind
             if (sz >= 8) { NrtJccRt(c, rels, 128, rt.Trap); }
             else { EmitTrapIfOutOfWidth(c, rels, rt, lTy.Kind); }
         }
-        return;
+        return outTy;
     }
     if (opKind == TokenKind.Slash || opKind == TokenKind.Percent) {
         NrtB3(c, 72, 133, 201);
@@ -246,15 +246,15 @@ pub void NatEmitBinaryOp(Arena c, NatRelocs rels, NatRtOffs rt, TokenKind opKind
             EncDivR(c, 1);
         }
         if (opKind == TokenKind.Percent) { EncMovRR(c, 0, 2); }
-        return;
+        return outTy;
     }
-    if (opKind == TokenKind.Amp) { EncAndRR(c, 0, 1); return; }
-    if (opKind == TokenKind.Pipe) { EncOrRR(c, 0, 1); return; }
-    if (opKind == TokenKind.Caret) { EncXorRR(c, 0, 1); return; }
-    if (opKind == TokenKind.Shl) { EncShiftCl(c, 4, 0); EmitTruncMask(c, lTy.Kind); return; }
+    if (opKind == TokenKind.Amp) { EncAndRR(c, 0, 1); return outTy; }
+    if (opKind == TokenKind.Pipe) { EncOrRR(c, 0, 1); return outTy; }
+    if (opKind == TokenKind.Caret) { EncXorRR(c, 0, 1); return outTy; }
+    if (opKind == TokenKind.Shl) { EncShiftCl(c, 4, 0); EmitTruncMask(c, lTy.Kind); return outTy; }
     if (opKind == TokenKind.Shr) {
         if (sg) { EncShiftCl(c, 7, 0); } else { EncShiftCl(c, 5, 0); }
-        return;
+        return outTy;
     }
     EncCmpRR(c, 0, 1);
     u8 cc = 148;
@@ -264,11 +264,11 @@ pub void NatEmitBinaryOp(Arena c, NatRelocs rels, NatRtOffs rt, TokenKind opKind
     else if (opKind == TokenKind.RAngle) { if (sg) { cc = 159; } else { cc = 151; } }
     else if (opKind == TokenKind.Ge) { if (sg) { cc = 157; } else { cc = 147; } }
     EncSetcc(c, cc, 0);
-    outTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 };
+    return NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 };
 }
 
-pub bool NatEmitTypeConst(Arena c, in Text text, in NatEnums enums, in NatEnumVals enumVals, TextId baseSym, TextId fieldSym, out NatValTy outTy) {
-    outTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
+pub NatValTy NatEmitTypeConst(Arena c, in Text text, in NatEnums enums, in NatEnumVals enumVals, TextId baseSym, TextId fieldSym) {
+    NatValTy noTy = NatValTy { Kind = 255, Idx = 0, ByteSize = 0 };
     str bn = text.Get(baseSym);
     str fn = text.Get(fieldSym);
     bool isMax = StrEq(fn, "MaxValue");
@@ -284,44 +284,44 @@ pub bool NatEmitTypeConst(Arena c, in Text text, in NatEnums enums, in NatEnumVa
         else if (StrEq(bn, "i16")) { k = NatTyI16; if (isMax) { val = 32_767; } else { val = 18_446_744_073_709_518_848; } }
         else if (StrEq(bn, "i32")) { k = NatTyI32; if (isMax) { val = 2_147_483_647; } else { val = 18_446_744_071_562_067_968; } }
         else if (StrEq(bn, "i64")) { k = NatTyI64; if (isMax) { val = 9_223_372_036_854_775_807; } else { val = 9_223_372_036_854_775_808; } }
-        else { return false; }
+        else { return noTy; }
         NatEncMovImmU64(c, 0, val);
-        outTy = NatValTy { Kind = k, Idx = 0, ByteSize = NatTyScalarBytes(k) };
-        return true;
+        return NatValTy { Kind = k, Idx = 0, ByteSize = NatTyScalarBytes(k) };
     }
     u32 ei = NatFindEnum(enums, baseSym);
-    u64 ev = 0;
-    if (ei != u32.MaxValue && NatFindEnumVal(enums, enumVals, ei, fieldSym, out ev) == 1) {
-        NatEncMovImmU64(c, 0, ev);
-        outTy = NatValTy { Kind = NatTyEnum, Idx = ei, ByteSize = 4 };
-        return true;
+    if (ei != u32.MaxValue) {
+        NatEnumValRes evr = NatFindEnumVal(enums, enumVals, ei, fieldSym);
+        if (evr.Found == 1) {
+            NatEncMovImmU64(c, 0, evr.Val);
+            return NatValTy { Kind = NatTyEnum, Idx = ei, ByteSize = 4 };
+        }
     }
-    return false;
+    return noTy;
 }
 
 // Reads field from base value in rax (or cursor slot if isCursor!=0) into rax
-pub bool NatEmitFieldRead(Arena c, in Text text, in NatStructs structs, in NatStructFields sFields, in NatRegions regs, in NatRegionCols rCols, in NatLocals locals, NatValTy baseTy, u32 baseLocIdx, TextId fieldSym, out NatValTy outTy) {
-    outTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
+pub NatValTy NatEmitFieldRead(Arena c, in Text text, in NatStructs structs, in NatStructFields sFields, in NatRegions regs, in NatRegionCols rCols, in NatLocals locals, NatValTy baseTy, u32 baseLocIdx, TextId fieldSym) {
+    NatValTy outTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
     str fn = text.Get(fieldSym);
-    if (StrEq(fn, "KB")) { EncMovImm32(c, 1, 1_024); EncImulRR(c, 0, 1); return true; }
-    if (StrEq(fn, "MB")) { EncMovImm32(c, 1, 1_048_576); EncImulRR(c, 0, 1); return true; }
+    if (StrEq(fn, "KB")) { EncMovImm32(c, 1, 1_024); EncImulRR(c, 0, 1); return outTy; }
+    if (StrEq(fn, "MB")) { EncMovImm32(c, 1, 1_048_576); EncImulRR(c, 0, 1); return outTy; }
     if (baseTy.Kind == NatTyId) {
-        if (StrEq(fn, "Slot")) { NrtB2(c, 37, 255); NrtB3(c, 255, 63, 0); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
-        if (StrEq(fn, "Gen")) { NrtB3(c, 193, 232, 22); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
+        if (StrEq(fn, "Slot")) { NrtB2(c, 37, 255); NrtB3(c, 255, 63, 0); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
+        if (StrEq(fn, "Gen")) { NrtB3(c, 193, 232, 22); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
     }
     if (baseTy.Kind == NatTySliceRange) {
-        if (StrEq(fn, "Offset")) { NrtB2(c, 137, 192); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
-        if (StrEq(fn, "Len")) { NrtB4(c, 72, 193, 232, 32); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
+        if (StrEq(fn, "Offset")) { NrtB2(c, 137, 192); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
+        if (StrEq(fn, "Len")) { NrtB4(c, 72, 193, 232, 32); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
     }
     if (baseTy.Kind == NatTyArena) {
-        if (StrEq(fn, "UsedBytes")) { NatEncLoadMemDisp(c, 0, 0, 8, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
-        if (StrEq(fn, "Capacity") || StrEq(fn, "CapacityBytes")) { NatEncLoadMemDisp(c, 0, 0, 12, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
-        if (StrEq(fn, "Truncated")) { NatEncLoadMemDisp(c, 0, 0, 16, 4, false); NrtB2(c, 133, 192); EncSetcc(c, 149, 0); outTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 }; return true; }
+        if (StrEq(fn, "UsedBytes")) { NatEncLoadMemDisp(c, 0, 0, 8, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
+        if (StrEq(fn, "Capacity") || StrEq(fn, "CapacityBytes")) { NatEncLoadMemDisp(c, 0, 0, 12, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
+        if (StrEq(fn, "Truncated")) { NatEncLoadMemDisp(c, 0, 0, 16, 4, false); NrtB2(c, 133, 192); EncSetcc(c, 149, 0); outTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 }; return outTy; }
     }
-    if (baseTy.Kind == NatTyText && StrEq(fn, "Count")) { NatEncLoadMemDisp(c, 0, 0, 24, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
+    if (baseTy.Kind == NatTyText && StrEq(fn, "Count")) { NatEncLoadMemDisp(c, 0, 0, 24, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
     if (baseTy.Kind == NatTyRegion) {
-        if (StrEq(fn, "LiveCount")) { NatEncLoadMemDisp(c, 0, 0, 12, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
-        if (StrEq(fn, "Capacity")) { NatEncLoadMemDisp(c, 0, 0, 8, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
+        if (StrEq(fn, "LiveCount")) { NatEncLoadMemDisp(c, 0, 0, 12, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
+        if (StrEq(fn, "Capacity")) { NatEncLoadMemDisp(c, 0, 0, 8, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return outTy; }
         if (baseLocIdx != u32.MaxValue) {
             u32 regLoc = u32.MaxValue;
             if (locals.TryGetAt(baseLocIdx, out var bl)) {
@@ -340,7 +340,7 @@ pub bool NatEmitFieldRead(Arena c, in Text text, in NatStructs structs, in NatSt
                     EncAddRR(c, 1, 2);
                     NrtB3(c, 139, 4, 129);
                     outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 };
-                    return true;
+                    return outTy;
                 }
                 u32 ci = NatFindRegCol(regs, rCols, baseTy.Idx, fieldSym);
                 if (ci != u32.MaxValue) {
@@ -356,7 +356,7 @@ pub bool NatEmitFieldRead(Arena c, in Text text, in NatStructs structs, in NatSt
                             NatEncLoadMemDisp(c, 0, 1, 0, col.ElemBytes, NatTyIsSigned(col.TyKind));
                         }
                         outTy = NatValTy { Kind = col.TyKind, Idx = col.TyIdx, ByteSize = col.ElemBytes };
-                        return true;
+                        return outTy;
                     }
                 }
             }
@@ -375,11 +375,11 @@ pub bool NatEmitFieldRead(Arena c, in Text text, in NatStructs structs, in NatSt
                     NatEncLoadMemDisp(c, 0, 0, f.ByteOff.ClampTo<i32>(), f.ByteSize, NatTyIsSigned(f.TyKind));
                 }
                 outTy = NatValTy { Kind = f.TyKind, Idx = f.TyIdx, ByteSize = f.ByteSize };
-                return true;
+                return outTy;
             }
         }
     }
-    return false;
+    return outTy;
 }
 
 claim "P5.8 nat_x64_expr_ops policy" {

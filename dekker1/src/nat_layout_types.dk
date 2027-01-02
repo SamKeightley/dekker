@@ -21,6 +21,11 @@ pub struct NatTyRef {
     u32 Align;
 }
 
+pub struct NatEnumValRes {
+    u8 Found;
+    u64 Val;
+}
+
 pub u32 NatFindEnum(in NatEnums enums, TextId name) {
     u32 i = 0;
     while (i < enums.LiveCount) {
@@ -86,25 +91,26 @@ pub u32 NatFindConst(in NatConsts consts, TextId name) {
     return u32.MaxValue;
 }
 
-pub u32 NatFindEnumVal(in NatEnums enums, in NatEnumVals vals, u32 enumIdx, TextId vName, out u64 outVal) {
-    outVal = 0;
+pub NatEnumValRes NatFindEnumVal(in NatEnums enums, in NatEnumVals vals, u32 enumIdx, TextId vName) {
+    NatEnumValRes res = NatEnumValRes { Found = 0, Val = 0 };
     if (enumIdx >= enums.LiveCount) {
-        return 0;
+        return res;
     }
     if (!enums.TryGetAt(enumIdx, out var e)) {
-        return 0;
+        return res;
     }
     u32 i = 0;
     while (i < e.ValCount) {
         if (vals.TryGetAt(AddU32(e.ValFirst, i), out var ev)) {
             if (ev.Name == vName) {
-                outVal = ev.Val;
-                return 1;
+                res.Found = 1;
+                res.Val = ev.Val;
+                return res;
             }
         }
         i = AddU32(i, 1);
     }
-    return 0;
+    return res;
 }
 
 pub u32 NatFindStructField(in NatStructs structs, in NatStructFields fields, u32 sIdx, TextId fName) {
