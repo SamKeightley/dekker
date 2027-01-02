@@ -29,15 +29,7 @@ pub region NatCallArgs[512] {
     u8 IsAddr;
 }
 
-pub void NatCallArgSet(
-    NatCallArgs args,
-    u32 idx,
-    u32 stackOff,
-    u8 tyKind,
-    u32 tyIdx,
-    u32 byteSize,
-    u8 isAddr,
-) {
+pub void NatCallArgSet(NatCallArgs args, u32 idx, u32 stackOff, u8 tyKind, u32 tyIdx, u32 byteSize, u8 isAddr) {
     if (idx >= 512) {
         return;
     }
@@ -57,46 +49,27 @@ pub void NatCallArgSet(
 }
 
 u8 SysVArgReg(u32 idx) {
-    if (idx == 0) {
-        return 7;
+    switch (idx) {
+        case 0: return 7;
+        case 1: return 6;
+        case 2: return 2;
+        case 3: return 1;
+        case 4: return 8;
+        default: return 9;
     }
-    if (idx == 1) {
-        return 6;
-    }
-    if (idx == 2) {
-        return 2;
-    }
-    if (idx == 3) {
-        return 1;
-    }
-    if (idx == 4) {
-        return 8;
-    }
-    return 9;
 }
 
 // Calls rtOff (NatRelocRt) or fnIdx (NatRelocFn) using [argBase .. argBase+argCount)
-pub void NatEmitSysVCall(
-    Arena c,
-    NatRelocs rels,
-    in NatCallArgs args,
-    u32 argBase,
-    u32 argCount,
-    u8 relocKind,
-    u32 target,
-) {
+pub void NatEmitSysVCall(Arena c, NatRelocs rels, in NatCallArgs args, u32 argBase, u32 argCount, u8 relocKind, u32 target) {
     u32 stkBytes = 0;
     if (argCount > 6) {
-        u32 extra = SubU32(argCount, 6);
-        stkBytes = NatAlignUp(extra *% 8, 16);
+        stkBytes = NatAlignUp(SubU32(argCount, 6) *% 8, 16);
         EncSubRspImm32(c, stkBytes);
         u32 k = 6;
         while (k < argCount) {
-            u32 slotIdx = AddU32(argBase, k);
-            if (args.TryGetAt(slotIdx, out var sa)) {
+            if (args.TryGetAt(AddU32(argBase, k), out var sa)) {
                 NatEncLoadRbp(c, 0, sa.StackOff, 8, false);
-                u32 disp = SubU32(k, 6) *% 8;
-                NatEncStoreMemDisp(c, 4, disp.ClampTo<i32>(), 0, 8);
+                NatEncStoreMemDisp(c, 4, (SubU32(k, 6) *% 8).ClampTo<i32>(), 0, 8);
             }
             k = AddU32(k, 1);
         }
@@ -243,6 +216,7 @@ pub bool NatEmitMethodCall(
             NatEncLoadRbp(c, 1, recvPtrOff, 8, false);
             EncXorRR(c, 0, 0);
             NatEncStoreMemDisp(c, 1, 8, 0, 4);
+            NatEncStoreMemDisp(c, 1, 16, 0, 4);
             return true;
         }
         if (StrEq(methodName, "Restore") && argCount == 1) {
