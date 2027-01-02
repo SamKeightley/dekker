@@ -3550,6 +3550,130 @@ HotLayoutSnap AppCompileOneForHot(
     return snap;
 }
 
+// Frame-isolated `dekker1 watch --hot` CLI runner (P5.7 / F12)
+[Capability(Fs)]
+i32 AppRunWatchHot(u32 argc) {
+    bool hasHot = false;
+    bool wantJson = false;
+    u8 targetId = RtTargetWin64;
+    str oldPath = "";
+    str newPath = "";
+    str outPatch = "";
+    u32 wi = 2;
+    while (wi < argc) {
+        var wa = CliArgAt(wi);
+        if (StrEq(wa, "--hot")) {
+            hasHot = true;
+        } else if (StrEq(wa, "--once")) {
+            wi = AddU32(wi, 1);
+            continue;
+        } else if (StrEq(wa, "--json")) {
+            wantJson = true;
+        } else if (StrEq(wa, "--target=win-x64") || StrEq(wa, "--target=win64")) {
+            targetId = RtTargetWin64;
+        } else if (StrEq(wa, "--target=linux-x64") || StrEq(wa, "--target=sysv")) {
+            targetId = RtTargetLinuxX64;
+        } else if (StrEq(wa, "--target=linux-arm64") || StrEq(wa, "--target=aapcs64")) {
+            targetId = RtTargetLinuxArm64;
+        } else if (StrEq(wa, "--target=macos-arm64")) {
+            targetId = RtTargetMacosArm64;
+        } else if (StrEq(wa, "-o") || StrEq(wa, "--output")) {
+            if (AddU32(wi, 1) < argc) {
+                outPatch = CliArgAt(AddU32(wi, 1));
+                wi = AddU32(wi, 2);
+                continue;
+            }
+            PrintStr("[ERROR] Missing path for -o");
+            return 2;
+        } else if (StrLen(wa) > 0 && StrByteAt(wa, 0) == 45) {
+            PrintStr("[ERROR] Unknown watch flag");
+            return 2;
+        } else if (StrLen(oldPath) == 0) {
+            oldPath = wa;
+        } else if (StrLen(newPath) == 0) {
+            newPath = wa;
+        } else {
+            PrintStr("[ERROR] Unexpected positional argument for watch");
+            return 2;
+        }
+        wi = AddU32(wi, 1);
+    }
+    if (!hasHot || StrLen(oldPath) == 0) {
+        PrintStr("[ERROR] Usage: dekker1 watch --hot <old.dk> [<new.dk>] [-o <patch.dkhot>] [--once] [--json]");
+        return 2;
+    }
+    if (StrLen(newPath) == 0) {
+        newPath = oldPath;
+    }
+    using var oldLayout = Arena.Scratch(1.KB);
+    using var newLayout = Arena.Scratch(1.KB);
+    using var oldFns = X64FnOffsets.Init();
+    using var newFns = X64FnOffsets.Init();
+    using var oldCode = Arena.Scratch(4.MB);
+    using var newCode = Arena.Scratch(4.MB);
+    using var oldText = Text.Init(1_048_576);
+    using var newText = Text.Init(1_048_576);
+    HotLayoutSnap sOld = AppCompileOneForHot(
+        oldPath,
+        targetId,
+        oldLayout,
+        oldFns,
+        oldCode,
+        oldText,
+    );
+
+    HotLayoutSnap sNew = AppCompileOneForHot(
+        newPath,
+        targetId,
+        newLayout,
+        newFns,
+        newCode,
+        newText,
+    );
+
+    if (!sOld.Ok || !sNew.Ok) {
+        PrintStr("[ERROR] watch --hot failed to compile snapshot (fail-closed)");
+        return 1;
+    }
+    using var bundle = Arena.Scratch(4.MB);
+    HotReport hRep = HotBuildPatchBundle(
+        targetId,
+        oldLayout,
+        newLayout,
+        oldFns,
+        oldCode,
+        oldText,
+        newFns,
+        newCode,
+        newText,
+        bundle,
+    );
+
+    if (hRep.Ok && StrLen(outPatch) > 0) {
+        if (!WriteBinaryFile(outPatch, bundle)) {
+            PrintStr("[ERROR] Failed to write DKHOT01 patch bundle");
+            return 1;
+        }
+    }
+    using var jOut = Arena.Scratch(4.KB);
+    HotFormatReportJson(hRep, newLayout, jOut);
+    if (wantJson) {
+        PrintStr(jOut.AsStr());
+    } else {
+        PrintStr("=== dekker1 v0.4.0 Hot Code Reload (P5.7 / F12) ===");
+        PrintStr(jOut.AsStr());
+        if (hRep.Ok) {
+            PrintStr("[PASS] dekker1 verified region layout and emitted DKHOT01 patch!");
+        } else {
+            PrintStr("[ERROR] Hot reload rejected (fail-closed)");
+        }
+    }
+    if (!hRep.Ok) {
+        return 1;
+    }
+    return 0;
+}
+
 // Frame-isolated Stage 1 LIR optimizer, linear-scan regalloc & roofline stage (P5.2 / P5.3)
 [Capability(Fs)]
 i32 AppRunOptRegPerfStage(
@@ -8571,6 +8695,9 @@ i32 Main() {
         );
     }
 
+    if (StrEq(arg1, "watch")) {
+        return AppRunWatchHot(argc);
+    }
     if (StrEq(arg1, "fmt")) {
         return AppRunFmt(argc);
     }
