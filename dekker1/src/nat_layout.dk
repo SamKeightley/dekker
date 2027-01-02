@@ -31,10 +31,13 @@ bool NatColExists(in NatRegionCols cols, u32 first, u32 count, TextId name) {
 
 u32 NatAddCol(NatRegionCols cols, TextId name, NatTyRef tr, u32 curOff, u32 cap) {
     if (cols.LiveCount >= 16_384) {
-        return curOff;
+        return u32.MaxValue;
     }
     u32 off = NatAlignUp(curOff, 64);
     var id = cols.Spawn();
+    if (id.Slot == u32.MaxValue) {
+        return u32.MaxValue;
+    }
     if (cols.TryGet(id, out var c)) {
         c.Name = name;
         c.TyKind = tr.Kind;
@@ -46,7 +49,12 @@ u32 NatAddCol(NatRegionCols cols, TextId name, NatTyRef tr, u32 curOff, u32 cap)
     if (esz == 0) {
         esz = 1;
     }
-    return AddU32(off, cap *% esz);
+    u64 colBytes = cap.ProvenTo<u64>() * esz.ProvenTo<u64>();
+    u64 nextOff = off.ProvenTo<u64>() + colBytes;
+    if (nextOff > 2_147_483_648) {
+        return u32.MaxValue;
+    }
+    return nextOff.ClampTo<u32>();
 }
 
 pub bool NatLayoutBuild(
@@ -73,7 +81,8 @@ pub bool NatLayoutBuild(
     u32 i = 0;
     while (i < decls.LiveCount) {
         if (decls.TryGetAt(i, out var d)) {
-            if (d.Tag == DeclsTag.StructDecl && structs.LiveCount < 512) {
+            if (d.Tag == DeclsTag.StructDecl) {
+                if (structs.LiveCount >= 512) { return false; }
                 var sid = structs.Spawn();
                 if (structs.TryGet(sid, out var s)) {
                     s.Name = d.Name;
@@ -81,7 +90,8 @@ pub bool NatLayoutBuild(
                     s.ByteSize = 0;
                     s.Align = 1;
                 }
-            } else if (d.Tag == DeclsTag.RegionDecl && regs.LiveCount < 1_024) {
+            } else if (d.Tag == DeclsTag.RegionDecl) {
+                if (regs.LiveCount >= 1_024) { return false; }
                 var rid = regs.Spawn();
                 if (regs.TryGet(rid, out var r)) {
                     r.Name = d.Name;
@@ -105,10 +115,11 @@ pub bool NatLayoutBuild(
         u32 fc = 0;
         if (decls.TryGetAt(dSlot, out var sd)) {
             u32 curM = sd.MemberFirst;
-            while (curM != u32.MaxValue && structFields.LiveCount < 8_192) {
+            while (curM != u32.MaxValue) {
                 if (!members.TryGetAt(curM, out var m)) {
                     break;
                 }
+                if (structFields.LiveCount >= 8_192) { return false; }
                 NatTyRef tr = NatResolveTy(text, enums, structs, regs, m.TypeName);
                 var fid = structFields.Spawn();
                 if (structFields.TryGet(fid, out var sf)) {
@@ -198,11 +209,14 @@ pub bool NatLayoutBuild(
         }
         u32 cf = regCols.LiveCount;
         u32 cc = 0;
-        u32 off = NatAlignUp(cap *% 2, 64);
+        u64 epBytes = cap.ProvenTo<u64>() * 2;
+        if (epBytes > 2_147_483_648) { return false; }
+        u32 off = NatAlignUp(epBytes.ClampTo<u32>(), 64);
         u32 tagOff = u32.MaxValue;
         if (isVar == 1) {
             tagOff = off;
             off = NatAddCol(regCols, tagColSym, NatTyRef { Kind = NatTyU32, Idx = 0, ByteSize = 4, Align = 4 }, off, cap);
+            if (off == u32.MaxValue) { return false; }
             cc = AddU32(cc, 1);
         }
         if (decls.TryGetAt(dSlot, out var rd)) {
@@ -214,6 +228,7 @@ pub bool NatLayoutBuild(
                 if (rm.IsCase == 0 && rm.IsInclude == 0 && !NatColExists(regCols, cf, cc, rm.Name)) {
                     NatTyRef ctr = NatResolveTy(text, enums, structs, regs, rm.TypeName);
                     off = NatAddCol(regCols, rm.Name, ctr, off, cap);
+                    if (off == u32.MaxValue) { return false; }
                     cc = AddU32(cc, 1);
                 }
                 curM = rm.NextMember;
@@ -224,6 +239,7 @@ pub bool NatLayoutBuild(
             rDone.ColCount = cc;
             rDone.EpochOff = 0;
             rDone.TagOff = tagOff;
+            if (off > 2_147_479_552) { return false; }
             rDone.TotalBytes = NatAlignUp(off, 4_096);
         }
         i = AddU32(i, 1);
@@ -231,13 +247,14 @@ pub bool NatLayoutBuild(
 
     // Register FnDecls + Params + B3 reachability
     i = 0;
-    while (i < decls.LiveCount && fns.LiveCount < 8_192) {
+    while (i < decls.LiveCount) {
         if (decls.TryGetAt(i, out var d)) {
             if (d.Tag == DeclsTag.FnDecl && d.IsTodo == 0 && d.TypeParam == 0) {
+                if (fns.LiveCount >= 8_192) { return false; }
                 u32 pf = fnParams.LiveCount;
                 u32 pc = 0;
                 u32 curP = d.ParamFirst;
-                while (curP != u32.MaxValue && fnParams.LiveCount < 32_768) {
+                while (curP != u32.MaxValue) {
                     if (!params.TryGetAt(curP, out var pr)) {
                         break;
                     }
@@ -245,6 +262,7 @@ pub bool NatLayoutBuild(
                         curP = pr.NextParam;
                         continue;
                     }
+                    if (fnParams.LiveCount >= 32_768) { return false; }
                     NatTyRef ptr = NatResolveTy(text, enums, structs, regs, pr.TypeName);
                     u8 passPtr = 0;
                     if (
