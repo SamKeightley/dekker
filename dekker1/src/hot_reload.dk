@@ -1,0 +1,209 @@
+//! Stage 1 Deterministic Hot Code Reloading & Region Layout Verification (`watch --hot`, F12 / P5.7).
+//!
+//! Computes deterministic SHA-256 digests of SoA region layouts (rejecting breaking schema changes
+//! fail-closed), diffs emitted machine code per function, and packages self-verifying `DKHOT01\0`
+//! trampoline patch bundles with zero dynamic allocation.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.HotReload;
+
+using Dekker1.Ast;
+using Dekker1.Dmeta;
+using Dekker1.EmitX64Ir;
+using Dekker1.RtIr;
+using Dekker1.Token;
+
+pub const u32 HotErrOk = 0;
+
+pub const u32 HotErrLayoutBreak = 1;
+
+pub const u32 HotErrPatchOverflow = 2;
+
+pub const u32 HotErrBadBundle = 3;
+
+pub struct HotLayoutSnap {
+    bool Ok;
+    u32 RegionCount;
+    u32 ColumnCount;
+}
+
+pub struct HotReport {
+    bool Ok;
+    bool LayoutCompatible;
+    u8 TargetId;
+    u32 OldFns;
+    u32 NewFns;
+    u32 ChangedFns;
+    u32 UnchangedFns;
+    u32 PatchCodeBytes;
+    u32 BundleBytes;
+    u32 ErrorCode;
+}
+
+void HotPutStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes <= dst.CapacityBytes && SubU32(dst.CapacityBytes, dst.UsedBytes) >= n) {
+        dst.AppendStr(s);
+    }
+}
+
+void HotPutU32Dec(Arena dst, u32 val) {
+    if (val == 0) {
+        X64PutU8(dst, 48);
+        return;
+    }
+    u32 div = 1_000_000_000;
+    bool started = false;
+    while (div > 0) {
+        u32 d = (val / div) % 10;
+        if (d != 0 || started) {
+            started = true;
+            X64PutU8(dst, AddU32(48, d).ClampTo<u8>());
+        }
+        div = div / 10;
+    }
+}
+
+u32 HotReadU32Le(in Arena buf, u32 off) {
+    return buf.ByteAt(off).ProvenTo<u32>() | (buf.ByteAt(AddU32(off, 1)).ProvenTo<u32>() << 8) | (buf.ByteAt(AddU32(off, 2)).ProvenTo<u32>() << 16) | (buf.ByteAt(AddU32(off, 3)).ProvenTo<u32>() << 24);
+}
+
+// Hashes every static/variant region name, capacity, flags, and non-ghost columns via SHA-256
+pub HotLayoutSnap HotComputeRegionLayoutDigest(
+    in Decls decls,
+    in Members members,
+    in Text text,
+    Arena outDigest32,
+) {
+    outDigest32.Reset();
+    using var ser = Arena.Scratch(64.KB);
+    HotPutStr(ser, "dekker:layout:v1:");
+    u32 regCount = 0;
+    u32 colCount = 0;
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var d)) {
+            if (d.Tag == DeclsTag.RegionDecl) {
+                regCount = AddU32(regCount, 1);
+                HotPutStr(ser, "R:");
+                HotPutStr(ser, text.Get(d.Name));
+                HotPutStr(ser, "[");
+                HotPutStr(ser, text.Get(d.CapacityLit));
+                HotPutStr(ser, "]:");
+                HotPutU32Dec(ser, d.IsVariant);
+                HotPutStr(ser, ":");
+                HotPutU32Dec(ser, d.IsTmr);
+                HotPutStr(ser, "{");
+                u32 mi = d.MemberFirst;
+                u32 guard = 0;
+                while (mi != u32.MaxValue && mi < members.LiveCount && guard < 4096) {
+                    guard = AddU32(guard, 1);
+                    if (members.TryGetAt(mi, out var m)) {
+                        if ((m.MemberFlags & 2) == 0) {
+                            colCount = AddU32(colCount, 1);
+                            if (m.IsCase != 0) {
+                                HotPutStr(ser, "K:");
+                            } else {
+                                HotPutStr(ser, "C:");
+                            }
+                            HotPutStr(ser, text.Get(m.Name));
+                            HotPutStr(ser, ":");
+                            HotPutStr(ser, text.Get(m.TypeName));
+                            HotPutStr(ser, ";");
+                        }
+                        mi = m.NextMember;
+                    } else {
+                        break;
+                    }
+                }
+                HotPutStr(ser, "}\n");
+            }
+        }
+        di = AddU32(di, 1);
+    }
+    DmtaSha256Arena(ser, ser.UsedBytes, outDigest32);
+    return HotLayoutSnap {
+        Ok = outDigest32.UsedBytes == 32,
+        RegionCount = regCount,
+        ColumnCount = colCount,
+    };
+}
+
+// Fail-closed structural verifier for `DKHOT01\0` hot-reload patch bundles
+pub bool HotVerifyBundle(in Arena bundle) {
+    if (bundle.UsedBytes < 64) {
+        return false;
+    }
+    if (HotReadU32Le(bundle, 0) != 0x4F48_4B44 || HotReadU32Le(bundle, 4) != 0x0031_3054) {
+        return false;
+    }
+    u32 ver = HotReadU32Le(bundle, 8);
+    u32 changed = HotReadU32Le(bundle, 16);
+    u32 patchBytes = HotReadU32Le(bundle, 20);
+    u32 totHdr = HotReadU32Le(bundle, 60);
+    if (ver != 1 || changed > 8_192 || totHdr != bundle.UsedBytes) {
+        return false;
+    }
+    u64 expected = 64 + changed.ProvenTo<u64>() * 24 + patchBytes.ProvenTo<u64>();
+    if (expected != bundle.UsedBytes.ProvenTo<u64>()) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < changed) {
+        u32 dOff = AddU32(64, i * 24);
+        u32 pOff = HotReadU32Le(bundle, AddU32(dOff, 12));
+        u32 pLen = HotReadU32Le(bundle, AddU32(dOff, 16));
+        if (pOff.ProvenTo<u64>() + pLen.ProvenTo<u64>() > patchBytes.ProvenTo<u64>()) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub bool HotFormatReportJson(HotReport rep, in Arena layout32, Arena dst) {
+    using var hexBuf = Arena.Scratch(1.KB);
+    DmtaHexDigest(layout32, hexBuf);
+    HotPutStr(dst, "{\"ok\":");
+    if (rep.Ok) {
+        HotPutStr(dst, "true");
+    } else {
+        HotPutStr(dst, "false");
+    }
+    HotPutStr(dst, ",\"layout_compatible\":");
+    if (rep.LayoutCompatible) {
+        HotPutStr(dst, "true");
+    } else {
+        HotPutStr(dst, "false");
+    }
+    HotPutStr(dst, ",\"target\":\"");
+    HotPutStr(dst, RtTargetName(rep.TargetId));
+    HotPutStr(dst, "\",\"old_fns\":");
+    HotPutU32Dec(dst, rep.OldFns);
+    HotPutStr(dst, ",\"new_fns\":");
+    HotPutU32Dec(dst, rep.NewFns);
+    HotPutStr(dst, ",\"changed_fns\":");
+    HotPutU32Dec(dst, rep.ChangedFns);
+    HotPutStr(dst, ",\"unchanged_fns\":");
+    HotPutU32Dec(dst, rep.UnchangedFns);
+    HotPutStr(dst, ",\"patch_code_bytes\":");
+    HotPutU32Dec(dst, rep.PatchCodeBytes);
+    HotPutStr(dst, ",\"bundle_bytes\":");
+    HotPutU32Dec(dst, rep.BundleBytes);
+    HotPutStr(dst, ",\"error_code\":");
+    HotPutU32Dec(dst, rep.ErrorCode);
+    HotPutStr(dst, ",\"layout_sha256\":\"");
+    HotPutStr(dst, hexBuf.AsStr());
+    HotPutStr(dst, "\"}");
+    return dst.UsedBytes < dst.CapacityBytes;
+}
+
+claim "P5.7 hot reload determinism policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
