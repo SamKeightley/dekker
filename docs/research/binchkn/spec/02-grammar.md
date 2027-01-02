@@ -51,7 +51,7 @@ Distinguishing starts:
 `Cap IDENT` is a primary only when `iso`, `mut`, `val`, or `secret` is
 followed by an identifier. Capability keywords are not identifiers.
 
-Type arguments after a postfix expression, as in `buf.slice[u8](...)`, are
+Type arguments after a postfix expression, as in `buf.slice[u8] (...)`, are
 permitted. Because `<` is never a generic opener, `a < b` remains a
 comparison.
 

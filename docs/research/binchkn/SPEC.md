@@ -6,9 +6,9 @@ required before coding: complete grammar, shared reads, generational links,
 acyclic ordinary schemas, growable stable slabs, source-level errors, and
 explicit authority.
 
-Research monographs live in [`docs/`](docs/INDEX.md). Where they disagree
+Research monographs live in [`monographs/`](./INDEX.md). Where they disagree
 with this freeze, this freeze wins. The map is
-[`docs/00-FREEZE-RECONCILIATION.md`](docs/00-FREEZE-RECONCILIATION.md).
+[`monographs/00-FREEZE-RECONCILIATION.md`](./monographs/00-FREEZE-RECONCILIATION.md).
 
 ## Frozen decisions
 

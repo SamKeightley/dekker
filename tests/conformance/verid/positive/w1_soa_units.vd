@@ -1,0 +1,56 @@
+// Conformance W1: 64B-Aligned SoA Columnar Physics, Abelian `[unit]` Algebra & Pipeline Waves
+module Conformance.SoaUnits
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 4_096,
+    .forbid := [Net, Fs, Ffi],
+]
+
+unit m
+unit s
+unit kg
+unit newton := kg * m / s^2
+unit joule := newton * m
+
+pub table RigidBodies[256] with [Static, Aligned64] {
+    pos_x: f32[m],
+    vel_x: f32[m / s],
+    force_x: f32[newton],
+    mass: f32[kg] where self > 0.0[kg],
+    work_done: f32[joule],
+}
+
+pub fn integrate_forces(bodies: mut RigidBodies, dt: f32[s])
+    with [
+        Read(RigidBodies.force_x, RigidBodies.mass),
+        Write(RigidBodies.vel_x, RigidBodies.pos_x, RigidBodies.work_done),
+    ]
+    requires dt > 0.0[s] and dt <= 0.05[s]
+{
+    parallel for b in bodies with [noalias, simd(8)] {
+        let accel := b.force_x / b.mass
+        let next_vel := b.vel_x + accel * dt
+        let dx := next_vel * dt
+        set b.vel_x <- next_vel
+        set b.pos_x <- b.pos_x + dx
+        set b.work_done <- b.work_done + b.force_x * dx
+    }
+}
+
+pub fn clamp_damping(bodies: mut RigidBodies, factor: f32)
+    with [Write(RigidBodies.vel_x)]
+    requires factor >= 0.0 and factor <= 1.0
+{
+    parallel for b in bodies with [noalias, simd(8)] {
+        set b.vel_x <- b.vel_x * factor
+    }
+}
+
+pub pipeline step_world(bodies: mut RigidBodies, dt: f32[s], damping: f32)
+    with [Deterministic]
+{
+    step integrate_forces(bodies, dt)
+    step clamp_damping(bodies, damping)
+}

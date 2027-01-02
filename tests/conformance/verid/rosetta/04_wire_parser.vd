@@ -1,0 +1,176 @@
+// Rosetta Program (d): Zero-Copy Binary Wire Parser Over Untrusted Network Bytes
+module Rosetta.WireParser
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 4_096,
+    .forbid := [Net, Fs, Ffi],
+]
+
+const MAGIC_0 : u8 := 'V'
+const MAGIC_1 : u8 := 'D'
+const PROTO_VERSION : u8 := 1
+const HEADER_BYTES : u32 := 10
+const CHECKSUM_BYTES : u32 := 4
+const ENVELOPE_BYTES : u32 := 14
+const MAX_PAYLOAD_BYTES : u32 := 256
+
+pub type ParseErr sum {
+    TruncatedHeader,
+    BadMagic,
+    UnsupportedVersion(u8),
+    UnknownKind(u8),
+    PayloadTooLarge(u16),
+    TruncatedPayload,
+    ChecksumMismatch(u32, u32),
+    InvalidKindPayloadSize,
+    SlabFull,
+}
+
+pub type WireHeader wire(big_endian, packed) {
+    magic0: u8,
+    magic1: u8,
+    version: u8,
+    kind: u8,
+    sequence: u32,
+    payload_len: u16,
+}
+
+pub type ZeroCopyFrame record {
+    sequence: u32,
+    kind: u8,
+    payload: Slice[u8] where self.len <= 256,
+    checksum: u32,
+    consumed: u32 where self >= 14 and self <= 270,
+}
+
+pub table DecodedFrames[256] with [Static] {
+    sequence: u32,
+    checksum: u32,
+    case Ping {
+        reserved: u8,
+    },
+    case Telemetry {
+        sensor_id: u32,
+        reading_mv: u32,
+    },
+    case Command {
+        opcode: u32,
+    },
+}
+
+fn read_be_u16(buf: Slice[u8], off: u32) -> u16
+    requires off + 2 <= buf.len
+{
+    let hi := buf[off].to_u16() shl 8
+    let lo := buf[off + 1].to_u16()
+    return hi bit_or lo
+}
+
+fn read_be_u32(buf: Slice[u8], off: u32) -> u32
+    requires off + 4 <= buf.len
+{
+    let b0 := buf[off].to_u32() shl 24
+    let b1 := buf[off + 1].to_u32() shl 16
+    let b2 := buf[off + 2].to_u32() shl 8
+    let b3 := buf[off + 3].to_u32()
+    return b0 bit_or b1 bit_or b2 bit_or b3
+}
+
+fn fnv1a_32(buf: Slice[u8]) -> u32 {
+    mut hash : u32 := 2_166_136_261
+    for b in buf {
+        set hash <- (hash bit_xor b.to_u32()) *% 16_777_619
+    }
+    return hash
+}
+
+pub fn decode_one_zero_copy(raw: untrusted Slice[u8]) -> ZeroCopyFrame ! ParseErr
+    ensures match result {
+        case ok(frame) -> frame.consumed <= raw.len,
+        case err(_) -> true,
+    }
+{
+    let trusted := raw.as_checked_slice()
+    if trusted.len < ENVELOPE_BYTES {
+        return err(ParseErr.TruncatedHeader)
+    }
+    if trusted[0] != MAGIC_0 or trusted[1] != MAGIC_1 {
+        return err(ParseErr.BadMagic)
+    }
+    let ver := trusted[2]
+    if ver != PROTO_VERSION {
+        return err(ParseErr.UnsupportedVersion(ver))
+    }
+    let kind := trusted[3]
+    if kind != 1 and kind != 2 and kind != 3 {
+        return err(ParseErr.UnknownKind(kind))
+    }
+    let seq := read_be_u32(trusted, 4)
+    let len16 := read_be_u16(trusted, 8)
+    let payload_len := len16.to_u32()
+    if payload_len > MAX_PAYLOAD_BYTES {
+        return err(ParseErr.PayloadTooLarge(len16))
+    }
+    let total_frame := ENVELOPE_BYTES + payload_len
+    if trusted.len < total_frame {
+        return err(ParseErr.TruncatedPayload)
+    }
+    let body_end := HEADER_BYTES + payload_len
+    let expected_crc := fnv1a_32(trusted[0..body_end])
+    let wire_crc := read_be_u32(trusted, body_end)
+    if wire_crc != expected_crc {
+        return err(ParseErr.ChecksumMismatch(expected_crc, wire_crc))
+    }
+    return ok(ZeroCopyFrame.{
+        sequence := seq,
+        kind := kind,
+        payload := trusted[HEADER_BYTES..body_end],
+        checksum := wire_crc,
+        consumed := total_frame,
+    })
+}
+
+pub fn decode_stream(raw: untrusted Slice[u8], out_frames: mut DecodedFrames) -> u32 ! ParseErr
+    with [Write(DecodedFrames)]
+{
+    mut cursor := raw
+    mut decoded : u32 := 0
+    while cursor.len > 0 {
+        let view := decode_one_zero_copy(cursor)?
+        match view.kind {
+            case 1 -> {
+                if view.payload.len != 0 {
+                    return err(ParseErr.InvalidKindPayloadSize)
+                }
+                let id := out_frames.try_spawn_case(DecodedFrames.Ping).ok_or(ParseErr.SlabFull)?
+                set out_frames[id].sequence <- view.sequence
+                set out_frames[id].checksum <- view.checksum
+                set out_frames[id].reserved <- 0
+            }
+            case 2 -> {
+                if view.payload.len != 8 {
+                    return err(ParseErr.InvalidKindPayloadSize)
+                }
+                let id := out_frames.try_spawn_case(DecodedFrames.Telemetry).ok_or(ParseErr.SlabFull)?
+                set out_frames[id].sequence <- view.sequence
+                set out_frames[id].checksum <- view.checksum
+                set out_frames[id].sensor_id <- read_be_u32(view.payload, 0)
+                set out_frames[id].reading_mv <- read_be_u32(view.payload, 4)
+            }
+            case _ -> {
+                if view.payload.len != 4 {
+                    return err(ParseErr.InvalidKindPayloadSize)
+                }
+                let id := out_frames.try_spawn_case(DecodedFrames.Command).ok_or(ParseErr.SlabFull)?
+                set out_frames[id].sequence <- view.sequence
+                set out_frames[id].checksum <- view.checksum
+                set out_frames[id].opcode <- read_be_u32(view.payload, 0)
+            }
+        }
+        set cursor <- cursor[view.consumed..cursor.len]
+        set decoded <- decoded + 1
+    }
+    return ok(decoded)
+}

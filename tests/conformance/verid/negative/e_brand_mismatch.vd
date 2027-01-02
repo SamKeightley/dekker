@@ -1,0 +1,13 @@
+// Negative Trap: E_BRAND_MISMATCH — Handle minted from `pool_a` cannot index `pool_b`
+module Neg.BrandMismatch
+
+table Accounts[16] {
+    balance: u64,
+}
+
+pub fn cross_pool_deref(pool_a: mut Accounts, pool_b: mut Accounts) -> u64
+    with [Write(Accounts)]
+{
+    let id_a := pool_a.mint()
+    return pool_b[id_a].balance
+}

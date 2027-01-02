@@ -1,0 +1,10 @@
+// Negative Trap: E_SECOND_CLASS_ESCAPE — Second-class `mut` borrow cannot be stored in a record
+module Neg.SecondClassEscape
+
+table Accounts[16] {
+    balance: u64,
+}
+
+pub type EscapedBorrow record {
+    stashed: mut Accounts,
+}

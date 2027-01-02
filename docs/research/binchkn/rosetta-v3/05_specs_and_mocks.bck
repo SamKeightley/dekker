@@ -1,0 +1,39 @@
+module wire.packet_specs exports []
+
+import wire.packet
+import escrow.ledger
+import telemetry.ingest
+
+verify "wire codec round-trip, truncation safety, conservation, and deterministic mock replay" {
+    law codec_roundtrip forall (hdr : PacketHeader) {
+        let bytes := hdr |> encode_packet
+        let decoded := bytes |> decode_packet
+        check decoded == Ok(hdr)
+    }
+
+    law prefix_truncation_never_panics forall (hdr : PacketHeader, cut : usize) {
+        let bytes := hdr |> encode_packet
+        when cut < bytes.len {
+            let res := bytes.slice(0, cut) |> decode_packet
+            check res.is_err()
+        }
+    }
+
+    law escrow_conservation forall (id : u64, dep : i64[aud_cents], fee : i64[aud_cents]) {
+        when (dep > 100[aud_cents]) and (fee >= 0[aud_cents]) and (fee < dep) {
+            let e0 := Escrow.new(@id)
+            let e1 := e0 |> fund(@deposit dep, @fee)
+            let (closed, payout) := e1 |> release
+            check (payout + closed.fee) == dep and closed.balance == 0[aud_cents]
+        }
+    }
+
+    handle {
+        let committed := ingest_batch(@primary_key "shard_a", @backup_key "shard_b", @deadline 50[ms])?
+        check committed == 2
+    } with {
+        Clock.now_mono() => resume(10[ms])
+        Net.recv_bounded(max_b, t) => resume(fixture_valid_frame())
+        Store.append_batch(k, p) => resume(1)
+    }
+}

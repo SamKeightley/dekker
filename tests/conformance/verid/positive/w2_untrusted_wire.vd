@@ -1,0 +1,74 @@
+// Conformance W2: Untrusted Ingress Taint Sanitization & Zero-Copy Binary Wire Frame
+module Conformance.UntrustedWire
+
+policy [
+    .deterministic := true,
+    .dynamic_heap := false,
+    .max_stack := 4_096,
+    .forbid := [Net, Fs, Ffi],
+]
+
+const FRAME_MAGIC : u8 := 0xA5
+const HEADER_LEN : u32 := 6
+const MAX_BODY_LEN : u32 := 128
+
+pub type WireErr sum {
+    ShortHeader,
+    InvalidMagic(u8),
+    BodyTooLong(u16),
+    TruncatedBody,
+}
+
+pub type PacketHdr wire(big_endian, packed) {
+    magic: u8,
+    flags: u8,
+    channel: u16,
+    body_len: u16,
+}
+
+pub type CheckedPacket record {
+    flags: u8,
+    channel: u16,
+    body: Slice[u8] where self.len <= 128,
+    consumed: u32 where self >= 6 and self <= 134,
+}
+
+fn be_u16(buf: Slice[u8], off: u32) -> u16
+    requires off + 2 <= buf.len
+{
+    let hi := buf[off].to_u16() shl 8
+    let lo := buf[off + 1].to_u16()
+    return hi bit_or lo
+}
+
+pub fn parse_packet(ingress: untrusted Slice[u8]) -> CheckedPacket ! WireErr
+    ensures match result {
+        case ok(pkt) -> pkt.consumed <= ingress.len,
+        case err(_) -> true,
+    }
+{
+    let bytes := ingress.as_checked_slice()
+    if bytes.len < HEADER_LEN {
+        return err(WireErr.ShortHeader)
+    }
+    let magic := bytes[0]
+    if magic != FRAME_MAGIC {
+        return err(WireErr.InvalidMagic(magic))
+    }
+    let chan := be_u16(bytes, 2)
+    let raw_len := be_u16(bytes, 4)
+    let body_len := raw_len.to_u32()
+    if body_len > MAX_BODY_LEN {
+        return err(WireErr.BodyTooLong(raw_len))
+    }
+    let end_off := HEADER_LEN + body_len
+    if bytes.len < end_off {
+        return err(WireErr.TruncatedBody)
+    }
+    return ok(CheckedPacket.{
+        flags := bytes[1],
+        channel := chan,
+        body := bytes[HEADER_LEN..end_off],
+        consumed := end_off,
+    })
+}

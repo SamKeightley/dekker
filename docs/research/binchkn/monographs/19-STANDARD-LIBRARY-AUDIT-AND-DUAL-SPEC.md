@@ -1,6 +1,6 @@
 # 19 — Standard Library Audit & Five-Ring OS/Freestanding `bck.*` Specification
 
-← [18 — Canonical Clean C-Brace Syntax Guide](./18-COMPREHENSIVE-DUAL-SYNTAX-GUIDE.md) · [Index](./INDEX.md) · Next: [20 — Research Data Structures & Algorithms →](./20-NOVEL-ALGORITHMS-AND-DATA-STRUCTURES.md)
+← [18 — Canonical Clean C-Brace Syntax Guide](./18-COMPREHENSIVE-DUAL-SYNTAX-GUIDE.md) · [Index](../INDEX.md) · Next: [20 — Research Data Structures & Algorithms →](./20-NOVEL-ALGORITHMS-AND-DATA-STRUCTURES.md)
 
 ---
 

@@ -1,0 +1,20 @@
+// Negative Trap: E_USE_AFTER_MOVE — Affine `linear Id[Table @ State]` consumed more than once
+module Neg.UseAfterMove
+
+protocol EscrowProto {
+    initial state Open {
+        on close -> Closed,
+    }
+    terminal state Closed {}
+}
+
+table Escrows[16] {
+    amount: u64,
+}
+
+pub fn double_transition(escrows: mut Escrows, h: linear Id[Escrows @ Open]) -> Id[Escrows @ Closed]
+    with [Write(Escrows)]
+{
+    let _ := escrows.transition(h, EscrowProto.close)
+    return escrows.transition(h, EscrowProto.close)
+}

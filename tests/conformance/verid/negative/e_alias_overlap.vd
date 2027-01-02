@@ -1,0 +1,17 @@
+// Negative Trap: E_ALIAS_OVERLAP — Overlapping mutable access paths at a single call site
+module Neg.AliasOverlap
+
+table Accounts[16] {
+    balance: u64,
+}
+
+fn reconcile_two(left: mut Accounts, right: mut Accounts)
+    with [Write(Accounts)]
+{
+}
+
+pub fn aliased_call(pool: mut Accounts)
+    with [Write(Accounts)]
+{
+    reconcile_two(pool, pool)
+}
