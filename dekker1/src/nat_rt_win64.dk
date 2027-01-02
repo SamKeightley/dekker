@@ -1,0 +1,352 @@
+//! Stage 1 Native Tier-1 Windows x64 KERNEL32.dll Runtime Emitter (P5.8).
+//!
+//! Emits Win64 OS boundary thunks translating internal SysV registers (rdi,rsi,rdx,rcx)
+//! to Win64 ABI (rcx,rdx,r8,r9 + 32B shadow space) via 9-entry KERNEL32.dll IAT slots.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatRtWin64;
+
+using Dekker1.EmitX64Enc;
+using Dekker1.EmitX64Ir;
+using Dekker1.NatIr;
+using Dekker1.NatRtX64;
+using Dekker1.Token;
+
+void NrwCallIat(Arena c, NatRelocs rels, u32 slot) {
+    NrtB2(c, 255, 21);
+    NatAddReloc(rels, c.UsedBytes, NatRelocIat, slot, 0);
+    X64PutU32(c, 0);
+}
+
+// Emits mov qword [rsp + off], imm32
+void NrwRspImm(Arena c, u8 off, u32 val) {
+    NrtB4(c, 72, 199, 68, 36);
+    X64PutU8(c, off);
+    X64PutU32(c, val);
+}
+
+// Emits CreateFileA(path=rcx, access=edx, share=r8d, 0, disp, 0x80, 0)
+void NrwCreateFileA(Arena c, NatRelocs rels, u32 access, u32 share, u32 disp) {
+    EncMovImm32(c, 2, access);
+    if (share == 0) {
+        NrtB3(c, 69, 49, 192);
+    } else {
+        EncMovImm32(c, 8, share);
+    }
+    NrtB3(c, 69, 49, 201);
+    NrwRspImm(c, 32, disp);
+    NrwRspImm(c, 40, 128);
+    NrwRspImm(c, 48, 0);
+    NrwCallIat(c, rels, NatIatCreateFileA);
+}
+
+void NrwEpilogue72(Arena c) {
+    EncAddRspImm32(c, 72);
+    NrtB4(c, 65, 92, 91, 195);
+}
+
+// Emits Win64 _start, Trap, VmAlloc, VmFree, wrAllOff, FileRead, FileWriteArena
+pub NatRtOffs NatRtEmitWin64Os(Arena c, NatRelocs rels, out u32 outWrAllOff) {
+    NatRtOffs o = NatRtOffs {
+        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0,
+        StrLen = 0, StrByteAt = 0, StrEq = 0, OutStr = 0, OutU64 = 0, AssertFn = 0,
+        FileRead = 0, FileWrite = 0, FileWriteArena = 0,
+        ArenaInit = 0, ArenaFree = 0, ArenaAppendByte = 0, ArenaAppendStr = 0,
+        ArenaAppendU64 = 0, ArenaAsStr = 0, ArenaByteAt = 0, ArenaSetByte = 0,
+        ArenaPushU64 = 0, ArenaGetU64 = 0,
+        TextInit = 0, TextFree = 0, TextIntern = 0, TextInternSlice = 0, TextGet = 0,
+        RegInit = 0, RegFree = 0, RegSpawn = 0, RegSpawnTag = 0, RegTryGet = 0, RegTryGetAt = 0,
+    };
+
+    // _start: Win64 entry, parse GetCommandLineA() into VirtualAlloc(4096), call Main, ExitProcess
+    o.Start = c.UsedBytes;
+    EncSubRspImm32(c, 40);
+    NrwCallIat(c, rels, NatIatGetCommandLineA);
+    EncMovRR(c, 12, 0);
+    EncMovImm32(c, 7, 4_096);
+    X64PutU8(c, 232);
+    u32 jVaCall = c.UsedBytes;
+    X64PutU32(c, 0);
+    EncMovRR(c, 13, 0);
+    NrtRipOpBss(c, rels, 72, 137, 5, 8);
+    // r12=cmdline, r13=argv[64], r14=copy dst (r13+512), r15=argc
+    NrtB4(c, 77, 141, 181, 0);
+    NrtB3(c, 2, 0, 0);
+    NrtB3(c, 77, 49, 255);
+    NrtB3(c, 77, 133, 228);
+    u32 jCmdDone = NrtJ8(c, 116);
+    u32 clLoop = c.UsedBytes;
+    // Skip leading spaces/tabs
+    NrtB4(c, 65, 15, 182, 4);
+    X64PutU8(c, 36);
+    NrtB2(c, 132, 192);
+    u32 jClEnd1 = NrtJ8(c, 116);
+    NrtB3(c, 60, 32, 116);
+    u32 jSkipSp = c.UsedBytes;
+    X64PutU8(c, 0);
+    NrtB3(c, 60, 9, 117);
+    u32 jArgSt = c.UsedBytes;
+    X64PutU8(c, 0);
+    NrtPatchJ8(c, jSkipSp, c.UsedBytes);
+    NrtB3(c, 73, 255, 196);
+    NrtLoopJ8(c, 235, clLoop);
+    NrtPatchJ8(c, jArgSt, c.UsedBytes);
+    // Cap argc < 64; store argv[r15] = r14 (base r13 requires mod=01 + disp8=0)
+    NrtB4(c, 73, 131, 255, 64);
+    u32 jClFull = NrtJ8(c, 115);
+    NrtB4(c, 79, 137, 116, 253);
+    X64PutU8(c, 0);
+    NrtB3(c, 73, 255, 199);
+    // Quote flag in bl (1 if '"', 0 otherwise)
+    EncXorRR(c, 3, 3);
+    NrtB3(c, 60, 34, 117);
+    u32 jNotQ = c.UsedBytes;
+    X64PutU8(c, 0);
+    NrtB3(c, 179, 1, 73);
+    NrtB2(c, 255, 196);
+    NrtPatchJ8(c, jNotQ, c.UsedBytes);
+    u32 aCopy = c.UsedBytes;
+    NrtB4(c, 65, 15, 182, 4);
+    X64PutU8(c, 36);
+    NrtB2(c, 132, 192);
+    u32 jAEof = NrtJ8(c, 116);
+    NrtB2(c, 132, 219);
+    u32 jUnQ = NrtJ8(c, 116);
+    NrtB3(c, 60, 34, 117);
+    u32 jKeep = c.UsedBytes;
+    X64PutU8(c, 0);
+    NrtB3(c, 73, 255, 196);
+    u32 jATerm = NrtJ8(c, 235);
+    NrtPatchJ8(c, jUnQ, c.UsedBytes);
+    NrtB3(c, 60, 32, 116);
+    u32 jSpEnd = c.UsedBytes;
+    X64PutU8(c, 0);
+    NrtB3(c, 60, 9, 116);
+    u32 jTbEnd = c.UsedBytes;
+    X64PutU8(c, 0);
+    NrtPatchJ8(c, jKeep, c.UsedBytes);
+    NrtB3(c, 65, 136, 6);
+    NrtB3(c, 73, 255, 198);
+    NrtB3(c, 73, 255, 196);
+    NrtLoopJ8(c, 235, aCopy);
+    u32 aTerm = c.UsedBytes;
+    NrtPatchJ8(c, jAEof, aTerm);
+    NrtPatchJ8(c, jATerm, aTerm);
+    NrtPatchJ8(c, jSpEnd, aTerm);
+    NrtPatchJ8(c, jTbEnd, aTerm);
+    NrtB4(c, 65, 198, 6, 0);
+    NrtB3(c, 73, 255, 198);
+    X64PutU8(c, 233);
+    u32 jBackCl = c.UsedBytes;
+    X64PutU32(c, 0);
+    NrtPatchJ32(c, jBackCl, clLoop);
+    u32 clDone = c.UsedBytes;
+    NrtPatchJ8(c, jCmdDone, clDone);
+    NrtPatchJ8(c, jClEnd1, clDone);
+    NrtPatchJ8(c, jClFull, clDone);
+    NrtRipOpBss(c, rels, 76, 137, 61, 0);
+    X64PutU8(c, 232);
+    NatAddReloc(rels, c.UsedBytes, NatRelocFn, u32.MaxValue, 0);
+    X64PutU32(c, 0);
+    NrtB2(c, 137, 193);
+    NrwCallIat(c, rels, NatIatExitProcess);
+    EncUd2(c);
+
+    // rt_trap: deterministic exit code 134
+    o.Trap = c.UsedBytes;
+    NrtB4(c, 72, 131, 228, 240);
+    EncSubRspImm32(c, 32);
+    EncMovImm32(c, 1, 134);
+    NrwCallIat(c, rels, NatIatExitProcess);
+    EncUd2(c);
+
+    // rt_vm_alloc(rdi=size) -> void* (VirtualAlloc MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE)
+    o.VmAlloc = c.UsedBytes;
+    NrtPatchJ32(c, jVaCall, o.VmAlloc);
+    EncSubRspImm32(c, 40);
+    EncMovRR(c, 2, 7);
+    NrtB3(c, 72, 133, 210);
+    u32 jVaNz = NrtJ8(c, 117);
+    EncMovImm32(c, 2, 4_096);
+    NrtPatchJ8(c, jVaNz, c.UsedBytes);
+    EncXorRR(c, 1, 1);
+    EncMovImm32(c, 8, 12_288);
+    EncMovImm32(c, 9, 4);
+    NrwCallIat(c, rels, NatIatVirtualAlloc);
+    NrtB3(c, 72, 133, 192);
+    NrtJccRt(c, rels, 132, o.Trap);
+    EncAddRspImm32(c, 40);
+    EncRet(c);
+
+    // rt_vm_free(rdi=ptr, rsi=size) -> VirtualFree(ptr, 0, MEM_RELEASE)
+    o.VmFree = c.UsedBytes;
+    NrtB3(c, 72, 133, 255);
+    u32 jVfN = NrtJ8(c, 116);
+    EncSubRspImm32(c, 40);
+    EncMovRR(c, 1, 7);
+    EncXorRR(c, 2, 2);
+    EncMovImm32(c, 8, 32_768);
+    NrwCallIat(c, rels, NatIatVirtualFree);
+    EncAddRspImm32(c, 40);
+    NrtPatchJ8(c, jVfN, c.UsedBytes);
+    EncRet(c);
+
+    // wr_all(rdi=fd, rsi=buf, rdx=len) -> bool (stdout handle -11 via WriteFile)
+    u32 wrAllOff = c.UsedBytes;
+    NrtB3(c, 83, 65, 84);
+    EncSubRspImm32(c, 56);
+    EncMovRR(c, 3, 6);
+    EncMovRR(c, 12, 2);
+    NrtB3(c, 72, 133, 210);
+    u32 jWaZ = NrtJ8(c, 116);
+    EncMovImm32(c, 1, 4_294_967_285);
+    NrwCallIat(c, rels, NatIatGetStdHandle);
+    EncMovRR(c, 1, 0);
+    EncMovRR(c, 2, 3);
+    EncMovRR(c, 8, 12);
+    NrtB4(c, 76, 141, 76, 36);
+    X64PutU8(c, 40);
+    NrwRspImm(c, 32, 0);
+    NrwCallIat(c, rels, NatIatWriteFile);
+    NrtPatchJ8(c, jWaZ, c.UsedBytes);
+    EncMovImm32(c, 0, 1);
+    EncAddRspImm32(c, 56);
+    NrtB4(c, 65, 92, 91, 195);
+
+    // rt_file_read(rdi=path, rsi=arena_ptr) -> bool
+    o.FileRead = c.UsedBytes;
+    NrtB3(c, 83, 65, 84);
+    EncSubRspImm32(c, 72);
+    EncMovRR(c, 12, 6);
+    EncMovRR(c, 1, 7);
+    NrwCreateFileA(c, rels, 2_147_483_648, 1, 3);
+    NrtB4(c, 72, 131, 248, 255);
+    NrtB2(c, 15, 132);
+    u32 jFrE = c.UsedBytes;
+    X64PutU32(c, 0);
+    EncMovRR(c, 3, 0);
+    NrtB4(c, 65, 199, 68, 36);
+    NrtB4(c, 8, 0, 0, 0);
+    X64PutU8(c, 0);
+    NrtB4(c, 65, 199, 68, 36);
+    NrtB4(c, 16, 0, 0, 0);
+    X64PutU8(c, 0);
+    u32 frLp = c.UsedBytes;
+    NrtB4(c, 65, 139, 68, 36);
+    X64PutU8(c, 8);
+    NrtB4(c, 65, 139, 84, 36);
+    X64PutU8(c, 12);
+    NrtB2(c, 57, 208);
+    u32 jFrF = NrtJ8(c, 115);
+    EncSubRR(c, 2, 0);
+    NrtB2(c, 255, 202);
+    NrtB2(c, 133, 210);
+    u32 jFrC = NrtJ8(c, 126);
+    EncMovRR(c, 8, 2);
+    NrtB4(c, 73, 139, 20, 36);
+    EncAddRR(c, 2, 0);
+    EncMovRR(c, 1, 3);
+    NrtB4(c, 76, 141, 76, 36);
+    X64PutU8(c, 56);
+    NrwRspImm(c, 32, 0);
+    NrwCallIat(c, rels, NatIatReadFile);
+    NrtB2(c, 133, 192);
+    u32 jFrZ = NrtJ8(c, 116);
+    NrtB4(c, 139, 68, 36, 56);
+    NrtB2(c, 133, 192);
+    u32 jFrEof = NrtJ8(c, 116);
+    NrtB4(c, 65, 1, 68, 36);
+    X64PutU8(c, 8);
+    NrtLoopJ8(c, 235, frLp);
+    u32 frD = c.UsedBytes;
+    NrtPatchJ8(c, jFrF, frD);
+    NrtPatchJ8(c, jFrC, frD);
+    NrtPatchJ8(c, jFrZ, frD);
+    NrtPatchJ8(c, jFrEof, frD);
+    NrtB4(c, 73, 139, 20, 36);
+    NrtB4(c, 65, 139, 68, 36);
+    X64PutU8(c, 8);
+    NrtB4(c, 198, 4, 2, 0);
+    EncMovRR(c, 1, 3);
+    NrwCallIat(c, rels, NatIatCloseHandle);
+    EncMovImm32(c, 0, 1);
+    u32 jFrOk = NrtJ8(c, 235);
+    NrtPatchJ32(c, jFrE, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    NrtPatchJ8(c, jFrOk, c.UsedBytes);
+    NrwEpilogue72(c);
+
+    // rt_file_write_arena(rdi=path, rsi=arena_ptr) -> bool
+    o.FileWriteArena = c.UsedBytes;
+    NrtB3(c, 83, 65, 84);
+    EncSubRspImm32(c, 72);
+    EncMovRR(c, 12, 6);
+    EncMovRR(c, 1, 7);
+    NrwCreateFileA(c, rels, 1_073_741_824, 0, 2);
+    NrtB4(c, 72, 131, 248, 255);
+    u32 jFwE = NrtJ8(c, 116);
+    EncMovRR(c, 3, 0);
+    EncMovRR(c, 1, 3);
+    NrtB4(c, 73, 139, 20, 36);
+    NrtB4(c, 69, 139, 68, 36);
+    X64PutU8(c, 8);
+    NrtB4(c, 76, 141, 76, 36);
+    X64PutU8(c, 56);
+    NrwRspImm(c, 32, 0);
+    NrwCallIat(c, rels, NatIatWriteFile);
+    EncMovRR(c, 1, 3);
+    NrwCallIat(c, rels, NatIatCloseHandle);
+    EncMovImm32(c, 0, 1);
+    u32 jFwOk = NrtJ8(c, 235);
+    NrtPatchJ8(c, jFwE, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    NrtPatchJ8(c, jFwOk, c.UsedBytes);
+    NrwEpilogue72(c);
+
+    outWrAllOff = wrAllOff;
+    return o;
+}
+
+// Emits Win64 rt_file_write(rdi=path, rsi=content) AFTER NatRtEmitCoreCommon sets o.StrLen
+pub NatRtOffs NatRtEmitWin64FileWrite(Arena c, NatRelocs rels, NatRtOffs oIn) {
+    NatRtOffs o = oIn;
+    o.FileWrite = c.UsedBytes;
+    NrtB3(c, 83, 65, 84);
+    EncSubRspImm32(c, 72);
+    EncMovRR(c, 3, 7);
+    EncMovRR(c, 12, 6);
+    EncMovRR(c, 7, 6);
+    NrtCallRt(c, rels, o.StrLen);
+    EncMovRR(c, 1, 3);
+    EncMovRR(c, 3, 0);
+    NrwCreateFileA(c, rels, 1_073_741_824, 0, 2);
+    NrtB4(c, 72, 131, 248, 255);
+    u32 jWsE = NrtJ8(c, 116);
+    EncMovRR(c, 1, 0);
+    EncMovRR(c, 2, 12);
+    EncMovRR(c, 8, 3);
+    EncMovRR(c, 12, 0);
+    NrtB4(c, 76, 141, 76, 36);
+    X64PutU8(c, 56);
+    NrwRspImm(c, 32, 0);
+    NrwCallIat(c, rels, NatIatWriteFile);
+    EncMovRR(c, 1, 12);
+    NrwCallIat(c, rels, NatIatCloseHandle);
+    EncMovImm32(c, 0, 1);
+    u32 jWsOk = NrtJ8(c, 235);
+    NrtPatchJ8(c, jWsE, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    NrtPatchJ8(c, jWsOk, c.UsedBytes);
+    NrwEpilogue72(c);
+    return o;
+}
+
+claim "P5.8 nat_rt_win64 policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
