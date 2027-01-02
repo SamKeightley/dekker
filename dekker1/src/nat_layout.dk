@@ -153,9 +153,13 @@ pub bool NatLayoutBuild(
                 if (fal > 8) {
                     fal = 8;
                 }
-                if (tk == NatTyStruct && ti < structs.LiveCount && structs.TryGetAt(ti, out var ns) && ns.ByteSize > 0) {
-                    fsz = ns.ByteSize;
-                    fal = ns.Align;
+                if (tk == NatTyStruct && ti < structs.LiveCount) {
+                    if (structs.TryGetAt(ti, out var ns)) {
+                        if (ns.ByteSize > 0) {
+                            fsz = ns.ByteSize;
+                            fal = ns.Align;
+                        }
+                    }
                 }
                 if (fal == 0) {
                     fal = 1;
@@ -264,8 +268,12 @@ pub bool NatLayoutBuild(
                     sret = 1;
                 }
                 u8 live = 1;
-                if (reachable.LiveCount > 0 && i < reachable.LiveCount && reachable.TryGetAt(i, out var dr) && dr.IsLive == 0) {
-                    live = 0;
+                if (reachable.LiveCount > 0 && i < reachable.LiveCount) {
+                    if (reachable.TryGetAt(i, out var dr)) {
+                        if (dr.IsLive == 0) {
+                            live = 0;
+                        }
+                    }
                 }
                 str fnNm = text.Get(d.Name);
                 if (StrEq(fnNm, "Main") || StrEq(fnNm, "main")) {
