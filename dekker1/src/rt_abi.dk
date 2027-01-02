@@ -275,6 +275,383 @@ bool RtCheckWin64DllAllowed(str dll, u32 reachMask) {
     return false;
 }
 
+pub RtReport RtPlanAndVerifyModule(
+    RtConfig cfg,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirCols cols,
+    in RegAbiSigs abiSigs,
+    RtSymbols syms,
+    RtIatEntries iat,
+    RtTrapStubs stubs,
+    RtFnErrorAbi fnAbi,
+    RtSiteLowering sites,
+    Arena code,
+    Text text,
+) {
+    u32 reachMask = RtScanReachMask(cfg, fns, blocks, insts, cols, text);
+    bool emitOk = false;
+    u32 bcBytes = 0;
+    if (cfg.TargetId == RtTargetLinuxX64) {
+        emitOk = RtLinuxX64Emit(reachMask, cfg.TrapStubMode, cfg.ErrorAbi, syms, code, text);
+        bcBytes = RtLinuxX64BreadcrumbBytes(syms);
+    } else if (cfg.TargetId == RtTargetWin64) {
+        emitOk = RtWin64Emit(reachMask, cfg.TrapStubMode, cfg.ErrorAbi, syms, iat, code, text);
+        bcBytes = RtWin64BreadcrumbBytes(syms);
+    } else {
+        emitOk = RtArm64Emit(
+            cfg.TargetId,
+            reachMask,
+            cfg.TrapStubMode,
+            cfg.ErrorAbi,
+            syms,
+            code,
+            text,
+        );
+
+        bcBytes = RtArm64BreadcrumbBytes(syms);
+    }
+    u32 bcOff = 0;
+    u32 bcSymIdx = RtFindSymbolIdx(syms, RtSymTrapBreadcrumb);
+    if (bcSymIdx != u32.MaxValue) {
+        if (syms.TryGetAt(bcSymIdx, out var bs)) {
+            bcOff = bs.CodeOff;
+        }
+    }
+    u32 fallibleFns = 0;
+    u32 carryFns = 0;
+    u32 structFns = 0;
+    u32 adapters = 0;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        u32 dSlot = u32.MaxValue;
+        u8 abiKind = 0;
+        u8 retReg = 0;
+        if (fns.TryGetAt(fi, out var fn)) {
+            dSlot = fn.DeclSlot;
+            abiKind = fn.AbiKind;
+        }
+        if (fi < abiSigs.LiveCount) {
+            if (abiSigs.TryGetAt(fi, out var sg)) {
+                abiKind = sg.AbiKind;
+                retReg = sg.RetReg;
+            }
+        }
+        bool isFall = RtDeclIsFallible(decls, typeNodes, dSlot);
+        bool isBoundary = abiKind == 0 || cfg.IsLibraryMode != 0;
+        u8 effAbi = RtErrAbiStruct;
+        u8 useCf = 0;
+        u8 tagReg = 0;
+        u8 okReg = 2;
+        if (cfg.TargetId >= RtTargetLinuxArm64) {
+            okReg = 1;
+        }
+        if (isFall) {
+            fallibleFns = AddU32(fallibleFns, 1);
+            if (!isBoundary && cfg.ErrorAbi == RtErrAbiCarryFlag) {
+                effAbi = RtErrAbiCarryFlag;
+                useCf = 1;
+                tagReg = RegPhysNone;
+                okReg = retReg;
+                carryFns = AddU32(carryFns, 1);
+            } else {
+                structFns = AddU32(structFns, 1);
+            }
+        }
+        if (fnAbi.LiveCount < 8_192) {
+            var fid = fnAbi.Spawn();
+            if (fnAbi.TryGet(fid, out var fa)) {
+                fa.FnId = fi;
+                if (isFall) {
+                    fa.IsFallible = 1;
+                }
+                fa.ErrorAbi = effAbi;
+                if (isBoundary) {
+                    fa.IsCAbiBoundary = 1;
+                }
+                fa.OkReg = okReg;
+                fa.ErrReg = 0;
+                fa.TagReg = tagReg;
+                fa.UsesCarryFlag = useCf;
+                if (cfg.TargetId == RtTargetWin64 && isBoundary && isFall) {
+                    fa.UsesHiddenSret = 1;
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    u32 trapSites = 0;
+    fi = 0;
+    while (fi < fns.LiveCount) {
+        u32 bFirst = 0;
+        u32 bCount = 0;
+        u8 reach = 0;
+        if (fns.TryGetAt(fi, out var fn2)) {
+            bFirst = fn2.BlockFirst;
+            bCount = fn2.BlockCount;
+            reach = fn2.Reachable;
+        }
+        u8 fnIsFall = 0;
+        u8 fnUseCf = 0;
+        if (fi < fnAbi.LiveCount) {
+            if (fnAbi.TryGetAt(fi, out var fa2)) {
+                fnIsFall = fa2.IsFallible;
+                fnUseCf = fa2.UsesCarryFlag;
+            }
+        }
+        if (reach != 0) {
+            u32 bi = 0;
+            while (bi < bCount) {
+                u32 blkId = AddU32(bFirst, bi);
+                u32 iFirst = 0;
+                u32 iCount = 0;
+                if (blocks.TryGetAt(blkId, out var blk2)) {
+                    iFirst = blk2.InstFirst;
+                    iCount = blk2.InstCount;
+                }
+                u32 ii = 0;
+                while (ii < iCount) {
+                    u32 insId = AddU32(iFirst, ii);
+                    if (insts.TryGetAt(insId, out var ins2)) {
+                        u8 tc = RtTrapCodeForOp(ins2.Op);
+                        if (tc != RtTrapNone && (ins2.Flags & LirIflagProvenNoTrap) == 0) {
+                            trapSites = AddU32(trapSites, 1);
+                            u32 sIdx = RtFindOrEmitTrapStub(
+                                cfg,
+                                tc,
+                                ins2.Line,
+                                fi,
+                                insId,
+                                bcOff,
+                                stubs,
+                                code,
+                            );
+
+                            u8 act = RtActTrapCall;
+                            if (cfg.TrapStubMode == RtStubBare) {
+                                act = RtActTrapBare;
+                            } else if (cfg.TrapStubMode == RtStubShared) {
+                                act = RtActTrapJump;
+                            }
+                            RtRecordSite(
+                                sites,
+                                fi,
+                                blkId,
+                                insId,
+                                RtSiteTrap,
+                                act,
+                                tc,
+                                sIdx,
+                                u32.MaxValue,
+                                ins2.Line,
+                                5,
+                            );
+                        } else if (ins2.Op == LirOpRet && fnIsFall != 0) {
+                            bool isErr = (ins2.Flags & LirIflagErrRet) != 0;
+                            u8 rAct = RtActRetStructOk;
+                            if (fnUseCf != 0) {
+                                rAct = RtActRetCarryOk;
+                                if (isErr) {
+                                    rAct = RtActRetCarryErr;
+                                }
+                            } else if (isErr) {
+                                rAct = RtActRetStructErr;
+                            }
+                            RtRecordSite(
+                                sites,
+                                fi,
+                                blkId,
+                                insId,
+                                RtSiteRet,
+                                rAct,
+                                0,
+                                u32.MaxValue,
+                                u32.MaxValue,
+                                ins2.Line,
+                                2,
+                            );
+                        } else if (ins2.Op == LirOpCall && ins2.SrcA < fnAbi.LiveCount) {
+                            u8 cFall = 0;
+                            u8 cCf = 0;
+                            if (fnAbi.TryGetAt(ins2.SrcA, out var cfa)) {
+                                cFall = cfa.IsFallible;
+                                cCf = cfa.UsesCarryFlag;
+                            }
+                            if (cFall != 0 && cCf != fnUseCf) {
+                                adapters = AddU32(adapters, 1);
+                                RtRecordSite(
+                                    sites,
+                                    fi,
+                                    blkId,
+                                    insId,
+                                    RtSiteCall,
+                                    RtActCallBoundaryAdapt,
+                                    0,
+                                    u32.MaxValue,
+                                    u32.MaxValue,
+                                    ins2.Line,
+                                    4,
+                                );
+                            }
+                        }
+                    }
+
+                    ii = AddU32(ii, 1);
+                }
+                bi = AddU32(bi, 1);
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    u32 vErrs = 0;
+    u32 firstErr = RtErrOk;
+    u32 firstFn = u32.MaxValue;
+    u32 firstInst = u32.MaxValue;
+    if (!emitOk) {
+        vErrs = AddU32(vErrs, 1);
+        firstErr = RtErrResolution;
+    }
+    if (cfg.TargetId != RtTargetWin64 && iat.LiveCount > 0) {
+        vErrs = AddU32(vErrs, 1);
+        firstErr = RtErrIatPolicy;
+    }
+    u32 ti = 0;
+    while (ti < iat.LiveCount) {
+        if (iat.TryGetAt(ti, out var ie)) {
+            if (!RtCheckWin64DllAllowed(text.Get(ie.DllName), reachMask)) {
+                vErrs = AddU32(vErrs, 1);
+                if (firstErr == RtErrOk) {
+                    firstErr = RtErrIatPolicy;
+                }
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    u32 ai = 0;
+    while (ai < fnAbi.LiveCount) {
+        if (fnAbi.TryGetAt(ai, out var fa3)) {
+            if (fa3.IsCAbiBoundary != 0 && fa3.UsesCarryFlag != 0) {
+                vErrs = AddU32(vErrs, 1);
+                if (firstErr == RtErrOk) {
+                    firstErr = RtErrErrorAbi;
+                    firstFn = fa3.FnId;
+                }
+            }
+            if (fa3.UsesCarryFlag != 0 && fa3.TagReg != RegPhysNone) {
+                vErrs = AddU32(vErrs, 1);
+                if (firstErr == RtErrOk) {
+                    firstErr = RtErrCarryDiscipline;
+                    firstFn = fa3.FnId;
+                }
+            }
+        }
+        ai = AddU32(ai, 1);
+    }
+    u32 maxStub = 0;
+    u32 maxAllowedStub = 5;
+    if (cfg.TargetId >= RtTargetLinuxArm64) {
+        maxAllowedStub = 8;
+    }
+    u32 si = 0;
+    while (si < stubs.LiveCount) {
+        if (stubs.TryGetAt(si, out var st2)) {
+            if (st2.StubBytes > maxStub) {
+                maxStub = st2.StubBytes;
+            }
+            if (
+                st2.StubBytes < 2
+                || st2.StubBytes > maxAllowedStub
+                || AddU32(st2.StubCodeOff, st2.StubBytes) > code.UsedBytes
+            ) {
+                vErrs = AddU32(vErrs, 1);
+                if (firstErr == RtErrOk) {
+                    firstErr = RtErrByteBudget;
+                    firstFn = st2.FnId;
+                    firstInst = st2.InstId;
+                }
+            }
+        }
+        si = AddU32(si, 1);
+    }
+    if (bcBytes >= RtBreadcrumbMaxHandlerBytes || (trapSites == 0 && bcBytes > 0)) {
+        vErrs = AddU32(vErrs, 1);
+        if (firstErr == RtErrOk) {
+            firstErr = RtErrByteBudget;
+        }
+    }
+    if (
+        RtMinGuardGap < 65_536
+        || AddU32(RtSlotBits, RtEpochBits) != 32
+        || RtColAlign != 64
+        || RtRegionHdrBytes != 128
+        || RtBreadcrumbSize != 64
+    ) {
+        vErrs = AddU32(vErrs, 1);
+        if (firstErr == RtErrOk) {
+            firstErr = RtErrAbiLayout;
+        }
+    }
+    u32 liveSyms = syms.LiveCount;
+    u32 stripped = 0;
+    if (liveSyms <= 32) {
+        stripped = SubU32(32, liveSyms);
+    }
+    return RtReport {
+        Ok = vErrs == 0,
+        TargetId = cfg.TargetId,
+        ErrorAbi = cfg.ErrorAbi,
+        ReachableMask = reachMask,
+        LiveRtSyms = liveSyms,
+        StrippedRtSyms = stripped,
+        IatCount = iat.LiveCount,
+        TrapSiteCount = trapSites,
+        TrapStubCount = stubs.LiveCount,
+        MaxTrapStubBytes = maxStub,
+        FallibleFns = fallibleFns,
+        CarryFlagFns = carryFns,
+        StructErrFns = structFns,
+        BoundaryAdapters = adapters,
+        TotalRtCodeBytes = code.UsedBytes,
+        BreadcrumbCodeBytes = bcBytes,
+        UnwindTableBytes = 0,
+        VerifyErrors = vErrs,
+        FirstErrKind = firstErr,
+        FirstErrFn = firstFn,
+        FirstErrInst = firstInst,
+    };
+}
+
+pub bool RtFormatSummaryJson(RtReport rep, Arena dst) {
+    str okStr = "false";
+    if (rep.Ok) {
+        okStr = "true";
+    }
+    bool good = RtAppendStr(dst, "{\"ok\":") && RtAppendStr(dst, okStr);
+    good = good && RtAppendStr(dst, ",\"target\":\"") && RtAppendStr(dst, RtTargetName(rep.TargetId));
+    good = good && RtAppendStr(dst, "\",\"error_abi\":\"") && RtAppendStr(dst, RtErrorAbiName(rep.ErrorAbi));
+    good = good && RtAppendStr(dst, "\",\"reachable_mask\":") && RtAppendU32(dst, rep.ReachableMask);
+    good = good && RtAppendStr(dst, ",\"live_rt_syms\":") && RtAppendU32(dst, rep.LiveRtSyms);
+    good = good && RtAppendStr(dst, ",\"stripped_rt_syms\":") && RtAppendU32(dst, rep.StrippedRtSyms);
+    good = good && RtAppendStr(dst, ",\"iat_count\":") && RtAppendU32(dst, rep.IatCount);
+    good = good && RtAppendStr(dst, ",\"trap_sites\":") && RtAppendU32(dst, rep.TrapSiteCount);
+    good = good && RtAppendStr(dst, ",\"trap_stubs\":") && RtAppendU32(dst, rep.TrapStubCount);
+    good = good && RtAppendStr(dst, ",\"max_trap_stub_bytes\":") && RtAppendU32(dst, rep.MaxTrapStubBytes);
+    good = good && RtAppendStr(dst, ",\"fallible_fns\":") && RtAppendU32(dst, rep.FallibleFns);
+    good = good && RtAppendStr(dst, ",\"carry_flag_fns\":") && RtAppendU32(dst, rep.CarryFlagFns);
+    good = good && RtAppendStr(dst, ",\"struct_err_fns\":") && RtAppendU32(dst, rep.StructErrFns);
+    good = good && RtAppendStr(dst, ",\"boundary_adapters\":") && RtAppendU32(dst, rep.BoundaryAdapters);
+    good = good && RtAppendStr(dst, ",\"rt_code_bytes\":") && RtAppendU32(dst, rep.TotalRtCodeBytes);
+    good = good && RtAppendStr(dst, ",\"breadcrumb_code_bytes\":") && RtAppendU32(dst, rep.BreadcrumbCodeBytes);
+    good = good && RtAppendStr(dst, ",\"breadcrumb_record_bytes\":") && RtAppendU32(dst, RtBreadcrumbSize);
+    good = good && RtAppendStr(dst, ",\"unwind_table_bytes\":") && RtAppendU32(dst, rep.UnwindTableBytes);
+    good = good && RtAppendStr(dst, ",\"guard_gap_bytes\":") && RtAppendU32(dst, RtMinGuardGap);
+    good = good && RtAppendStr(dst, ",\"verify_errors\":") && RtAppendU32(dst, rep.VerifyErrors);
+    return good && RtAppendStr(dst, "}");
+}
+
 claim "P5.4 runtime planner and verifier policy" {
     verify policy(Deterministic, NoDynamicGrowth);
 }
