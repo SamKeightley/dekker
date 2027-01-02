@@ -4,8 +4,11 @@
 //! `ulsc_condense::aarch64::SiliconOpA64` droplets, condensing into the exact same
 //! 64-byte `UlscCapsule` used by x86-64.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use ulsc_condense::aarch64::{condense_aarch64_stream, A64Reg, A64Violation, SiliconOpA64};
+use ulsc_condense::bubble::{
+    condense_rule_trace, parse_typed_isa_catalog, BubbleViolation, RuleInvocation,
+};
 use crate::NativeThunk;
 
 pub const A64_COND_EQ: u32 = 0x0;
@@ -21,12 +24,16 @@ pub struct A64DirectEmitter {
     ops: Vec<SiliconOpA64>,
 }
 
+fn hex4(le: [u8; 4]) -> String {
+    format!("{:02x}{:02x}{:02x}{:02x}", le[0], le[1], le[2], le[3])
+}
+
 impl A64DirectEmitter {
     fn push_word(&mut self, word: u32, mnemonic: impl Into<String>, op: SiliconOpA64) {
         let off = self.bytes.len();
         let le = word.to_le_bytes();
         self.bytes.extend_from_slice(&le);
-        let hex: String = le.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = hex4(le);
         self.asm_lines.push(format!("0x{off:02x}: {hex}  {}", mnemonic.into()));
         self.ops.push(op);
     }
@@ -121,7 +128,7 @@ impl A64DirectEmitter {
     }
 
     pub fn b_vs_ovf_trap(&mut self, inst_offset: i32, proven_elidable: bool) {
-        let imm19 = (inst_offset as u32) & 0x7_FFFF;
+        let imm19 = u32::from_ne_bytes(inst_offset.to_ne_bytes()) & 0x7_FFFF;
         let w = 0x5400_0000 | (imm19 << 5) | A64_COND_VS;
         self.push_word(
             w,
@@ -144,6 +151,10 @@ impl A64DirectEmitter {
         self.push_word(0xD65F_03C0, "ret", SiliconOpA64::Ret);
     }
 
+    /// Condenses emitted ARM64 A64 instructions into a verified `NativeThunk`.
+    ///
+    /// # Errors
+    /// Propagates any `A64Violation` from `condense_aarch64_stream`.
     pub fn finalize_thunk(
         self,
         symbol_name: impl Into<String>,
@@ -155,11 +166,15 @@ impl A64DirectEmitter {
             code_bytes: self.bytes,
             asm_lens_lines: self.asm_lines,
             ulsc_capsule,
+            bubbled_trace: None,
         })
     }
 }
 
 /// Emits a standalone deterministic Linux ARM64 (`EM_AARCH64 = 0xB7`) `ELF64` executable.
+///
+/// # Panics
+/// Panics only if `120 + machine_payload.len()` overflows `usize`.
 #[must_use]
 pub fn emit_standalone_linux_elf64_aarch64(machine_payload: &[u8]) -> Vec<u8> {
     const BASE_VADDR: u64 = 0x0040_0000;
@@ -198,6 +213,9 @@ pub fn emit_standalone_linux_elf64_aarch64(machine_payload: &[u8]) -> Vec<u8> {
 }
 
 /// Compiles the Spectre-masked `sum_graph_hops` fused 64-bit load kernel to ARM64 A64 bytes.
+///
+/// # Errors
+/// Propagates any `A64Violation` from Stratum-0 condensation.
 pub fn build_a64_sum_graph_hops_thunk() -> Result<NativeThunk, A64Violation> {
     let mut em = A64DirectEmitter::default();
     em.movz_w(A64Reg::X9, 0);
@@ -214,6 +232,9 @@ pub fn build_a64_sum_graph_hops_thunk() -> Result<NativeThunk, A64Violation> {
 
 /// Compiles docked ISO C11 `step_counter(int * restrict counter, int delta)` to ARM64 A64 bytes,
 /// demonstrating `U5` overflow-branch deletion when caller bounds discharge C11 signed overflow.
+///
+/// # Errors
+/// Propagates any `A64Violation` from Stratum-0 condensation.
 pub fn build_a64_c11_step_counter_thunk(ovf_proven_false: bool) -> Result<NativeThunk, A64Violation> {
     let mut em = A64DirectEmitter::default();
     em.ldr_w_uoff(A64Reg::X8, A64Reg::X0, 0, 0);
@@ -231,6 +252,84 @@ pub fn build_a64_c11_step_counter_thunk(ovf_proven_false: bool) -> Result<Native
         em.ret();
     }
     em.finalize_thunk("c11::step_counter [aarch64]", true)
+}
+
+/// Emits and algebraically bubbles a composite ARM64 A64 kernel combining:
+///   1. Constant-time 128-bit Carry-Chain Exact Addition (`adds x0, x0, x2` -> `adcs x1, x1, x3`),
+///   2. Fused 1-Branch Spatial + Temporal Generational Guard (`cmp w4, w5` -> `ccmp w6, w7, #0, hs` -> `b.ne`),
+///   3. Menhir Pass-5 Cycle-Fuel Lease (`subs x28, x28, #16`) and `cmn wzr, wzr` (`C=0` Ok) return.
+///
+/// # Errors
+/// Fails closed with `BubbleViolation` if any `.ulsc` Separation-Logic law fails.
+pub fn build_bubbled_a64_primitives_showcase_thunk() -> Result<NativeThunk, BubbleViolation> {
+    let cat = parse_typed_isa_catalog(include_str!("../../../isa/aarch64_core.ulsc"))
+        .map_err(|e| BubbleViolation::UnknownRule { step: 0, rule: e })?;
+
+    let words: &[(u32, &str, RuleInvocation)] = &[
+        (
+            0xAB02_0000,
+            "adds x0, x0, x2",
+            RuleInvocation::new("a64.adds_x_carry_init", &["x0", "x0", "x2"]),
+        ),
+        (
+            0xBA03_0021,
+            "adcs x1, x1, x3",
+            RuleInvocation::new("a64.adcs_x_carry_chain", &["x1", "x1", "x3"]),
+        ),
+        (
+            0x6B05_009F,
+            "cmp w4, w5",
+            RuleInvocation::new("a64.cmp_bounds_u32", &["w4", "w5"]),
+        ),
+        (
+            0x7A47_20C0,
+            "ccmp w6, w7, #0x0, hs // fused bounds && gen",
+            RuleInvocation::new("a64.ccmp_gen_eq_u32", &["w6", "w7"]),
+        ),
+        (
+            0x5400_0081,
+            "b.ne +16",
+            RuleInvocation::new("a64.b_ne_cap_exit", &["+16"]),
+        ),
+        (
+            0xF100_439C,
+            "subs x28, x28, #0x10 // Menhir fuel lease",
+            RuleInvocation::new("a64.subs_x28_fuel_lease", &["16"]),
+        ),
+        (
+            0x2B1F_03FF,
+            "cmn wzr, wzr // C=0 (Ok)",
+            RuleInvocation::new("a64.cmn_wzr_clc_ok", &[]),
+        ),
+    ];
+
+    let mut code_bytes = Vec::with_capacity((words.len() + 1) * 4);
+    let mut asm_lens_lines = Vec::with_capacity(words.len() + 1);
+    let mut trace = Vec::with_capacity(words.len());
+
+    for (w, mnem, call) in words {
+        let off = code_bytes.len();
+        let le = w.to_le_bytes();
+        code_bytes.extend_from_slice(&le);
+        let hex = hex4(le);
+        asm_lens_lines.push(format!("0x{off:02x}: {hex}  {mnem}"));
+        trace.push(call.clone());
+    }
+    let ret_off = code_bytes.len();
+    let ret_le = 0xD65F_03C0u32.to_le_bytes();
+    code_bytes.extend_from_slice(&ret_le);
+    let ret_hex = hex4(ret_le);
+    asm_lens_lines.push(format!("0x{ret_off:02x}: {ret_hex}  ret"));
+
+    let report = condense_rule_trace(&cat, &BTreeMap::new(), &BTreeSet::new(), &trace, true)?;
+    let ulsc_capsule = report.capsule;
+    Ok(NativeThunk {
+        symbol_name: "ulsc.primitives::wide_add_and_fused_cap [aarch64]".to_owned(),
+        code_bytes,
+        asm_lens_lines,
+        ulsc_capsule,
+        bubbled_trace: Some(report),
+    })
 }
 
 #[cfg(test)]

@@ -9,8 +9,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+pub mod aarch64;
+pub mod lift;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use ulsc_condense::bubble::{
+    condense_rule_trace, parse_typed_isa_catalog, BubbledTraceReport, BubbleViolation,
+    RuleInvocation,
+};
 use ulsc_condense::{condense_silicon_stream, SiliconOp, UlscCapsule, UlscViolation, X64Reg};
 
 /// Function-granular compiled machine-code thunk stored in `DkStore` / `.bcast` cache.
@@ -20,6 +27,7 @@ pub struct NativeThunk {
     pub code_bytes: Vec<u8>,
     pub asm_lens_lines: Vec<String>,
     pub ulsc_capsule: UlscCapsule,
+    pub bubbled_trace: Option<BubbledTraceReport>,
 }
 
 /// Direct x86-64 binary opcode encoder paired 1:1 with `ULSC` silicon droplets.
@@ -162,6 +170,7 @@ impl X64DirectEmitter {
             code_bytes: self.bytes,
             asm_lens_lines: self.asm_lines,
             ulsc_capsule,
+            bubbled_trace: None,
         })
     }
 }
@@ -228,6 +237,84 @@ pub fn build_sum_graph_hops_thunk() -> Result<NativeThunk, UlscViolation> {
     em.clc_ok();
     em.ret();
     em.finalize_thunk("net.wire_graph::sum_graph_hops", true)
+}
+
+/// Emits and algebraically bubbles a composite x86-64 kernel combining:
+///   1. Constant-time 128-bit Carry-Chain Exact Addition (`add rax, rdx` -> `adc rcx, r8`),
+///   2. Sparse Bitset Active-Element Pop & Clear (`tzcnt r9, rsi` -> `blsr rsi, rsi` -> `popcnt r10, rsi`),
+///   3. Menhir Pass-5 Cycle-Fuel Lease (`sub r15, 16; jle`) and Carry-Flag `clc` return.
+///
+/// # Errors
+/// Fails closed with `BubbleViolation` if any `.ulsc` Separation-Logic law fails.
+pub fn build_bubbled_x64_primitives_showcase_thunk() -> Result<NativeThunk, BubbleViolation> {
+    let cat = parse_typed_isa_catalog(include_str!("../../../isa/x86_64_core.ulsc"))
+        .map_err(|e| BubbleViolation::UnknownRule { step: 0, rule: e })?;
+
+    let insts: &[(&[u8], &str, RuleInvocation)] = &[
+        (
+            &[0x48, 0x01, 0xD0],
+            "add rax, rdx",
+            RuleInvocation::new("x64.add_u64_carry_init", &["rax", "rdx"]),
+        ),
+        (
+            &[0x4C, 0x11, 0xC1],
+            "adc rcx, r8",
+            RuleInvocation::new("x64.adc_u64_carry_chain", &["rcx", "r8"]),
+        ),
+        (
+            &[0xF3, 0x4C, 0x0F, 0xBC, 0xCE],
+            "tzcnt r9, rsi",
+            RuleInvocation::new("x64.tzcnt_u64", &["r9", "rsi"]),
+        ),
+        (
+            &[0xC4, 0xE2, 0x48, 0xF3, 0xDE],
+            "blsr rsi, rsi",
+            RuleInvocation::new("x64.blsr_clear_lsb", &["rsi", "rsi"]),
+        ),
+        (
+            &[0xF3, 0x4C, 0x0F, 0xB8, 0xD6],
+            "popcnt r10, rsi",
+            RuleInvocation::new("x64.popcnt_u64", &["r10", "rsi"]),
+        ),
+        (
+            &[0x49, 0x83, 0xEF, 0x10],
+            "sub r15, 0x10 // Menhir fuel lease",
+            RuleInvocation::new("x64.sub_r15_fuel_lease", &["16"]),
+        ),
+        (
+            &[0xF8],
+            "clc",
+            RuleInvocation::new("x64.clc_ok", &[]),
+        ),
+    ];
+
+    let mut code_bytes = Vec::new();
+    let mut asm_lens_lines = Vec::new();
+    let mut trace = Vec::with_capacity(insts.len());
+
+    for (raw, mnem, call) in insts {
+        let off = code_bytes.len();
+        code_bytes.extend_from_slice(raw);
+        let mut hex = String::with_capacity(raw.len() * 2);
+        for b in *raw {
+            let _ = write!(hex, "{b:02x}");
+        }
+        asm_lens_lines.push(format!("0x{off:02x}: {hex:<14} {mnem}"));
+        trace.push(call.clone());
+    }
+    let ret_off = code_bytes.len();
+    code_bytes.push(0xC3);
+    asm_lens_lines.push(format!("0x{ret_off:02x}: {:<14} ret", "c3"));
+
+    let report = condense_rule_trace(&cat, &BTreeMap::new(), &BTreeSet::new(), &trace, true)?;
+    let ulsc_capsule = report.capsule;
+    Ok(NativeThunk {
+        symbol_name: "ulsc.primitives::wide_add_and_sparse_pop [x86_64]".to_owned(),
+        code_bytes,
+        asm_lens_lines,
+        ulsc_capsule,
+        bubbled_trace: Some(report),
+    })
 }
 
 #[cfg(test)]
