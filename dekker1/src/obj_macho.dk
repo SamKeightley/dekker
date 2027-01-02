@@ -1,0 +1,398 @@
+//! Stage 1 Direct In-Memory macOS ARM64 Mach-O & Linux ARM64 ELF64 Builders (P5.6 / R054 / S4).
+//!
+//! Emits standalone zero-dylib macOS ARM64 Mach-O 64-bit executables (16 KiB Apple Silicon
+//! segment alignment, deterministic SHA-256 LC_UUID, LC_MAIN, LC_BUILD_VERSION) and zero-libc
+//! Linux ARM64 ELF64 executables (EM_AARCH64=183, <= 8 KiB Hello World, DWARF v5 .debug_line).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.ObjMacho;
+
+using Dekker1.Dmeta;
+using Dekker1.EmitArm64;
+using Dekker1.EmitArm64Ir;
+using Dekker1.EmitX64Ir;
+using Dekker1.Token;
+
+const u64 MachVmBase = 4_294_967_296;
+
+const u32 MachPageSize = 16_384;
+
+const u64 Arm64ElfBaseVaddr = 4_194_304;
+
+const u32 Arm64ElfRdataOff = 256;
+
+bool MachPutStrZ(Arena dst, str s) {
+    u32 n = StrLen(s);
+    u32 i = 0;
+    while (i < n) {
+        if (!X64PutU8(dst, StrByteAt(s, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return X64PutU8(dst, 0);
+}
+
+bool MachPutStr16(Arena dst, str s) {
+    u32 n = StrLen(s);
+    u32 i = 0;
+    while (i < 16) {
+        u8 ch = 0;
+        if (i < n) {
+            ch = StrByteAt(s, i);
+        }
+        if (!X64PutU8(dst, ch)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool MachPutUleb128(Arena dst, u32 val) {
+    u32 v = val;
+    while (true) {
+        u8 b = (v & 127).ClampTo<u8>();
+        v = v >> 7;
+        if (v != 0) {
+            b = b | 128;
+        }
+        if (!X64PutU8(dst, b)) {
+            return false;
+        }
+        if (v == 0) {
+            break;
+        }
+    }
+    return true;
+}
+
+bool MachPutSleb128(Arena dst, i32 val) {
+    i32 v = val;
+    bool more = true;
+    while (more) {
+        u8 b = (v & 127).ClampTo<u8>();
+        v = v >> 7;
+        if ((v == 0 && (b & 64) == 0) || (v == -1 && (b & 64) != 0)) {
+            more = false;
+        } else {
+            b = b | 128;
+        }
+        if (!X64PutU8(dst, b)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool MachCopyArena(Arena dst, in Arena src) {
+    u32 i = 0;
+    while (i < src.UsedBytes) {
+        if (!X64PutU8(dst, src.ByteAt(i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool MachPadTo(Arena dst, u32 targetOff) {
+    while (dst.UsedBytes < targetOff) {
+        if (!X64PutU8(dst, 0)) {
+            return false;
+        }
+    }
+    return dst.UsedBytes == targetOff;
+}
+
+// Hermetic DWARF v5 `.debug_line` builder shared by Mach-O __DWARF and ARM64 ELF64
+bool MachBuildDwarf5Line(in X64LineMap lines, u64 textVaddr, u32 codeBytes, Arena dbg) {
+    dbg.Reset();
+    u32 unitLenOff = dbg.UsedBytes;
+    bool good = X64PutU32(dbg, 0);
+    good = good && X64PutU16(dbg, 5) && X64PutU8(dbg, 8) && X64PutU8(dbg, 0);
+    u32 hdrLenOff = dbg.UsedBytes;
+    good = good && X64PutU32(dbg, 0);
+    u32 hdrStart = dbg.UsedBytes;
+    good = good && X64PutU8(dbg, 1) && X64PutU8(dbg, 1) && X64PutU8(dbg, 1);
+    good = good && X64PutU8(dbg, 251) && X64PutU8(dbg, 14) && X64PutU8(dbg, 13);
+    good = good && X64PutU8(dbg, 0) && X64PutU8(dbg, 1) && X64PutU8(dbg, 1) && X64PutU8(dbg, 1);
+    good = good && X64PutU8(dbg, 1) && X64PutU8(dbg, 0) && X64PutU8(dbg, 0) && X64PutU8(dbg, 0);
+    good = good && X64PutU8(dbg, 1) && X64PutU8(dbg, 0) && X64PutU8(dbg, 0) && X64PutU8(dbg, 1);
+    good = good && X64PutU8(dbg, 1) && X64PutU8(dbg, 1) && X64PutU8(dbg, 8) && X64PutU8(dbg, 1) && MachPutStrZ(dbg, ".");
+    good = good && X64PutU8(dbg, 1) && X64PutU8(dbg, 1) && X64PutU8(dbg, 8) && X64PutU8(dbg, 1) && MachPutStrZ(dbg, "module.dk");
+    good = good && X64PatchU32Le(dbg, hdrLenOff, SubU32(dbg.UsedBytes, hdrStart));
+    good = good && X64PutU8(dbg, 0) && X64PutU8(dbg, 9) && X64PutU8(dbg, 2) && X64PutU64(dbg, textVaddr);
+    u32 prevPc = 0;
+    u32 prevLine = 1;
+    u32 i = 0;
+    u32 lim = lines.LiveCount;
+    if (lim > 4_096) {
+        lim = 4_096;
+    }
+    while (i < lim && good) {
+        if (lines.TryGetAt(i, out var lm)) {
+            if (lm.CodeOff >= prevPc && lm.Line > 0) {
+                u32 dPc = SubU32(lm.CodeOff, prevPc);
+                if (dPc > 0) {
+                    good = good && X64PutU8(dbg, 2) && MachPutUleb128(dbg, dPc);
+                    prevPc = lm.CodeOff;
+                }
+                i32 dLine = (lm.Line.ProvenTo<i64>() - prevLine.ProvenTo<i64>()).ClampTo<i32>();
+                if (dLine != 0) {
+                    good = good && X64PutU8(dbg, 3) && MachPutSleb128(dbg, dLine);
+                    prevLine = lm.Line;
+                }
+                good = good && X64PutU8(dbg, 1);
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (codeBytes > prevPc) {
+        good = good && X64PutU8(dbg, 2) && MachPutUleb128(dbg, SubU32(codeBytes, prevPc));
+    }
+    good = good && X64PutU8(dbg, 0) && X64PutU8(dbg, 1) && X64PutU8(dbg, 1);
+    return good && X64PatchU32Le(dbg, unitLenOff, SubU32(dbg.UsedBytes, AddU32(unitLenOff, 4)));
+}
+
+bool MachEmitSeg64(
+    Arena dst,
+    str segName,
+    u64 vmaddr,
+    u64 vmsize,
+    u64 fileoff,
+    u64 filesize,
+    u32 maxprot,
+    u32 initprot,
+    u32 nsects,
+) {
+    u32 cmdSz = AddU32(72, nsects *% 80);
+    return X64PutU32(dst, 25) && X64PutU32(dst, cmdSz) && MachPutStr16(dst, segName) && X64PutU64(dst, vmaddr) && X64PutU64(dst, vmsize) && X64PutU64(dst, fileoff) && X64PutU64(dst, filesize) && X64PutU32(dst, maxprot) && X64PutU32(dst, initprot) && X64PutU32(dst, nsects) && X64PutU32(dst, 0);
+}
+
+bool MachEmitSect64(
+    Arena dst,
+    str sectName,
+    str segName,
+    u64 addr,
+    u64 size,
+    u32 offset,
+    u32 alignLog2,
+    u32 flags,
+) {
+    return MachPutStr16(dst, sectName) && MachPutStr16(dst, segName) && X64PutU64(dst, addr) && X64PutU64(dst, size) && X64PutU32(dst, offset) && X64PutU32(dst, alignLog2) && X64PutU32(dst, 0) && X64PutU32(dst, 0) && X64PutU32(dst, flags) && X64PutU32(dst, 0) && X64PutU32(dst, 0) && X64PutU32(dst, 0);
+}
+
+pub bool ObjMachoBuildExecutable(
+    Arm64Config cfg,
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    in X64LineMap lines,
+    in Arena rdata,
+    Arena code,
+    Arena outBin,
+) {
+    outBin.Reset();
+    u32 textOff = MachPageSize;
+    u32 rdataSize = rdata.UsedBytes;
+    if (rdataSize == 0) {
+        rdataSize = 16;
+    }
+    u32 rdataOff = X64AlignUpU32(AddU32(textOff, code.UsedBytes), 4_096);
+    u32 textSegSize = X64AlignUpU32(AddU32(rdataOff, rdataSize), MachPageSize);
+    if (!Arm64PatchDataRelocs(relocs, strs, rdataOff, textOff, code)) {
+        return false;
+    }
+    bool hasDbg = cfg.EmitDebugLines != 0;
+    using var dbgBuf = Arena.Scratch(64.KB);
+    if (hasDbg) {
+        if (!MachBuildDwarf5Line(
+            lines,
+            MachVmBase + textOff.ProvenTo<u64>(),
+            code.UsedBytes,
+            dbgBuf,
+        )) {
+            return false;
+        }
+    }
+    using var uuidDig = Arena.Scratch(1.KB);
+    DmtaSha256Arena(code, code.UsedBytes, uuidDig);
+    u32 ncmds = 5;
+    u32 sizeOfCmds = 376;
+    if (hasDbg) {
+        ncmds = 6;
+        sizeOfCmds = 528;
+    }
+
+    // 32-byte mach_header_64 (0xFEEDFACF, CPU_TYPE_ARM64 = 0x0100000C, MH_EXECUTE = 2)
+    bool good = X64PutU32(outBin, 0xFEED_FACF) && X64PutU32(outBin, 0x0100_000C) && X64PutU32(outBin, 0) && X64PutU32(outBin, 2);
+    good = good && X64PutU32(outBin, ncmds) && X64PutU32(outBin, sizeOfCmds) && X64PutU32(outBin, 0x0020_0001) && X64PutU32(outBin, 0);
+
+    // 1. __PAGEZERO, 2. __TEXT (__text + __cstring, 16 KiB Apple Silicon aligned)
+    good = good && MachEmitSeg64(outBin, "__PAGEZERO", 0, MachVmBase, 0, 0, 0, 0, 0);
+    good = good && MachEmitSeg64(outBin, "__TEXT", MachVmBase, textSegSize.ProvenTo<u64>(), 0, textSegSize.ProvenTo<u64>(), 5, 5, 2);
+    good = good && MachEmitSect64(outBin, "__text", "__TEXT", MachVmBase + textOff.ProvenTo<u64>(), code.UsedBytes.ProvenTo<u64>(), textOff, 4, 0x8000_0400);
+    good = good && MachEmitSect64(outBin, "__cstring", "__TEXT", MachVmBase + rdataOff.ProvenTo<u64>(), rdataSize.ProvenTo<u64>(), rdataOff, 2, 2);
+
+    // 3. LC_MAIN (0x80000028), 4. deterministic SHA-256 LC_UUID (0x1B), 5. LC_BUILD_VERSION (0x32)
+    good = good && X64PutU32(outBin, 0x8000_0028) && X64PutU32(outBin, 24) && X64PutU64(outBin, textOff.ProvenTo<u64>()) && X64PutU64(outBin, 0);
+    good = good && X64PutU32(outBin, 27) && X64PutU32(outBin, 24);
+    u32 ui = 0;
+    while (ui < 16) {
+        u8 ub = 0;
+        if (ui < uuidDig.UsedBytes) {
+            ub = uuidDig.ByteAt(ui);
+        }
+        good = good && X64PutU8(outBin, ub);
+        ui = AddU32(ui, 1);
+    }
+    good = good && X64PutU32(outBin, 50) && X64PutU32(outBin, 24) && X64PutU32(outBin, 1) && X64PutU32(outBin, 0x000E_0000) && X64PutU32(outBin, 0x000E_0000) && X64PutU32(outBin, 0);
+    if (hasDbg) {
+        u64 dbgVm = MachVmBase + textSegSize.ProvenTo<u64>();
+        u64 dbgSz = dbgBuf.UsedBytes.ProvenTo<u64>();
+        good = good && MachEmitSeg64(outBin, "__DWARF", dbgVm, dbgSz, textSegSize.ProvenTo<u64>(), dbgSz, 1, 1, 1);
+        good = good && MachEmitSect64(outBin, "__debug_line", "__DWARF", dbgVm, dbgSz, textSegSize, 0, 0x0200_0000);
+    }
+    good = good && MachPadTo(outBin, textOff) && MachCopyArena(outBin, code) && MachPadTo(outBin, rdataOff);
+    if (rdata.UsedBytes > 0) {
+        good = good && MachCopyArena(outBin, rdata);
+    } else {
+        good = good && X64PutU64(outBin, 0) && X64PutU64(outBin, 0);
+    }
+    good = good && MachPadTo(outBin, textSegSize);
+    if (hasDbg) {
+        good = good && MachCopyArena(outBin, dbgBuf);
+    }
+    return good && ObjMachoVerify(outBin);
+}
+
+pub bool ObjMachoVerify(in Arena bin) {
+    if (bin.UsedBytes < MachPageSize) {
+        return false;
+    }
+    if (
+        bin.ByteAt(0) != 207
+        || bin.ByteAt(1) != 250
+        || bin.ByteAt(2) != 237
+        || bin.ByteAt(3) != 254
+    ) {
+        return false;
+    }
+    if (bin.ByteAt(4) != 12 || bin.ByteAt(5) != 0 || bin.ByteAt(6) != 0 || bin.ByteAt(7) != 1) {
+        return false;
+    }
+    return bin.ByteAt(12) == 2 && bin.ByteAt(16) >= 5;
+}
+
+bool Arm64ElfEmitPhdr(Arena dst, u32 pType, u32 pFlags, u64 off, u64 vaddr, u64 filesz, u64 align) {
+    return X64PutU32(dst, pType) && X64PutU32(dst, pFlags) && X64PutU64(dst, off) && X64PutU64(dst, vaddr) && X64PutU64(dst, vaddr) && X64PutU64(dst, filesz) && X64PutU64(dst, filesz) && X64PutU64(dst, align);
+}
+
+bool Arm64ElfEmitShdr(Arena dst, u32 nm, u32 shTy, u64 fl, u64 ad, u64 off, u64 sz, u64 al) {
+    return X64PutU32(dst, nm) && X64PutU32(dst, shTy) && X64PutU64(dst, fl) && X64PutU64(dst, ad) && X64PutU64(dst, off) && X64PutU64(dst, sz) && X64PutU32(dst, 0) && X64PutU32(dst, 0) && X64PutU64(dst, al) && X64PutU64(dst, 0);
+}
+
+pub bool ObjElfArm64BuildExecutable(
+    Arm64Config cfg,
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    in X64LineMap lines,
+    in Arena rdata,
+    Arena code,
+    Arena outBin,
+) {
+    outBin.Reset();
+    u32 rdataSize = rdata.UsedBytes;
+    if (rdataSize == 0) {
+        rdataSize = 16;
+    }
+    u32 textOff = X64AlignUpU32(AddU32(Arm64ElfRdataOff, rdataSize), 4_096);
+    u32 rdataVaddr32 = (Arm64ElfBaseVaddr + Arm64ElfRdataOff.ProvenTo<u64>()).ClampTo<u32>();
+    u32 textVaddr32 = (Arm64ElfBaseVaddr + textOff.ProvenTo<u64>()).ClampTo<u32>();
+    if (!Arm64PatchDataRelocs(relocs, strs, rdataVaddr32, textVaddr32, code)) {
+        return false;
+    }
+    bool hasDbg = cfg.EmitDebugLines != 0;
+    using var dbgBuf = Arena.Scratch(64.KB);
+    if (hasDbg) {
+        if (!MachBuildDwarf5Line(lines, textVaddr32.ProvenTo<u64>(), code.UsedBytes, dbgBuf)) {
+            return false;
+        }
+    }
+    using var shstr = Arena.Scratch(1.KB);
+    X64PutU8(shstr, 0);
+    u32 nmRodata = shstr.UsedBytes;
+    MachPutStrZ(shstr, ".rodata");
+    u32 nmText = shstr.UsedBytes;
+    MachPutStrZ(shstr, ".text");
+    u32 nmDbg = shstr.UsedBytes;
+    if (hasDbg) {
+        MachPutStrZ(shstr, ".debug_line");
+    }
+    u32 nmShstr = shstr.UsedBytes;
+    MachPutStrZ(shstr, ".shstrtab");
+    u32 dbgOff = AddU32(textOff, code.UsedBytes);
+    u32 shstrOff = dbgOff;
+    if (hasDbg) {
+        shstrOff = AddU32(dbgOff, dbgBuf.UsedBytes);
+    }
+    u32 shdrOff = X64AlignUpU32(AddU32(shstrOff, shstr.UsedBytes), 8);
+    u32 shNum = 4;
+    u32 shStrIdx = 3;
+    if (hasDbg) {
+        shNum = 5;
+        shStrIdx = 4;
+    }
+
+    // 64-byte Elf64_Ehdr (EM_AARCH64 = 183, zero PT_INTERP / .eh_frame)
+    bool good = X64PutU8(outBin, 127) && X64PutU8(outBin, 69) && X64PutU8(outBin, 76) && X64PutU8(outBin, 70);
+    good = good && X64PutU8(outBin, 2) && X64PutU8(outBin, 1) && X64PutU8(outBin, 1) && X64PutU8(outBin, 0) && X64PutU64(outBin, 0);
+    good = good && X64PutU16(outBin, 2) && X64PutU16(outBin, 183) && X64PutU32(outBin, 1) && X64PutU64(outBin, textVaddr32.ProvenTo<u64>());
+    good = good && X64PutU64(outBin, 64) && X64PutU64(outBin, shdrOff.ProvenTo<u64>()) && X64PutU32(outBin, 0);
+    good = good && X64PutU16(outBin, 64) && X64PutU16(outBin, 56) && X64PutU16(outBin, 2);
+    good = good && X64PutU16(outBin, 64) && X64PutU16(outBin, shNum) && X64PutU16(outBin, shStrIdx);
+    good = good && Arm64ElfEmitPhdr(outBin, 1, 4, 0, Arm64ElfBaseVaddr, AddU32(Arm64ElfRdataOff, rdataSize).ProvenTo<u64>(), 4_096);
+    good = good && Arm64ElfEmitPhdr(outBin, 1, 5, textOff.ProvenTo<u64>(), textVaddr32.ProvenTo<u64>(), code.UsedBytes.ProvenTo<u64>(), 4_096);
+    good = good && X64PadArena(outBin, 256, 0);
+    if (rdata.UsedBytes > 0) {
+        good = good && MachCopyArena(outBin, rdata);
+    } else {
+        good = good && X64PutU64(outBin, 0) && X64PutU64(outBin, 0);
+    }
+    good = good && X64PadArena(outBin, 4_096, 0) && MachCopyArena(outBin, code);
+    if (hasDbg) {
+        good = good && MachCopyArena(outBin, dbgBuf);
+    }
+    good = good && MachCopyArena(outBin, shstr) && X64PadArena(outBin, 8, 0);
+    good = good && Arm64ElfEmitShdr(outBin, 0, 0, 0, 0, 0, 0, 0);
+    good = good && Arm64ElfEmitShdr(outBin, nmRodata, 1, 2, rdataVaddr32.ProvenTo<u64>(), Arm64ElfRdataOff.ProvenTo<u64>(), rdataSize.ProvenTo<u64>(), 16);
+    good = good && Arm64ElfEmitShdr(outBin, nmText, 1, 6, textVaddr32.ProvenTo<u64>(), textOff.ProvenTo<u64>(), code.UsedBytes.ProvenTo<u64>(), 16);
+    if (hasDbg) {
+        good = good && Arm64ElfEmitShdr(outBin, nmDbg, 1, 0, 0, dbgOff.ProvenTo<u64>(), dbgBuf.UsedBytes.ProvenTo<u64>(), 1);
+    }
+    good = good && Arm64ElfEmitShdr(outBin, nmShstr, 3, 0, 0, shstrOff.ProvenTo<u64>(), shstr.UsedBytes.ProvenTo<u64>(), 1);
+    return good && ObjElfArm64Verify(outBin);
+}
+
+pub bool ObjElfArm64Verify(in Arena bin) {
+    if (bin.UsedBytes < 176) {
+        return false;
+    }
+    if (bin.ByteAt(0) != 127 || bin.ByteAt(1) != 69 || bin.ByteAt(2) != 76 || bin.ByteAt(3) != 70) {
+        return false;
+    }
+    if (bin.ByteAt(4) != 2 || bin.ByteAt(5) != 1 || bin.ByteAt(16) != 2 || bin.ByteAt(18) != 183) {
+        return false;
+    }
+    return bin.ByteAt(56) == 2 && bin.ByteAt(57) == 0;
+}
+
+claim "P5.6 direct Mach-O and ARM64 ELF64 builder policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
