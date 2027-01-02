@@ -12,29 +12,27 @@
 
 Everything required to write, verify, format, document, debug, and self-host **`dekker1`** in native Dekker.
 
-**Current Status (`v0.4.1` — M1–M3 Partial; Core incomplete).** Stage 0/1 C23 bootstrap and a Tier 1 integer demo exist. The table below keeps the Core bar in the middle column and records what is implemented today in the status column.
+**Current Status (`v0.4.1` — M1 Frozen, M2 Complete, M3 Partial; M4 Blocked on `P5.4`–`P5.8`).** Stage 0 (`dekker0`) is feature-frozen as the Core reference oracle (`P3.1`–`P3.6`, `U0`–`U2` landed). Stage 1 (`dekker1`, 45 modules) passed the Phase 4 Exit Gate (`165/165` Stage 1 conformance PASS, `0` XFAILs, AST `fmt`/`view` + DIR `doc`, native CDCL(T) SMT prover, 3-stage bit-exact C23 fixpoint) and landed `P5.1`–`P5.3` (`16B BCAST` RVSDG, SoA SSA `LIR` + verifier, LIR optimizer, and deterministic register allocator). Tier-1 native emission (`P5.4`–`P5.8`) remains open, so Tier 2 C23 is still the active production backend.
 
 | Subsystem | Core Primitives & Tooling | Current Status |
 |---|---|---|
-| **Memory Substrate** | SoA `region`, `[GuardPaged]`, `[Static]`, `[Tmr]`, 32-bit `Id<R>` (22-bit slot + 10-bit epoch), `TryGet`, `TryGetAt`, `Spawn`, `Destroy`, `using var` RAII, `Arena`, `Text`, **`SliceRange<R>`** (zero-heap variable-length children) | **Partial.** Runtime (`poc/dekker_region.h`) and C23 lowering exist in `dekker0` and `dekker1`. `dekker0 check` now type-checks region operations. |
-| **Zero-Cost Abstractions** | `enum`, `struct`, `wire struct`, `columns` + `include` + `where P : has Schema`, static zero-vtable `interface` + `implement`, `variant region` | **Partial.** Parser, `DIR`, type checking, and C23 lowering exist, including `variant region` + exhaustive `switch` `DK-E320` and `implement` conformance. |
-| **Safety & Control Flow** | `T?`, `T ! E` + `?` + `is ok/err/some`, mandatory `{ }` (`DK-E131`), BODMAS + partial precedence (`DK-E145`), canonical `camelCase` (`DK-E012`), zero preprocessor, overflow traps | **Partial.** Braces, precedence, `camelCase`, preprocessor intercepts, C23 overflow traps, and `dekker0` `T?` (`none`, `??`, `is some`) exist. `dekker1` `T?` parity remains open. |
-| **Effect & Concurrency Engine** | Interprocedural column effects (`R`/`W`/`S`), race-free `parallel` (`DK-E501`), Kahn-scheduled `pipeline` DAGs, **zero-`S(R)` static epoch elision** | **Partial.** `dekker0` checks column conflicts and Kahn waves. Current C23 lowering executes `parallel` / `pipeline` steps sequentially until a thread runtime ships. |
-| **Two-Speed Verification** | **Fast-path (`dev`):** decidable local checks + 1-cycle runtime traps (`--mode=dev`). **Deep proof (`prove` / `--release`):** fail-closed `QF_BV` / `QF_LIA` SMT (`dekker-smt` + native `dekker1/src/smt.dk` + optional `z3`), concrete counterexamples, verified `dekker.proofs.json`. Unknown claims stay unproved. | **Partial.** `dekker0 prove` now walks nested statements, invalidates stale guards, and fails closed on unknown claims. It is still a narrow builtin checker, not a full SMT solver. |
-| **Debugging & Adoption Wedge** | **`#line` directives** for native `.dk` stepping in VS/LLDB/GDB; **`--emit=c-lib`** generating public `.h` ABI headers + linkable C23 static libraries + SMT proof certificates for C/C++/Rust/C# callers | **Partial.** `#line` and `--emit=c-lib` exist on the C23 path. Proof certificates inherit the current prove bar. |
-| **Packages & Tooling** | `dekker.toml` multi-module packages, cross-module `using` Kahn linking, zero-trust dependency capability ceilings (`DK-E702`..`DK-E705`), `dekker fmt --check` (100-char `rustfmt`-style), `dekker doc` (HTML/Markdown API generator), `dekker context`, `dekker check --json`, `dekker prove --json`, `dekker run`, `AGENTS.dekker.md` (`< 2,500` tokens) | **Partial.** `dekker0` ships `fmt`, `doc`, `check`, `prove`, and `run`. `check` now rejects ill-typed programs. `dekker1` `fmt`/`doc`/`DIR` parity is incomplete. |
-| **Backend Strategy** | **Tier 2 C23** (compiled by Clang/GCC/MSVC) is the optimizing release backend (inheriting AVX-512/NEON vectorization for free); **Tier 1 direct in-memory machine code** (`dekker1/src/x64.dk`) emits standalone Windows PE32+ and Linux ELF64 executables with zero external C compiler, assembler, or linker | **Partial.** C23 is the real backend. Tier 1 currently compiles a small integer subset (`native_x64.dk`). |
+| **Memory Substrate** | SoA `region`, `[GuardPaged]`, `[Static]`, `[Tmr]`, 32-bit `Id<R>` (22-bit slot + 10-bit epoch), `TryGet`, `TryGetAt`, `Spawn`, `Destroy`, `using var` RAII, `Arena`, `Text`, **`SliceRange<R>`** (zero-heap variable-length children) | **Live in Tier 2 C23 (`dekker0` & `dekker1`).** Runtime (`poc/dekker_region.h`), `M1`–`M24` lowering, and `DK-E328` unforgeable handle checks pass CI; Tier-1 zero-C native runtime (`P5.4`) remains open. |
+| **Zero-Cost Abstractions** | `enum`, `struct`, `wire struct`, `columns` + `include` + `where P : has Schema`, static zero-vtable `interface` + `implement`, `variant region`, bounded `Dyn<Proto, @G>` | **Live in `dekker0` & `dekker1` (`P4.2`–`P5.1`).** Parser, `DIR`, type checking, bounded slab `Dyn`, and C23 lowering pass `165/165` differential conformance. |
+| **Safety & Control Flow** | `T?`, `T ! E` + `?` + `is ok/err/some`, mandatory `{ }` (`DK-E131`), BODMAS + partial precedence (`DK-E145`), canonical `camelCase` (`DK-E012`), zero preprocessor, overflow traps, dual `.dk`/`.bck` Freeze 0.2 | **Live in `dekker0` & `dekker1` (`U1`, `P4.1`–`P4.3`).** Dual `.dk`/`.bck` frontends, Freeze 0.2 semantic laws, `T?`, `T ! E`, and checked overflow traps pass across both compilers. |
+| **Effect & Concurrency Engine** | Interprocedural column effects (`R`/`W`/`S+`/`S-`), race-free `parallel` (`DK-E501`), Kahn-scheduled `pipeline` DAGs, **zero-`S-(R)` static epoch elision**, static work-stealing pool (`P2.8`) | **Live in Tier 2 C23 (`dekker0` & `dekker1`).** Column effects, Kahn waves, deterministic `parallel foreach ... reduce`, and `poc/dekker_region_par.h` pass ASan/TSan/UBSan; Tier-1 native pool (`P5.4`) remains open. |
+| **Two-Speed Verification** | **Fast-path (`dev`):** Tier-0 local `QF_LIA` bounds + 1-cycle runtime traps (`--mode=dev`). **Deep proof (`prove` / `--release`):** fail-closed SSA WP VCGen + zero-dep builtin CDCL(T) (`QF_BV`/`QF_LIA`/Octagon/Simplex) + optional `z3`, runnable counterexamples, WCMC, `.dmeta` RFC-6962 Merkle proofs | **Live in `dekker0` & `dekker1` (`P3.2`–`P3.6`, `P4.4`).** Both compilers ship native CDCL(T) provers, proof-unlocked trap elision (`--prove-elide`), and `dekker.proofs.json` Merkle roots (`0` XFAILs). |
+| **Debugging & Adoption Wedge** | **`#line` directives** for native `.dk` stepping in VS/LLDB/GDB; **`--emit=c-lib`** generating public `.h` ABI headers + linkable C23 static libraries + `.dmeta` proof certificates | **Live in `dekker0` & `dekker1` (`P4.3`).** `#line`, `--emit=c-lib --header`, and cross-stage `DKMETA01` binary interfaces pass Clang `-Werror` & MSVC `/std:c11`. |
+| **Packages & Tooling** | `dekker.toml` multi-module packages, cross-module `using` Kahn linking, zero-trust dependency capability ceilings (`DK-E702`..`DK-E714`), AST `fmt --check`, DIR-backed `doc`, `outline` (`.bcki`), `view`, `check --json`/`--agent-diag`, `AGENTS.dekker.md` (`< 2,500` tokens) | **Live in `dekker0` & `dekker1` (`P4.1`–`P4.5`).** Stage 1 matches Stage 0 byte-for-byte on `fmt`, `view`, `outline`, and `doc` (31+ modules). |
+| **Backend Strategy** | **Tier 2 C23** (Clang/GCC/MSVC) optimizing backend; **Tier 1 direct in-memory machine code** (`BCAST` RVSDG -> SoA SSA `LIR` -> `opt` -> `regalloc` -> native emitters) with zero external C compiler or linker | **Partial (`P5.1`–`P5.3` live; `P5.4`–`P5.8` open).** `BCAST`, SSA `LIR` + verifier, LIR optimizer, and register allocator are live in `dekker1`. Native runtime, full x86-64/ARM64/WASM emitters, and M4 native fixpoint remain open. |
 
 ### Current engineering bar
 
-Make M1–M3 true before M4. Core is complete only when these gates are real:
+Finish Phase 5 (`P5.4`–`P5.8`) to unblock M4 (`v1.0.0`), then complete Phases 6–8 to finish Dekker before pivoting to Phase 2 hardware proof condensation:
 
-1. **Type checker** — `dekker0 check` rejects ill-typed programs and `T?` is a working optional type in `dekker0`. `dekker1` still needs the same type-checking/`T?` bar.
-2. **Fail-closed prove** — unknown claims and unmatched obligations stay unproved; the Core bar is a `QF_BV` / `QF_LIA` solver that fails closed on unknown.
-3. **Overflow traps** — Law 8 arithmetic traps, or proved-safe elision, in generated code.
-4. **`dekker1` reject-unsupported** — Stage 1 refuses constructs it cannot compile, including Tier 1 outside the integer demo subset.
-
-M4 (archive `dekker0`, Tier 1 self-compile of `dekker1`) stays blocked until those Core gates are real. Domain profiles (M5) stay post-v1.0.
+1. **Zero-C native runtime & `CF=1` ABI (`P5.4`)** — direct syscall/IAT runtime (`rt_linux_x64.dk`, `rt_win64.dk`, `rt_arm64.dk`), cold trap stubs, and `< 1 KiB` crash breadcrumbs.
+2. **Complete native emitters (`P5.5`–`P5.6`)** — full x86-64 PE32+/ELF64, ARM64 Mach-O/ELF64, and `wasm32` emission from register-allocated LIR.
+3. **Hardware-facing verification (`P5.7`)** — static WCET (`[MaxCycles]`), `--ct-isa` whitelist, and `--verify-codegen` translation validation (`F10`).
+4. **Native 3-stage fixpoint (`P5.8`, M4 Exit Gate)** — zero-C `dekker1 -> dekker2 -> dekker3` (`sha256(dekker2) == sha256(dekker3)`), verified `dekker.proofs.json`, and CI speed/size budgets (`B8`, `E8`).
 
 ### Tier B — Domain Extension Profiles (`v1.x+` | Post-Self-Hosting)
 
@@ -53,8 +51,28 @@ Specified in [`docs/dekker-v0.1-spec.md`](dekker-v0.1-spec.md) so core syntax an
 
 | Milestone | Target | Exit Gate |
 |---|---|---|
-| **M1 — Stage 0 Core (`v0.1.9`)** | Complete `dekker0` in safe, zero-dep Rust (`#![forbid(unsafe_code)]`) | **Partial.** C23 bootstrap exists: type checker, overflow traps, fail-closed `prove`, `variant region`, exhaustive `switch`, `Text` interning, `Arena.Scratch`, `SliceRange<R>`, `dekker.toml` packages, `--emit=c-lib`. `dekker0` `T?` works. A full SMT solver and a parallel runtime remain open. |
-| **M2 — Stage 1 Native Self-Hosting Compiler (`dekker1`, `v0.3.0`)** | Rewrite lexer, parser, `DIR`, `fmt`, `dekker-smt`, and C23 emitter in native `.dk` using `region` + `SliceRange<R>` | **Partial.** Bit-exact 3-stage C23 fixpoint exists (`sha256(dekker2.c) == sha256(dekker3.c)`). `dekker1` `fmt`/`doc`/`DIR` parity with `dekker0` remains incomplete. |
-| **M3 — Tier 1 Direct x86-64 Native Backend (`v0.4.x`)** | In-memory x86-64 machine-code emission + integrated executable writer for sub-second `dekker dev` | **Partial.** `dekker1/src/x64.dk` emits PE32+ / ELF64 for a small integer subset (`native_x64.dk`). C23 is the real backend for Core language programs. |
-| **M4 — Stage 2/3 Fixpoint & v1.0 Audit (`v1.0.0`)** | Self-hosted reproducibility and proof audit | **Blocked on finishing Core.** After the engineering bar above is real: Tier 1 self-compile of `dekker1`, `fmt`/`doc`/dependency ceilings in `dekker1`, bit-exact native fixpoint, verified `dekker.proofs.json`, then archive Stage 0 Rust as historical seed. |
-| **M5 — Domain Profiles (`v1.1+`)** | Incremental activation of Profiles A–D | Each profile ships behind explicit `environment` gates with end-to-end SMT and hardware tests |
+| **M1 — Stage 0 Core (`v0.1.9`)** | Complete `dekker0` in safe, zero-dep Rust (`#![forbid(unsafe_code)]`) | **Frozen Reference Oracle (`P3.1`–`P3.6`, `U0`–`U2` complete).** Dual `.dk`/`.bck` frontend, Freeze 0.2 checker, builtin CDCL(T) SMT prover (`QF_BV`/`QF_LIA`/Octagon/Simplex), proof-unlocked trap elision, WCMC, `.dmeta` Merkle chains, and Tier 2 C23 + `--emit=c-lib` are live and frozen until M4 archives Stage 0. |
+| **M2 — Stage 1 Native Self-Hosting Compiler (`dekker1`, `v0.3.0`)** | Rewrite lexer, parser, `DIR`, `fmt`, `doc`, `dekker-smt`, and C23 emitter in native `.dk` using `region` + `SliceRange<R>` | **Phase 4 Exit Gate Passed (`P4.1`–`P4.5`).** `165/165` Stage 1 conformance PASS (`0` XFAILs), byte-for-byte `fmt`/`view`/`doc` parity, native CDCL(T) SMT self-verification, and cross-compiler Clang `-Werror` + MSVC `/std:c11` 3-stage bit-exact C23 fixpoint (`sha256(dekker2.c) == sha256(dekker3.c)`). |
+| **M3 — Tier 1 Direct Native Backend (`v0.4.x`)** | `16B BCAST` RVSDG, SoA SSA `LIR`, optimizer, register allocator, zero-C native runtime, and x86-64/ARM64/WASM emitters | **Partial (`P5.1`–`P5.3` live; `P5.4`–`P5.7` open).** `BCAST`, SSA `LIR` + V1–V8 verifier, `opt.dk`, and `regalloc.dk` + R1–R6 verifier are live in `dekker1`. Native runtime, full machine emitters, and `--verify-codegen` remain open; Tier 2 C23 is still the real backend. |
+| **M4 — Stage 2/3 Native Fixpoint & `v1.0.0` Audit** | Zero-C native self-hosting reproducibility and proof audit | **Blocked on `P5.4`–`P5.8`.** Requires native `dekker1 -> dekker2 -> dekker3` bit-exact fixpoint on x86-64 and ARM64, verified `dekker.proofs.json`, and CI speed/size budgets before archiving `dekker0`. |
+| **M5 — Full Ecosystem & Domain Profiles (`v1.x`)** | Phases 6–8 (security/sim/replay, 5-ring `Std`, LSP/MCP/REPL/showcases) and gated Profiles A–D | **Planned.** Phases 6–8 complete Dekker in Strategic Phase 1; Domain Profiles A–D activate behind explicit `environment` gates with end-to-end SMT and hardware tests. |
+
+---
+
+## 3. Three-Phase Strategic Horizon ([ADR 0003](decisions/0003-three-phase-dekker-hardware-proof-and-ulsc.md))
+
+Dekker is the first phase of a three-phase architecture converging bottom-up hardware proofs with a multi-language Unified Logic Core (`ULSC`):
+
+```mermaid
+flowchart LR
+    P1["Phase 1: Complete Dekker<br/>(P5.4-P5.8 M4 + Phases 6-8)"]
+    P2["Phase 2: Hardware-to-Spec Proofs<br/>(Stratum-0 ISA Axioms -> Condense &*<br/>-> --verify-codegen Meeting Dekker)"]
+    P3["Phase 3: Unified Logic Core (ULSC)<br/>(Wave 1: C, Rust -> Wave 2: Ada, Pascal, COBOL<br/>-> Wave 3: SQL, TS, JS, Python)"]
+    P1 --> P2 --> P3
+```
+
+| Strategic Phase | Status | Scope & Exit Gate |
+| :--- | :--- | :--- |
+| **Phase 1 — Complete Dekker** | **In Progress (`P5.4` next)** | Finish Tier-1 native self-hosting (`P5.4`–`P5.8`, M4) and complete Phases 6–8 ([IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)) so Dekker serves as the complete, verified reference compiler and runtime. |
+| **Phase 2 — Bottom-Up Hardware Proof Logic** | **Planned** *(prototype in [`ulsc/`](../ulsc/README.md))* | Formalize Stratum-0 `x86-64` and `ARM64` ISA axioms, prove associative Separation-Logic upward condensation (`Condense(A &* B)`), and connect hardware semantics upward to meet Dekker's specification via translation validation (`--verify-codegen`). |
+| **Phase 3 — Unified Logic Core & Multi-Language Translators** | **Planned** *(prototype in [`ulsc/`](../ulsc/README.md))* | Build certified, fail-closed language specification translators onto a minimal `ULSC` kernel with pluggable theory modules: **Wave 1** C (C11/C23) & Rust; **Wave 2** Ada (SPARK), Pascal & COBOL (exact decimal/record overlays); **Wave 3** SQL (relational/3VL), TypeScript, JavaScript & Python. |
