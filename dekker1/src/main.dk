@@ -29,6 +29,7 @@ using Dekker1.EmitX64;
 using Dekker1.EmitX64Enc;
 using Dekker1.EmitX64Ir;
 using Dekker1.Fmt;
+using Dekker1.HotReload;
 using Dekker1.Lexer;
 using Dekker1.Lir;
 using Dekker1.LirIr;
@@ -49,6 +50,9 @@ using Dekker1.RtIr;
 using Dekker1.Smt;
 using Dekker1.SmtCore;
 using Dekker1.Token;
+using Dekker1.VerifyCodegen;
+using Dekker1.VerifyCtIsa;
+using Dekker1.VerifyWcet;
 using Dekker1.X64;
 
 struct AppU64Parse {
@@ -2728,6 +2732,373 @@ WasmReport AppRunWasmStage(
         PrintStr("[PASS] dekker1 emitted native Wasm32 artifact cleanly!");
     }
     return rep;
+}
+
+// Frame-isolated Stage 1 machine-level verifier for x86-64 / ARM64 / Wasm32 (P5.7)
+bool AppRunVerifyMach(
+    u8 targetId,
+    bool isWasm,
+    u32 modCtPol,
+    u8 isaLevel,
+    u8 optMode,
+    u32 isLib,
+    u8 errAbi,
+    u8 trapStubMode,
+    u32 dbgLines,
+    u32 singleThr,
+    u32 enableMte,
+    u32 wasmSimd,
+    bool wantCt,
+    bool wantTv,
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in Attrs attrs,
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirConsts lConsts,
+    in Text text,
+    Arena ctJsonOut,
+    Arena tvJsonOut,
+) {
+    bool okAll = true;
+    using var mStrs = X64RdataStrs.Init();
+    using var mFns = X64FnOffsets.Init();
+    using var mRelocs = X64Relocs.Init();
+    using var mLines = X64LineMap.Init();
+    using var mBlks = X64BlockOffs.Init();
+    using var mRdata = Arena.Scratch(1.MB);
+    if (isWasm) {
+        using var wBin = Arena.Scratch(24.MB);
+        WasmConfig wCfg = WasmDefaultConfig(
+            WasmOutBinary,
+            wasmSimd,
+            dbgLines,
+            optMode,
+            isLib,
+            singleThr,
+        );
+
+        WasmReport wRep = WasmEmitModule(
+            wCfg,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+            mStrs,
+            mFns,
+            mRdata,
+            wBin,
+        );
+
+        if (!wRep.Ok || wRep.VerifyErrors > 0) {
+            return false;
+        }
+        if (wantCt) {
+            using var emptyCode = Arena.Scratch(1.KB);
+            CtIsaReport ctW = CtIsaVerifyModule(
+                targetId,
+                modCtPol,
+                decls,
+                params,
+                typeNodes,
+                attrs,
+                lFns,
+                lBlocks,
+                lInsts,
+                mFns,
+                emptyCode,
+                text,
+            );
+
+            CtIsaFormatReportJson(ctW, ctJsonOut);
+            if (!ctW.Ok || ctW.VerifyErrors > 0) {
+                okAll = false;
+            }
+        }
+        if (wantTv) {
+            using var certHex = Arena.Scratch(1.KB);
+            TvReport tvW = TvVerifyModule(
+                targetId,
+                true,
+                lFns,
+                lBlocks,
+                lInsts,
+                lConsts,
+                mFns,
+                wBin,
+                certHex,
+            );
+
+            TvFormatReportJson(tvW, certHex, tvJsonOut);
+            if (!tvW.Ok || tvW.VerifyErrors > 0) {
+                okAll = false;
+            }
+        }
+        return okAll;
+    }
+    using var mCode = Arena.Scratch(16.MB);
+    if (targetId == RtTargetLinuxArm64 || targetId == RtTargetMacosArm64) {
+        Arm64Config aCfg = Arm64DefaultConfig(
+            targetId,
+            Arm64OutAsm,
+            isaLevel,
+            enableMte,
+            errAbi,
+            trapStubMode,
+            dbgLines,
+            optMode,
+            isLib,
+            singleThr,
+        );
+
+        Arm64Report aRep = Arm64EmitModule(
+            aCfg,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+            mStrs,
+            mFns,
+            mRelocs,
+            mLines,
+            mBlks,
+            mRdata,
+            mCode,
+        );
+
+        if (!aRep.Ok || aRep.VerifyErrors > 0) {
+            return false;
+        }
+    } else {
+        X64Config xCfg = X64DefaultConfig(
+            targetId,
+            X64OutAsm,
+            isaLevel,
+            errAbi,
+            trapStubMode,
+            dbgLines,
+            optMode,
+            isLib,
+            singleThr,
+        );
+
+        X64Report xRep = X64EmitModule(
+            xCfg,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+            mStrs,
+            mFns,
+            mRelocs,
+            mLines,
+            mBlks,
+            mRdata,
+            mCode,
+        );
+
+        if (!xRep.Ok || xRep.VerifyErrors > 0) {
+            return false;
+        }
+    }
+    if (wantCt) {
+        CtIsaReport ctRep = CtIsaVerifyModule(
+            targetId,
+            modCtPol,
+            decls,
+            params,
+            typeNodes,
+            attrs,
+            lFns,
+            lBlocks,
+            lInsts,
+            mFns,
+            mCode,
+            text,
+        );
+
+        CtIsaFormatReportJson(ctRep, ctJsonOut);
+        if (!ctRep.Ok || ctRep.VerifyErrors > 0) {
+            okAll = false;
+        }
+    }
+    if (wantTv) {
+        using var certHex = Arena.Scratch(1.KB);
+        TvReport tvRep = TvVerifyModule(
+            targetId,
+            false,
+            lFns,
+            lBlocks,
+            lInsts,
+            lConsts,
+            mFns,
+            mCode,
+            certHex,
+        );
+
+        TvFormatReportJson(tvRep, certHex, tvJsonOut);
+        if (!tvRep.Ok || tvRep.VerifyErrors > 0) {
+            okAll = false;
+        }
+    }
+    return okAll;
+}
+
+// Frame-isolated Stage 1 P5.7 `verify` dispatcher (--wcet / --ct-isa / --verify-codegen)
+i32 AppRunVerifyDispatch(
+    str labelPath,
+    u32 inspectFlags,
+    in Decls decls,
+    in Params params,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirConsts lConsts,
+    in Text text,
+) {
+    u8 optMode = ((inspectFlags >> 8) & 3).ClampTo<u8>();
+    u8 targetId = ((inspectFlags >> 10) & 3).ClampTo<u8>();
+    u32 isLib = (inspectFlags >> 12) & 1;
+    u8 errAbi = ((inspectFlags >> 14) & 1).ClampTo<u8>();
+    u32 singleThr = (inspectFlags >> 15) & 1;
+    u8 trapStubMode = ((inspectFlags >> 16) & 3).ClampTo<u8>();
+    u8 isaLevel = ((inspectFlags >> 18) & 3).ClampTo<u8>();
+    u32 dbgLines = (inspectFlags >> 20) & 1;
+    bool isWasm = (inspectFlags & 16_777_216) != 0;
+    u32 enableMte = (inspectFlags >> 25) & 1;
+    u32 wasmSimd = (inspectFlags >> 26) & 1;
+    bool wantWcet = (inspectFlags & 134_217_728) != 0;
+    bool wantCt = (inspectFlags & 268_435_456) != 0;
+    bool wantTv = (inspectFlags & 536_870_912) != 0;
+    u32 modCtPol = (inspectFlags >> 30) & 1;
+    bool wantJson = (inspectFlags & 8) != 0;
+    bool allOk = true;
+    using var wcetJson = Arena.Scratch(4.KB);
+    using var ctJson = Arena.Scratch(4.KB);
+    using var tvJson = Arena.Scratch(4.KB);
+    if (wantWcet) {
+        WcetReport wRep = WcetVerifyModule(
+            targetId,
+            decls,
+            attrs,
+            lFns,
+            lBlocks,
+            lInsts,
+            lVRegs,
+            lConsts,
+            text,
+        );
+
+        WcetFormatReportJson(wRep, wcetJson);
+        if (!wRep.Ok || wRep.FailedFns > 0) {
+            allOk = false;
+        }
+    }
+    if (wantCt || wantTv) {
+        if (!AppRunVerifyMach(
+            targetId,
+            isWasm,
+            modCtPol,
+            isaLevel,
+            optMode,
+            isLib,
+            errAbi,
+            trapStubMode,
+            dbgLines,
+            singleThr,
+            enableMte,
+            wasmSimd,
+            wantCt,
+            wantTv,
+            decls,
+            params,
+            typeNodes,
+            attrs,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+            ctJson,
+            tvJson,
+        )) {
+            allOk = false;
+        }
+    }
+    if (wantJson) {
+        using var jOut = Arena.Scratch(16.KB);
+        if (allOk) {
+            AppSafeAppendStr(jOut, "{\"ok\":true");
+        } else {
+            AppSafeAppendStr(jOut, "{\"ok\":false");
+        }
+        if (wantWcet) {
+            AppSafeAppendStr(jOut, ",\"wcet\":");
+            AppSafeAppendStr(jOut, wcetJson.AsStr());
+        }
+        if (wantCt) {
+            AppSafeAppendStr(jOut, ",\"ct_isa\":");
+            AppSafeAppendStr(jOut, ctJson.AsStr());
+        }
+        if (wantTv) {
+            AppSafeAppendStr(jOut, ",\"verify_codegen\":");
+            AppSafeAppendStr(jOut, tvJson.AsStr());
+        }
+        AppSafeAppendStr(jOut, "}");
+        PrintStr(jOut.AsStr());
+    } else {
+        PrintStr("=== dekker1 v0.4.0 Native Verification (P5.7) ===");
+        PrintStr(labelPath);
+        if (wantWcet) {
+            PrintStr(wcetJson.AsStr());
+        }
+        if (wantCt) {
+            PrintStr(ctJson.AsStr());
+        }
+        if (wantTv) {
+            PrintStr(tvJson.AsStr());
+        }
+        if (allOk) {
+            PrintStr("[PASS] dekker1 verification certified cleanly!");
+        } else {
+            PrintStr("[ERROR] dekker1 verification failed (fail-closed)");
+        }
+    }
+    if (!allOk) {
+        return 1;
+    }
+    return 0;
 }
 
 // Frame-isolated Stage 1 LIR optimizer, linear-scan regalloc & roofline stage (P5.2 / P5.3)
