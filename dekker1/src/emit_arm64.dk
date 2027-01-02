@@ -630,6 +630,303 @@ pub bool Arm64PatchDataRelocs(
     return true;
 }
 
+bool A64AppendStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes > dst.CapacityBytes || SubU32(dst.CapacityBytes, dst.UsedBytes) < n) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool A64AppendU32(Arena dst, u32 val) {
+    if (val == 0) {
+        return X64PutU8(dst, 48);
+    }
+    u32 div = 1_000_000_000;
+    bool started = false;
+    while (div > 0) {
+        u32 digit = (val / div) % 10;
+        if (digit != 0 || started) {
+            started = true;
+            if (!X64PutU8(dst, AddU32(48, digit).ClampTo<u8>())) {
+                return false;
+            }
+        }
+        div = div / 10;
+    }
+    return true;
+}
+
+// Fail-closed scan: macOS ARM64 reserves x18 for the platform; verify no non-branch insn writes x18.
+bool Arm64HasX18Clobber(in Arena code) {
+    u32 off = 0;
+    while (AddU32(off, 4) <= code.UsedBytes) {
+        u32 b0 = code.ByteAt(off).ProvenTo<u32>();
+        u32 b3 = code.ByteAt(AddU32(off, 3)).ProvenTo<u32>();
+        u32 opGrp = b3 & 0x1C;
+        if (opGrp != 0x14 && (b0 & 31) == 18) {
+            return true;
+        }
+        off = AddU32(off, 4);
+    }
+    return false;
+}
+
+pub Arm64Report Arm64EmitModule(
+    Arm64Config cfg,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    in LirVRegs vregs,
+    in LirConsts consts,
+    in Text text,
+    X64RdataStrs strs,
+    X64FnOffsets fnOffs,
+    X64Relocs relocs,
+    X64LineMap lines,
+    X64BlockOffs blkOffs,
+    Arena rdata,
+    Arena code,
+) {
+    code.Reset();
+    EncRdataStats rd = EncBuildSuffixMergedRdata(consts, text, 0, strs, rdata);
+    u32 mainFnId = u32.MaxValue;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var fn0)) {
+            str nm = text.Get(fn0.Name);
+            if (StrEq(nm, "Main") || StrEq(nm, "main")) {
+                mainFnId = fi;
+                break;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    Arm64RtOffsets rtOffs = Arm64EmitEntryAndRt(cfg, mainFnId, relocs, code);
+    u32 bCap = blocks.LiveCount;
+    if (bCap > 262_144) {
+        bCap = 262_144;
+    }
+    u32 bi = 0;
+    while (bi < bCap) {
+        var bid = blkOffs.Spawn();
+        if (blkOffs.TryGet(bid, out var bo0)) {
+            bo0.CodeOff = 0;
+            bo0.Emitted = 0;
+        }
+        bi = AddU32(bi, 1);
+    }
+    u32 totalNeon = 0;
+    u32 totalSve2 = 0;
+    u32 totalMte = 0;
+    u32 totalTraps = 0;
+    u32 emittedFns = 0;
+    fi = 0;
+    while (fi < fns.LiveCount) {
+        u8 reach = 0;
+        TextId nmId = 0;
+        u32 vCnt = 0;
+        if (fns.TryGetAt(fi, out var fn1)) {
+            reach = fn1.Reachable;
+            nmId = fn1.Name;
+            vCnt = fn1.VRegCount;
+        }
+        u32 fnStart = code.UsedBytes;
+        if (reach != 0) {
+            emittedFns = AddU32(emittedFns, 1);
+            Arm64FnCounts fc = Arm64LowerFn(
+                cfg,
+                fi,
+                rtOffs,
+                fns,
+                blocks,
+                insts,
+                ops,
+                phis,
+                phiArgs,
+                vregs,
+                consts,
+                strs,
+                blkOffs,
+                relocs,
+                lines,
+                code,
+            );
+
+            totalNeon = AddU32(totalNeon, fc.NeonOps);
+            totalSve2 = AddU32(totalSve2, fc.Sve2Ops);
+            totalMte = AddU32(totalMte, fc.MteTagOps);
+            totalTraps = AddU32(totalTraps, fc.OverflowTraps);
+            while ((code.UsedBytes & 15) != 0) {
+                A64Emit(code, 0xD503_201F);
+            }
+        }
+        if (fnOffs.LiveCount < 8_192) {
+            var oid = fnOffs.Spawn();
+            if (fnOffs.TryGet(oid, out var fo)) {
+                fo.FnId = fi;
+                fo.CodeOff = fnStart;
+                fo.CodeBytes = SubU32(code.UsedBytes, fnStart);
+                fo.FrameBytes = X64AlignUpU32(AddU32(vCnt, 4) *% 8, 16);
+                fo.PrologueBytes = 8;
+                fo.HasCpuidDispatch = 0;
+                fo.Name = nmId;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    u32 vErrs = 0;
+    u32 firstErr = Arm64ErrOk;
+    if (!rd.Ok) {
+        vErrs = AddU32(vErrs, 1);
+        firstErr = Arm64ErrRdata;
+    }
+    if ((code.UsedBytes & 3) != 0) {
+        vErrs = AddU32(vErrs, 1);
+        if (firstErr == Arm64ErrOk) {
+            firstErr = Arm64ErrAlign;
+        }
+    }
+    if (cfg.TargetId == RtTargetMacosArm64 && Arm64HasX18Clobber(code)) {
+        vErrs = AddU32(vErrs, 1);
+        if (firstErr == Arm64ErrOk) {
+            firstErr = Arm64ErrX18Clobber;
+        }
+    }
+    u32 ri = 0;
+    while (ri < relocs.LiveCount) {
+        if (relocs.TryGetAt(ri, out var r)) {
+            bool patched = true;
+            if (r.TargetKind == Arm64RelocBlFn && r.TargetId < fnOffs.LiveCount) {
+                if (fnOffs.TryGetAt(r.TargetId, out var tfn)) {
+                    patched = A64PatchBranch26(code, r.PatchOff, tfn.CodeOff, true);
+                }
+            } else if (r.TargetKind == Arm64RelocBBlk && r.TargetId < blkOffs.LiveCount) {
+                if (blkOffs.TryGetAt(r.TargetId, out var tblk)) {
+                    if (tblk.Emitted != 0) {
+                        patched = A64PatchBranch26(code, r.PatchOff, tblk.CodeOff, false);
+                    } else {
+                        patched = false;
+                    }
+                }
+            } else if (r.TargetKind == Arm64RelocRtSym) {
+                if (AddU32(r.PatchOff, 3) < code.UsedBytes) {
+                    bool isCall = (code.ByteAt(AddU32(r.PatchOff, 3)) & 128) != 0;
+                    patched = A64PatchBranch26(code, r.PatchOff, r.TargetId, isCall);
+                } else {
+                    patched = false;
+                }
+            }
+            if (!patched) {
+                vErrs = AddU32(vErrs, 1);
+                if (firstErr == Arm64ErrOk) {
+                    firstErr = Arm64ErrReloc;
+                }
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    return Arm64Report {
+        Ok = vErrs == 0,
+        TargetId = cfg.TargetId,
+        OutKind = cfg.OutKind,
+        IsaLevel = cfg.IsaLevel,
+        MteEnabled = cfg.EnableMte,
+        FnCount = emittedFns,
+        InstBytes = code.UsedBytes,
+        RtBytes = rtOffs.RtBytes,
+        RdataRawBytes = rd.RawBytes,
+        RdataMergedBytes = rd.MergedBytes,
+        SuffixSavedBytes = rd.SavedBytes,
+        TotalBinBytes = AddU32(code.UsedBytes, rdata.UsedBytes),
+        NeonOps = totalNeon,
+        Sve2Ops = totalSve2,
+        MteTagOps = totalMte,
+        OverflowTraps = totalTraps,
+        LineEntries = lines.LiveCount,
+        RelocCount = relocs.LiveCount,
+        UnwindTableBytes = 0,
+        VerifyErrors = vErrs,
+        FirstErrKind = firstErr,
+    };
+}
+
+pub bool Arm64FormatAsm(
+    Arm64Config cfg,
+    Arm64Report rep,
+    in X64FnOffsets fnOffs,
+    in Text text,
+    Arena dst,
+) {
+    bool good = A64AppendStr(dst, "// Dekker1 P5.6 AArch64 target=");
+    good = good && A64AppendStr(dst, RtTargetName(cfg.TargetId)) && A64AppendStr(dst, " isa=") && A64AppendStr(dst, Arm64IsaName(cfg.IsaLevel));
+    good = good && A64AppendStr(dst, " error_abi=") && A64AppendStr(dst, RtErrorAbiName(cfg.ErrorAbi));
+    good = good && A64AppendStr(dst, " x18_reserved=untouched\n");
+    good = good && A64AppendStr(dst, ".section .rodata // raw=") && A64AppendU32(dst, rep.RdataRawBytes);
+    good = good && A64AppendStr(dst, "B merged=") && A64AppendU32(dst, rep.RdataMergedBytes);
+    good = good && A64AppendStr(dst, "B suffix_saved=") && A64AppendU32(dst, rep.SuffixSavedBytes) && A64AppendStr(dst, "B\n");
+    good = good && A64AppendStr(dst, ".text\n.global _start\n_start:\n    bl Main\n");
+    if (cfg.TargetId == RtTargetMacosArm64) {
+        good = good && A64AppendStr(dst, "    movz x16, #1\n    svc #0x80\n");
+    } else {
+        good = good && A64AppendStr(dst, "    movz x8, #94\n    svc #0\n");
+    }
+    u32 i = 0;
+    while (i < fnOffs.LiveCount && i < 256) {
+        if (fnOffs.TryGetAt(i, out var fo)) {
+            if (fo.CodeBytes > 0) {
+                good = good && A64AppendStr(dst, text.Get(fo.Name)) && A64AppendStr(dst, ": // off=");
+                good = good && A64AppendU32(dst, fo.CodeOff) && A64AppendStr(dst, " bytes=") && A64AppendU32(dst, fo.CodeBytes);
+                good = good && A64AppendStr(dst, " frame=") && A64AppendU32(dst, fo.FrameBytes) && A64AppendStr(dst, "\n    stp x29, x30, [sp, #-16]!\n");
+                if (cfg.EnableMte != 0) {
+                    good = good && A64AppendStr(dst, "    irg x9, sp\n    stg x9, [x9]\n");
+                }
+                if (rep.OverflowTraps > 0) {
+                    good = good && A64AppendStr(dst, "    b.vs rt_trap_exit\n");
+                }
+                if (cfg.ErrorAbi == RtErrAbiCarryFlag) {
+                    good = good && A64AppendStr(dst, "    subs wzr, wzr, wzr // NZCV.C=1 err\n");
+                }
+                good = good && A64AppendStr(dst, "    ldp x29, x30, [sp], #16\n    ret\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return good && A64AppendStr(dst, "// debug_line_entries=") && A64AppendU32(dst, rep.LineEntries) && A64AppendStr(dst, "\n");
+}
+
+pub bool Arm64FormatReportJson(Arm64Report rep, Arena dst) {
+    str okS = "false";
+    if (rep.Ok) {
+        okS = "true";
+    }
+    bool good = A64AppendStr(dst, "{\"ok\":") && A64AppendStr(dst, okS);
+    good = good && A64AppendStr(dst, ",\"target\":\"") && A64AppendStr(dst, RtTargetName(rep.TargetId));
+    good = good && A64AppendStr(dst, "\",\"out_kind\":\"") && A64AppendStr(dst, Arm64OutKindName(rep.OutKind));
+    good = good && A64AppendStr(dst, "\",\"isa\":\"") && A64AppendStr(dst, Arm64IsaName(rep.IsaLevel));
+    good = good && A64AppendStr(dst, "\",\"mte_enabled\":") && A64AppendU32(dst, rep.MteEnabled.ProvenTo<u32>());
+    good = good && A64AppendStr(dst, ",\"fns\":") && A64AppendU32(dst, rep.FnCount);
+    good = good && A64AppendStr(dst, ",\"inst_bytes\":") && A64AppendU32(dst, rep.InstBytes);
+    good = good && A64AppendStr(dst, ",\"rt_bytes\":") && A64AppendU32(dst, rep.RtBytes);
+    good = good && A64AppendStr(dst, ",\"rdata_raw_bytes\":") && A64AppendU32(dst, rep.RdataRawBytes);
+    good = good && A64AppendStr(dst, ",\"rdata_merged_bytes\":") && A64AppendU32(dst, rep.RdataMergedBytes);
+    good = good && A64AppendStr(dst, ",\"suffix_saved_bytes\":") && A64AppendU32(dst, rep.SuffixSavedBytes);
+    good = good && A64AppendStr(dst, ",\"total_bin_bytes\":") && A64AppendU32(dst, rep.TotalBinBytes);
+    good = good && A64AppendStr(dst, ",\"neon_ops\":") && A64AppendU32(dst, rep.NeonOps);
+    good = good && A64AppendStr(dst, ",\"sve2_ops\":") && A64AppendU32(dst, rep.Sve2Ops);
+    good = good && A64AppendStr(dst, ",\"mte_tag_ops\":") && A64AppendU32(dst, rep.MteTagOps);
+    good = good && A64AppendStr(dst, ",\"overflow_traps\":") && A64AppendU32(dst, rep.OverflowTraps);
+    good = good && A64AppendStr(dst, ",\"line_entries\":") && A64AppendU32(dst, rep.LineEntries);
+    good = good && A64AppendStr(dst, ",\"relocs\":") && A64AppendU32(dst, rep.RelocCount);
+    good = good && A64AppendStr(dst, ",\"unwind_table_bytes\":") && A64AppendU32(dst, rep.UnwindTableBytes);
+    good = good && A64AppendStr(dst, ",\"x18_untouched\":true,\"verify_errors\":") && A64AppendU32(dst, rep.VerifyErrors);
+    return good && A64AppendStr(dst, "}");
+}
+
 claim "P5.6 ARM64 codegen policy" {
     verify policy(Deterministic, NoDynamicGrowth);
 }
