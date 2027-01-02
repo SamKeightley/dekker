@@ -5,9 +5,31 @@
 
 use std::collections::BTreeSet;
 use ulsc_codegen_c23::{emit_error_signature_c23, emit_pool_handle_prelude_c23};
-use ulsc_core::{HeaderGeometryPolicy, PolicySwitches, WordInterner};
+use ulsc_codegen_native::lift::synthesize_plane0_arena;
+use ulsc_core::{HeaderGeometryPolicy, PolicySwitches, UlscArena, WordInterner};
 use ulsc_lens::{emit_markov_cone_csci, FunctionContractSummary, SchemaFieldDecl};
 use ulsc_verify::QfLiaSliceBoundsCtx;
+
+fn print_bubbled_dual_isa_showcase() {
+    let x64_bubbled = ulsc_codegen_native::build_bubbled_x64_primitives_showcase_thunk()
+        .expect("x86_64 algebraic bubbling verified");
+    println!("{}\n", ulsc_lens::render_skin_minus_one_asm(&x64_bubbled));
+
+    let a64_bubbled = ulsc_codegen_native::aarch64::build_bubbled_a64_primitives_showcase_thunk()
+        .expect("aarch64 algebraic bubbling verified");
+    println!("{}\n", ulsc_lens::render_skin_minus_one_asm(&a64_bubbled));
+
+    let mut arena = UlscArena::with_capacity(32);
+    if let Some(rep) = &x64_bubbled.bubbled_trace {
+        let roots = synthesize_plane0_arena(&rep.primitives, &mut arena);
+        println!(
+            "Synthesized Plane-0 RVSDG from Bubbled Silicon: {} primitives -> {} x 16B UlscNodes ({} bytes total)\n",
+            roots.len(),
+            arena.nodes.len(),
+            arena.nodes.len() * core::mem::size_of::<ulsc_core::UlscNode>()
+        );
+    }
+}
 
 fn main() {
     let thunk = ulsc_codegen_native::build_sum_graph_hops_thunk().expect("Ulsc silicon verified");
@@ -17,6 +39,8 @@ fn main() {
         "Direct Zero-Linker ELF64 Footprint: {} bytes (64B Ulsc capsule verified)\n",
         elf_img.len()
     );
+
+    print_bubbled_dual_isa_showcase();
 
     let mut symbols = WordInterner::default();
     let s_fn = symbols.intern("extract_and_account");

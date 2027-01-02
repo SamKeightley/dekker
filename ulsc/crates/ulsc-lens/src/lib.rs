@@ -140,7 +140,7 @@ pub fn render_skin_minus_one_asm(thunk: &ulsc_codegen_native::NativeThunk) -> St
         thunk.symbol_name
     ));
     out.push(format!(
-        "; CodeSize={}B | NominalWCET={} cyc | MaxFuelWindow={} cyc | PeakStack={}B | GPClobberMask=0x{:05x} | Flags=0x{:02x}",
+        "; CodeSize={}B | NominalWCET={} cyc | MaxFuelWindow={} cyc | PeakStack={}B | GPClobberMask=0x{:05x} | Flags=0x{:04x}",
         thunk.code_bytes.len(),
         s.nominal_wcet_cycles,
         s.fuel_checkpoint_max_delta,
@@ -148,6 +148,22 @@ pub fn render_skin_minus_one_asm(thunk: &ulsc_codegen_native::NativeThunk) -> St
         s.gp_clobber_mask,
         s.assurance_flags
     ));
+    if let Some(rep) = &thunk.bubbled_trace {
+        for cw in &rep.cancelled_wires {
+            out.push(format!(
+                ";   [wire-cancelled step {}->{}] {} := {}",
+                cw.producer_step, cw.consumer_step, cw.wire, cw.cancelled_expr
+            ));
+        }
+        for prim in &rep.primitives {
+            out.push(format!(
+                ";   [bubbled-primitive F{:02}] {:?} => {}",
+                prim.family_number(),
+                prim,
+                prim.plane0_target()
+            ));
+        }
+    }
     for ln in &thunk.asm_lens_lines {
         out.push(format!("  {ln}"));
     }

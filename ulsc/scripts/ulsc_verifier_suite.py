@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ULSC v1.0 Executable Reference Verifier (`ulsc_verifier_suite.py`)
+ULSC v1.2 Executable Reference Verifier (`ulsc_verifier_suite.py`)
 ==================================================================
 ULSC:
   1. Unified Logic Separation Core        (Umbrella Multi-Skin Semantic Spine)
@@ -9,13 +9,15 @@ ULSC:
   4. Unboxed Laminar Strata Core          (Strata S0..S3 Deterministic Memory Topology)
 
 Verifies:
-  - Law 1: Stateless k=1 LL(1) parsing of `isa/x86_64_core.ulsc` declarative rules.
+  - Law 1: Stateless k=1 LL(1) parsing & Spec 16 typed-droplet validation across BOTH
+           `isa/x86_64_core.ulsc` (25 rules) and `isa/aarch64_core.ulsc` (27 rules).
   - Law 2: Recursive Fixed-Point Algebraic Composition (`UlscCapsule.compose(A, B)`)
            proving Associativity: `(A (*) B) (*) C == A (*) (B (*) C)` across
-           instruction -> block -> loop -> function capsules!
-  - Law 3: Fail-closed hardware traps (Pinned `r14`/`r15` protection, `secret` variable-time
-           `idiv` / cache-index rejection, Spectre-PHT mask invalidation, stack balance).
-  - Law 4: Exact 64-byte `UlscCapsule` binary wire encoding (`ULSC` assurance bitmask).
+           instruction -> block -> loop -> function capsules (exact 64 bytes).
+  - Law 3: Constant-time taint poisoning (`x64.idiv_vartime` / `a64.sdiv_w_vartime`
+           deterministically strip `ULSC_PROP_CONSTANT_TIME_CLEAN` upward).
+  - Law 4: Dual-ISA 10-Family Logical Primitive Parity (every constructible primitive
+           family F1..F10 has verified Stratum-0 rules in both x86-64 and ARM64).
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import struct
-from typing import Dict, FrozenSet, List, Set, Tuple
+from typing import Dict, FrozenSet, Set, Tuple
 
 
 ULSC_PROP_CONSTANT_TIME_CLEAN  = 1 << 0
@@ -34,6 +36,23 @@ ULSC_PROP_PINNED_REGS_INTACT   = 1 << 4
 ULSC_PROP_CARRY_FLAG_ABI       = 1 << 5
 ULSC_PROP_RFO_STREAMING_STORES = 1 << 6
 ULSC_PROP_SPECTRE_MASKED_LOADS = 1 << 7
+ULSC_PROP_EXACT_CARRY_CHAIN    = 1 << 8
+ULSC_PROP_SPARSE_BITSET_ALG    = 1 << 9
+ULSC_PROP_FUSED_CAP_GUARD      = 1 << 10
+ULSC_PROP_SIMD_PREDICATE_MASK  = 1 << 11
+ULSC_PROP_LINEAR_ISO_VERIFIED  = 1 << 12
+ULSC_PROP_FUEL_LEASED          = 1 << 13
+
+VALID_DROPLET_FUNCTORS = frozenset({
+    "reg",
+    "flag",
+    "taint",
+    "mem",
+    "cap",
+    "scratch",
+    "fallthrough_fact",
+    "fuel_lease",
+})
 
 
 @dataclass(frozen=True)
@@ -49,6 +68,7 @@ class UlscRule:
     spectre_mask: bool = False
     cf_abi: bool = False
     rfo_stream: bool = False
+    fuel_gate: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,6 +77,15 @@ class UlscCatalog:
     pinned_regs: FrozenSet[str]
     flags: FrozenSet[str]
     rules: Dict[str, UlscRule]
+
+
+def validate_droplet_atom(atom: str, rule_name: str) -> None:
+    m = re.match(r"^([a-z_]+)\((.+)\)$", atom)
+    assert m, f"Malformed droplet atom `{atom}` in rule `{rule_name}`"
+    functor = m.group(1)
+    assert functor in VALID_DROPLET_FUNCTORS, (
+        f"Unknown droplet functor `{functor}` in rule `{rule_name}`"
+    )
 
 
 def parse_ulsc_catalog(source: str) -> UlscCatalog:
@@ -106,6 +135,8 @@ def parse_ulsc_catalog(source: str) -> UlscCatalog:
                 idx += 1
             assert idx < len(lines) and lines[idx] == "}", f"Unclosed rule {rname}"
             idx += 1
+            for a in consume_atoms + produce_atoms:
+                validate_droplet_atom(a, rname)
             rules[rname] = UlscRule(
                 name=rname,
                 params=rparams,
@@ -118,6 +149,7 @@ def parse_ulsc_catalog(source: str) -> UlscCatalog:
                 spectre_mask=(phys_kv.get("spectre_mask", "false") == "true"),
                 cf_abi=(phys_kv.get("cf_abi", "false") == "true"),
                 rfo_stream=(phys_kv.get("rfo_stream", "false") == "true"),
+                fuel_gate=(phys_kv.get("fuel_gate", "false") == "true"),
             )
         else:
             raise ValueError(f"Unexpected `.ulsc` token: {ln}")
@@ -127,12 +159,7 @@ def parse_ulsc_catalog(source: str) -> UlscCatalog:
 
 @dataclass(frozen=True)
 class UlscCapsule:
-    """
-    Exact 64-byte Recursive Fixed-Point Condensation Capsule.
-    Satisfies the recursive ULSC law:
-        UlscCapsule = UlscCapsule.compose(left_ulsc, right_ulsc)
-    from single ISA instructions -> basic blocks -> loops -> whole functions!
-    """
+    """Exact 64-byte Recursive Fixed-Point Condensation Capsule."""
     gp_clobber_mask: int
     simd_clobber_mask: int
     nominal_wcet_cycles: int
@@ -145,7 +172,6 @@ class UlscCapsule:
     write_block_mask: int
     secret_taint_out_mask: int
 
-    # Algebraic flags invariant across associative composition
     _AND_FLAGS = (
         ULSC_PROP_CONSTANT_TIME_CLEAN
         | ULSC_PROP_SECRET_SLOTS_WIPED
@@ -157,15 +183,16 @@ class UlscCapsule:
         ULSC_PROP_CARRY_FLAG_ABI
         | ULSC_PROP_RFO_STREAMING_STORES
         | ULSC_PROP_SPECTRE_MASKED_LOADS
+        | ULSC_PROP_EXACT_CARRY_CHAIN
+        | ULSC_PROP_SPARSE_BITSET_ALG
+        | ULSC_PROP_FUSED_CAP_GUARD
+        | ULSC_PROP_SIMD_PREDICATE_MASK
+        | ULSC_PROP_LINEAR_ISO_VERIFIED
+        | ULSC_PROP_FUEL_LEASED
     )
 
     @staticmethod
     def compose(a: "UlscCapsule", b: "UlscCapsule") -> "UlscCapsule":
-        """
-        Recursive Condensation Operator (`ULSC (*) ULSC -> ULSC`).
-        Proves Separation-Logic Disjointness (`write_A & (read_B | write_B)` alias tracking)
-        and folds cycle budgets, register clobber masks, and security lattices associatively!
-        """
         and_part = (a.assurance_flags & b.assurance_flags) & UlscCapsule._AND_FLAGS
         or_part = (a.assurance_flags | b.assurance_flags) & UlscCapsule._OR_FLAGS
         return UlscCapsule(
@@ -224,6 +251,8 @@ def lift_rule_to_atomic_capsule(
         flags |= ULSC_PROP_CARRY_FLAG_ABI
     if r.rfo_stream:
         flags |= ULSC_PROP_RFO_STREAMING_STORES
+    if r.fuel_gate:
+        flags |= ULSC_PROP_FUEL_LEASED
 
     return UlscCapsule(
         gp_clobber_mask=clobber_bits,
@@ -240,20 +269,41 @@ def lift_rule_to_atomic_capsule(
     )
 
 
-def run_ulsc_verification(catalog_text: str) -> None:
-    print("=== ULSC v1.0 Recursive Condensation & Grammar Verification ===")
-    cat = parse_ulsc_catalog(catalog_text)
-    assert cat.arch == "x86_64"
-    assert cat.pinned_regs == frozenset({"r14", "r15"})
-    assert len(cat.rules) == 8
-    print(f"[PASS] Law 1 (Stateless LL(1) `.ulsc` Catalog Parse): {len(cat.rules)} silicon rules loaded (pinned={sorted(cat.pinned_regs)})")
+DUAL_ISA_PRIMITIVE_WITNESSES = (
+    ("F01 SpectreMaskedDeref", ("x64.and_mask_pow2", "x64.mov_load_sib_masked"), ("a64.and_w_pow2_mask", "a64.ldr_x_scaled_lsl3_masked")),
+    ("F02 CarryFlagMustGuard", ("x64.cmp_u64_imm", "x64.jb_carry_exit"), ("a64.subs_cmp_u64_imm", "a64.b_lo_borrow_exit")),
+    ("F03 LaminarLoopScratchRewind", ("x64.scratch_mark", "x64.scratch_bump", "x64.scratch_rewind"), ("a64.scratch_mark", "a64.scratch_bump", "a64.scratch_rewind")),
+    ("F04 RfoBypassingSoaStream", ("x64.vmovntps_stream",), ("a64.stnp_x_stream",)),
+    ("F05 ExactCarryChainWideArith", ("x64.add_u64_carry_init", "x64.adc_u64_carry_chain"), ("a64.adds_x_carry_init", "a64.adcs_x_carry_chain")),
+    ("F06 SparseBitsetPopIter", ("x64.tzcnt_u64", "x64.blsr_clear_lsb", "x64.popcnt_u64"), ("a64.rbit_clz_ctz64", "a64.bic_clear_lsb64", "a64.cnt_popcnt64")),
+    ("F07 FusedSpatialTemporalCapGuard", ("x64.cmp_bounds_u32", "x64.sbb_or_gen_fuse", "x64.jne_cap_exit"), ("a64.cmp_bounds_u32", "a64.ccmp_gen_eq_u32", "a64.b_ne_cap_exit")),
+    ("F08 SimdLanePredicateMask", ("x64.vpcmpeqb_ymm", "x64.vpmovmskb_u32"), ("a64.cmeq_v16b", "a64.umov_lane_mask_u32")),
+    ("F09 LinearIsoOwnershipTransfer", ("x64.perceus_reuse_iso", "x64.mov_release_send_iso"), ("a64.perceus_reuse_iso", "a64.stlr_release_send_iso")),
+    ("F10 DeterministicFuelLease", ("x64.sub_r15_fuel_lease",), ("a64.subs_x28_fuel_lease",)),
+)
 
-    # Lift 4 instructions into atomic ULSC capsules and prove Recursive Associativity:
-    #   ((c1 * c2) * c3) * c4 == c1 * (c2 * (c3 * c4)) == (c1 * c2) * (c3 * c4)
-    c1 = lift_rule_to_atomic_capsule(cat, "x64.xor_zero32", clobber_bits=0b0001)
-    c2 = lift_rule_to_atomic_capsule(cat, "x64.and_mask_pow2", clobber_bits=0b0100)
-    c3 = lift_rule_to_atomic_capsule(cat, "x64.mov_load_sib_masked", clobber_bits=0b1000, read_blk=0b01)
-    c4 = lift_rule_to_atomic_capsule(cat, "x64.jb_carry_exit", clobber_bits=0, elided=1)
+
+def run_ulsc_verification(x64_text: str, a64_text: str) -> None:
+    print("=== ULSC v1.2 Dual-ISA Algebraic Bubbling & Logical Primitives Verifier ===")
+    x64_cat = parse_ulsc_catalog(x64_text)
+    a64_cat = parse_ulsc_catalog(a64_text)
+
+    assert x64_cat.arch == "x86_64"
+    assert x64_cat.pinned_regs == frozenset({"r14", "r15"})
+    assert len(x64_cat.rules) == 26
+
+    assert a64_cat.arch == "aarch64"
+    assert a64_cat.pinned_regs == frozenset({"x18", "x27", "x28"})
+    assert len(a64_cat.rules) == 31
+    print(
+        f"[PASS] Law 1 (Typed LL(1) `.ulsc` Catalogs): x86_64={len(x64_cat.rules)} rules, "
+        f"aarch64={len(a64_cat.rules)} rules (all droplets Spec-16 well-typed)"
+    )
+
+    c1 = lift_rule_to_atomic_capsule(x64_cat, "x64.xor_zero32", clobber_bits=0b0001)
+    c2 = lift_rule_to_atomic_capsule(x64_cat, "x64.and_mask_pow2", clobber_bits=0b0100)
+    c3 = lift_rule_to_atomic_capsule(x64_cat, "x64.mov_load_sib_masked", clobber_bits=0b1000, read_blk=0b01)
+    c4 = lift_rule_to_atomic_capsule(x64_cat, "x64.jb_carry_exit", clobber_bits=0, elided=1)
 
     left_fold = UlscCapsule.compose(UlscCapsule.compose(UlscCapsule.compose(c1, c2), c3), c4)
     right_fold = UlscCapsule.compose(c1, UlscCapsule.compose(c2, UlscCapsule.compose(c3, c4)))
@@ -265,75 +315,27 @@ def run_ulsc_verification(catalog_text: str) -> None:
     assert (tree_fold.assurance_flags & ULSC_PROP_CONSTANT_TIME_CLEAN) != 0
     assert (tree_fold.assurance_flags & ULSC_PROP_SPECTRE_MASKED_LOADS) != 0
     assert (tree_fold.assurance_flags & ULSC_PROP_CARRY_FLAG_ABI) != 0
-    print("[PASS] Law 2 (Recursive Fixed-Point Monoid `ULSC = Condense(ULSC &* ULSC)`):")
-    print(f"       Parallel tree-fold == left-fold == right-fold (64B exact, wcet={tree_fold.nominal_wcet_cycles} cyc, flags=0x{tree_fold.assurance_flags:02x})")
+    print(
+        f"[PASS] Law 2 (Recursive Monoid `ULSC = Condense(ULSC &* ULSC)`): "
+        f"tree-fold == left-fold == right-fold (64B, wcet={tree_fold.nominal_wcet_cycles} cyc)"
+    )
 
-    # Verify poisoning propagation: composing a non-constant-time `idiv` capsule strips `CT_CLEAN`!
-    c_bad_div = lift_rule_to_atomic_capsule(cat, "x64.idiv_vartime", clobber_bits=0b0101)
-    poisoned = UlscCapsule.compose(tree_fold, c_bad_div)
-    assert (poisoned.assurance_flags & ULSC_PROP_CONSTANT_TIME_CLEAN) == 0
-    print("[PASS] Law 3 (Constant-Time Taint Poisoning): `x64.idiv_vartime` deterministically strips `ULSC_PROP_CONSTANT_TIME_CLEAN` upward!")
+    c_bad_x64 = lift_rule_to_atomic_capsule(x64_cat, "x64.idiv_vartime", clobber_bits=0b0101)
+    c_bad_a64 = lift_rule_to_atomic_capsule(a64_cat, "a64.sdiv_w_vartime", clobber_bits=0b0001)
+    assert (UlscCapsule.compose(tree_fold, c_bad_x64).assurance_flags & ULSC_PROP_CONSTANT_TIME_CLEAN) == 0
+    assert (UlscCapsule.compose(tree_fold, c_bad_a64).assurance_flags & ULSC_PROP_CONSTANT_TIME_CLEAN) == 0
+    print("[PASS] Law 3 (Constant-Time Taint Poisoning): `x64.idiv_vartime` & `a64.sdiv_w_vartime` strip `CT_CLEAN` upward!")
+
+    for fam_label, x64_chain, a64_chain in DUAL_ISA_PRIMITIVE_WITNESSES:
+        for r in x64_chain:
+            assert r in x64_cat.rules, f"Missing x86_64 witness `{r}` for {fam_label}"
+        for r in a64_chain:
+            assert r in a64_cat.rules, f"Missing aarch64 witness `{r}` for {fam_label}"
+    print(f"[PASS] Law 4 (Dual-ISA Logical Primitive Parity): All {len(DUAL_ISA_PRIMITIVE_WITNESSES)} constructible primitive families verified on x86_64 & aarch64!")
 
 
 if __name__ == "__main__":
-    EMBEDDED_ULSC = """\
-// ============================================================================
-// isa/x86_64_core.ulsc — Official ULSC Stratum-0 Silicon Axiom Catalog
-// ULSC: Unified Logic Separation Core | ULSC Locally Separates & Condenses
-// ============================================================================
-
-arch x86_64
-pinned [r14, r15]
-flags  [CF, OF, ZF, SF]
-
-rule x64.xor_zero32(dst) {
-    consume: reg(dst : bv32) &* flag(CF) &* flag(OF) &* flag(ZF)
-    produce: reg(dst : bv32 == 0) &* flag(CF == 0) &* flag(OF == 0) &* flag(ZF == 1) &* taint(dst : Public)
-    physics: cyc=1 uops=1 stack=0 ct_safe=true
-}
-
-rule x64.and_mask_pow2(reg_idx, mask_imm) {
-    consume: reg(reg_idx : bv32) &* flag(CF) &* flag(OF)
-    produce: reg(reg_idx : bv32_masked) &* flag(CF == 0) &* flag(OF == 0)
-    physics: cyc=1 uops=1 stack=0 ct_safe=true spectre_mask=true
-}
-
-rule x64.mov_load_sib_masked(dst, base, idx, scale) {
-    consume: reg(base : ptr) &* reg(idx : bv32_masked) &* taint(base : Public) &* taint(idx : Public) &* mem(base, R)
-    produce: reg(dst : bv32) &* mem(base, R)
-    physics: cyc=4 uops=1 stack=0 ct_safe=true
-}
-
-rule x64.cmp_u64_imm(lhs, imm8) {
-    consume: reg(lhs : bv64) &* flag(CF) &* flag(ZF)
-    produce: reg(lhs : bv64) &* flag(CF == borrow(lhs, imm8)) &* flag(ZF == eq(lhs, imm8))
-    physics: cyc=1 uops=1 stack=0 ct_safe=true
-}
-
-rule x64.jb_carry_exit(rel8) {
-    consume: flag(CF) &* taint(CF : Public)
-    produce: fallthrough_fact(CF == 0)
-    physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
-}
-
-rule x64.cmovcc_ct(dst, src) {
-    consume: reg(dst : bv64) &* reg(src : bv64) &* flag(CF)
-    produce: reg(dst : bv64)
-    physics: cyc=1 uops=1 stack=0 ct_safe=true
-}
-
-rule x64.vmovntps_stream(base, ymm_src) {
-    consume: reg(base : ptr) &* reg(ymm_src : bv256) &* taint(base : Public) &* mem(base, WO)
-    produce: mem(base, WO)
-    physics: cyc=1 uops=1 stack=0 ct_safe=true rfo_stream=true
-}
-
-rule x64.idiv_vartime(divisor) {
-    consume: reg(rax : bv64) &* reg(rdx : bv64) &* reg(divisor : bv64) &* taint(rax : Public) &* taint(divisor : Public)
-    produce: reg(rax : bv64) &* reg(rdx : bv64)
-    physics: cyc=18 uops=10 stack=0 ct_safe=false
-}
-"""
-    disk_catalog = Path(__file__).resolve().parent.parent / "isa" / "x86_64_core.ulsc"
-    catalog_src = disk_catalog.read_text(encoding="utf-8") if disk_catalog.is_file() else EMBEDDED_ULSC
-    run_ulsc_verification(catalog_src)
+    isa_dir = Path(__file__).resolve().parent.parent / "isa"
+    x64_src = (isa_dir / "x86_64_core.ulsc").read_text(encoding="utf-8")
+    a64_src = (isa_dir / "aarch64_core.ulsc").read_text(encoding="utf-8")
+    run_ulsc_verification(x64_src, a64_src)

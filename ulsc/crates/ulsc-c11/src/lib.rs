@@ -181,8 +181,8 @@ mod tests {
             &bounds,
             &BTreeSet::new(),
         );
-        assert!(ok_fn.diagnostics.is_empty());
-        assert!(ok_fn.ub_obligations.is_empty());
+        assert_eq!(ok_fn.diagnostics.len(), 0);
+        assert_eq!(ok_fn.ub_obligations.len(), 0);
         assert_eq!(ok_fn.elided_overflow_traps, 1);
 
         let bad_alias = dock_c11_function(
