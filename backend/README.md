@@ -22,7 +22,7 @@ Zero-dependency, `#![forbid(unsafe_code)]`, deterministic Rust workspace establi
 ## Verification Commands
 
 ```powershell
-$env:CARGO_TARGET_DIR="d:\-dev\dekker\build\w3-backend-target"
-cargo test --manifest-path d:\-dev\dekker\backend\Cargo.toml --workspace
-cargo clippy --manifest-path d:\-dev\dekker\backend\Cargo.toml --workspace --all-targets -- -D warnings
+$env:CARGO_TARGET_DIR="build\w3-backend-target"
+cargo test --manifest-path backend\Cargo.toml --workspace
+cargo clippy --manifest-path backend\Cargo.toml --workspace --all-targets -- -D warnings
 ```
